@@ -8488,13 +8488,13 @@ fn collect_pending_triggers_with_collection(
                             min_count: 0,
                         },
                     );
-                    let decayed_effect = Effect::CreateDelayedTrigger {
-                        condition: DelayedTriggerCondition::AtNextPhase {
+                    let decayed_effect = Effect::create_delayed_trigger(
+                        DelayedTriggerCondition::AtNextPhase {
                             phase: Phase::EndCombat,
                         },
-                        effect: Box::new(delayed_sacrifice),
-                        uses_tracked_set: false,
-                    };
+                        delayed_sacrifice,
+                        None,
+                    );
                     let decayed_ability =
                         ResolvedAbility::new(decayed_effect, Vec::new(), obj_id, controller);
                     let decayed_trigger = TriggerDefinition::new(TriggerMode::Attacks)
@@ -10684,13 +10684,13 @@ fn ring_level_three_ability(
         },
     );
     let mut ability = ResolvedAbility::new(
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
             },
-            effect: Box::new(sacrifice),
-            uses_tracked_set: false,
-        },
+            sacrifice,
+            None,
+        ),
         vec![],
         source_id,
         controller,
@@ -11455,6 +11455,11 @@ fn group_is_order_independent(state: &GameState, group: &[PendingTriggerContext]
     // `attack_triggers_have_disjoint_event_objects` (per-trigger event object vs
     // the whole group source set); do not reuse the first-event-only
     // `event_object_excludes_sources` witness here.
+    // Note: `disjoint_per_attacker_fanout` only bypasses `legacy_batch_prompt`,
+    // NOT `profiles_conflict` — per-attacker player-life writes whose event
+    // object is a distinct damage dealer (e.g., Ingris Stingerquill with
+    // Healer's Hawk + Grizzly Bears) set `batch_conflict = true` via
+    // `profiles_conflict` and do NOT commute (CR 603.3b + CR 704.5a + CR 120.3f).
     let disjoint_per_attacker_fanout = attack_triggers_have_disjoint_event_objects(group);
     // D3 / D5: the batch branch keeps prompting the 12 retained event-context
     // refs (`legacy_batch_prompt`) for strict parity, plus the freeze-invalidation
@@ -19791,7 +19796,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
                 }
         }
         // CR 607.2a + CR 406.6: the source's linked-exile set.
-        QuantityRef::CardsExiledBySource => match reader {
+        QuantityRef::CardsExiledBySource { .. } => match reader {
             // Read through the resolving ability's materialized candidate set
             // (`quantity::materialized_linked_exile_candidates`, which reads
             // `ability.targets`).
@@ -28233,6 +28238,7 @@ pub mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let event_batch = vec![
             player_one_hit.clone(),
@@ -28244,6 +28250,7 @@ pub mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::DamageDealt {
                 source_id: other,
@@ -28252,6 +28259,7 @@ pub mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::DamageDealt {
                 source_id: hero,
@@ -28260,6 +28268,7 @@ pub mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
         ];
 
@@ -28293,6 +28302,7 @@ pub mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             }],
             "a matching noncombat player hit must remain a positive group"
         );
@@ -30364,6 +30374,7 @@ pub mod tests {
                 is_combat,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             collect_pending_triggers(&mut state, &[event])
                 .into_iter()
@@ -36451,7 +36462,9 @@ pub mod tests {
             // CR 607.2a: the persistent linked-exile store is state.
             (
                 "QuantityRef::CardsExiledBySource",
-                quantity(QuantityRef::CardsExiledBySource),
+                quantity(QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                }),
                 (true, false, false),
             ),
             (
@@ -39071,6 +39084,7 @@ pub mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let events = vec![hit(own_a), hit(theirs), hit(own_b)];
         let DelayedTriggerMatch {
@@ -41048,6 +41062,7 @@ pub mod tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             }],
         );
 
@@ -43782,6 +43797,7 @@ pub mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(check_trigger_condition(
             &state,
@@ -43799,6 +43815,7 @@ pub mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -43816,6 +43833,7 @@ pub mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!check_trigger_condition(
             &state,
@@ -44201,6 +44219,7 @@ pub mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         // BUG REGRESSION: must be FALSE — creature A took no excess damage even
@@ -44249,6 +44268,7 @@ pub mod tests {
             is_combat: true,
             excess: 3,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             check_trigger_condition(

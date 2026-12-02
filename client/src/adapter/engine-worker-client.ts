@@ -269,6 +269,18 @@ export class EngineWorkerClient {
     await this.request<null>({ type: "checkDeckPrintingsBounds", printings });
   }
 
+  resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown> {
+    return this.request({ type: "resolveDeckPrintingFinishes", inputs });
+  }
+
+  admitDeckPrintings(printings: unknown): Promise<unknown> {
+    return this.request({ type: "admitDeckPrintings", printings });
+  }
+
+  decodeDeckSleeve(sleeve: unknown): Promise<unknown> {
+    return this.request({ type: "decodeDeckSleeve", sleeve });
+  }
+
   async customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown> {
     return this.request<unknown>({ type: "customFormatFromLobbyConfig", name, formatConfig });
   }
@@ -336,6 +348,7 @@ export class EngineWorkerClient {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeMultiplayerHostGame",
@@ -346,6 +359,7 @@ export class EngineWorkerClient {
       playerCount,
       firstPlayer,
       draftSessionMinDeckSize,
+      retainedDeckPrintings,
     });
   }
 
@@ -637,8 +651,8 @@ export class EngineWorkerClient {
     return this.request<string>({ type: "exportState" });
   }
 
-  async restoreState(stateJson: string): Promise<void> {
-    await this.request<null>({ type: "restoreState", stateJson });
+  async restoreState(stateJson: string, source?: "external"): Promise<void> {
+    await this.request<null>({ type: "restoreState", stateJson, source });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

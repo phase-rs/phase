@@ -983,10 +983,6 @@
       }
     ],
     "depth": 0,
-    "destroy_provenance": {
-      "object_id": 3,
-      "source_id": 6
-    },
     "excess_recipient": null,
     "exile_controller": null,
     "exile_duration": null,
@@ -1268,14 +1264,6 @@
                     "object_id": 2,
                     "ownership_actor": "NoPlayer",
                     "to": "Exile"
-                  }
-                },
-                "approved_outer": {
-                  "Destroy": {
-                    "applied": [],
-                    "cant_regenerate": false,
-                    "object_id": 2,
-                    "source": 6
                   }
                 },
                 "expected_origin": "Battlefield",
@@ -1703,6 +1691,10 @@
       "type": "Spell"
     },
     "source_id": 6
+  },
+  "resolving_stack_metadata": {
+    "paid_facts": {},
+    "stack_index": 0
   },
   "resolving_stack_object": {
     "incarnation": 1,

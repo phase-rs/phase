@@ -30,7 +30,8 @@ use std::collections::BTreeMap;
 
 use super::ability_utils::{
     build_target_slots, clear_illegal_local_target_slots, flatten_specified_targets_in_chain,
-    flatten_targets_in_chain, illegal_declared_target_slots, validate_targets_in_chain,
+    flatten_targets_in_chain, has_required_target_slot, illegal_declared_target_slots,
+    validate_targets_in_chain,
 };
 use super::effects;
 use super::targeting;
@@ -1395,10 +1396,7 @@ pub(crate) fn has_missing_required_stack_targets(
         return false;
     }
 
-    match build_target_slots(state, ability) {
-        Ok(slots) => slots.iter().any(|slot| !slot.optional),
-        Err(_) => true,
-    }
+    has_required_target_slot(state, ability).unwrap_or(true)
 }
 
 fn has_no_legal_required_stack_targets(state: &GameState, ability: &ResolvedAbility) -> bool {
@@ -8469,6 +8467,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let description =
             "Whenever this creature deals combat damage to a player, you may destroy target artifact or enchantment that player controls."
@@ -17676,6 +17675,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         });
         state.stack.push_back(StackEntry {
             id: source,

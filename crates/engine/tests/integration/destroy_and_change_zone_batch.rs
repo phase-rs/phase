@@ -4783,6 +4783,15 @@ fn d20_mixed_sba_pause_round_trips_and_zero_toughness_stays_silent() {
 }
 #[test]
 fn d21_unpaused_sba_iteration_stamp_does_not_double_fire() {
+    unpaused_sba_iteration_stamp(false);
+}
+
+#[test]
+fn d21_unpaused_sba_iteration_restamps_an_already_claimed_departure() {
+    unpaused_sba_iteration_stamp(true);
+}
+
+fn unpaused_sba_iteration_stamp(with_delayed_watcher: bool) {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let victim = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
@@ -4795,24 +4804,50 @@ fn d21_unpaused_sba_iteration_stamp_does_not_double_fire() {
     let ltb_watcher = add_watcher(&mut s, "LTB observer", leaves_battlefield_watcher());
     s.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
     let trail = s.add_real_card(P0, "Arc Trail", Zone::Hand, &db);
+    // Printed Oracle verified in integration_cards/a.jsonl:
+    // "Target creature gets +2/+0 until end of turn. When that creature dies
+    // this turn, you draw a card."
+    // Rest in Peace keeps this watcher live without firing it. Its presence
+    // makes the SBA owner collect and claim the departure before Jace leaves.
+    let delayed_watcher =
+        with_delayed_watcher.then(|| s.add_real_card(P0, "A Good Day to Die", Zone::Hand, &db));
     s.with_mana_pool(
         P0,
-        vec![
-            engine::types::mana::ManaUnit::new(
-                engine::types::mana::ManaType::Red,
-                ObjectId(0),
-                false,
-                vec![],
-            ),
-            engine::types::mana::ManaUnit::new(
-                engine::types::mana::ManaType::Colorless,
-                ObjectId(0),
-                false,
-                vec![],
-            ),
-        ],
+        [
+            engine::types::mana::ManaType::Red,
+            engine::types::mana::ManaType::Colorless,
+        ]
+        .into_iter()
+        .chain(with_delayed_watcher.then_some(engine::types::mana::ManaType::Black))
+        .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
     );
     let mut runner = s.build();
+    if let Some(watcher) = delayed_watcher {
+        runner.cast(watcher).target_object(victim).resolve();
+        let watchers: Vec<_> = runner
+            .state()
+            .delayed_triggers
+            .iter()
+            .filter(|trigger| trigger.source_id == watcher)
+            .collect();
+        assert_eq!(watchers.len(), 1);
+        assert_eq!(
+            watchers[0]
+                .ability
+                .context
+                .delayed_watch_incarnation
+                .expect("the printed spell pins its watched creature")
+                .object_id,
+            victim
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().resolution_stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
     let object = runner.state_mut().objects.get_mut(&walker).unwrap();
     object.loyalty = Some(1);
     object.counters.insert(CounterType::Loyalty, 1);
@@ -4850,6 +4885,78 @@ fn d21_unpaused_sba_iteration_stamp_does_not_double_fire() {
             | GameEvent::ZoneChanged { object_id, .. } => assert_eq!(*object_id, victim),
             unexpected => panic!("wrong watcher cause: {unexpected:?}"),
         }
+    }
+    if with_delayed_watcher {
+        use engine::game::triggers::ConsumedTriggerEventScope;
+        use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedTriggerCollection};
+
+        // Journal entries preserve the claim as first published, before the
+        // final iteration stamp. Live claims are cleared at the public action
+        // boundary; the queued LTB cause below retains that occurrence's copy.
+        let claims: Vec<_> = runner
+            .state()
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::TriggerCollection(command)) => {
+                    match &command.collection {
+                        ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => {
+                            Some(occurrences.as_slice())
+                        }
+                        ResolvedTriggerCollection::DeferPending { .. } => None,
+                    }
+                }
+                _ => None,
+            })
+            .flatten()
+            .filter(|claim| {
+                matches!(
+                    &claim.event,
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Battlefield),
+                        to: Zone::Exile,
+                        ..
+                    } if *object_id == victim
+                )
+            })
+            .collect();
+        assert_eq!(claims.len(), 1, "the SBA owner claimed this departure");
+        assert_eq!(claims[0].scope, ConsumedTriggerEventScope::AllCollectors);
+        let GameEvent::ZoneChanged { record, .. } = &claims[0].event else {
+            unreachable!("filtered departure claim");
+        };
+        assert!(
+            !record.co_departed.contains(&walker),
+            "the claim was published before Jace's departure joined the iteration"
+        );
+        let cause = placements
+            .iter()
+            .find(|(_, source, _)| *source == ltb_watcher)
+            .and_then(|(_, _, cause)| cause.as_ref())
+            .expect("the claimed departure reaches its ordinary LTB observer");
+        let GameEvent::ZoneChanged {
+            object_id, record, ..
+        } = cause
+        else {
+            panic!("LTB observer must retain the claimed departure");
+        };
+        assert_eq!(*object_id, victim);
+        assert!(
+            record.co_departed.contains(&walker),
+            "the already-collected occurrence must receive the final SBA stamp"
+        );
+        assert_eq!(
+            runner
+                .state()
+                .delayed_triggers
+                .iter()
+                .filter(|trigger| Some(trigger.source_id) == delayed_watcher)
+                .count(),
+            1,
+            "Rest in Peace prevents the watched death, not the early collection"
+        );
     }
     assert_eq!(runner.state().players[0].life, life + 3);
 }

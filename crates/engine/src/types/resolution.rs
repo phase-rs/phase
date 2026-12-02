@@ -6,7 +6,7 @@
 
 mod frame_vec;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -38,7 +38,7 @@ use crate::types::game_state::{
     ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
 };
 use crate::types::identifiers::{
-    DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef,
+    DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -649,6 +649,13 @@ pub struct PendingDieRoll {
     /// through the legacy reconstruction.
     #[serde(default)]
     pub declared_player: Option<crate::game::filter::DeclaredPlayerTarget>,
+    /// CR 706.3a + CR 608.2c: Enclosing chain's `chain_tracked_set_id` captured
+    /// when this die roll began, carried across CR 706.6 keep choices and
+    /// mid-loop results-table branch pauses so every surviving die's branch and
+    /// any post-roll sibling sees the same pre-roll tracked set. Omitted on the
+    /// wire when absent; v17 and earlier payloads decode as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_tracked_set_id: Option<TrackedSetId>,
 }
 
 /// CR 706.1 + CR 616.1: A die-roll INSTRUCTION parked across a replacement
@@ -5786,6 +5793,81 @@ impl ResolutionStack {
         let mut direct_choice_count = 0;
         let mut buried_direct_choice = None;
         for (index, frame) in self.frames.iter().enumerate() {
+            if let ResolutionFrame::RepeatFor(repeat) = frame {
+                if repeat.staged_copies.as_ref().is_some_and(|copies| {
+                    repeat.total_iterations != repeat.tracked_members.len()
+                        || repeat.next_iteration > repeat.total_iterations
+                        || copies.len() > repeat.next_iteration
+                        || !matches!(
+                            repeat.ability.effect,
+                            crate::types::ability::Effect::CopySpell { .. }
+                        )
+                }) {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy batch cursor or template".into(),
+                    });
+                }
+                if !repeat.spell_copy_sources.is_empty()
+                    && (repeat.staged_copies.is_none()
+                        || repeat
+                            .spell_copy_sources
+                            .windows(2)
+                            .any(|pair| pair[0].entry.id >= pair[1].entry.id)
+                        || repeat.spell_copy_sources.iter().any(|snapshot| {
+                            let spell = snapshot.entry.id;
+                            !repeat.tracked_members.contains(&spell)
+                                || !snapshot.matches_stack_spell(spell)
+                        }))
+                {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy source snapshot".into(),
+                    });
+                }
+                if let (Some(base_counts), Some(copies)) =
+                    (&repeat.spell_copy_base_counts, &repeat.staged_copies)
+                {
+                    let mut started = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members[..repeat.next_iteration] {
+                        *started.entry(spell).or_default() += 1;
+                    }
+                    let mut occurrences = HashMap::<ObjectId, usize>::new();
+                    for &spell in &repeat.tracked_members {
+                        *occurrences.entry(spell).or_default() += 1;
+                    }
+                    // Supported copy-count replacements only add copies.
+                    // Removing each entry also checks that each spell occurs once in base_counts.
+                    if base_counts.iter().any(|&(spell, base)| {
+                        occurrences
+                            .remove(&spell)
+                            .is_none_or(|expanded| base > expanded)
+                    }) || !occurrences.is_empty()
+                    {
+                        return Err(ResolutionStackError::InvalidPayload {
+                            frame: FrameKind::RepeatFor,
+                            message: "invalid staged spell-copy base counts".into(),
+                        });
+                    }
+                    for copy in copies {
+                        let Some(remaining) =
+                            started.get_mut(&copy.original_id).filter(|n| **n > 0)
+                        else {
+                            return Err(ResolutionStackError::InvalidPayload {
+                                frame: FrameKind::RepeatFor,
+                                message: "staged spell copy has no current started iteration"
+                                    .into(),
+                            });
+                        };
+                        *remaining -= 1;
+                    }
+                } else if repeat.spell_copy_base_counts.is_some() {
+                    return Err(ResolutionStackError::InvalidPayload {
+                        frame: FrameKind::RepeatFor,
+                        message: "invalid staged spell-copy base counts".into(),
+                    });
+                }
+            }
             // CR 603.2c: an owner with no linked component child above it has
             // been handed everything it collected before a departure, so each
             // such record names one of its own occurrences. (A linked child's
@@ -6209,13 +6291,17 @@ impl ResolutionStack {
 /// payloads migrate the event shared set into key-less appended batches.
 /// Version 17 lets a draw frame hold `this_way_antecedent_ledger`, omitted when
 /// absent; earlier versions decode it as absent.
-/// Version 18 retains destruction `approved_outer`, optional SBA source,
+/// Version 18 lets `PendingDieRoll` carry `chain_tracked_set_id`, omitted when
+/// absent; v17 and earlier decode it as `None`. Version 18 predates recorded
+/// destruction provenance, so a v18 (or earlier) paused
+/// Battlefield-to-Graveyard replacement without recorded destruction or
+/// sacrifice authority is refused.
+/// Version 19 retains destruction `approved_outer`, optional SBA source,
 /// `DestroyEventsOnlySettled`, `StateBasedDestroyPopulationSettled`, and nested
-/// `PendingReplacement::destroy_provenance`. Version 18 remains readable for
-/// recorded scalar destruction debt. Declared v1–17 and undeclared raw pauses
-/// without recorded destruction or sacrifice authority are conservatively
-/// refused for live Battlefield-to-Graveyard proposals/boundaries.
-/// Version 19 retains member-owned armor admissions and inherited request keys.
+/// `PendingReplacement::destroy_provenance`. Version 19 also retains
+/// member-owned armor admissions and inherited request keys. Declared v1–18 and
+/// undeclared raw pauses without recorded destruction or sacrifice authority are
+/// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 19;
 
 /// Historical full-state resolution wire version accepted only for migration.
@@ -7702,7 +7788,10 @@ impl ResolutionStateWire {
                         .to_string()
                 })?
         };
-        if (1..=17).contains(&version) {
+        // v19 is the first version whose writer records destruction provenance.
+        // v18 is main's die-roll-chain version and never recorded it, so a
+        // paused graveyard replacement from any earlier writer is ambiguous.
+        if (1..=18).contains(&version) {
             reject_unrecorded_graveyard_replacement(&value)?;
         }
 
@@ -9139,6 +9228,22 @@ mod tests {
     use crate::types::replacements::ReplacementEvent;
     use crate::types::zones::{EtbTapState, Zone};
     use std::collections::VecDeque;
+
+    #[test]
+    fn live_batch_owners_selects_exactly_the_two_legacy_delivery_roots() {
+        let value = Value::Object(
+            LEGACY_LIVE_ZONE_CHANGED_EVENT_ROOTS
+                .iter()
+                .map(|key| ((*key).to_owned(), Value::String((*key).to_owned())))
+                .collect(),
+        );
+        assert_eq!(
+            live_batch_owners(&value)
+                .map(|owner| owner.as_str().expect("legacy root marker"))
+                .collect::<Vec<_>>(),
+            ["pending_batch_deliveries", "pending_mill_deliveries"]
+        );
+    }
 
     fn state_with_recorded_exploit_event() -> (GameState, GameEvent) {
         let mut state = GameState::new_two_player(42);
@@ -12361,6 +12466,9 @@ mod tests {
                 next_iteration: 0,
                 total_iterations: 0,
                 order_fixed: None,
+                staged_copies: None,
+                spell_copy_sources: Default::default(),
+                spell_copy_base_counts: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
@@ -14211,7 +14319,33 @@ mod tests {
     }
 
     #[test]
-    fn current_wire_version_and_supported_predecessors() {
+    fn the_current_wire_declares_19_and_v17_still_decodes() {
+        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
+            GameState::new_two_player(42),
+        ))
+        .expect("wire serializes");
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 19);
+        assert_eq!(
+            wire["resolution_state_version"],
+            Value::from(RESOLUTION_STATE_WIRE_VERSION)
+        );
+        let mut legacy = wire.clone();
+        legacy["resolution_state_version"] = Value::from(17);
+        serde_json::from_value::<ResolutionStateWire>(legacy)
+            .expect("a declared-17 payload still decodes");
+        let mut future = wire;
+        future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
+        let error = serde_json::from_value::<ResolutionStateWire>(future)
+            .expect_err("an unknown version is refused")
+            .to_string();
+        assert!(
+            error.contains("unsupported resolution_state_version"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn current_wire_round_trips_and_reports_the_approved_destruction() {
         use crate::game::scenario::{GameScenario, P0, P1};
         let mut scenario = GameScenario::new();
         scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
@@ -14287,6 +14421,38 @@ mod tests {
         }
         assert!(restored.state().stack.is_empty() && restored.state().resolution_stack.is_empty());
         assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == day)).count(), 1);
+        assert!(restored.state().pending_replacement.is_none());
+        assert_eq!(
+            restored.state().objects[&host].zone,
+            crate::types::zones::Zone::Battlefield
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(crate::types::zones::Zone::Battlefield),
+                    to: crate::types::zones::Zone::Exile,
+                    ..
+                } if *object_id == aura))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host
+        )));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::EffectResolved {
+                    kind: EffectKind::DestroyAll,
+                    source_id,
+                    ..
+                } if *source_id == day))
+                .count(),
+            1
+        );
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)
@@ -14344,128 +14510,51 @@ mod tests {
         assert!(idle.into_game_state().pending_replacement.is_none());
     }
 
+    /// Main's v18 writer added `PendingDieRoll::chain_tracked_set_id` but had
+    /// not yet recorded destruction provenance, so its paused
+    /// Battlefield-to-Graveyard replacement is ambiguous and refused.
     #[test]
-    fn genuine_v18_armor_debt_restores_and_reports_after_the_public_answer() {
-        use crate::game::scenario::{GameRunner, P0};
-        use crate::types::actions::GameAction;
-        use crate::types::game_state::{
-            PendingDestroyProvenance, PersistedGameState, ReplacementChoiceKind,
-        };
+    fn main_v18_armor_pause_is_refused_at_every_persistence_ingress() {
+        use crate::types::game_state::PersistedGameState;
         let wire: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/pr11565_v18_aura_inner_pause_wire.json"
+            "../../tests/fixtures/pr11565_main_v18_aura_inner_pause_wire.json"
         ))
         .unwrap();
         assert_eq!(wire["resolution_state_version"], 18);
-        let direct = ResolutionStateWire::from_value(wire.clone())
-            .unwrap()
-            .into_game_state();
-        let states = std::iter::once(direct).chain(
-            [
-                include_str!("../../tests/fixtures/pr11565_v18_aura_inner_pause_raw.json"),
-                include_str!("../../tests/fixtures/pr11565_v18_aura_inner_pause_envelope.json"),
-            ]
-            .into_iter()
-            .map(|payload| {
-                serde_json::from_str::<PersistedGameState>(payload)
-                    .unwrap()
-                    .into_game_state()
-                    .unwrap()
-            }),
+        assert_eq!(
+            wire["pending_replacement"]["proposed"]["ZoneChange"]["object_id"],
+            3
         );
-        for state in states {
-            let (host, other, aura, rip, leyline, day) = (
-                ObjectId(1),
-                ObjectId(2),
-                ObjectId(3),
-                ObjectId(4),
-                ObjectId(5),
-                ObjectId(6),
+        assert!(wire["pending_replacement"]["destroy_provenance"].is_null());
+        assert!(wire["pending_replacement"]["sacrifice_provenance"].is_null());
+        assert_eq!(
+            ResolutionStateWire::from_value(wire.clone()).unwrap_err(),
+            DESTRUCTION_PROVENANCE_RESTORE_ERROR
+        );
+        for payload in [
+            wire,
+            serde_json::from_str(include_str!(
+                "../../tests/fixtures/pr11565_main_v18_aura_inner_pause_raw.json"
+            ))
+            .unwrap(),
+            serde_json::from_str(include_str!(
+                "../../tests/fixtures/pr11565_main_v18_aura_inner_pause_envelope.json"
+            ))
+            .unwrap(),
+        ] {
+            let error = serde_json::from_value::<PersistedGameState>(payload)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(DESTRUCTION_PROVENANCE_RESTORE_ERROR),
+                "{error}"
             );
-            assert_eq!(
-                state
-                    .pending_replacement
-                    .as_ref()
-                    .unwrap()
-                    .destroy_provenance,
-                Some(PendingDestroyProvenance {
-                    object_id: aura,
-                    source_id: Some(day)
-                })
-            );
-            let WaitingFor::ReplacementChoice {
-                player,
-                kind: ReplacementChoiceKind::Order,
-                candidates,
-                ..
-            } = &state.waiting_for
-            else {
-                panic!("captured redirect order")
-            };
-            assert_eq!(*player, P0);
-            assert_eq!(
-                state
-                    .pending_replacement
-                    .as_ref()
-                    .unwrap()
-                    .proposed
-                    .affected_object_id(),
-                Some(aura)
-            );
-            assert_eq!(candidates.len(), 2);
-            assert!(candidates
-                .iter()
-                .any(|candidate| candidate.source_id == leyline));
-            let index = candidates
-                .iter()
-                .position(|candidate| candidate.source_id == rip)
-                .unwrap();
-            let mut runner = GameRunner::from_state(state);
-            let mut events = runner
-                .act(GameAction::ChooseReplacement { index })
-                .unwrap()
-                .events;
-            for _ in 0..24 {
-                let action = match &runner.state().waiting_for {
-                    WaitingFor::ReplacementChoice { candidates, .. } => {
-                        GameAction::ChooseReplacement {
-                            index: candidates
-                                .iter()
-                                .position(|candidate| candidate.source_id == rip)
-                                .unwrap(),
-                        }
-                    }
-                    WaitingFor::Priority { .. }
-                        if runner.state().stack.is_empty()
-                            && runner.state().resolution_stack.is_empty() =>
-                    {
-                        break
-                    }
-                    WaitingFor::Priority { .. } => GameAction::PassPriority,
-                    unexpected => panic!("unexpected legacy completion {unexpected:?}"),
-                };
-                events.extend(runner.act(action).unwrap().events);
-            }
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { .. }
-            ));
-            assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
-            assert!(runner.state().pending_replacement.is_none());
-            assert_eq!(
-                runner.state().objects[&host].zone,
-                crate::types::zones::Zone::Battlefield
-            );
-            for id in [aura, other] {
-                assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(crate::types::zones::Zone::Battlefield), to: crate::types::zones::Zone::Exile, .. } if *object_id == id)).count(), 1);
-            }
-            assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == day)).count(), 1);
-            assert!(!events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host)));
-            assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::DestroyAll, source_id, .. } if *source_id == day)).count(), 1);
         }
-        serde_json::from_str::<ResolutionStateWire>(include_str!(
-            "../../tests/fixtures/pr11565_v18_idle_wire.json"
+        let idle = serde_json::from_str::<ResolutionStateWire>(include_str!(
+            "../../tests/fixtures/pr11565_main_v18_idle_wire.json"
         ))
         .unwrap();
+        assert!(idle.into_game_state().pending_replacement.is_none());
     }
 
     #[test]
@@ -14560,11 +14649,11 @@ mod tests {
             PendingReplacement, PendingSacrificeProvenance, PersistedGameState,
         };
         let captured: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/pr11565_v18_aura_inner_pause_wire.json"
+            "../../tests/fixtures/pr11565_main_v18_aura_inner_pause_wire.json"
         ))
         .unwrap();
         let idle = serde_json::from_str::<ResolutionStateWire>(include_str!(
-            "../../tests/fixtures/pr11565_v18_idle_wire.json"
+            "../../tests/fixtures/pr11565_main_v18_idle_wire.json"
         ))
         .unwrap()
         .into_game_state();
@@ -14627,11 +14716,11 @@ mod tests {
         };
         use crate::types::zones::Zone;
         let capture: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/pr11565_v18_aura_inner_pause_wire.json"
+            "../../tests/fixtures/pr11565_main_v18_aura_inner_pause_wire.json"
         ))
         .unwrap();
         let idle = serde_json::from_str::<ResolutionStateWire>(include_str!(
-            "../../tests/fixtures/pr11565_v18_idle_wire.json"
+            "../../tests/fixtures/pr11565_main_v18_idle_wire.json"
         ))
         .unwrap()
         .into_game_state();
@@ -14724,11 +14813,16 @@ mod tests {
     }
 
     #[test]
-    fn decode_mode_for_version_admits_16_as_v4_and_refuses_the_next_version() {
-        assert!(matches!(
-            ResolutionStateWire::decode_mode_for_version(16, RESOLUTION_STATE_WIRE_VERSION),
-            Ok(GameStateDecodeMode::ResolutionWireV4)
-        ));
+    fn decode_mode_for_version_admits_17_and_18_as_v4_and_refuses_the_next_version() {
+        for version in [17, 18] {
+            assert!(matches!(
+                ResolutionStateWire::decode_mode_for_version(
+                    version,
+                    RESOLUTION_STATE_WIRE_VERSION
+                ),
+                Ok(GameStateDecodeMode::ResolutionWireV4)
+            ));
+        }
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -14737,6 +14831,113 @@ mod tests {
         assert!(
             error.contains("unsupported resolution_state_version"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn pending_die_roll_chain_tracked_set_id_round_trips_v18_and_v19_and_defaults_none_on_v17() {
+        let mut state = GameState::new_two_player(42);
+        state.push_die_roll_frame(PendingDieRoll {
+            source_id: ObjectId(7),
+            controller: PlayerId(0),
+            roller: PlayerId(0),
+            quantity_controller: None,
+            scoped_player: None,
+            targets: vec![],
+            sides: 1,
+            results: vec![1, 1],
+            ignore_rules: vec![crate::types::ability::DieRollIgnoreRule::Lowest],
+            results_table: vec![],
+            modifier: None,
+            die_result: None,
+            next_index: 0,
+            running_total: 0,
+            rolled_any: false,
+            forced_ignored: vec![],
+            chain_root_targets: vec![],
+            trigger_context: None,
+            illegal_target_slots: vec![],
+            chain_root_target_pins: vec![],
+            declared_capture: None,
+            local_target_pins: vec![],
+            keyed_target_incarnations: vec![],
+            declared_player: None,
+            chain_tracked_set_id: Some(TrackedSetId(7)),
+        });
+        state.waiting_for = WaitingFor::DieKeepChoice {
+            player: PlayerId(0),
+            results: vec![1, 1],
+            ignorable_indices: vec![0, 1],
+            ignore_count: 1,
+        };
+
+        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(state))
+            .expect("current wire serializes");
+        assert_eq!(
+            wire["resolution_state_version"],
+            Value::from(RESOLUTION_STATE_WIRE_VERSION)
+        );
+
+        let restored_current = serde_json::from_value::<ResolutionStateWire>(wire.clone())
+            .expect("current wire restores");
+        let current_state = restored_current.into_game_state();
+        assert_eq!(
+            current_state
+                .resolution_stack
+                .active_die_roll()
+                .expect("parked die roll survives current round-trip")
+                .chain_tracked_set_id,
+            Some(TrackedSetId(7))
+        );
+
+        // Main's v18 writer already emitted `chain_tracked_set_id`; a declared
+        // v18 payload keeps it.
+        let mut v18_wire = wire.clone();
+        v18_wire["resolution_state_version"] = Value::from(18);
+        let restored_v18 =
+            serde_json::from_value::<ResolutionStateWire>(v18_wire).expect("v18 wire restores");
+        assert_eq!(
+            restored_v18
+                .into_game_state()
+                .resolution_stack
+                .active_die_roll()
+                .expect("parked die roll survives v18 decode")
+                .chain_tracked_set_id,
+            Some(TrackedSetId(7))
+        );
+
+        let mut v17_wire = wire;
+        v17_wire["resolution_state_version"] = Value::from(17);
+        let mut stripped = false;
+        if let Some(frames) = v17_wire
+            .get_mut("resolution_frames")
+            .and_then(|rf| rf.get_mut("frames"))
+            .and_then(Value::as_array_mut)
+        {
+            for frame in frames {
+                if frame.get("type").and_then(Value::as_str) == Some("DieRoll") {
+                    if let Some(data) = frame.get_mut("data").and_then(Value::as_object_mut) {
+                        if data.remove("chain_tracked_set_id").is_some() {
+                            stripped = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            stripped,
+            "current wire must serialize chain_tracked_set_id on DieRoll frame"
+        );
+        let restored_v17 =
+            serde_json::from_value::<ResolutionStateWire>(v17_wire).expect("v17 wire restores");
+        let v17_state = restored_v17.into_game_state();
+        assert_eq!(
+            v17_state
+                .resolution_stack
+                .active_die_roll()
+                .expect("parked die roll survives v17 decode")
+                .chain_tracked_set_id,
+            None
         );
     }
 
@@ -15307,6 +15508,7 @@ mod tests {
             local_target_pins: vec![],
             keyed_target_incarnations: vec![],
             declared_player: None,
+            chain_tracked_set_id: None,
         });
         state.waiting_for = WaitingFor::DieKeepChoice {
             player: PlayerId(0),

@@ -3175,13 +3175,15 @@ fn destruction_member_index(
 
 /// CR 400.6 + CR 702.89a: coalesce competing destructions, never deliver
 /// during approval or replace an outcome already decided for this incarnation.
-fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDeliveries) {
+/// Returns whether admission withdrew an outstanding decision.
+fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDeliveries) -> bool {
     replacement::count_replacement_work(|work| work.armor_admission_entries += 1);
     let staged = owner
         .staged
         .as_mut()
         .expect("replacement has a staged owner");
     assert_eq!(staged.stage, BatchDeliveryStage::Approving);
+    let mut withdrew_held_decision = false;
     for (host, child) in std::mem::take(&mut staged.replacement_destructions) {
         let Some(host_index) = destruction_member_index(staged, host) else {
             continue;
@@ -3215,7 +3217,7 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
                         continue;
                     }
                     member.request.replacement_applied.extend(applied);
-                    member.held_decision = None;
+                    withdrew_held_decision |= member.held_decision.take().is_some();
                     member.blocked = false;
                     member.pending_outcome = None;
                     member.approved_post_replacement = None;
@@ -3252,6 +3254,7 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
             owner.attempted.push(object_id);
         }
     }
+    withdrew_held_decision
 }
 
 /// CR 400.6: detached consultation hands child work back to the same owner.
@@ -3412,8 +3415,8 @@ fn drive_staged_approval(
         .staged
         .as_ref()
         .is_some_and(|staged| !staged.replacement_destructions.is_empty())
+        && admit_replacement_destructions(state, owner)
     {
-        admit_replacement_destructions(state, owner);
         run.blocking_settled = false;
     }
     // The asking member continues only its own consultation: an answered
@@ -12020,7 +12023,7 @@ fn execute_zone_move_with_applied_terminal(
             // (`replacement_pause_delivery_result` reads it).
             if let Some(pending) = state.pending_replacement.as_mut() {
                 pending.exile_controller = exile_controller;
-                pending.exile_duration = duration.cloned();
+                pending.exile_duration = duration.cloned().map(Box::new);
                 pending.exile_tracking = if track_exiled_by_source {
                     ZoneDeliveryExileTracking::TrackBySource
                 } else {

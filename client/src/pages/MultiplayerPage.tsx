@@ -30,9 +30,6 @@ import { MyDecks } from "../components/menu/MyDecks";
 import {
   ACTIVE_DECK_KEY,
   loadActiveDeck,
-  loadActiveDeckBracket,
-  loadActiveDeckComboDeclaration,
-  loadSavedDeck,
   touchDeckPlayed,
 } from "../constants/storage";
 import { formatSuppliesDeck, isPlanechaseFamilyFormat } from "../data/formatRegistry";
@@ -41,7 +38,7 @@ import { withSavedDeckLibraryOrSkip } from "../services/savedDeckTransaction";
 import { parseRoomCode, stripPeerIdPrefix } from "../network/connection";
 import { evaluateDeckCompatibility } from "../services/deckCompatibility";
 import type { ParsedDeck } from "../services/deckParser";
-import { submitParsedDeck } from "../services/deckSubmission";
+import { captureLaunchDeck, submitParsedDeck, type LaunchDeckSnapshot } from "../services/deckSubmission";
 import { bracketToEngineTier } from "../types/bracketEstimate";
 import type { ActionableBotLink, BotLink, HostSeed, LiveCheck, MultiplayerView } from "./multiplayerPageState";
 import {
@@ -100,6 +97,27 @@ function isSuppliedFormat(format: GameFormat | undefined): boolean {
 function parseViewParam(value: string | null): MultiplayerView {
   if (value === "host-setup" || value === "deck-select") return value;
   return "lobby";
+}
+
+function bindHostSleeve(settings: HostSettings, selection: LaunchDeckSnapshot): HostSettings {
+  return selection.localSleeve
+    ? { ...settings, localSleeves: { ...settings.localSleeves, 0: selection.localSleeve } }
+    : settings;
+}
+
+async function prepareHostDeck(settings: HostSettings, selection: LaunchDeckSnapshot) {
+  const format = settings.formatConfig.format;
+  const { parsedDeck, presentation, bracket, combo } = selection;
+  if (formatSuppliesDeck(format)) {
+    const deck = await pileSeatDeck(format, settings.pile ?? DEFAULT_PILE_SOURCE, undefined, parsedDeck);
+    return deck ? { ...deck, ...presentation } : null;
+  }
+  if (!parsedDeck) return null;
+  return {
+    ...await submitParsedDeck(parsedDeck, undefined, presentation),
+    bracket_tier: bracketToEngineTier(bracket),
+    combo_declaration: combo,
+  };
 }
 
 type PendingAction =
@@ -228,7 +246,7 @@ function MultiplayerPageContent({
   // Capture the attempted endpoint so an unavailable broker is never reported
   // as the dedicated server the player also happens to be connected to.
   const [brokerOfflinePrompt, setBrokerOfflinePrompt] = useState<
-    { action: PendingAction; serverAddress: string | null } | null
+    { settings: HostSettings; selection: LaunchDeckSnapshot; serverAddress: string | null } | null
   >(null);
   // Fatal guest-side errors (build mismatch especially) need more weight
   // than a transient toast — the user may need to act (refresh the page
@@ -409,7 +427,7 @@ function MultiplayerPageContent({
 
     if (pendingAction) {
       const action = pendingAction;
-      const pending = executeAction(action);
+      const pending = executeAction(action, name);
       const attempt = preparationAttempt.current;
       void pending.then((ok) => {
         if (ok && attempt === preparationAttempt.current) setPendingAction(null);
@@ -463,21 +481,6 @@ function MultiplayerPageContent({
     storeFormatConfig,
     view,
   ]);
-
-  // Supplied formats never read the active deck; ordinary hosts bind art here.
-  const hostDeck = useCallback(async (settings: HostSettings) => {
-    const format = settings.formatConfig.format;
-    if (formatSuppliesDeck(format)) {
-      return pileSeatDeck(format, settings.pile ?? DEFAULT_PILE_SOURCE);
-    }
-    const deck = loadActiveDeck();
-    if (!deck) return null;
-    return {
-      ...await submitParsedDeck(deck),
-      bracket_tier: bracketToEngineTier(loadActiveDeckBracket()),
-      combo_declaration: loadActiveDeckComboDeclaration(),
-    };
-  }, []);
 
   const resolveGuestFromStore = useMultiplayerStore((s) => s.resolveGuest);
   const lookupJoinTargetFromStore = useMultiplayerStore((s) => s.lookupJoinTarget);
@@ -563,11 +566,11 @@ function MultiplayerPageContent({
   );
 
   const navigateDirectP2PJoin = useCallback(
-    (roomCode: string, format?: GameFormat) => {
+    (roomCode: string, format?: GameFormat, launchDeck = captureLaunchDeck(null)) => {
       const gameId = crypto.randomUUID();
       useGameStore.setState({ gameId });
       const formatParam = format ? `&format=${encodeURIComponent(format)}` : "";
-      navigate(`/game/${gameId}?mode=p2p-join&code=${roomCode}${formatParam}`);
+      navigate(`/game/${gameId}?mode=p2p-join&code=${roomCode}${formatParam}`, { state: { launchDeck } });
     },
     [navigate],
   );
@@ -578,12 +581,14 @@ function MultiplayerPageContent({
     async (
       code: string,
       origin: LobbySource,
-      initialPassword?: string,
-      format?: GameFormat,
+      initialPassword: string | undefined,
+      format: GameFormat | undefined,
+      launchDeck: LaunchDeckSnapshot,
+      current: () => boolean,
     ): Promise<boolean> => {
       const roomCode = await resolveP2PDialTarget(code, origin, initialPassword);
-      if (roomCode === null) return false;
-      navigateDirectP2PJoin(roomCode, format);
+      if (roomCode === null || !current()) return false;
+      navigateDirectP2PJoin(roomCode, format, launchDeck);
       return true;
     },
     [navigateDirectP2PJoin, resolveP2PDialTarget],
@@ -598,7 +603,7 @@ function MultiplayerPageContent({
   // compatible deck — rather than letting them host/join and fail server-
   // side after the room is already open.
   const executeAction = useCallback(
-    async (action: PendingAction): Promise<boolean> => {
+    async (action: PendingAction, selectedName: string | null = null): Promise<boolean> => {
       const attempt = ++preparationAttempt.current;
       const current = () => attempt === preparationAttempt.current;
       const validationFormat: GameFormat | undefined =
@@ -606,6 +611,12 @@ function MultiplayerPageContent({
           ? action.settings.formatConfig.format
           : action.format;
       const supplied = isSuppliedFormat(validationFormat);
+      const pileSource = action.type === "host" ? action.settings.pile : undefined;
+      const launchDeck = captureLaunchDeck(
+        supplied ? (pileSource?.type === "SavedDeck" ? pileSource.name : null) : selectedName,
+        supplied ? null : selectedName,
+      );
+      const { name: deckName, parsedDeck } = launchDeck;
       const checkDeck = async (deck: ParsedDeck, format: GameFormat): Promise<string | null | false> => {
         try {
           const compat = await evaluateDeckCompatibility(deck, {
@@ -627,13 +638,11 @@ function MultiplayerPageContent({
       };
 
       if (!supplied) {
-        const deckName = localStorage.getItem(ACTIVE_DECK_KEY);
         if (!deckName) {
           showToast(t("page.selectDeckFirst"));
           return false;
         }
 
-        const parsedDeck = loadActiveDeck();
         if (!parsedDeck) {
           showToast(t("page.couldNotLoadDeck"));
           return false;
@@ -654,9 +663,8 @@ function MultiplayerPageContent({
         void withSavedDeckLibraryOrSkip((txn) => touchDeckPlayed(txn, deckName), "run-unguarded");
       } else if (action.type === "host" && action.settings.pile?.type === "SavedDeck") {
         // An unreadable pile is not checked here; the server/P2P host-deck read below, or the local AI start for an all-AI table, reports it.
-        const pile = loadSavedDeck(action.settings.pile.name);
-        if (pile) {
-          const refusal = await checkDeck(pile, action.settings.formatConfig.format);
+        if (parsedDeck) {
+          const refusal = await checkDeck(parsedDeck, action.settings.formatConfig.format);
           if (!current()) return false;
           if (refusal === false) return false;
           if (refusal !== null) {
@@ -701,10 +709,11 @@ function MultiplayerPageContent({
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
           navigate(
             `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
+            { state: { launchDeck } },
           );
           return true;
         }
-        const deck = await hostDeck(action.settings);
+        const deck = await prepareHostDeck(action.settings, launchDeck);
         if (!current()) return false;
         if (!deck) {
           showToast(t("page.couldNotLoadDeck"));
@@ -738,10 +747,10 @@ function MultiplayerPageContent({
               showToast(t("page.botLinkBrokerUnreachable"));
               return false;
             }
-            setBrokerOfflinePrompt({ action, serverAddress: target });
+            setBrokerOfflinePrompt({ settings: action.settings, selection: launchDeck, serverAddress: target });
             return false;
           }
-          const ok = await startP2PHostingSession(action.settings, deck, {
+          const ok = await startP2PHostingSession(bindHostSleeve(action.settings, launchDeck), deck, {
             brokerUrl: target,
             roomName: action.settings.roomName,
           });
@@ -755,7 +764,7 @@ function MultiplayerPageContent({
             showToast(t("serverOfflineDialog.couldNotConnect"));
             return false;
           }
-          startHosting(action.settings, deck, target);
+          startHosting(bindHostSleeve(action.settings, launchDeck), deck, target);
           navigate("/");
         }
       } else {
@@ -764,12 +773,12 @@ function MultiplayerPageContent({
         const joinFormat = supplied ? action.format : undefined;
 
         if (origin !== null && (context?.is_p2p === true || action.isP2P === true)) {
-          return joinP2PRoom(code, origin, password, joinFormat);
+          return joinP2PRoom(code, origin, password, joinFormat, launchDeck, current);
         }
 
         const p2pCode = parseRoomCode(code);
         if (p2pCode && code.trim().length === 5) {
-          navigateDirectP2PJoin(p2pCode, joinFormat);
+          navigateDirectP2PJoin(p2pCode, joinFormat, launchDeck);
           return true;
         }
 
@@ -796,12 +805,12 @@ function MultiplayerPageContent({
         if (joinFormat) {
           params.set("format", joinFormat);
         }
-        navigate(`/game/${gameId}?${params.toString()}`);
+        navigate(`/game/${gameId}?${params.toString()}`, { state: { launchDeck } });
       }
 
       return true;
     },
-    [hostDeck, startHosting, startP2PHostingSession, navigate, navigateDirectP2PJoin, showToast, joinP2PRoom, t],
+    [startHosting, startP2PHostingSession, navigate, navigateDirectP2PJoin, showToast, joinP2PRoom, t],
   );
 
   // Host setup complete → execute immediately if a deck exists or the format supplies it, otherwise prompt
@@ -813,7 +822,7 @@ function MultiplayerPageContent({
         connectionMode: serverUrl === null ? "p2p" : "server",
       };
       if (activeDeckName || isSuppliedFormat(settings.formatConfig.format)) {
-        return executeAction(action);
+        return executeAction(action, activeDeckName);
       }
       setPendingAction(action);
       setView("deck-select");
@@ -1456,22 +1465,20 @@ function MultiplayerPageContent({
           }}
           onContinueWithoutLobby={() => {
             const attempt = ++preparationAttempt.current;
-            const { action } = brokerOfflinePrompt;
+            const { settings, selection } = brokerOfflinePrompt;
             setBrokerOfflinePrompt(null);
-            if (action.type === "host") {
-              void (async () => {
-                const deck = await hostDeck(action.settings);
-                if (attempt !== preparationAttempt.current) return;
-                if (!deck) {
-                  showToast(t("page.couldNotLoadDeck"));
-                  return;
-                }
-                if (await startP2PHostingSession(action.settings, deck, {
-                  brokerUrl: null,
-                  roomName: action.settings.roomName,
-                }) && attempt === preparationAttempt.current) navigate("/");
-              })();
-            }
+            void (async () => {
+              const deck = await prepareHostDeck(settings, selection);
+              if (attempt !== preparationAttempt.current) return;
+              if (!deck) {
+                showToast(t("page.couldNotLoadDeck"));
+                return;
+              }
+              if (await startP2PHostingSession(bindHostSleeve(settings, selection), deck, {
+                brokerUrl: null,
+                roomName: settings.roomName,
+              }) && attempt === preparationAttempt.current) navigate("/");
+            })();
           }}
         />
       )}

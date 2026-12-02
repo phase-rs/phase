@@ -80,8 +80,8 @@ use crate::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use crate::types::zones::Zone;
 
 use super::super::oracle_target::{
-    fold_article_led_type_union, linked_exile_return_mark, match_mass_union_separator,
-    parse_anaphoric_target_ref, parse_declared_damage_source_target,
+    fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
+    match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
     parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
     parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
@@ -2343,20 +2343,34 @@ fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
 
 /// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
 /// before their target filters lose that grammatical distinction.
-pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
-    (
-        tag::<_, _, OracleError<'_>>("sacrifice "),
-        alt((
-            tag("them"),
-            preceded(
-                tag("those "),
-                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
-            ),
-        )),
-        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+pub(super) fn countless_plural_sacrifice_referent(
+    lower: &str,
+) -> OracleResult<'_, Option<crate::parser::oracle_target::AnaphorNoun>> {
+    use crate::parser::oracle_target::AnaphorNoun;
+    preceded(
+        tag("sacrifice "),
+        terminated(
+            alt((
+                value(None, tag("them")),
+                preceded(
+                    tag("those "),
+                    alt((
+                        value(Some(AnaphorNoun::Token), tag("tokens")),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Creature)),
+                            tag("creatures"),
+                        ),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Permanent)),
+                            tag("permanents"),
+                        ),
+                    )),
+                ),
+            )),
+            peek(alt((tag(" "), tag("."), eof))),
+        ),
     )
-        .parse(lower.trim_start())
-        .is_ok()
+    .parse(lower.trim_start())
 }
 
 pub(super) fn discard_is_random(after_discard: &str) -> bool {
@@ -8783,6 +8797,7 @@ pub(super) fn parse_utility_imperative_ast(
                     };
                     return Some(UtilityImperativeAst::Copy {
                         target: TargetFilter::TriggeringSource,
+                        multi_target: None,
                         retarget,
                         additional_modifications,
                     });
@@ -8824,11 +8839,14 @@ pub(super) fn parse_utility_imperative_ast(
                                 ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
                             retarget,
                             additional_modifications,
                         });
                     }
                 }
+                let (rest, multi_target) = super::strip_optional_target_prefix(rest);
+                let rest_lower = &rest_lower[rest_lower.len() - rest.len()..];
                 let (target, _rem) = if let Some((target, rem_lower)) =
                     parse_copy_stack_ability_target(rest_lower)
                 {
@@ -8875,6 +8893,7 @@ pub(super) fn parse_utility_imperative_ast(
                 };
                 Some(UtilityImperativeAst::Copy {
                     target,
+                    multi_target,
                     retarget,
                     additional_modifications,
                 })
@@ -9728,6 +9747,7 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
         }
         UtilityImperativeAst::Copy {
             target,
+            multi_target: _,
             retarget,
             additional_modifications,
         } => Effect::CopySpell {
@@ -11369,7 +11389,9 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
         },
         PutImperativeAst::PutTopCardsIntoHandMatchingExileCount => Effect::Mill {
             count: QuantityExpr::Ref {
-                qty: QuantityRef::CardsExiledBySource,
+                qty: QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                },
             },
             target: TargetFilter::Controller,
             destination: Zone::Hand,
@@ -16049,117 +16071,6 @@ fn parse_context_set_referent<'a>(
     }
 }
 
-/// CR 115.1 + CR 701.3a + CR 303.4b: is this parsed referent phrase a real
-/// OBJECT host filter? `TargetFilter::Any` is the target grammar's fallback for
-/// an unrecognized phrase and an all-empty `Typed` carries no information — either
-/// would widen the clause to "attached to anything", so both fail closed.
-///
-/// The player axis is object-incompatible by construction: `game::filter`'s
-/// `attached_to_host_filter` resolves `Host` against battlefield HOSTS, so a
-/// player filter (`Player`, a controller/owner projection, `PlayerMatching`, …)
-/// can never match there and would make the whole clause inert while coverage
-/// reports it supported. Every player read therefore declines, including a
-/// mixed `Or`/`And` leg (`Or[Typed(Creature), Player]`).
-fn is_object_host_filter(filter: &TargetFilter) -> bool {
-    if super::player_filter_as_controller_ref(filter).is_some() || is_player_axis_filter(filter) {
-        return false;
-    }
-    match filter {
-        TargetFilter::Any => false,
-        TargetFilter::Typed(tf) => {
-            !(tf.type_filters.is_empty() && tf.properties.is_empty() && tf.controller.is_none())
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            !filters.is_empty() && filters.iter().all(is_object_host_filter)
-        }
-        _ => true,
-    }
-}
-
-/// CR 303.4b + CR 701.3a + CR 109.5: the player-axis reads of [`TargetFilter`] —
-/// every variant that resolves to a player (or a player-and-permanents set)
-/// rather than to a battlefield object, plus [`TargetFilter::Not`] and the
-/// boolean combinators that can hide one. `Player`-typed `Typed` filters and the
-/// controller references already caught by
-/// `super::player_filter_as_controller_ref` are checked there; this match names
-/// the remaining player projections explicitly so a new player variant cannot be
-/// admitted silently by `is_object_host_filter`'s `_ => true` object fallback.
-fn is_player_axis_filter(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Player
-        | TargetFilter::Controller
-        | TargetFilter::SourceController
-        | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::Opponent
-        | TargetFilter::SpecificPlayer { .. }
-        | TargetFilter::PlayerWhoChoseLabel { .. }
-        | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
-        | TargetFilter::TriggeringSpellController
-        | TargetFilter::TriggeringSpellOwner
-        | TargetFilter::TriggeringPlayer
-        | TargetFilter::TriggeringSourceController
-        | TargetFilter::EventTargetController
-        | TargetFilter::DeclaredPlayer { .. }
-        | TargetFilter::ParentTargetController
-        | TargetFilter::ParentTargetOwner
-        | TargetFilter::SourceChosenPlayer
-        | TargetFilter::OriginalController
-        | TargetFilter::PostReplacementSourceController
-        | TargetFilter::PostReplacementDamageTarget
-        | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer { .. }
-        // CR 508.1b + CR 601.2c: "the attacked player or planeswalker" can name
-        // a player, so it is not a plain object host filter — fail closed here
-        // rather than admitting it through the object default.
-        | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::Owner
-        | TargetFilter::AffectedObjectOwner
-        | TargetFilter::AllPlayers => true,
-        TargetFilter::Not { filter } => is_player_axis_filter(filter),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(is_player_axis_filter)
-        }
-        // Every remaining variant denotes an OBJECT (or a resolution-local
-        // object reference), never a player. Listed exhaustively: a new
-        // player-axis variant must fail to compile here instead of falling to
-        // `is_object_host_filter`'s object default and being admitted as a Host
-        // (the inert-green failure this gate exists to prevent).
-        TargetFilter::None
-        | TargetFilter::Any
-        | TargetFilter::SelfRef
-        | TargetFilter::GrantingObject { .. }
-        | TargetFilter::SourceOrPaired
-        | TargetFilter::Typed(_)
-        | TargetFilter::StackAbility { .. }
-        | TargetFilter::StackSpell
-        | TargetFilter::SpecificObject { .. }
-        | TargetFilter::AttachedTo
-        | TargetFilter::LastCreated
-        | TargetFilter::LastRevealed
-        | TargetFilter::LastZoneChanged
-        | TargetFilter::CostPaidObject
-        | TargetFilter::AmassedArmy
-        | TargetFilter::ChosenCard
-        | TargetFilter::TrackedSet { .. }
-        | TargetFilter::TrackedSetFiltered { .. }
-        | TargetFilter::ChoiceAssignment { .. }
-        | TargetFilter::ExiledBySource
-        | TargetFilter::ExiledCardByIndex { .. }
-        | TargetFilter::TriggeringSource
-        | TargetFilter::CastingSpell
-        | TargetFilter::EventTarget
-        | TargetFilter::ParentTarget
-        | TargetFilter::ParentTargetSlot { .. }
-        | TargetFilter::OriginalSource
-        | TargetFilter::PostReplacementDamageSource
-        | TargetFilter::HasChosenName
-        | TargetFilter::ChosenDamageSource { .. }
-        | TargetFilter::Named { .. } => false,
-    }
-}
-
 /// CR 701.3a: the clause-tail authority — what may follow the host referent.
 ///
 /// * `Return` requires the Owners'-hand destination ("to their owners' hands" /
@@ -19052,6 +18963,33 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
 
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
+        // then copy each remaining legal target. The child binds to that slot.
+        ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Copy {
+            target,
+            multi_target: Some(spec),
+            retarget,
+            additional_modifications,
+        })) => {
+            let mut child = AbilityDefinition::new(
+                AbilityKind::Spell,
+                lower_utility_imperative_ast(UtilityImperativeAst::Copy {
+                    target: TargetFilter::ParentTarget,
+                    multi_target: None,
+                    retarget,
+                    additional_modifications,
+                }),
+            );
+            child.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::ParentTarget,
+                },
+            });
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.multi_target = Some(spec);
+            clause.sub_ability = Some(Box::new(child));
+            clause
+        }
         // CR 701.9a + CR 701.70a + CR 608.2c: Recruit's contingent token sees exactly the
         // immediately preceding discard result. The typed condition is carried
         // by the direct child, so no later chain step can consume stale discard
@@ -36227,7 +36165,7 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&mixed),
             "Or[Typed(Creature), Player] must be rejected"
         );
-        assert!(is_player_axis_filter(&mixed));
+        assert!(crate::parser::oracle_target::is_player_axis_filter(&mixed));
         assert!(!is_object_host_filter(&TargetFilter::And {
             filters: vec![creature.clone(), TargetFilter::Opponent],
         }));
@@ -36264,7 +36202,10 @@ mod loyalty_symbol_effect_tests {
                 filter: Box::new(TargetFilter::Player),
             },
         ] {
-            assert!(is_player_axis_filter(&filter), "{filter:?}");
+            assert!(
+                crate::parser::oracle_target::is_player_axis_filter(&filter),
+                "{filter:?}"
+            );
             assert!(!is_object_host_filter(&filter), "{filter:?}");
         }
 

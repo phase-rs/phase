@@ -94,6 +94,10 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../constants/storage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../constants/storage")>()),
   loadActiveDeck: () => ({ main: ["Island"], sideboard: [] }),
+  loadSavedDeck: () => ({ main: [{ name: "Island", count: 1 }], sideboard: [] }),
+  loadSavedDeckBracket: () => null,
+  loadSavedDeckComboDeclaration: () => ({ kind: "undeclared" }),
+  getDeckMeta: () => undefined,
   touchDeckPlayed: vi.fn(),
 }));
 

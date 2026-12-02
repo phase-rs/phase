@@ -371,7 +371,7 @@ function card(instanceId: string, name = instanceId): DraftPlayerView["pool"][nu
 describe("multiplayerDraftStore", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
     mockHostAdapter.updateWorkspace.mockResolvedValue(undefined);
     mockGuestAdapter.updateWorkspace.mockResolvedValue(undefined);
     capturedHostEventHandler = null;
@@ -3853,7 +3853,9 @@ describe("multiplayerDraftStore", () => {
       const { chain, pin } = preferences();
       const metadata = held<PrintingEntry[]>();
       submissionIo.printings.mockReturnValue(metadata.promise);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
       const started = useMultiplayerDraftStore.getState().startMatch();
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
       // Capture must precede even the transport module import, not merely metadata.
       usePreferencesStore.setState({ artChain: [{ type: "set", setCode: "ccc", label: "C" }], artOverrides: {} });
       await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
@@ -3865,6 +3867,9 @@ describe("multiplayerDraftStore", () => {
       // The mock handover retains the real adapter payload, including optional AI seats.
       const payload = outgoing(type) as { player: SubmissionDeck; opponent?: SubmissionDeck; ai_decks?: SubmissionDeck[] };
       expect(payload.player.printings, `${type} player owner rows`).toEqual(rows);
+      expect(payload.player.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+      expect(payload.opponent?.sleeve).toBeUndefined();
+      expect(payload.ai_decks?.every((deck) => !deck.sleeve) ?? true).toBe(true);
       if (type === "HumanHost" && launch.type === "HumanHost") {
         expect(payload.opponent, "HumanHost guest payload stays name-only").toEqual(launch.deckPayload.opponent);
         expect(payload.opponent).not.toHaveProperty("printings");

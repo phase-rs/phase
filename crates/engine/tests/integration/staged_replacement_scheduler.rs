@@ -1710,10 +1710,10 @@ fn open_the_vaults_asks_entry_controller_choices_in_apnap_order() {
 }
 
 /// Wrath of God over `n` of P1's creatures with Rest in Peace on the
-/// battlefield; with `umbras`, each creature also wears Hyena Umbra and Spider
-/// Umbra, so every member holds an armor choice. Returns the replacement work
-/// of the whole resolution, answered through public actions.
-fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
+/// battlefield. Each creature wears zero, one, or two Umbras; only two require
+/// an armor choice. Returns the replacement work of the whole resolution,
+/// answered through public actions.
+fn wrath_work(n: usize, umbra_count: usize) -> ReplacementWork {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
@@ -1722,11 +1722,13 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
     for _ in 0..n {
         let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
         creatures.push(creature);
-        if umbras {
+        if umbra_count > 0 {
             attachments.push((
                 umbra(&mut scenario, P1, "Hyena Umbra", HYENA_UMBRA),
                 creature,
             ));
+        }
+        if umbra_count > 1 {
             attachments.push((
                 umbra(&mut scenario, P1, "Spider Umbra", SPIDER_UMBRA),
                 creature,
@@ -1742,10 +1744,10 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
     let ((), work) = engine::game::replacement::measure_replacement_work(|| {
         cast_until_decision(&mut runner, wrath);
         let asked = answer_all(&mut runner);
-        assert_eq!(asked.len(), if umbras { n } else { 0 });
+        assert_eq!(asked.len(), if umbra_count > 1 { n } else { 0 });
         finish(&mut runner);
     });
-    let expected = if umbras {
+    let expected = if umbra_count > 0 {
         Zone::Battlefield
     } else {
         Zone::Exile
@@ -1754,7 +1756,7 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
         assert_eq!(zone(&runner, creature), expected);
     }
     assert_eq!(work.pause_probes, 0);
-    if !umbras {
+    if umbra_count == 0 {
         assert_eq!(work.staged_outer_consults, n as u64);
         assert_eq!(work.staged_inner_consults, n as u64);
         assert_eq!(
@@ -1783,7 +1785,7 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
 #[test]
 fn staged_scheduler_consults_each_member_once() {
     for (umbras, expected) in [(false, [2, 2, 0]), (true, [3, 5, 2])] {
-        let [w1, w2, w3] = [8, 16, 24].map(|n| wrath_work(n, umbras));
+        let [w1, w2, w3] = [8, 16, 24].map(|n| wrath_work(n, if umbras { 2 } else { 0 }));
         let per_member = |pick: fn(&ReplacementWork) -> u64| {
             let first = (pick(&w2) - pick(&w1)) / 8;
             assert_eq!(
@@ -1802,6 +1804,14 @@ fn staged_scheduler_consults_each_member_once() {
             expected,
             "umbras={umbras}: pipeline entries, index rebuilds and dependency \
              refreshes per member: {w1:?} {w2:?} {w3:?}"
+        );
+    }
+    for n in [8, 16, 24] {
+        let work = wrath_work(n, 1);
+        assert_eq!(work.armor_admission_entries, n as u64);
+        assert_eq!(
+            work.blocking_refreshes, 1,
+            "single armor adds children without withdrawing decisions: n={n}, {work:?}"
         );
     }
 }

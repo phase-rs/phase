@@ -3858,7 +3858,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
 
     // CR 108.3 + CR 109.5 + CR 122.1: one call builds the complete affected
     // filter — "cards you don't own with stash counters on them" lowers to
-    // `Typed{Card, [Owned{Opponent}, Counters{stash}]}`. A non-blank remainder
+    // `Typed{Card, [Not(Owned{You}), Counters{stash}]}`. A non-blank remainder
     // proves an unmodeled filter shape and declines.
     let (filter, rem) = parse_type_phrase_folding(filter_text);
     if !rem.trim().is_empty() {

@@ -101,16 +101,17 @@ use crate::types::ability::{
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun,
     ConjureSource, ContinuousModification, ControllerRef, CopyRecipient, CountScope,
-    CounterSourceRider, DelayedTriggerCondition, DieRollModifier, Duration, EachDamageRecipient,
-    Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject, KeeperConstraint,
-    LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, NameStickerSet, ObjectScope, ParsedCondition,
-    PendingEntersModifications, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition, ResolvedAbility,
-    SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition, TargetFilter,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, Duration,
+    EachDamageRecipient, Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject,
+    KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice,
+    ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec, NameStickerSet,
+    ObjectScope, ParsedCondition, PendingEntersModifications, PlayerFilter, PlayerScope, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
+    ResolvedAbility, SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition,
+    TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier,
+    UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
+    ZoneOwner,
 };
 use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
 use crate::types::game_state::TargetSelectionConstraint;
@@ -793,10 +794,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess: _,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1152,9 +1159,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             if let Some(x) = player_filter {
@@ -1165,8 +1178,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_player_filter(player_filter, mode));
             acc
@@ -3631,7 +3651,10 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             exclude: _,
             restrict: _,
         } => Axes::CONSERVATIVE.or(scan_property_aggregate_source(source, mode)),
-        QuantityRef::CardsExiledBySource => Axes::NONE,
+        // CR 406.6 + CR 607.2a: a per-source linked-exile pile read, not a
+        // live-board census — the `card_types` narrowing reads the same pile,
+        // so the verdict is unchanged from the unfiltered count.
+        QuantityRef::CardsExiledBySource { card_types: _ } => Axes::NONE,
         // Turtle Team-Up: a live command-zone pile census (sibling read like
         // ObjectCount, but filterless — no filter to scan, no history/event).
         QuantityRef::DeployedBossCount => Axes {
