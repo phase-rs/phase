@@ -201,6 +201,99 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
   }
 }, 30_000);
 
+const guestPrintingCases = ([
+  { shape: "positional outer and inner", positionalRow: true, positionalPrinting: true },
+  { shape: "positional outer and named inner", positionalRow: true, positionalPrinting: false },
+  { shape: "named outer and positional inner", positionalRow: false, positionalPrinting: true },
+  { shape: "named outer and inner", positionalRow: false, positionalPrinting: false },
+] as const).flatMap((encoding) => [
+  { ...encoding, admission: "fresh join", rejectFirst: false },
+  { ...encoding, admission: "replacement after refusal", rejectFirst: true },
+]);
+
+it.each(guestPrintingCases)("checks $shape guest printings on $admission", async ({ positionalRow, positionalPrinting, rejectFirst }) => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json"
+      ? new Response(JSON.stringify({ forest, control }))
+      : new Response(null, { status: 404 }),
+  ));
+  const initHost = vi.spyOn(WasmAdapter.prototype, "initializeMultiplayerHostGame");
+  const peer = { id: "phase-finish-host", destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  let accept!: (connection: TransportConnection) => void;
+  const host = new P2PHostAdapter({ player: deck, opponent }, peer, (handler) => {
+    accept = handler;
+    return () => {};
+  }, 2, FORMAT_DEFAULTS.Freeform);
+  const joined = vi.fn();
+  host.onEvent((event) => { if (event.type === "roomFull") joined(); });
+  let refusedGuest: P2PGuestAdapter | undefined;
+  let validGuest: P2PGuestAdapter | undefined;
+  const guestDeck = (finish: unknown) => {
+    const pair = ["m21", "273", finish];
+    const named = { set_code: "m21", collector_number: "273", finish };
+    const printing = positionalPrinting ? pair : named;
+    const row = positionalRow
+      ? ["main_deck", "Forest", 7, printing]
+      : { section: "main_deck", name: "Forest", count: 7, printing };
+    return { player: { ...opponent, main_deck: Array<string>(7).fill("Forest"), printings: [row] } };
+  };
+  try {
+    await host.initialize();
+    if (rejectFirst) {
+      const rejected = connectPair(accept);
+      refusedGuest = new P2PGuestAdapter(guestDeck("a".repeat(255)), peer, peer.id, rejected.guest);
+      await refusedGuest.initialize();
+      const rejectedStart = refusedGuest.initializeGame().catch((error: unknown) => error);
+      await vi.waitFor(async () => {
+        expect(await rejected.host.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "kick", reason: expect.stringContaining(".printing.finish must be at most 256 compact JSON bytes"),
+        }));
+      });
+      expect(joined).not.toHaveBeenCalled();
+      expect(host.getPlayerSlots()[1].kind.type).toBe("WaitingHuman");
+      expect(initHost).not.toHaveBeenCalled();
+      expect(String(await rejectedStart)).toContain(".printing.finish must be at most 256 compact JSON bytes");
+    }
+
+    const accepted = connectPair(accept);
+    const finish = { foil: "standard" };
+    const admitted = { set_code: "m21", collector_number: "273", finish };
+    validGuest = new P2PGuestAdapter(guestDeck({ foil: "future-treatment" }), peer, peer.id, accepted.guest);
+    await validGuest.initialize();
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    await host.initializeGame();
+    await validGuest.initializeGame();
+    expect(initHost).toHaveBeenCalledOnce();
+    expect(initHost.mock.calls[0][0]).toMatchObject({
+      opponent: { printings: [expect.objectContaining({ printing: admitted })] },
+    });
+    const setup = (await accepted.host.getSentMessages() as P2PMessage[])
+      .find((frame) => frame.type === "game_setup");
+    expect(setup?.assignedPlayerId).toBe(1);
+    const waiting = (await host.getState()).waiting_for;
+    if (waiting.type === "ChooseStartingPlayer") {
+      const action: GameAction = { type: "ChooseStartingPlayer", data: { player: 0 } };
+      if (waiting.data.player === 0) await host.submitAction(action, 0);
+      else await validGuest.submitAction(action, 1);
+    }
+    await vi.waitFor(async () => {
+      const state = await validGuest!.getState();
+      const cards = state.players[1].hand.map((id) => state.objects[id]);
+      expect(cards).toHaveLength(7);
+      expect(cards[0]).toMatchObject({ owner: 1, name: "Forest", printing: { ...admitted, resolved_finish: finish } });
+    });
+  } finally {
+    validGuest?.dispose();
+    refusedGuest?.dispose();
+    host.dispose();
+  }
+}, 60_000);
+
 it("canonicalizes a valid sleeve and drops unusable cosmetics in the WASM decoder", () => {
   expect(engine.decodeDeckSleeve({ type: "Pattern", pattern: "Orbit", color: "#AbC123" }))
     .toEqual({ type: "Pattern", pattern: "Orbit", color: "#abc123" });

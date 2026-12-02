@@ -787,10 +787,16 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
+export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
   set_code: string;
   collector_number: string;
+  /** Opaque metadata retained for round trips. */
+  finish?: unknown;
+  /** Engine-resolved finish for gameplay display. */
+  resolved_finish?: CardFinish;
   automatic_art_catalog_version?: number;
 }
 
@@ -799,7 +805,7 @@ export interface DeckPrinting {
   section: DeckSection;
   name: string;
   count: number;
-  printing: Pick<CardPrinting, "set_code" | "collector_number">;
+  printing: Pick<CardPrinting, "set_code" | "collector_number" | "finish">;
 }
 
 /** Name-only per-player deck list, mirroring the engine's `PlayerDeckList`. */
@@ -6247,7 +6253,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  restoreState(state: PersistedGameState): void | Promise<void>;
+  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
+  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

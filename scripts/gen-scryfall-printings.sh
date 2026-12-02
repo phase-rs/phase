@@ -8,15 +8,25 @@ DATA_DIR="data/scryfall"
 CARDS_FILE="${SCRYFALL_DEFAULT_CARDS_FILE:-$DATA_DIR/default-cards.json}"
 OUTPUT="${SCRYFALL_PRINTINGS_OUTPUT:-client/public/scryfall-printings.json}"
 
+SINGLETONS="${OUTPUT%.json}-singletons.json"
+
 CATALOG="$SCRIPT_DIR/../crates/engine/data/basic-land-art-v1.json"
 VALIDATOR="$SCRIPT_DIR/validate-basic-land-art.sh"
 
 echo "=== Scryfall Printings Generation ==="
 
+refresh_printings=1
 if [ -f "$OUTPUT" ]; then
   "$VALIDATOR" renderer "$CATALOG" "$OUTPUT"
-  echo "Skipping generation — $OUTPUT already exists (delete to regenerate)."
-  exit 0
+  if jq -e 'all(.[][]; (.games | type == "array") and (.finishes | type == "array") and (.promo_types | type == "array"))' "$OUTPUT" >/dev/null; then
+    refresh_printings=0
+    if [ -f "$SINGLETONS" ]; then
+      echo "Skipping generation — $OUTPUT and $SINGLETONS already exist (delete to regenerate)."
+      exit 0
+    fi
+  else
+    echo "Refreshing $OUTPUT to include finish metadata..."
+  fi
 fi
 
 if [ ! -f "$CARDS_FILE" ]; then
@@ -26,10 +36,10 @@ if [ ! -f "$CARDS_FILE" ]; then
   echo "Downloaded $CARDS_FILE."
 fi
 
-echo "Generating $OUTPUT..."
 mkdir -p "$(dirname "$OUTPUT")"
 candidate=$(mktemp "${OUTPUT}.XXXXXX")
-trap 'rm -f -- "$candidate"' EXIT
+singleton_candidate=$(mktemp "${SINGLETONS}.XXXXXX")
+trap 'rm -f -- "$candidate" "$singleton_candidate"' EXIT
 
 # Build a printings index keyed by oracle_id.
 #
@@ -54,7 +64,33 @@ trap 'rm -f -- "$candidate"' EXIT
 # MOC get the same treatment for the Planechase panel's art choice.
 NON_PLAYABLE='["token","double_faced_token","emblem","art_series","vanguard","augment","host"]'
 
-jq -c --argjson exclude "$NON_PLAYABLE" '
+PRINTING_ENTRY_JQ='def printing_entry:
+  . as $card |
+  {
+    id: .id,
+    set: .set,
+    set_name: .set_name,
+    collector_number: .collector_number,
+    finishes: (.finishes // []),
+    promo_types: (.promo_types // []),
+    games: (.games // []),
+    released_at: .released_at,
+    border_color: .border_color,
+    frame_effects: (.frame_effects // []),
+    full_art: (.full_art // false),
+    faces: (if .card_faces then
+      [.card_faces[] | {
+        normal: (.image_uris.normal // $card.image_uris.normal),
+        art_crop: (.image_uris.art_crop // $card.image_uris.art_crop)
+      }]
+    else
+      [{normal: .image_uris.normal, art_crop: .image_uris.art_crop}]
+    end)
+  };'
+
+if [ "$refresh_printings" = 1 ]; then
+  echo "Generating $OUTPUT..."
+  jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   [.[] | . as $card |
     (.oracle_id // .card_faces[0].oracle_id) as $oracle_id |
     select($oracle_id != null) |
@@ -62,24 +98,7 @@ jq -c --argjson exclude "$NON_PLAYABLE" '
     select(.set != "plst") |
     {
       oracle_id: $oracle_id,
-      entry: {
-        id: .id,
-        set: .set,
-        set_name: .set_name,
-        collector_number: .collector_number,
-        released_at: .released_at,
-        border_color: .border_color,
-        frame_effects: (.frame_effects // []),
-        full_art: (.full_art // false),
-        faces: (if .card_faces then
-          [.card_faces[] | {
-            normal: (.image_uris.normal // $card.image_uris.normal),
-            art_crop: (.image_uris.art_crop // $card.image_uris.art_crop)
-          }]
-        else
-          [{normal: .image_uris.normal, art_crop: .image_uris.art_crop}]
-        end)
-      }
+      entry: ($card | printing_entry)
     }
   ] |
   group_by(.oracle_id) |
@@ -91,10 +110,34 @@ jq -c --argjson exclude "$NON_PLAYABLE" '
   from_entries
 ' "$CARDS_FILE" > "$candidate"
 
-"$VALIDATOR" renderer "$CATALOG" "$candidate"
-chmod a+r "$candidate"
-mv -f -- "$candidate" "$OUTPUT"
+  "$VALIDATOR" renderer "$CATALOG" "$candidate"
+fi
 
-ENTRY_COUNT=$(jq 'length' "$OUTPUT")
-FILE_SIZE=$(du -h "$OUTPUT" | cut -f1)
-echo "Generated $OUTPUT ($FILE_SIZE, $ENTRY_COUNT oracle_ids with multiple artworks)"
+# Count distinct paper printings independently of the multiple-art catalog.
+# Keep exact faces in this sidecar for owner-art admission.
+jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
+  [.[] |
+    (.oracle_id // .card_faces[0].oracle_id) as $oracle_id |
+    select($oracle_id != null and (.games | index("paper"))) |
+    select(.layout as $l | $exclude | index($l) | not) |
+    printing_entry + {oracle_id: $oracle_id}
+  ] |
+  group_by(.oracle_id) |
+  map(unique_by([.set, .collector_number]) |
+    select(length == 1 and .[0].set != "plst") |
+    {key: .[0].oracle_id, value: (.[0] | del(.oracle_id) | with_entries(select(.value != null)))}
+  ) |
+  from_entries
+' "$CARDS_FILE" > "$singleton_candidate"
+
+chmod a+r "$singleton_candidate"
+mv -f -- "$singleton_candidate" "$SINGLETONS"
+echo "Generated $SINGLETONS"
+
+if [ "$refresh_printings" = 1 ]; then
+  chmod a+r "$candidate"
+  mv -f -- "$candidate" "$OUTPUT"
+  ENTRY_COUNT=$(jq 'length' "$OUTPUT")
+  FILE_SIZE=$(du -h "$OUTPUT" | cut -f1)
+  echo "Generated $OUTPUT ($FILE_SIZE, $ENTRY_COUNT oracle_ids with multiple artworks)"
+fi

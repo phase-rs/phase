@@ -1195,7 +1195,7 @@ function enqueueRemoteUpdate(
  */
 export async function restoreGameState(
   state: PersistedGameState,
-  options: { preserveCheckpoints?: boolean } = {},
+  options: { preserveCheckpoints?: boolean; source?: "external" } = {},
 ): Promise<string | null> {
   const { adapter, gameId } = useGameStore.getState();
   if (!adapter) return "No adapter available";
@@ -1203,8 +1203,10 @@ export async function restoreGameState(
   abandonPendingDispatches();
   useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
-    await adapter.restoreState(state);
+    if (options.source === "external") await adapter.restoreState(state, options.source);
+    else await adapter.restoreState(state);
   } catch (err) {
+    if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
 
