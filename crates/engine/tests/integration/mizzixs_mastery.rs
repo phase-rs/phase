@@ -406,13 +406,10 @@ fn overload_with_empty_graveyard_resolves_and_self_exiles() {
 
 const UNMOORED_EGO: &str = "Choose a card name. Search target opponent's graveyard, hand, and library for up to four cards with that name and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.";
 
-/// CR 707.12 + CR 601.2i + CR 707.10: In a duel, Mizzix's Mastery exiles
-/// Unmoored Ego from P0's graveyard and P0 casts the copy, which pauses at
-/// "Choose a card name." The copy was cast, but by the copy-cast effect rather
-/// than the casting process, so live play holds no paid snapshot for it. A
-/// v0.137.0 save there cannot show which of the two cast routes the copy
-/// took, so checked restore refuses it explicitly instead of guessing its
-/// terminal paid row.
+/// CR 707.12: Mizzix's Mastery casts a copy of Unmoored Ego, which pauses at
+/// "Choose a card name." The engine records the cast through
+/// `commit_copy_cast`, which leaves the paid snapshot absent. With resolving
+/// metadata missing, checked restore refuses this cast copy.
 #[test]
 fn legacy_duel_save_at_resolving_cast_copy_is_refused() {
     let mut scenario = GameScenario::new();

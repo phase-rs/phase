@@ -22562,9 +22562,9 @@ impl GameState {
     }
 
     /// CR 601.2i + CR 707.10 + CR 707.12: Classify what a legacy record proves
-    /// about a resolving spell's paid snapshot. Live play installs a snapshot
-    /// only when a spell completes the casting process (`finalize_cast`); the
-    /// copy-onto-stack authority (`push_copy_to_stack`) never installs one.
+    /// about a resolving spell's paid snapshot. Live play writes a paid
+    /// snapshot in `finalize_cast`. The copy path `push_copy_to_stack` and the
+    /// copy-cast finalizer `commit_copy_cast` leave that snapshot absent.
     ///
     /// The entry's payment-shaped fields are not proof of a cast: CR 707.10
     /// says a copy copies the original's decisions and "a copy of a spell
@@ -22576,10 +22576,9 @@ impl GameState {
     ///   card moves to the stack), so live play paid it.
     /// - A copy with no cast occurrence was put onto the stack, not cast
     ///   (CR 707.10), so live play holds no snapshot for it.
-    /// - A copy with a cast occurrence was cast (CR 707.12), either through
-    ///   the casting process, which records a snapshot, or by a copy-cast
-    ///   effect's commit, which records none. The legacy record cannot tell
-    ///   the two apart, so it is refused.
+    /// - A copy with a cast occurrence was cast (CR 707.12). The occurrence
+    ///   stamp alone cannot distinguish `finalize_cast` from
+    ///   `commit_copy_cast`, so this recovery refuses the save.
     fn legacy_resolving_spell_paid_record(
         obj: &GameObject,
     ) -> Result<LegacySpellPaidRecord, PersistedRestoreError> {
