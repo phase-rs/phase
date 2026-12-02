@@ -1,5 +1,5 @@
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import { deduplicateEntries, type DeckEntry, type ParsedDeck } from "./deckParser";
+import { commanderNames, deduplicateEntries, isCommanderEntryArray, type DeckEntry, type ParsedDeck } from "./deckParser";
 
 export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -21,7 +21,7 @@ function isOptionalStringArray(v: unknown): boolean {
 export function isCanonicalizableDeck(value: unknown): value is ParsedDeck & Record<string, unknown> {
   if (!isObject(value)) return false;
   if (!isNameEntryArray(value.main) || !isNameEntryArray(value.sideboard)) return false;
-  if (!isOptionalStringArray(value.commander)) return false;
+  if (value.commander !== undefined && !isCommanderEntryArray(value.commander)) return false;
   if (!isOptionalStringArray(value.signature_spell)) return false;
   if (!isOptionalStringArray(value.planar_deck)) return false;
   if (!isOptionalStringArray(value.scheme_deck)) return false;
@@ -35,7 +35,7 @@ export function deckCardNames(deck: ParsedDeck): string[] {
   return [
     ...deck.main.map((entry) => entry.name),
     ...deck.sideboard.map((entry) => entry.name),
-    ...(deck.commander ?? []),
+    ...commanderNames(deck.commander),
     ...(deck.companion !== undefined ? [deck.companion] : []),
     ...(deck.signature_spell ?? []),
     ...(deck.planar_deck ?? []),
@@ -109,7 +109,9 @@ export function applyCanonicalNames(
     main: renameEntries(deck.main),
     sideboard: renameEntries(deck.sideboard),
   };
-  if (deck.commander) next.commander = deck.commander.map(rename);
+  if (deck.commander) next.commander = deck.commander.map((entry) =>
+    typeof entry === "string" ? rename(entry) : { ...entry, name: rename(entry.name) },
+  );
   if (deck.companion !== undefined) next.companion = rename(deck.companion);
   if (deck.signature_spell) next.signature_spell = deck.signature_spell.map(rename);
   if (deck.planar_deck) next.planar_deck = deck.planar_deck.map(rename);
