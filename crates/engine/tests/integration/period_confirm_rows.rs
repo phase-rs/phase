@@ -13707,6 +13707,47 @@ fn a_support_mission_crossing_its_fifth_counter_passes_the_cover() {
         .contains_key(&CounterType::Plus1Plus1));
 }
 
+/// CR 608.2c + CR 614.15: the card-data Support Mission reads the quest counter its trigger just
+/// put: from three counters a Walking Corpse enters with one +1/+1 counter, from four with two,
+/// and the Mission gets no +1/+1 counter.
+#[test]
+fn a_support_mission_from_card_data_puts_two_counters_from_its_fifth_quest_counter() {
+    let Some(db) = shared_card_db() else { return };
+    for (quest, plus) in [(3, 1), (4, 2)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mission = scenario.add_real_card(P0, "Support Mission", Zone::Battlefield, db);
+        let corpse = scenario.add_real_card(P0, "Walking Corpse", Zone::Hand, db);
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&mission)
+            .expect("the Mission")
+            .counters
+            .insert(CounterType::Generic("quest".into()), quest);
+        cast(&mut runner, corpse, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &|_| 0);
+        let state = runner.state();
+        assert_eq!(state.objects[&corpse].zone, Zone::Battlefield);
+        assert_eq!(quest_counters(state, mission), quest + 1);
+        assert_eq!(
+            state.objects[&corpse]
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(plus),
+            "from {quest} quest counters"
+        );
+        assert!(!state.objects[&mission]
+            .counters
+            .contains_key(&CounterType::Plus1Plus1));
+    }
+}
+
 /// CR 608.2c: Vengeance Mission below seven counters costs P1 2 a repetition with Zulaport; from
 /// P1 at 10 the count is 5, and the Mission never reaches seven counters.
 #[test]

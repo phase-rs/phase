@@ -7244,7 +7244,7 @@ pub(crate) fn derived_fodder_classes(
 }
 
 /// [`derived_fodder_classes`] when the period minted exactly ONE class.
-pub(crate) fn derived_fodder_class(
+fn derived_fodder_class(
     before: &GameState,
     after: &GameState,
 ) -> Option<(crate::game::game_object::GameObject, u32)> {

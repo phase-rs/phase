@@ -8,8 +8,8 @@ use crate::game::zones;
 use crate::types::ability::{
     AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
     EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
-    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
+    TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -1732,8 +1732,32 @@ pub fn resolve(
     // before `resolved_targets`, whose unresolved-`ParentTarget` fallback would
     // otherwise bind the ability's own source — an empty-library Tainted Pact
     // would put itself into its controller's hand.
-    if matches!(target_filter, TargetFilter::ParentTarget)
-        && ability.parent_target_missing_reason.is_some()
+    // CR 701.23b + CR 609.3: a search that found nothing leaves its put step no card to move;
+    // the step's inherited targets stay for later controller and owner reads.
+    let empty_search_put = ability.parent_target_missing_reason
+        == Some(ParentTargetMissingReason::SearchLibrary)
+        && ability
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_)))
+        && match target_filter {
+            TargetFilter::Any => matches!(origin, None | Some(Zone::Library)),
+            TargetFilter::TrackedSet { .. } => true,
+            _ => false,
+        };
+    // CR 608.2c: the instruction that inherits the put's targets names the same missing card.
+    if empty_search_put
+        && !ability.forward_result
+        && ability
+            .sub_ability
+            .as_ref()
+            .is_some_and(|sub| sub.targets.is_empty() && !sub.has_authoritative_empty_binding())
+    {
+        state.last_parent_target_missing_reason = ability.parent_target_missing_reason;
+    }
+    if empty_search_put
+        || (matches!(target_filter, TargetFilter::ParentTarget)
+            && ability.parent_target_missing_reason.is_some())
     {
         state.last_effect_count = Some(0);
         events.push(GameEvent::EffectResolved {
@@ -15949,6 +15973,144 @@ mod tests {
             Some(PlayerId(1)),
             "the subject of a random pick is the exiling player"
         );
+    }
+
+    /// CR 701.23b + CR 609.3 + CR 608.2c: after a search that found nothing, an inherited
+    /// object's put step (`Any` from no zone or the library, `TrackedSet`) moves nothing and
+    /// hands the miss on only to a targetless, not-illegal sub of a put without
+    /// `forward_result`; every other filter, origin, reason or binding moves its object.
+    #[test]
+    fn empty_search_put_moves_nothing_and_hands_the_miss_to_its_own_continuation() {
+        use crate::types::ability::TargetReadOrigin;
+        use ParentTargetMissingReason as R;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Sub {
+            None,
+            Targetless,
+            Own,
+            Illegal,
+        }
+        for (filter, slot) in [
+            (TargetFilter::Any, false),
+            (
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                false,
+            ),
+            (TargetFilter::Typed(TypedFilter::default()), true),
+        ] {
+            let effect = performer_test_pick_exile(
+                None,
+                filter,
+                PlayerId(0),
+                LibraryInstructionActor::Controller,
+            )
+            .effect;
+            assert_eq!(
+                crate::types::ability::extract_target_filter_from_effect(&effect).is_some(),
+                slot
+            );
+        }
+        let tracked = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let s = Some(R::SearchLibrary);
+        // (filter, origin, reason, inherited object bound, the object moves)
+        let cases = [
+            (TargetFilter::Any, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Library), s, true, false),
+            (tracked.clone(), None, s, true, false),
+            (TargetFilter::ParentTarget, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Hand), s, true, true),
+            (TargetFilter::Any, Some(Zone::Battlefield), s, true, true),
+            (TargetFilter::Any, None, None, true, true),
+            (TargetFilter::Any, Some(Zone::Library), None, true, true),
+            (TargetFilter::Any, None, Some(R::Dig), true, true),
+            (TargetFilter::Any, None, Some(R::ChooseFromZone), true, true),
+            (TargetFilter::Any, None, Some(R::ExileTop), true, true),
+            (TargetFilter::Any, None, Some(R::RevealUntil), true, true),
+            (
+                TargetFilter::Any,
+                None,
+                Some(R::RevealHandChoice),
+                true,
+                true,
+            ),
+            (tracked.clone(), None, Some(R::Dig), true, true),
+            (tracked.clone(), None, None, true, true),
+            (tracked.clone(), None, s, false, true),
+            (TargetFilter::ParentTarget, None, None, true, true),
+        ];
+        for (filter, origin, reason, bound, moves) in cases {
+            for (sub, forward) in [
+                (Sub::None, false),
+                (Sub::Targetless, false),
+                (Sub::Targetless, true),
+                (Sub::Own, false),
+                (Sub::Illegal, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let card = create_object(
+                    &mut state,
+                    CardId(9750),
+                    PlayerId(0),
+                    "Bound".to_string(),
+                    origin.unwrap_or(Zone::Graveyard),
+                );
+                let set = TrackedSetId(state.next_tracked_set_id);
+                state.next_tracked_set_id += 1;
+                state
+                    .tracked_object_sets
+                    .insert(set, if bound { vec![] } else { vec![card] });
+                state.chain_tracked_set_id = Some(set);
+                let mut ability = performer_test_pick_exile(
+                    origin,
+                    filter.clone(),
+                    PlayerId(0),
+                    LibraryInstructionActor::Controller,
+                );
+                ability.targets = if bound {
+                    vec![TargetRef::Object(card)]
+                } else {
+                    vec![]
+                };
+                ability.parent_target_missing_reason = reason;
+                ability.forward_result = forward;
+                if sub != Sub::None {
+                    let targets = if sub == Sub::Own {
+                        vec![TargetRef::Player(PlayerId(1))]
+                    } else {
+                        vec![]
+                    };
+                    let mut child =
+                        ResolvedAbility::new(Effect::NoOp, targets, ObjectId(9701), PlayerId(0));
+                    if sub == Sub::Illegal {
+                        child.parent_target_missing_reason = Some(R::IllegalAnnouncement {
+                            origin: TargetReadOrigin::OwnAnnouncement,
+                        });
+                        assert!(child.has_authoritative_empty_binding());
+                    }
+                    ability.sub_ability = Some(Box::new(child));
+                }
+                resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                let ctx =
+                    format!("{filter:?} {origin:?} {reason:?} bound={bound} {sub:?} fwd={forward}");
+                assert_eq!(state.objects[&card].zone == Zone::Exile, moves, "{ctx}");
+                let handed_on = sub == Sub::Targetless
+                    && !forward
+                    && !moves
+                    && filter != TargetFilter::ParentTarget;
+                assert_eq!(
+                    state.last_parent_target_missing_reason,
+                    handed_on.then_some(R::SearchLibrary),
+                    "{ctx}"
+                );
+                if !moves {
+                    assert_eq!(state.last_effect_count, Some(0), "{ctx}");
+                }
+            }
+        }
     }
 
     /// CR 608.2c + CR 108.3: an `actor` naming the parent target's owner ("its

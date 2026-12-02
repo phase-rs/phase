@@ -864,6 +864,8 @@ pub fn resolve(
         return Err(EffectError::SearchAlreadyActive);
     }
     let Some(prepared) = prepare_effective_search(state, ability)? else {
+        // CR 101.2 + CR 608.2b + CR 608.2c: a search that can't happen supplies no card either.
+        state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::SearchLibrary);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::SearchLibrary,
             source_id: ability.source_id,
@@ -3882,6 +3884,38 @@ mod tests {
         assert!(
             !matches!(state.waiting_for, WaitingFor::SearchChoice { .. }),
             "Muzzled search must NOT transition to SearchChoice"
+        );
+    }
+
+    /// CR 101.2 + CR 608.2c: Mindlock Orb ("Players can't search libraries.") leaves a
+    /// library-only search no card, so it publishes the same missing referent as an empty one.
+    #[test]
+    fn missing_referent_muzzled_search_stamps_the_transient_relay() {
+        let mut state = GameState::new_two_player(42);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(1),
+            ProhibitionScope::AllPlayers,
+            SearchProhibitionSubject::Searcher,
+        );
+        let bear = add_library_creature(&mut state, 1, PlayerId(0), "Bear");
+        let ability = make_search_ability(TargetFilter::Typed(TypedFilter::creature()), 1);
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::EffectResolved {
+                kind: EffectKind::SearchLibrary,
+                ..
+            }
+        )));
+        assert!(!state
+            .players_who_searched_library_this_turn
+            .contains(&PlayerId(0)));
+        assert_eq!(state.objects[&bear].zone, Zone::Library);
+        assert_eq!(
+            state.last_parent_target_missing_reason,
+            Some(ParentTargetMissingReason::SearchLibrary)
         );
     }
 
