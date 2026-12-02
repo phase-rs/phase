@@ -5884,7 +5884,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   // because those dispatch as plain GameActions, which is why the original
   // bug evaded detection for so long. This test locks in the fix at every
   // wire site so a future refactor cannot silently regress.
-  it("wire protocol round-trips legal projections on every send site", async () => {
+  it.each([0, 2])("wire protocol round-trips legal projections on every send site (normal total=%d)", async (normalTotal) => {
     // Seed the mocked engine's legal-actions response with non-empty
     // per-object grouping and spell costs. The host adapter is expected to
     // forward these verbatim to every guest via game_setup, state_update,
@@ -5918,6 +5918,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         filteredFor: pid,
         players: [],
         derived: {
+          combat_damage_normal_total: normalTotal,
           copied_permanents: copiedPermanents,
           legend_candidate_identities: legendCandidateIdentities,
         },
@@ -5952,6 +5953,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -5963,6 +5965,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(setup!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(setup!.spellCosts).toEqual(spellCosts);
     expect(setup!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(setup!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(setup!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(setup!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
     const playerToken = setup!.playerToken;
@@ -5979,6 +5982,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -5990,6 +5994,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(stateUpdate!.spellCosts).toEqual(spellCosts);
     expect(stateUpdate!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(stateUpdate!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(stateUpdate!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(stateUpdate!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
 
@@ -6012,6 +6017,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         manaPaymentShortcutActions?: GameAction[];
         state: {
           derived?: {
+            combat_damage_normal_total?: number;
             copied_permanents?: number[];
             legend_candidate_identities?: Record<string, string>;
           };
@@ -6023,6 +6029,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(ack!.legalActionsByObject).toEqual(legalActionsByObject);
     expect(ack!.spellCosts).toEqual(spellCosts);
     expect(ack!.manaPaymentShortcutActions).toEqual(manaPaymentShortcutActions);
+    expect(ack!.state.derived?.combat_damage_normal_total).toBe(normalTotal);
     expect(ack!.state.derived?.copied_permanents).toEqual(copiedPermanents);
     expect(ack!.state.derived?.legend_candidate_identities).toEqual(legendCandidateIdentities);
   });

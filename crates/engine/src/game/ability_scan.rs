@@ -4621,6 +4621,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: _,
+            arrival_controller,
         } => {
             let mut acc = Axes {
                 event: true,
@@ -4635,6 +4636,9 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 FilterReadContext::SnapshotOrEvent,
                 mode,
             ));
+            if let Some(controller) = arrival_controller {
+                acc = acc.or(scan_controller_ref(controller));
+            }
             acc
         }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
