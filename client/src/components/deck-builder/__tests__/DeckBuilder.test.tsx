@@ -982,7 +982,9 @@ describe("DeckBuilder", () => {
       await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
     };
 
-    afterEach(() => vi.mocked(engineRuntime.searchCards).mockRestore());
+    afterEach(() => {
+      if (vi.isMockFunction(engineRuntime.searchCards)) engineRuntime.searchCards.mockRestore();
+    });
 
     it("validates a sheet-only edit, ignores a late verdict and saves the partial registration", async () => {
       const user = userEvent.setup();
