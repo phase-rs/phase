@@ -25305,8 +25305,7 @@ fn thorin_attachment_operand_is_unlimited_and_the_rider_recovers_up_to_one() {
     );
     assert!(!attaches[0].optional_targeting, "{:#?}", attaches[0]);
 
-    // Second trigger: "... deals damage equal to its power to up to one target
-    // creature." The clause fixup stamps the damage recipient.
+    // The reflexive declares its own recipient and binds the earlier host when created.
     let riders: Vec<_> = parsed
         .triggers
         .iter()
@@ -25317,6 +25316,82 @@ fn thorin_attachment_operand_is_unlimited_and_the_rider_recovers_up_to_one() {
         .collect();
     assert_eq!(riders.len(), 1, "{defs:#?}");
     assert_eq!(riders[0].multi_target, Some(MultiTargetSpec::fixed(0, 1)));
+    assert_eq!(riders[0].condition, Some(AbilityCondition::WhenYouDo));
+    assert_eq!(
+        attaches[0]
+            .sub_ability
+            .as_deref()
+            .map(|rider| rider.effect.as_ref()),
+        Some(riders[0].effect.as_ref()),
+    );
+    assert!(matches!(
+        riders[0].effect.as_ref(),
+        Effect::DealDamage {
+            amount: QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Demonstrative } },
+            target: TargetFilter::Typed(filter),
+            damage_source: Some(DamageSource::Referent { object: None }),
+            ..
+        } if filter.type_filters == [TypeFilter::Creature] && filter.controller.is_none()
+    ));
+}
+
+#[test]
+fn attach_this_way_rejects_unproven_type_and_ambiguous_host_independently() {
+    for (original, invalid) in [
+        ("one or more Equipment", "one or more Auras"),
+        ("to that creature this way", "to it this way"),
+        ("one or more Equipment become", "an Equipment becomes"),
+    ] {
+        let oracle = THORIN_ORACLE.replace(original, invalid);
+        let parsed = parse_card(
+            &oracle,
+            "Thorin, Mountain-king",
+            &["Trample"],
+            &["Creature"],
+        );
+        let defs = all_ability_defs(&parsed);
+        assert!(
+            defs.iter()
+                .any(|def| matches!(def.effect.as_ref(), Effect::Unimplemented { .. })),
+            "{oracle}: {defs:#?}"
+        );
+        assert!(
+            !defs
+                .iter()
+                .any(|def| matches!(def.effect.as_ref(), Effect::DealDamage { .. })),
+            "{oracle}: {defs:#?}"
+        );
+    }
+}
+
+#[test]
+fn damage_referent_round_trips_without_changing_existing_source_encodings() {
+    for (encoded, source) in [
+        ("Target", DamageSource::Target),
+        ("TriggeringSource", DamageSource::TriggeringSource),
+        ("EachTarget", DamageSource::EachTarget),
+    ] {
+        let value = serde_json::to_value(source).unwrap();
+        assert_eq!(value, serde_json::Value::String(encoded.to_owned()));
+        assert_eq!(
+            serde_json::from_value::<DamageSource>(value).unwrap(),
+            source
+        );
+    }
+    for object in [
+        None,
+        Some(crate::types::identifiers::ObjectIncarnationRef::of(
+            crate::types::identifiers::ObjectId(10),
+            2,
+        )),
+    ] {
+        let source = DamageSource::Referent { object };
+        let value = serde_json::to_value(source).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DamageSource>(value).unwrap(),
+            source
+        );
+    }
 }
 
 #[test]

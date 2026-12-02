@@ -9857,7 +9857,23 @@ where
         }),
         // CR 400.7 + CR 608.2h: the bound incarnation's P/T, LKI only while resolving.
         ObjectScope::SpecificObject { object } => {
-            read_specific_object(state, object, ability, &obj_extract, &lki_extract).unwrap_or(0)
+            if ability.is_some_and(|ability| {
+                use crate::types::ability::DamageSource;
+                matches!(
+                    ability.effect,
+                    Effect::DealDamage {
+                        damage_source: Some(DamageSource::Referent { object: Some(pin) }), ..
+                    } | Effect::DamageAll {
+                        damage_source: Some(DamageSource::Referent { object: Some(pin) }), ..
+                    } if pin == object
+                )
+            }) {
+                crate::game::filter::read_pinned_permanent(state, object, obj_extract, lki_extract)
+                    .unwrap_or(0)
+            } else {
+                read_specific_object(state, object, ability, &obj_extract, &lki_extract)
+                    .unwrap_or(0)
+            }
         }
         ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets)
             .and_then(obj_extract)

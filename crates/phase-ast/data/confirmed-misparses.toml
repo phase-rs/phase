@@ -2332,7 +2332,6 @@ face = [
   { key = "thieving amalgam", class = "wrong_zone", clauses = ["At the beginning of each opponent's upkeep, you manifest the top card of that player's library."] },
   { key = "thieving skydiver", class = "wrong_object", clauses = ["X can't be 0.", "If that artifact is an Equipment, attach it to this creature."] },
   { key = "thieving sprite", class = "wrong_zone", clauses = ["You choose one of those cards.", "That player discards that card."] },
-  { key = "thorin, mountain-king", class = "trigger_wrong", clauses = ["When one or more Equipment become attached to that creature this way, that creature deals damage equal to its power to up to one target creature."] },
   { key = "thorn mammoth", class = "target_wrong", clauses = ["Whenever this creature or another creature you control enters, this creature fights up to one target creature you don't control."] },
   { key = "thornmantle striker", class = "wrong_count", clauses = ["Remove X counters from target permanent, where X is the number of Elves you control."] },
   { key = "thought dissector", class = "wrong_count", clauses = ["{X}, {T}: Target opponent reveals cards from the top of their library until an artifact card or X cards are revealed, whichever comes first.", "If an artifact card is revealed this way, put it onto the battlefield under your control and sacrifice this artifact.", "Put the rest of the revealed cards into that player's graveyard."] },

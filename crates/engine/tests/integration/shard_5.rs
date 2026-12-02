@@ -328,6 +328,7 @@ mod they_gain_keyword_anaphor;
 mod thickest_in_the_thicket_target_anaphor_8460;
 mod this_way_gate_reads_named_instruction;
 mod thor_god_of_thunder;
+mod thorin_reflexive_attach;
 mod thorna_and_twigtooth_shared_x_relay_6956;
 mod thought_distortion;
 mod thousand_moons_smithy;
