@@ -3423,7 +3423,7 @@ pub(crate) fn advance_draw_step_groups(
                     candidates: distinct,
                     ordered: Vec::new(),
                 };
-                state.waiting_for = wf.clone();
+                state.set_waiting_for(wf.clone());
                 return Some(wf);
             }
             state.pending_draw_step_teams.remove(0);
@@ -3499,7 +3499,7 @@ pub(crate) fn handle_choose_draw_step_player(
     // Clear the ChooseDrawStepOrder prompt before executing draws so
     // replacement continuations and `start_draw_sequence` observe a clean
     // priority baseline when checking whether a draw paused.
-    state.waiting_for = active_player_priority(state);
+    state.set_waiting_for(active_player_priority(state));
     let draw_start = events.len();
     let paused = advance_draw_step_groups(state, events);
     hold_turn_based_action_triggers(state, events, draw_start);

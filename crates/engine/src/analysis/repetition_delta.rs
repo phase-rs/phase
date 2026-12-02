@@ -821,6 +821,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         deferred_step_trigger_resume,
         step_entry_resume,
         pending_team_draw_step,
+        pending_draw_step_teams,
         pending_untap_declines,
         current_trigger_event,
         current_trigger_match_count,
@@ -981,7 +982,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         restrictions, pending_damage_replacements, pending_step_end_mana_handlers,
         pending_phase_transition_progress,
         deferred_step_trigger_resume, step_entry_resume, pending_team_draw_step,
-        pending_untap_declines, current_trigger_event, current_trigger_match_count,
+        pending_draw_step_teams, pending_untap_declines, current_trigger_event, current_trigger_match_count,
         resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
         resolving_stack_object, pending_resolution_completion, announced_source_x,
         turn_up_paid_cost_source, resolution_source_relatch, current_trigger_events,
@@ -5247,6 +5248,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::BetweenGamesSideboard { .. }
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
             | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
@@ -5393,6 +5395,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::SubmitSideboard { .. }
             | GameAction::ChoosePlayDraw { .. }
             | GameAction::ChooseStartingPlayer { .. }
+            | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }

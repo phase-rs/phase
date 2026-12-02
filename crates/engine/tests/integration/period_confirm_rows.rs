@@ -9692,6 +9692,75 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
     assert_eq!(settled[0], settled[1]);
 }
 
+/// CR 701.44a + CR 701.44b + CR 603.2: Viscera Seer ("Sacrifice a creature: Scry 1.") sacrifices
+/// Kitchen Finks ("When this creature enters, you gain 2 life. Persist"), which returns with no
+/// -1/-1 counter under Vizier of Remedies ("…that many -1/-1 counters minus one are put on it
+/// instead."; CR 702.79a). Path of Discovery ("Whenever a creature you control enters, it
+/// explores.") and Topography Tracker ("If a creature you control would explore, instead it
+/// explores, then it explores again.") make two explores, and Wildgrowth Walker ("Whenever a
+/// creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.")
+/// triggers on each, so the first explore's trigger exists before the second explore's choice
+/// pauses. Altar of the Brood ("Whenever another permanent you control enters, each opponent mills
+/// a card.") mills P1 one card each return.
+#[test]
+fn an_observer_of_an_explore_before_a_paused_explore_triggers_in_every_repetition() {
+    let db = shared_card_db().expect("the checked-in fixture holds every card");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [
+        "Vizier of Remedies",
+        "Topography Tracker",
+        "Altar of the Brood",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Path of Discovery",
+        "Whenever a creature you control enters, it explores.",
+    );
+    let seer = scenario.add_real_card(P0, "Viscera Seer", Zone::Battlefield, db);
+    let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+    let walker = scenario.add_real_card(P0, "Wildgrowth Walker", Zone::Battlefield, db);
+    for _ in 0..10 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    for _ in 0..60 {
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let index = activated_index(runner.state(), seer);
+    let sacrifices_finks_keeps_reveals = |action: &GameAction| {
+        names(&[finks])(action)
+            + i32::from(matches!(action, GameAction::SelectCards { cards } if !cards.is_empty()))
+    };
+    for _ in 0..6 {
+        if is_offer(runner.state()) {
+            break;
+        }
+        activate(&mut runner, seer, index);
+        settle(&mut runner, &sacrifices_finks_keeps_reveals);
+    }
+    assert!(is_offer(runner.state()), "reach: the period is offered");
+    let offer = runner.state().clone();
+    let plus = |state: &GameState| {
+        state.objects[&walker]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    let (taken, counted) = take_both_ways(&offer, 12);
+    assert!(counted.applied > 0, "{counted:?}");
+    assert_eq!(taken.players[0].life, offer.players[0].life + 8 * 12);
+    assert_eq!(plus(&taken), plus(&offer) + 2 * 12);
+    assert_eq!(
+        taken.players[1].library.len(),
+        offer.players[1].library.len() - 12
+    );
+}
+
 /// CR 701.17a + CR 701.17b + CR 121.1: beside Altar of the Brood and Moldervine Reclamation the
 /// period mills P1 one card and draws P0 one, so its preview mills P1 no more than its library
 /// holds, states P0's draws, and its certificate names no decking win; with P1's library as long

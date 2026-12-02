@@ -1260,12 +1260,12 @@ pub(crate) fn eliminate_players(
             && state.resolution_stack.is_empty()
             && state.pending_replacement.is_none()
         {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: super::engine::living_priority_seat(state),
-            };
+            });
             let draw_event_start = events.len();
             if let Some(wf) = super::turns::continue_draw_step_queue(state, events) {
-                state.waiting_for = wf;
+                state.set_waiting_for(wf);
             } else if departure_triggers == DepartureTriggers::CollectedByDeparture {
                 super::triggers::collect_unclaimed_triggers_into_deferred(
                     state,
@@ -1566,11 +1566,11 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
             if alive_candidates.len() >= 2 {
                 let next_player =
                     super::topology::normalize_shared_turn_recipient(state, alive_candidates[0]);
-                state.waiting_for = WaitingFor::ChooseDrawStepOrder {
+                state.set_waiting_for(WaitingFor::ChooseDrawStepOrder {
                     player: next_player,
                     candidates: alive_candidates,
                     ordered: alive_ordered,
-                };
+                });
             } else {
                 let mut final_order = alive_ordered;
                 final_order.extend(alive_candidates);
@@ -1581,11 +1581,11 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 };
                 state.pending_team_draw_step =
                     super::turns::expand_ordered_draw_group(&final_order, &group);
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: super::engine::living_priority_seat(state),
-                };
+                });
                 if let Some(wf) = super::turns::advance_draw_step_groups(state, events) {
-                    state.waiting_for = wf;
+                    state.set_waiting_for(wf);
                 }
             }
         }
