@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
+import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
@@ -1307,6 +1308,9 @@ function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
               )}
               {live?.targets?.map(({ label }, index) => (
                 <span key={index} className="text-sm">{label}</span>
+              ))}
+              {live?.trigger_context?.map(({ label }, index) => (
+                <TriggerContextLabel key={index} label={label} />
               ))}
             </button>
           );

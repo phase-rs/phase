@@ -63,6 +63,26 @@ it("offers separate stack-entry buttons for two firings from one permanent", () 
   expect(dispatch).toHaveBeenNthCalledWith(2, { type: "SelectCards", data: { cards: [101] } });
 });
 
+it("distinguishes untargeted firings from one permanent by their cast context", () => {
+  const ability = {
+    source_name: "Source permanent",
+    kind_label: "Triggered ability",
+    ability_description: "Draw a card.",
+  };
+  renderChoice([103, 104], "SpellCopies", {
+    stack_entry_details: {
+      "103": { ...ability, trigger_context: [{ label: "You cast Opt", object_id: 201, player: 0 }] },
+      "104": { ...ability, trigger_context: [{ label: "You cast Consider", object_id: 202, player: 0 }] },
+    },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: /Source permanent.*Draw a card.*You cast Consider/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Source permanent.*Draw a card.*You cast Opt/ }));
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch).toHaveBeenNthCalledWith(1, { type: "SelectCards", data: { cards: [104] } });
+  expect(dispatch).toHaveBeenNthCalledWith(2, { type: "SelectCards", data: { cards: [103] } });
+});
+
 it("offers a departed spell and keeps an ID with no display row selectable", () => {
   renderChoice([21, 22], "SpellCopies", {
     departed_copy_order_details: {

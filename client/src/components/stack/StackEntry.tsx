@@ -29,6 +29,7 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { YieldMuteIcon } from "./YieldMuteIcon.tsx";
+import { TriggerContextLabel } from "./TriggerContextLabel.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import type {
   ObjectId,
@@ -316,15 +317,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           {label}
         </span>
       ))}
-      {targetLabels.length === 0 && contextLabels.slice(0, 1).map((label) => (
-        <span
-          key={`context-${label}`}
-          className="max-w-full rounded bg-slate-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-slate-100 shadow"
-          title={label}
-        >
-          {label}
-        </span>
-      ))}
+      {targetLabels.length === 0 && contextLabels.length > 0 && (
+        <TriggerContextLabel label={contextLabels[0]} />
+      )}
     </div>
   );
 

@@ -14,7 +14,8 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, MemberOrderPurpose, PersistedGameState, StackEntryKind, WaitingFor,
+    CastPaymentMode, MemberOrderPurpose, PersistedGameState, PersistedRestoreError, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -853,6 +854,77 @@ fn ulalek_bulk_copy_retargets_equip_after_checked_restore() {
             (equipment_pin, original_pin)
         );
     }
+}
+
+#[test]
+fn ulalek_bulk_copy_restore_rejects_each_legacy_staged_equip_pin() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    ulalek(
+        &mut scenario,
+        CopyRetargetPermission::MayChooseNewTargets,
+        None,
+    );
+    let equipment = scenario.add_real_card(P0, "Swiftfoot Boots", Zone::Battlefield, db);
+    let target = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    scenario.add_creature(P0, "Runeclaw Bear", 2, 2);
+    let eldrazi = infiltrator(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        mana(ManaType::Blue, 1)
+            .chain(mana(ManaType::Colorless, 4))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let equip = GameAction::Equip {
+        equipment_id: equipment,
+        target_id: target,
+    };
+    act(&mut runner, equip.clone());
+    act(&mut runner, equip);
+    runner.cast(eldrazi).commit();
+    pay_for_batch(&mut runner);
+    let WaitingFor::CopyRetarget { copy_id, .. } = runner.state().waiting_for else {
+        panic!("expected the staged Equip copy's retarget prompt");
+    };
+    assert!(!runner.state().stack.iter().any(|entry| entry.id == copy_id));
+
+    let saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let decode = |wire| {
+        serde_json::from_value::<PersistedGameState>(wire)
+            .unwrap()
+            .into_game_state()
+    };
+    assert!(decode(saved.clone()).is_ok());
+
+    let errors = [("equipment", equipment), ("target_creature", target)].map(|(pin, object)| {
+        let mut legacy = saved.clone();
+        let staged = legacy["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("serialized resolution frames")
+            .iter_mut()
+            .filter_map(|frame| frame["data"]["staged_copies"].as_array_mut())
+            .flatten()
+            .find(|copy| copy["entry"]["id"] == serde_json::json!(copy_id))
+            .expect("serialized staged Equip copy");
+        let action = &mut staged["entry"]["kind"]["data"]["action"];
+        assert_eq!(action["type"], "Equip");
+        assert!(action["data"][pin].is_object());
+        // A legacy bare ID decodes to the legacy incarnation.
+        action["data"][pin] = serde_json::json!(object);
+        (pin, decode(legacy).err())
+    });
+    let unsupported = Some(PersistedRestoreError::UnsupportedStackObject(
+        "pending Equip is missing the Equipment or target creature incarnation",
+    ));
+    assert_eq!(
+        errors,
+        [
+            ("equipment", unsupported.clone()),
+            ("target_creature", unsupported),
+        ]
+    );
 }
 
 #[test]
