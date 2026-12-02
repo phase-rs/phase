@@ -7,9 +7,7 @@ use crate::types::ability::{
     SpellStackToGraveyardReplacement, StaticDefinition, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{
-    CastingVariant, GameState, StackEntryKind, TransientContinuousEffectBindings,
-};
+use crate::types::game_state::{CastingVariant, GameState, StackEntryKind};
 use crate::types::identifiers::ObjectId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -278,7 +276,7 @@ pub fn resolve(
                 if source_qualifies {
                     apply_source_static(
                         state,
-                        ability,
+                        ability.source_id,
                         source_permanent_id,
                         &static_def,
                         *duration,
@@ -565,7 +563,7 @@ pub fn resolve_all(
 /// CR 702.26f).
 fn apply_source_static(
     state: &mut GameState,
-    ability: &ResolvedAbility,
+    counter_source_id: ObjectId,
     source_permanent_id: ObjectId,
     static_def: &StaticDefinition,
     duration: Duration,
@@ -577,12 +575,12 @@ fn apply_source_static(
 
     let controller = state
         .objects
-        .get(&ability.source_id)
+        .get(&counter_source_id)
         .map(|o| o.controller)
         .unwrap_or_default();
 
-    state.add_transient_continuous_effect_inner(
-        ability.source_id,
+    state.add_transient_continuous_effect(
+        counter_source_id,
         controller,
         duration,
         TargetFilter::SpecificObject {
@@ -590,10 +588,6 @@ fn apply_source_static(
         },
         static_def.modifications.clone(),
         static_def.condition.clone(),
-        None,
-        TransientContinuousEffectBindings::default(),
-        None,
-        Some(ability),
     );
 }
 
