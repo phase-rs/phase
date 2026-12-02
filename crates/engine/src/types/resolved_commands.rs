@@ -1139,6 +1139,8 @@ pub struct ResolvedLibraryShuffleCommand {
     pub player: PlayerId,
     pub precondition_order: Vec<ObjectId>,
     pub resulting_order: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<ObjectId>,
     pub pre_word_pos: u128,
     pub post_word_pos: u128,
     pub cause: RulesExecutionNodeRef,
@@ -1881,6 +1883,10 @@ pub enum ResolvedLibraryShuffleReplayInvariantError {
         cards: usize,
         position: u128,
     },
+    TrivialReceiptWithEntropy {
+        pre: u128,
+        post: u128,
+    },
     RngHighWater(ResolvedRngReplayInvariantError),
 }
 
@@ -1921,6 +1927,10 @@ impl std::fmt::Display for ResolvedLibraryShuffleReplayInvariantError {
             Self::MultiCardReceiptWithoutEntropy { cards, position } => write!(
                 f,
                 "resolved library shuffle permutes {cards} cards without advancing entropy past {position}"
+            ),
+            Self::TrivialReceiptWithEntropy { pre, post } => write!(
+                f,
+                "resolved library shuffle advances entropy from {pre} to {post} with fewer than two shuffled cards"
             ),
             Self::RngHighWater(error) => error.fmt(f),
         }
@@ -4370,6 +4380,28 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
 pub(crate) fn validate_library_shuffle_receipt(
     command: &ResolvedLibraryShuffleCommand,
 ) -> Result<(), ResolvedLibraryShuffleReplayInvariantError> {
+    if command.precondition_order.len() != command.resulting_order.len()
+        || has_duplicate_values(&command.precondition_order)
+        || has_duplicate_values(&command.resulting_order)
+    {
+        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
+    }
+
+    let expected: HashSet<_> = command.precondition_order.iter().copied().collect();
+    let resulting: HashSet<_> = command.resulting_order.iter().copied().collect();
+    let excluded: HashSet<_> = command.excluded.iter().copied().collect();
+    if expected != resulting
+        || excluded.len() != command.excluded.len()
+        || !excluded.is_subset(&expected)
+        || command
+            .precondition_order
+            .iter()
+            .zip(&command.resulting_order)
+            .any(|(before, after)| excluded.contains(before) && before != after)
+    {
+        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
+    }
+
     if command.post_word_pos < command.pre_word_pos {
         return Err(
             ResolvedLibraryShuffleReplayInvariantError::EntropyReceiptRegression {
@@ -4378,30 +4410,28 @@ pub(crate) fn validate_library_shuffle_receipt(
             },
         );
     }
-    if command.precondition_order.len() != command.resulting_order.len()
-        || has_duplicate_values(&command.precondition_order)
-        || has_duplicate_values(&command.resulting_order)
-    {
-        return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
-    }
 
-    // CR 701.24a: A shuffle of two or more cards draws at least once, so its
-    // entropy span must be non-empty. A zero-span multi-card receipt is a
-    // corrupt permutation that would leave the RNG cursor unadvanced.
-    if command.resulting_order.len() >= 2 && command.post_word_pos == command.pre_word_pos {
+    // CR 701.24a + CR 701.24b: Only the cards included in the shuffle draw
+    // entropy, and Fisher-Yates draws only when there are at least two.
+    let shuffled = expected.len() - excluded.len();
+    if shuffled >= 2 && command.post_word_pos == command.pre_word_pos {
         return Err(
             ResolvedLibraryShuffleReplayInvariantError::MultiCardReceiptWithoutEntropy {
-                cards: command.resulting_order.len(),
+                cards: shuffled,
                 position: command.pre_word_pos,
             },
         );
     }
 
-    let expected: HashSet<_> = command.precondition_order.iter().copied().collect();
-    let resulting: HashSet<_> = command.resulting_order.iter().copied().collect();
-    (expected == resulting)
-        .then_some(())
-        .ok_or(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt)
+    if shuffled < 2 && command.post_word_pos != command.pre_word_pos {
+        return Err(
+            ResolvedLibraryShuffleReplayInvariantError::TrivialReceiptWithEntropy {
+                pre: command.pre_word_pos,
+                post: command.post_word_pos,
+            },
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4665,6 +4695,71 @@ mod tests {
     }
 
     #[test]
+    fn library_shuffle_receipt_checks_exclusions_before_counting_entropy() {
+        use ResolvedLibraryShuffleReplayInvariantError::{
+            InvalidLibraryOrderReceipt, MultiCardReceiptWithoutEntropy, TrivialReceiptWithEntropy,
+        };
+
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let found = ObjectId(1);
+        let other = ObjectId(2);
+        let receipt = ResolvedLibraryShuffleCommand {
+            player: PlayerId(0),
+            precondition_order: vec![found, other],
+            resulting_order: vec![found, other],
+            excluded: vec![found],
+            pre_word_pos: 7,
+            post_word_pos: 7,
+            cause,
+        };
+        assert_eq!(validate_library_shuffle_receipt(&receipt), Ok(()));
+        journal.record_library_shuffle(receipt.clone()).unwrap();
+        serde_json::from_value::<ResolvedRulesJournal>(serde_json::to_value(&journal).unwrap())
+            .unwrap();
+
+        for invalid in [
+            ResolvedLibraryShuffleCommand {
+                resulting_order: vec![other, found],
+                ..receipt.clone()
+            },
+            ResolvedLibraryShuffleCommand {
+                excluded: vec![found, found, found],
+                ..receipt.clone()
+            },
+            ResolvedLibraryShuffleCommand {
+                excluded: vec![ObjectId(9)],
+                ..receipt.clone()
+            },
+        ] {
+            assert_eq!(
+                validate_library_shuffle_receipt(&invalid),
+                Err(InvalidLibraryOrderReceipt)
+            );
+        }
+
+        let mut all = ResolvedLibraryShuffleCommand {
+            excluded: Vec::new(),
+            ..receipt.clone()
+        };
+        assert_eq!(
+            validate_library_shuffle_receipt(&all),
+            Err(MultiCardReceiptWithoutEntropy {
+                cards: 2,
+                position: 7
+            })
+        );
+        all.precondition_order.pop();
+        all.resulting_order.pop();
+        assert_eq!(validate_library_shuffle_receipt(&all), Ok(()));
+        all.post_word_pos = 8;
+        assert_eq!(
+            validate_library_shuffle_receipt(&all),
+            Err(TrivialReceiptWithEntropy { pre: 7, post: 8 })
+        );
+    }
+
+    #[test]
     fn library_shuffle_command_roundtrips_and_rejects_invalid_receipts() {
         let mut journal = ResolvedRulesJournal::default();
         let cause = journal.begin_proposal().unwrap();
@@ -4673,6 +4768,7 @@ mod tests {
                 player: PlayerId(0),
                 precondition_order: vec![ObjectId(1), ObjectId(2), ObjectId(3)],
                 resulting_order: vec![ObjectId(3), ObjectId(1), ObjectId(2)],
+                excluded: Vec::new(),
                 pre_word_pos: 7,
                 post_word_pos: 11,
                 cause,

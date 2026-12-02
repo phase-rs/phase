@@ -11498,7 +11498,13 @@ fn parse_card_exiled_with_source_condition(input: &str) -> OracleResult<'_, Stat
     let (rest, _) = parse_exiled_with_source_self_ref(rest)?;
     Ok((
         rest,
-        make_quantity_comparison(QuantityRef::CardsExiledBySource, comparator, n),
+        make_quantity_comparison(
+            QuantityRef::CardsExiledBySource {
+                card_types: Vec::new(),
+            },
+            comparator,
+            n,
+        ),
     ))
 }
 
@@ -11527,7 +11533,9 @@ fn parse_all_cards_exiled_with_source_share_quality(
     let (rest, _) = tag(" share a ").parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
     let pool = || QuantityExpr::Ref {
-        qty: QuantityRef::CardsExiledBySource,
+        qty: QuantityRef::CardsExiledBySource {
+            card_types: Vec::new(),
+        },
     };
     Ok((
         rest,
@@ -11641,7 +11649,7 @@ fn parse_single_card_type_before_zone(input: &str) -> OracleResult<'_, Vec<TypeF
     Ok((rest, parse_zone_card_type_text(type_text)))
 }
 
-fn parse_zone_card_type_text(type_text: &str) -> Vec<TypeFilter> {
+pub(crate) fn parse_zone_card_type_text(type_text: &str) -> Vec<TypeFilter> {
     fn collect_type_filters(filter: TargetFilter, out: &mut Vec<TypeFilter>) {
         match filter {
             TargetFilter::Typed(TypedFilter { type_filters, .. }) => out.extend(type_filters),
@@ -13408,6 +13416,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination: Some(Zone::Hand),
+            arrival_controller: None,
         },
     ))
 }
@@ -13521,6 +13530,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
                     destination: None,
+                    arrival_controller: None,
                 },
             ],
         },
@@ -13555,6 +13565,28 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
             },
         },
     ))
+}
+
+/// CR 701.23a + CR 701.24a + CR 608.2c: Parse "you search your library this way": the guard of
+/// "search your library for …, put it into your hand. If you search your library this way,
+/// shuffle." True only when the preceding search instruction of the same chain searched the
+/// controller's library (a `CantSearchLibrary` effect leaves a graveyard- or hand-only search
+/// without a library search). Reads the performed-action snapshot the chain carries, the same
+/// `PlayerActionKind::SearchedLibrary` that "each player who searched their library this way"
+/// reads from the per-resolution ledger.
+pub fn parse_you_search_library_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    map(
+        crate::parser::oracle_quantity::parse_you_action_this_way,
+        |action| AbilityCondition::ScopedPlayerMatches {
+            filter: PlayerFilter::PerformedActionThisWay {
+                relation: PlayerRelation::Controller,
+                action,
+            },
+        },
+    )
+    .parse(input)
 }
 
 /// CR 603.12 + CR 608.2c: the affirmative connector set. Literal "when you do"
@@ -14435,10 +14467,12 @@ mod tests {
                 "controller pinned to You via inject_controller_you for {text:?}"
             );
             assert!(
-                tf.properties.contains(&FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
+                tf.properties.contains(&FilterProp::Not {
+                    prop: Box::new(FilterProp::Owned {
+                        controller: ControllerRef::You
+                    }),
                 }),
-                "filter must carry Owned{{Opponent}} (\"you don't own it\") for {text:?}, \
+                "filter must negate Owned{{You}} (\"you don't own it\") for {text:?}, \
                  got {:?}",
                 tf.properties
             );
@@ -16885,7 +16919,10 @@ mod tests {
     fn test_bare_card_exiled_with_source_still_parses() {
         let (rest, c) = parse_inner_condition("a card is exiled with ~").unwrap();
         assert_eq!(rest, "");
-        assert_eq!(c, make_quantity_ge(QuantityRef::CardsExiledBySource, 1));
+        assert_eq!(
+            c,
+            make_quantity_ge(QuantityRef::CardsExiledBySource { card_types: vec![] }, 1)
+        );
     }
 
     #[test]
@@ -18305,12 +18342,35 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 3 },
             } => {}
             other => panic!("expected CardsExiledBySource GE 3, got {other:?}"),
+        }
+    }
+
+    // CR 406.6 + CR 607.2a + CR 205.2a: Negative Zone Portal — a type infix
+    // narrows the linked-exile threshold ("four or more creature cards
+    // exiled with ~" counts only creatures).
+    #[test]
+    fn test_there_are_four_or_more_creature_cards_exiled_with_source() {
+        let (rest, c) =
+            parse_inner_condition("there are four or more creature cards exiled with ~").unwrap();
+        assert_eq!(rest, "");
+        match c {
+            StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::CardsExiledBySource { card_types },
+                    },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 4 },
+            } => {
+                assert_eq!(card_types, vec![TypeFilter::Creature]);
+            }
+            other => panic!("expected filtered CardsExiledBySource GE 4, got {other:?}"),
         }
     }
 
@@ -18325,7 +18385,7 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 2 },
@@ -18342,7 +18402,7 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 1 },
@@ -18362,7 +18422,7 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::GE,
                 rhs: QuantityExpr::Fixed { value: 1 },
@@ -18388,7 +18448,7 @@ mod tests {
             StaticCondition::QuantityComparison {
                 lhs:
                     QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource,
+                        qty: QuantityRef::CardsExiledBySource { .. },
                     },
                 comparator: Comparator::EQ,
                 rhs: QuantityExpr::Fixed { value: 0 },
@@ -23952,7 +24012,7 @@ mod tests {
             let (rest, c) = parse_inner_condition(text).unwrap();
             assert_eq!(rest, "", "{text}");
             let pool = QuantityExpr::Ref {
-                qty: QuantityRef::CardsExiledBySource,
+                qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
             };
             assert_eq!(
                 c,
@@ -27811,6 +27871,47 @@ mod tests {
             ),
             "got {c:?}"
         );
+    }
+
+    /// CR 701.23a + CR 608.2c: only the controller's own "you search your library this way" is
+    /// the guard; the past tense, another player and another zone are not.
+    #[test]
+    fn parse_you_search_library_this_way_condition_reads_only_the_controller_search() {
+        let (rest, condition) =
+            parse_you_search_library_this_way_condition("you search your library this way")
+                .unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            condition,
+            AbilityCondition::ScopedPlayerMatches {
+                filter: PlayerFilter::PerformedActionThisWay {
+                    relation: PlayerRelation::Controller,
+                    action: PlayerActionKind::SearchedLibrary,
+                },
+            }
+        );
+        for text in [
+            "you searched your library this way",
+            "an opponent searches their library this way",
+            "you search your graveyard this way",
+            "they search their library this way",
+            "you search a library this way",
+            "you draw a card this way",
+            "you search your library",
+        ] {
+            assert!(
+                parse_you_search_library_this_way_condition(text).is_err(),
+                "{text}"
+            );
+        }
+        // Regression guard: the population "who ... this way" path ("each player who searched their
+        // library this way", Natural Balance) still reads the same action from the shared verb table.
+        let (rest, action) = crate::parser::oracle_quantity::parse_who_action_this_way(
+            "who searched their library this way",
+        )
+        .unwrap();
+        assert!(rest.is_empty(), "leftover {rest:?}");
+        assert_eq!(action, PlayerActionKind::SearchedLibrary);
     }
 
     /// CR 121 + CR 608.2c: the draw-count gate reads the printed threshold and

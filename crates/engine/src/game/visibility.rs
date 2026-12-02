@@ -161,6 +161,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::RippleBottomOrder { .. }
         | WaitingFor::RevealUntilBottomOrder { .. }
         | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
@@ -188,6 +189,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -811,17 +813,18 @@ pub(crate) fn identity_projection_for_viewer(
     // CR 701.22a: Scry instructs the player to look at the top N cards of
     // their library before ordering them. Those cards remain in the library,
     // so explicitly preserve their identities for the player making the choice.
-    let scry_visible: HashSet<ObjectId> = if let WaitingFor::ScryChoice {
-        player, ref cards, ..
-    } = state.waiting_for
-    {
-        if can_view_private_for_player(player) {
+    let scry_visible: HashSet<ObjectId> = match &state.waiting_for {
+        WaitingFor::ScryChoice { player, cards } if can_view_private_for_player(*player) => {
             cards.iter().copied().collect()
-        } else {
-            HashSet::new()
         }
-    } else {
-        HashSet::new()
+        WaitingFor::LibraryTopArrangement { chooser, sets }
+            if can_view_private_for_player(*chooser) =>
+        {
+            sets.iter()
+                .flat_map(|set| set.cards.iter().copied())
+                .collect()
+        }
+        _ => HashSet::new(),
     };
 
     // CR 701.25a: "To 'surveil N' means to look at the top N cards of your
@@ -1531,6 +1534,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::UntapLandForMana { .. }
         | GameAction::SpendPoolMana { .. }
         | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
         | GameAction::SelectCards { .. }
         | GameAction::ChooseRemoveCounterCostDistribution { .. }
         | GameAction::SelectCoinFlips { .. }
@@ -1550,6 +1554,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SubmitSideboard { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
@@ -2028,6 +2033,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.pending_trigger_firing = None;
     filtered.stack_trigger_firings.clear();
     filtered.resolving_trigger_firing = None;
+    filtered.resolving_stack_metadata = None;
     // CR 400.2 + CR 401.2: trigger-limit ledgers and the batched zone-change replay
     // guard are rules-execution authority keyed by stable ObjectIds (position handles
     // once hidden), and their occurrences can name a printed card. No viewer consumer
@@ -2880,6 +2886,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // only hidden-info legal targets are rewritten above.
                     repetition_bound: schema.repetition_bound,
                     deliverable_capacity: schema.deliverable_capacity,
+                    // Whether that capacity was measured is a fact about the engine's own
+                    // derivation, public for the same reason.
+                    headroom: schema.headroom,
                     points,
                     convoke_tappable_count,
                 },
@@ -3047,6 +3056,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 source_id,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
             };
+        }
+    }
+
+    // CR 701.20e + CR 723.4: only the chooser's private-view audience sees the cards.
+    if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut filtered.waiting_for {
+        if !can_view_private_for_player(*chooser) {
+            for set in sets {
+                set.cards.fill(ObjectId(0));
+            }
         }
     }
 
@@ -3284,6 +3302,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     frozen.identity.object_id = ObjectId(0);
                 }
             }
+        } else if let crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
+            placement: Some(placement),
+            ..
+        } = &mut pending.phase
+        {
+            placement
+                .survivors
+                .retain(|(searcher, _)| can_view_scoped_search_private(*searcher));
         }
     }
     // CR 101.4 + CR 701.20a: player-scoped hand-reveal selections remain
@@ -4128,7 +4154,40 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// Views reference seat metadata directly so unchanged back assignments can be
+/// retained independently of changing interaction and derived-view fields.
+fn project_card_back_seats(state: &GameState) -> Option<BTreeMap<ObjectId, PlayerId>> {
+    let sleeved: HashSet<_> = state
+        .players
+        .iter()
+        .filter(|player| player.sleeve.get().is_some())
+        .map(|player| player.id)
+        .collect();
+    if sleeved.is_empty() {
+        return None;
+    }
+    let shared_library = state.shared_zone_holder(Zone::Library).is_some();
+    let shared_graveyard = state.shared_zone_holder(Zone::Graveyard).is_some();
+    let seats: BTreeMap<_, _> = state
+        .objects
+        .iter()
+        .filter_map(|(id, object)| {
+            if (object.zone == Zone::Library
+                && (shared_library || !object.display_visible_to_viewer))
+                || (object.zone == Zone::Graveyard && shared_graveyard)
+            {
+                return None;
+            }
+            sleeved
+                .contains(&object.owner)
+                .then_some((*id, object.owner))
+        })
+        .collect();
+    (!seats.is_empty()).then_some(seats)
 }
 
 /// CR 401.2 + CR 401.4: Break the identity-to-position link in a hidden ordered
@@ -5957,6 +6016,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
 }
 
 fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRecord) {
+    record.library_pile_seat = Default::default();
     record.name = HIDDEN_CARD_NAME.to_string();
     record.core_types.clear();
     record.subtypes.clear();
@@ -8911,11 +8971,38 @@ mod tests {
                 4,
                 Box::new(|state: &mut GameState| {
                     state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        completion: Default::default(),
                         ability: effect(),
                         phase: ScopedLibrarySearchPhase::Delivering {
+                            placement: None,
                             search_keys: vec![owner],
                         },
                         after_scope: Some(effect()),
+                    });
+                }),
+            ),
+            (
+                "pending_scoped_library_search with placement",
+                "/pending_scoped_library_search/".to_string(),
+                2,
+                Box::new(|state: &mut GameState| {
+                    use crate::types::ability::LibraryPosition;
+                    use crate::types::game_state::{
+                        ScopedLibrarySearchCompletion, ScopedShufflePlacement,
+                    };
+                    state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+                        ability: effect(),
+                        completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                            position: LibraryPosition::Top,
+                        },
+                        phase: ScopedLibrarySearchPhase::Delivering {
+                            search_keys: vec![owner],
+                            placement: Some(ScopedShufflePlacement {
+                                position: LibraryPosition::Top,
+                                survivors: vec![(owner, ObjectIncarnationRef::of(paid, 0))],
+                            }),
+                        },
+                        after_scope: None,
                     });
                 }),
             ),
@@ -11232,6 +11319,7 @@ mod tests {
         );
         let source_id = ObjectId(99);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
                     name: "test scoped search".to_string(),
@@ -11322,6 +11410,86 @@ mod tests {
     }
 
     #[test]
+    fn scoped_shuffle_placement_projection_omits_hidden_rows_and_roundtrips() {
+        use crate::types::ability::LibraryPosition;
+        use crate::types::game_state::{
+            ScopedLibrarySearchCompletion, ScopedLibrarySearchPhase, ScopedShufflePlacement,
+        };
+        let mut state = GameState::new(FormatConfig::free_for_all(), 4, 42);
+        let observer = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let latched_controller = PlayerId(3);
+        let survivors: Vec<_> = [(p1, vec![p1, latched_controller]), (p2, vec![p2])]
+            .into_iter()
+            .map(|(searcher, audience)| {
+                let id = create_object(
+                    &mut state,
+                    CardId(1),
+                    searcher,
+                    "Private find".into(),
+                    Zone::Library,
+                );
+                let identity = ObjectIncarnationRef::from_object(&state.objects[&id]);
+                state.active_library_searches.insert(
+                    ActiveLibrarySearch::try_new(
+                        searcher,
+                        searcher,
+                        Some(searcher),
+                        audience,
+                        vec![(searcher, Zone::Library, identity)],
+                    )
+                    .unwrap(),
+                );
+                (searcher, identity)
+            })
+            .collect();
+        assert_eq!(survivors[0].1.incarnation, survivors[1].1.incarnation);
+        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            ability: Box::new(ResolvedAbility::new(
+                Effect::Shuffle {
+                    target: TargetFilter::Controller,
+                },
+                Vec::new(),
+                ObjectId(99),
+                observer,
+            )),
+            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
+                position: LibraryPosition::Top,
+            },
+            phase: ScopedLibrarySearchPhase::Delivering {
+                search_keys: vec![p1, p2],
+                placement: Some(ScopedShufflePlacement {
+                    position: LibraryPosition::Top,
+                    survivors: survivors.clone(),
+                }),
+            },
+            after_scope: None,
+        });
+
+        for (viewer, expected) in [
+            (observer, &survivors[..0]),
+            (p1, &survivors[..1]),
+            (latched_controller, &survivors[..1]),
+            (p2, &survivors[1..]),
+        ] {
+            let view = filter_state_for_viewer(&state, viewer);
+            let restored: GameState =
+                serde_json::from_value(serde_json::to_value(&view).unwrap()).unwrap();
+            for projected in [view, restored] {
+                let ScopedLibrarySearchPhase::Delivering {
+                    placement: Some(placement),
+                    ..
+                } = projected.pending_scoped_library_search.unwrap().phase
+                else {
+                    panic!("the viewer must retain the delivery phase");
+                };
+                assert_eq!(placement.survivors, expected);
+            }
+        }
+    }
+
+    #[test]
     fn scoped_hidden_search_uses_latched_audience_after_live_control_changes() {
         let p0 = PlayerId(0);
         let latched_controller = PlayerId(1);
@@ -11357,6 +11525,7 @@ mod tests {
         state.active_player = p0;
         state.turn_decision_controller = Some(live_controller);
         state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+            completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
                     name: "latched scoped search test".to_string(),
@@ -15612,6 +15781,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(3),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 3,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: slot.clone(),
                     kind: DecisionPointKind::Targets {
@@ -16041,6 +16211,7 @@ mod tests {
                 leading_aims: Vec::new(),
                 counted_take: Default::default(),
                 period: Default::default(),
+                deliverable_capacity: Some(3),
             },
         };
         state

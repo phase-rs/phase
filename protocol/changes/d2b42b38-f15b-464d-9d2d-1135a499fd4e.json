@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews.teammates carries the engine-owned per-seat teammate membership behind the Ally indicator. The field is #[serde(default)], so this is a capability bump rather than a parse bump (entry-24 class): the client renders Ally chrome only from the projection, so a pre-bump server/host that omits it would leave a new client showing no Ally labels at all, silently and with no parse error to catch it. Full-game and P2P move in lockstep; no lobby carrier names it."
+}

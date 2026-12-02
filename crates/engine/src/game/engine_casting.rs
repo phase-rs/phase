@@ -80,6 +80,7 @@ impl CastUndoAction {
             | GameAction::SpendPoolMana { .. }
             | GameAction::UnspendPoolMana { .. }
             | GameAction::SelectCards { .. }
+            | GameAction::ArrangeLibraryTop { .. }
             | GameAction::ChooseRemoveCounterCostDistribution { .. }
             | GameAction::SelectCoinFlips { .. }
             | GameAction::SelectDieRolls { .. }
@@ -103,6 +104,7 @@ impl CastUndoAction {
             | GameAction::SubmitSideboard { .. }
             | GameAction::ChoosePlayDraw { .. }
             | GameAction::ChooseStartingPlayer { .. }
+            | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }

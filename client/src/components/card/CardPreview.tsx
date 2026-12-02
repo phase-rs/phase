@@ -27,11 +27,14 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore, type MobileHandGesture } from "../../stores/uiStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import type { BackPresentation } from "../../services/sleeves.ts";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
@@ -53,7 +56,7 @@ import {
 } from "../../viewmodel/attribution.ts";
 
 type CardPreviewArt =
-  | { kind: "back" }
+  | { kind: "back"; sleeve?: BackPresentation }
   | {
       kind: "face";
       src: string | null;
@@ -310,6 +313,7 @@ function CardPreviewInner({
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
+  const sleeve = useObjectBack(previewObjectId);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
   const obj = useGameStore((s) =>
@@ -406,6 +410,15 @@ function CardPreviewInner({
   const altHeld = useUiStore((s) => s.altHeld);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const isMobile = useIsMobile();
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window === "undefined" ? 1440 : window.innerWidth,
+    height: typeof window === "undefined" ? 900 : window.innerHeight,
+  }));
+  useEffect(() => observeViewportSize(() => {
+    setViewport((previous) => previous.width === window.innerWidth && previous.height === window.innerHeight
+      ? previous
+      : { width: window.innerWidth, height: window.innerHeight });
+  }), []);
   const shouldReduceMotion = useReducedMotion();
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const showCardPreviewFooter = usePreferencesStore((s) => s.showCardPreviewFooter) ?? true;
@@ -463,7 +476,7 @@ function CardPreviewInner({
   const activeImage = showOtherFace ? otherFaceImgResult : primaryImage;
   const activeArt: CardPreviewArt = genericFaceDownBack
     || (markerIsPrimary && !activeImage.isLoading && !activeImage.src)
-    ? { kind: "back" }
+    ? { kind: "back", sleeve }
     : {
         kind: "face",
         src: activeImage.src,
@@ -519,22 +532,17 @@ function CardPreviewInner({
     ? activeArt.reload
     : undefined;
   const infoPanelHeight = showCardPreviewFooter && showInfoPanel ? 120 : 0;
-  const portraitPreviewWidth =
-    typeof window === "undefined"
-      ? handPreview ? 300 : 472
-      : handPreview
-        ? Math.min(Math.max(window.innerWidth * 0.18, 190), 300)
-        : Math.min(Math.max(window.innerWidth * 0.26, 220), 472);
+  const portraitPreviewWidth = handPreview
+    ? Math.min(Math.max(viewport.width * 0.18, 190), 300)
+    : Math.min(Math.max(viewport.width * 0.26, 220), 472 * screenScale());
   const previewWidth = activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth;
   const previewHeight =
     (activeRotated
       ? portraitPreviewWidth
-      : typeof window === "undefined"
-        ? 661
-        : Math.min(window.innerHeight * 0.8, portraitPreviewWidth * (7 / 5)))
+      : Math.min(viewport.height * 0.8, portraitPreviewWidth * (7 / 5)))
     + infoPanelHeight;
-  const viewportWidth = typeof window === "undefined" ? 1440 : window.innerWidth;
-  const viewportHeight = typeof window === "undefined" ? 900 : window.innerHeight;
+  const viewportWidth = viewport.width;
+  const viewportHeight = viewport.height;
   const gap = 20;
   const margin = 16;
   const defaultDesktopStyle: React.CSSProperties =
@@ -1045,7 +1053,7 @@ function MobilePreviewOverlay({
         data-card-preview
       >
         {art.kind === "back" ? (
-          <CardBackFallback className="pointer-events-auto max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl" />
+          <CardBackFallback sleeve={art.sleeve} className="pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl" />
         ) : fallback ? (
           <CardArtFallback
             name={fallback.name}
@@ -1103,7 +1111,7 @@ function MobilePreviewOverlay({
           }`}
         >
           {art.kind === "back" ? (
-            <CardBackFallback className="absolute inset-0 h-full w-full" />
+            <CardBackFallback sleeve={art.sleeve} className="absolute inset-0 h-full w-full" />
           ) : fallback ? (
             // The reload lives here, not on the compact peek: that layout
             // dismisses on the pointerdown before a button's click lands.
@@ -1214,8 +1222,8 @@ function CardImagePreview({
         ? "h-[clamp(190px,18vw,300px)] w-[clamp(266px,25.2vw,420px)] max-h-[36vw] max-w-[66vh]"
         : "max-h-[66vh] max-w-[36vw] w-[clamp(190px,18vw,300px)]"
       : isRotated
-        ? "h-[clamp(220px,26vw,472px)] w-[clamp(308px,36.4vw,661px)] max-h-[45vw] max-w-[80vh]"
-        : "max-h-[80vh] max-w-[42vw] w-[clamp(220px,26vw,472px)] md:max-w-[45vw]";
+        ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
+        : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
   const containerClass = renderInfoPanel
     ? mobileMode
@@ -1227,15 +1235,15 @@ function CardImagePreview({
           ? "w-[clamp(266px,25.2vw,420px)] max-w-[66vh]"
           : "max-w-[36vw] w-[clamp(190px,18vw,300px)]"
         : isRotated
-          ? "w-[clamp(308px,36.4vw,661px)] max-w-[80vh]"
-          : "max-w-[42vw] w-[clamp(220px,26vw,472px)] md:max-w-[45vw]"
+          ? "w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-w-[80vh]"
+          : "max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]"
     : frameClass;
   const imageClass = isRotated
     ? mobileMode
       ? "absolute left-1/2 top-1/2 h-[min(56vw,420px)] w-[min(40vw,300px)] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
       : compactDesktop
         ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
-        : "absolute left-1/2 top-1/2 h-[clamp(308px,36.4vw,661px)] w-[clamp(220px,26vw,472px)] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
+        : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
     : `h-full w-full object-cover transition-transform duration-200${flip180 ? " rotate-180" : ""}`;
 
   // Use effective spell cost from engine if available (reflects alt costs, reductions),
@@ -1291,7 +1299,7 @@ function CardImagePreview({
     <div className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}>
       <div className={`${frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}>
         {art.kind === "back" ? (
-          <CardBackFallback className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+          <CardBackFallback sleeve={art.sleeve} className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
         ) : isLoading ? (
           <div
             className={`${frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
@@ -1498,7 +1506,7 @@ function ParsedAbilitiesPanel({
 
   return (
     <div
-      className="w-[clamp(220px,26vw,472px)] overflow-y-auto pointer-events-auto rounded-[3.5%] border border-gray-600 bg-gray-950/95 shadow-2xl backdrop-blur-sm"
+      className="w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] overflow-y-auto pointer-events-auto rounded-[3.5%] border border-gray-600 bg-gray-950/95 shadow-2xl backdrop-blur-sm"
       style={{ maxHeight: maxHeight ?? "80vh" }}
       data-card-hover
     >

@@ -4,6 +4,15 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::game_state::RandomDraw;
+use crate::types::player::PlayerId;
+
+/// CR 101.2 + CR 609.3: A prohibition suppresses shuffling; any possible
+/// remainder of the instruction still happens. CR 800.4a: A departed player
+/// has no library to shuffle.
+pub(crate) fn library_shuffle_is_suppressed(state: &GameState, player: PlayerId) -> bool {
+    !crate::game::players::is_alive(state, player)
+        || crate::game::static_abilities::player_has_static_other(state, player, "CantShuffle")
+}
 
 /// CR 701.24a: Shuffle — randomize the cards in a library.
 pub fn resolve(
@@ -91,19 +100,7 @@ pub fn resolve(
         return Err(EffectError::PlayerNotFound);
     }
 
-    // CR 701.24: "Can't shuffle" suppresses library shuffling. Per CR 701.24d,
-    // if a player would shuffle their library and can't, they don't shuffle.
-    // CR 800.4a + CR 609.3: a player who has left the game no longer has a
-    // library; the instruction does only as much as possible, so it shuffles
-    // nothing. Without this liveness check an owner who conceded in response
-    // still admits a ShuffledLibrary action (which can trigger Cosi's Trickster).
-    // The effect itself still resolves (EffectResolved fires below).
-    let suppressed = !crate::game::players::is_alive(state, target_player)
-        || crate::game::static_abilities::player_has_static_other(
-            state,
-            target_player,
-            "CantShuffle",
-        );
+    let suppressed = library_shuffle_is_suppressed(state, target_player);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Shuffle,

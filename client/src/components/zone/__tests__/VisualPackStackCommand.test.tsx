@@ -40,6 +40,7 @@ vi.mock("../../../hooks/usePlayerId.ts", () => ({
   getPlayerId: () => 0,
   useCanActForWaitingState: () => true,
   usePlayerId: () => 0,
+  usePerspectivePlayerId: () => 0,
 }));
 
 vi.mock("../../../hooks/useIsMobile.ts", () => ({ useIsMobile: () => false }));

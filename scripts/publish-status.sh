@@ -127,7 +127,7 @@ clear_local() {
 # the local emulator and the LIVE object survives, so the operator believes a stale
 # banner is gone while every player still sees it. --force skips the confirmation
 # prompt. Precedent: the expired-object `wrangler r2 object delete` in
-# .github/workflows/preview-server.yml's publish job.
+# .github/workflows/preview-server-publish.yml's publish job.
 clear_remote() {
   local key="$1"
   if [ "$DRY_RUN" = true ]; then

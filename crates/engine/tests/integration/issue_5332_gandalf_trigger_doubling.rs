@@ -122,6 +122,7 @@ fn gandalf_parsed_static_doubles_legendary_reentry_triggers() {
             mana_value: 0,
             controller: P0,
             owner: P0,
+            library_pile_seat: Default::default(),
             arrival: engine::types::game_state::ArrivalIdentity {
                 owner: P0,
                 controller: P0,

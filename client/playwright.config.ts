@@ -7,6 +7,7 @@ import { defineConfig, devices } from "@playwright/test";
  * tested in its place.
  */
 const PREVIEW_URL = "http://127.0.0.1:4173";
+const SETTLEMENT_URL = "http://127.0.0.1:4174";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -29,9 +30,19 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
-  webServer: {
-    command: "pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
-    url: PREVIEW_URL,
-    reuseExistingServer: false,
-  },
+  webServer: [
+    {
+      command: "pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
+      url: PREVIEW_URL,
+      reuseExistingServer: false,
+    },
+    {
+      // No CI flags or workflow changes: build only the proof into a separate
+      // output, with the production app's worker/alias/define configuration.
+      command: "pnpm exec vite build --config vite.settlement.config.ts && pnpm exec vite preview --config vite.settlement.config.ts --host 127.0.0.1 --port 4174 --strictPort",
+      url: `${SETTLEMENT_URL}/p2p-settlement-proof.html`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+  ],
 });

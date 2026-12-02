@@ -9591,14 +9591,40 @@ fn evaluate_replacement_condition(
             }
             _ => false,
         },
-        // CR 502.3 + CR 502.4: untap-step gate. Permanents untap as a turn-based
-        // action during the untap step, and no player receives priority then, so
-        // any `ProposedEvent::Untap` raised while `phase == Untap` is the
-        // turn-based untap (effect-untaps like "untap target creature" occur in
-        // phases that grant priority). Restricts the replacement to the untap
-        // step exactly as the "during [its controller's / your] untap step"
-        // wording requires.
-        ReplacementCondition::DuringUntapStep => state.phase == crate::types::phase::Phase::Untap,
+        // CR 502.3 + CR 502.4 + CR 614.1a + CR 805.4a: untap-step gate with
+        // printed step-owner restriction. Permanents untap as a turn-based
+        // action during the untap step, and no player receives priority then.
+        // Under shared team turns every member of the active team is an active
+        // player, so `is_turn_player` matches "its controller's" / "your" untap
+        // step for any active teammate while excluding opponent-step untaps
+        // granted by Teferi's emblem or Seedborn Muse.
+        ReplacementCondition::DuringUntapStep { step_owner } => {
+            if state.phase != crate::types::phase::Phase::Untap {
+                return false;
+            }
+            match step_owner {
+                None => true,
+                Some(crate::types::ability::PlayerScope::Controller) => {
+                    super::players::is_turn_player(state, controller)
+                }
+                Some(crate::types::ability::PlayerScope::RecipientController) => match event {
+                    ProposedEvent::Untap {
+                        object_id,
+                        applied: _,
+                    } => state
+                        .objects
+                        .get(object_id)
+                        .is_some_and(|obj| super::players::is_turn_player(state, obj.controller)),
+                    _ => false,
+                },
+                Some(crate::types::ability::PlayerScope::Opponent { .. }) => {
+                    super::players::turn_players(state)
+                        .into_iter()
+                        .any(|active| super::players::is_opponent(state, controller, active))
+                }
+                Some(_) => false,
+            }
+        }
         // CR 504.1 + CR 614.1a: draw-step gate. The turn-based draw (CR 504.1)
         // occurs during the active player's draw step; "during your draw step"
         // scopes to `active_player == controller`.

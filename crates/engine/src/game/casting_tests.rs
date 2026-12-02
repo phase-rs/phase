@@ -58632,6 +58632,100 @@ fn has_source_controller_cant_cast(state: &GameState) -> bool {
     })
 }
 
+/// Printed-Conduit board for the gate/completion tests (V1/V2/V3): a real
+/// Conduit of Worlds on the battlefield, real Grizzly Bears in the graveyard
+/// (a funded `{1}{G}` target), a real Memnite in hand (the `{0}` prior-cast
+/// probe), and two real Forests. CR 307.1 + CR 602.5d: the `{T}` ability
+/// activates only as a sorcery, so the board sits at P0's pre-combat main
+/// with priority. Returns the runner plus the Conduit, Bears, and Memnite ids.
+fn setup_printed_conduit() -> (
+    crate::game::scenario::GameRunner,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+) {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let conduit = scenario.add_real_card(P0, "Conduit of Worlds", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let memnite = scenario.add_real_card(P0, "Memnite", Zone::Hand, db);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let runner = scenario.build();
+    (runner, conduit, bears, memnite)
+}
+
+/// Index of printed Conduit's `{T}` ability: its line-1 static lives in
+/// `static_abilities`, so exactly one resolved ability remains.
+fn conduit_activated_index(runner: &crate::game::scenario::GameRunner, conduit: ObjectId) -> usize {
+    let abilities = &runner.state().objects[&conduit].abilities;
+    assert_eq!(
+        abilities.len(),
+        1,
+        "printed Conduit exposes exactly its {{T}} ability, got {}",
+        abilities.len()
+    );
+    abilities
+        .iter()
+        .position(|a| a.kind == AbilityKind::Activated)
+        .expect("printed Conduit's ability is the {T} activated ability")
+}
+
+/// Where driving a printed-Conduit activation stopped: either the paid cast
+/// offer opened (V1) or the ability completed quietly with no offer (V2).
+enum DrivenTo {
+    OfferOpened { hit_card: ObjectId },
+    CompletedQuietly,
+}
+
+/// Activate printed Conduit's `{T}` ability and drive it to the paid-cast
+/// offer or to quiet completion. CR 608.2c + CR 601.2i: with zero prior
+/// casts the resolution opens the `GraveyardPaidCast` offer; with a prior
+/// cast the `QuantityCheck` gate skips the branch and the ability completes.
+/// The loop is order-agnostic: a single legal target may auto-assign (no
+/// `TargetSelection`) or prompt once. Exhaustion panics, so a silently
+/// stalled ability can never read as suppression.
+fn drive_printed_conduit_activation(
+    runner: &mut crate::game::scenario::GameRunner,
+    conduit: ObjectId,
+    bears: ObjectId,
+) -> DrivenTo {
+    let index = conduit_activated_index(runner, conduit);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: conduit,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating printed Conduit's {T} ability must succeed");
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer {
+                kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                ..
+            } => return DrivenTo::OfferOpened { hit_card },
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    })
+                    .expect("choosing the graveyard target must succeed");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    return DrivenTo::CompletedQuietly;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority to resolve the ability must succeed");
+            }
+            other => panic!("unexpected waiting_for while driving Conduit: {other:?}"),
+        }
+    }
+    panic!("driving printed Conduit neither opened the offer nor completed");
+}
+
 /// CR 608.2g + CR 608.2c + CR 601.2i (Steps 5/6/7): accepting Conduit's paid
 /// during-resolution graveyard cast and completing payment casts the targeted
 /// card (it leaves the graveyard onto the stack) AND — because the cast
@@ -58729,6 +58823,113 @@ fn conduit_decline_casts_nothing_and_installs_no_ban() {
     assert!(
         !has_source_controller_cant_cast(runner.state()),
         "declining must not install the self cast-ban (the rider's 'if you do' is false)"
+    );
+}
+
+/// CR 608.2c + CR 601.2i (V1): with zero prior casts this turn, activating
+/// printed Conduit of Worlds' `{T}` ability opens the paid during-resolution
+/// graveyard cast offer for the Bears — the same setup V2 suppresses. The
+/// offer is left unanswered (opening is the claim; the accept/decline paths
+/// are covered by the inline tests above), and the rider is unlatched at
+/// offer time: no self cast-ban yet.
+#[test]
+fn printed_conduit_zero_prior_casts_opens_the_paid_cast_offer() {
+    let (mut runner, conduit, bears, _) = setup_printed_conduit();
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach: the Bears start in the graveyard"
+    );
+    match drive_printed_conduit_activation(&mut runner, conduit, bears) {
+        DrivenTo::OfferOpened { hit_card } => assert_eq!(
+            hit_card, bears,
+            "the paid offer must target the graveyard Bears"
+        ),
+        DrivenTo::CompletedQuietly => {
+            panic!("zero prior casts must open the paid-cast offer, not complete quietly")
+        }
+    }
+    assert!(
+        runner.state().objects[&conduit].tapped,
+        "reach: activating tapped Conduit"
+    );
+    assert!(
+        !has_source_controller_cant_cast(runner.state()),
+        "the self cast-ban must not be installed before the paid cast commits"
+    );
+}
+
+/// CR 608.2c + CR 601.2i (V2+V3): after P0 casts (and resolves) a real spell
+/// this turn — Memnite, `{0}`, journaled in `spells_cast_this_turn_by_player`
+/// (V3) — resolving the same printed-Conduit `{T}` activation opens NO
+/// `GraveyardPaidCast` offer: the `QuantityCheck` gate skips the cast branch,
+/// the ability completes to Priority with an empty stack and no continuation,
+/// the Bears stay in the graveyard, and no self cast-ban is installed.
+/// Paired with V1 (same setup offers) and the accept/decline tests, this
+/// proves the census-cited clause in full (gate + offer + rider).
+#[test]
+fn conduit_prior_cast_this_turn_suppresses_the_paid_cast_offer() {
+    let (mut runner, conduit, bears, memnite) = setup_printed_conduit();
+
+    // V3: the prior cast is real — Memnite resolves to the battlefield and
+    // the journal records exactly one spell cast by P0 this turn, so a
+    // silently failed setup cast can no longer masquerade as suppression.
+    runner.cast(memnite).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&memnite].zone,
+        Zone::Battlefield,
+        "the prior Memnite cast must have resolved"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .spells_cast_this_turn_by_player
+            .get(&PlayerId(0))
+            .map(|records| records.len())
+            .unwrap_or(0),
+        1,
+        "the journal must record exactly the one prior Memnite cast"
+    );
+
+    match drive_printed_conduit_activation(&mut runner, conduit, bears) {
+        DrivenTo::CompletedQuietly => {}
+        DrivenTo::OfferOpened { .. } => {
+            panic!("no paid-cast offer may open after a spell was cast this turn")
+        }
+    }
+    // Completion boundary: the gated ability settled fully — Priority back
+    // to P0, nothing left on the stack, no resolving carrier, no stashed
+    // continuation — so a stall regression cannot read as suppression.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "the gated activation must complete back to P0 priority"
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "the gated activation must leave the stack empty"
+    );
+    assert!(
+        runner.state().resolving_stack_entry.is_none(),
+        "no resolving carrier may be left behind"
+    );
+    assert!(
+        runner.state().active_ability_continuation().is_none(),
+        "no ability continuation may be left behind"
+    );
+    assert!(
+        runner.state().objects[&conduit].tapped,
+        "reach: activating tapped Conduit"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "the gated cast must leave the Bears in the graveyard"
+    );
+    assert!(
+        !has_source_controller_cant_cast(runner.state()),
+        "the gated cast must not install the self cast-ban"
     );
 }
 

@@ -6,6 +6,7 @@
 //! `RespondToShortcut` actions, the CR 732.4 all-mandatory no-loss draw, and the
 //! conservative Shorten → priority window.
 
+use crate::loop_period_remade_token_source::repetitions;
 use engine::analysis::decision_template::{
     AnnouncementSubject, ChoicePoint, DecisionGroupKey, DecisionKind, DecisionPoint,
     DecisionPointKind, DecisionSlot, DecisionTemplate, IterationCount, PinnedDecision, Ranking,
@@ -521,6 +522,477 @@ fn printed_energy_activation_period_reaches_the_recorded_offer_and_replays_each_
         robots(&refused) >= 4,
         "each replayed period creates its Robot"
     );
+}
+
+/// CR 107.14 + CR 732.2a: Paying energy costs records the per-turn payment in
+/// `energy_paid_or_lost_this_turn`. When this tally nears `u32::MAX`, the counting replay
+/// in period confirmation probes successive payments until tally addition fails.
+/// The failure must propagate as a typed refusal (`LifeChangeUnrepresentable`) rather than
+/// panicking on `expect` in costs resolution (#10543).
+#[test]
+fn printed_energy_counting_replay_stops_on_tally_overflow_without_panicking() {
+    let (mut state, line) = setup_energy_activation_loop(false, 0);
+    let index = energy_activation_index(&state, line);
+
+    // Initial tally: 1 cycle of 3 energy is performed before the offer,
+    // so setting tally to (u32::MAX - 9) - 3 = u32::MAX - 12 brings the offer frame
+    // to exactly u32::MAX - 9, leaving room for exactly 3 counted payments (3 * 3 = 9).
+    state.players[P0.0 as usize].energy_paid_or_lost_this_turn = u32::MAX - 12;
+
+    for _ in 1..=3 {
+        energy_activation_period(&mut state, line, index);
+        if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+            break;
+        }
+    }
+
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        panic!("expected LoopShortcut offer, got {:?}", state.waiting_for);
+    };
+    assert_eq!(
+        state.players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX - 9,
+        "one live period paid {{E}}{{E}}{{E}} before the offer"
+    );
+    assert_eq!(
+        schema.deliverable_capacity, 3,
+        "the counting replay stopped on the 4th probe when u32 overflowed and bounded spend to 3"
+    );
+
+    // Taking the 3 repetitions replays the payments to the exact limit without panicking.
+    take_recorded(&mut state, 3);
+    assert_eq!(
+        state.players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX
+    );
+}
+
+/// CR 107.14 + CR 732.2a: When `energy_paid_or_lost_this_turn` cannot fit further cycles,
+/// the payment settlement in costs propagates `EngineError::LifeChangeUnrepresentable`
+/// cleanly without panicking (#10543).
+#[test]
+fn printed_energy_initial_confirmation_refuses_when_cycle_unrepresentable_without_panicking() {
+    // Positive control: the exact same setup with headroom (energy_paid_or_lost_this_turn left at
+    // zero) certifies and reaches WaitingFor::LoopShortcut within the same live periods, proving
+    // the withheld offer below is attributable specifically to unrepresentable tally headroom.
+    let (mut control_state, control_line) = setup_energy_activation_loop(false, 3);
+    let control_index = energy_activation_index(&control_state, control_line);
+    let mut control_offered = false;
+    for _ in 1..=2 {
+        energy_activation_period(&mut control_state, control_line, control_index);
+        if matches!(control_state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+            control_offered = true;
+            break;
+        }
+    }
+    assert!(
+        control_offered,
+        "positive control with headroom must reach WaitingFor::LoopShortcut, got {:?}",
+        control_state.waiting_for
+    );
+
+    let (mut state, line) = setup_energy_activation_loop(false, 3);
+    let index = energy_activation_index(&state, line);
+
+    // Three modules refund the energy cost, so this is an unbounded loop.
+    // Each period pays 3 energy.
+    // Starting at u32::MAX - 7:
+    // - Live cycle 1 succeeds: pays 3, leaving tally at u32::MAX - 4.
+    //   The confirmer's 2-cycle replay replays cycle 1 (tally becomes MAX - 1) and
+    //   cycle 2 (overflows MAX), returning OfferRefusal::LifeChangeUnrepresentable.
+    //   The offer is withheld and priority remains.
+    // - Live cycle 2 succeeds: pays 3, leaving tally at u32::MAX - 1.
+    //   The confirmer replays and overflows again, leaving priority.
+    state.players[P0.0 as usize].energy_paid_or_lost_this_turn = u32::MAX - 7;
+    energy_activation_period(&mut state, line, index);
+    assert_eq!(
+        state.players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX - 4
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "after live cycle 1, offer must be withheld because confirmer cycle 2 overflows; got {:?}",
+        state.waiting_for
+    );
+
+    energy_activation_period(&mut state, line, index);
+    assert_eq!(
+        state.players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX - 1
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "after live cycle 2, offer must be withheld again, leaving priority; got {:?}",
+        state.waiting_for
+    );
+}
+
+const PRIMAL_PRAYERS: &str = "When this enchantment enters, you get {E}{E} (two energy counters).\nYou may cast creature spells with mana value 3 or less by paying {E} rather than paying their mana costs. If you cast a spell this way, you may cast it as though it had flash.";
+
+/// CR 107.14 + CR 118.9 + CR 601.2f/h: casting a creature spell via Primal Prayers' printed
+/// alternative cost of paying {E} when energy_paid_or_lost_this_turn overflows returns
+/// EngineError::LifeChangeUnrepresentable and rolls back the cast attempt (#10543).
+#[test]
+fn cast_paying_energy_overflow_returns_life_change_unrepresentable_and_rolls_back() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Primal Prayers", PRIMAL_PRAYERS);
+    let bears = scenario
+        .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().players[P0.0 as usize].energy = 5;
+    runner.state_mut().players[P0.0 as usize].energy_paid_or_lost_this_turn = u32::MAX;
+
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bears,
+            card_id: runner.state().objects[&bears].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast begins and prompts for optional alternative cost choice");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ));
+    let err = runner.act(GameAction::DecideOptionalCost { index: 0 });
+
+    assert!(
+        matches!(
+            err,
+            Err(EngineError::LifeChangeUnrepresentable { player }) if player == P0
+        ),
+        "energy payment overflow paying Primal Prayers alternative cost must return LifeChangeUnrepresentable, got {:?}",
+        err
+    );
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX
+    );
+}
+
+const HARNESSED_LIGHTNING: &str = "Choose target creature. You get {E}{E}{E} (three energy counters), then you may pay any amount of {E}. Harnessed Lightning deals that much damage to that creature.";
+
+/// CR 107.14 + CR 107.1c: the printed Harnessed Lightning, cast and resolved through its own
+/// "pay any amount of {E}" prompt while the per-turn paid-or-lost tally has room for exactly four
+/// more. The prompt the spell mints publishes that room as its maximum — not the twelve energy the
+/// reserve holds — one past it is refused with the prompt still open, and paying it lands the tally
+/// exactly on its stored limit and deals that much damage (#10543).
+#[test]
+fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_tally_limit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ogre = scenario.add_creature(P1, "Target Ogre", 2, 6).id();
+    let lightning = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harnessed Lightning", true, HARNESSED_LIGHTNING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().players[P0.0 as usize].energy = 9;
+    runner.state_mut().players[P0.0 as usize].energy_paid_or_lost_this_turn = u32::MAX - 4;
+
+    let outcome = runner
+        .cast(lightning)
+        .target_object(ogre)
+        .accept_optional()
+        .resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource,
+            max,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *resource,
+                engine::types::game_state::PayableResource::Energy
+            );
+            assert_eq!(
+                *max, 4,
+                "the minted prompt offers what the paid-or-lost tally can still record, not the \
+                 reserve"
+            );
+        }
+        other => panic!("expected the printed energy prompt, got {other:?}"),
+    }
+    assert!(
+        runner.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "the spell's {{1}}{{R}} was paid"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].energy,
+        12,
+        "reach guard: the spell's own three energy resolved before the prompt"
+    );
+
+    let over = runner.act(GameAction::SubmitPayAmount { amount: 5 });
+    assert!(
+        matches!(over, Err(EngineError::InvalidAction(_))),
+        "one past the published maximum is outside the prompt's legal range, got {over:?}"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice { max: 4, .. }
+        ),
+        "the refusal keeps the minted prompt open, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 4 })
+        .expect("the published maximum is payable");
+    let player = &runner.state().players[P0.0 as usize];
+    assert_eq!(player.energy, 8, "four energy paid");
+    assert_eq!(
+        player.energy_paid_or_lost_this_turn,
+        u32::MAX,
+        "the payment lands the tally exactly on its stored limit"
+    );
+    assert_eq!(
+        runner.state().objects[&ogre].damage_marked,
+        4,
+        "Harnessed Lightning deals the amount paid"
+    );
+    assert_eq!(runner.state().objects[&lightning].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// CR 107.14: a parked energy prompt restored from a predecessor's save publishes the maximum
+/// its own reducer accepts. The printed Harnessed Lightning prompt is parked with the tally's
+/// room at four; a predecessor minted the bare twelve-energy reserve as `max`, which the submit
+/// guard refuses past four. Checked restore re-derives the bound through the same
+/// `max_representable_energy_spend` authority, so the displayed maximum is four and paying it
+/// continues to the damage (#10543).
+#[test]
+fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ogre = scenario.add_creature(P1, "Target Ogre", 2, 6).id();
+    let lightning = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harnessed Lightning", true, HARNESSED_LIGHTNING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().players[P0.0 as usize].energy = 9;
+    runner.state_mut().players[P0.0 as usize].energy_paid_or_lost_this_turn = u32::MAX - 4;
+    let _ = runner
+        .cast(lightning)
+        .target_object(ogre)
+        .accept_optional()
+        .resolve();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice { max: 4, .. }
+        ),
+        "reach guard: the live mint publishes the tally's room, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // The predecessor's payload: the same parked prompt, its `max` the bare reserve.
+    let mut predecessor = serde_json::to_value(runner.state()).expect("the prompt serializes");
+    let prompt = &mut predecessor["waiting_for"]["data"];
+    assert_eq!(
+        prompt["max"], 4,
+        "reach guard: the key being rewritten is the maximum"
+    );
+    prompt["max"] = serde_json::json!(12);
+
+    let mut restored = restore_runner(predecessor);
+    assert!(
+        matches!(
+            restored.state().waiting_for,
+            WaitingFor::PayAmountChoice { max: 4, .. }
+        ),
+        "checked restore narrows the predecessor's maximum to what one payment can record, got {:?}",
+        restored.state().waiting_for
+    );
+    {
+        use engine::types::interaction::{InteractionOpportunityResponse, InteractionResponseSpec};
+        let mut bound = restored.state().clone();
+        engine::game::interaction::bind_interaction_authority(
+            &mut bound,
+            engine::types::interaction::InteractionSessionId("energy".into()),
+        )
+        .expect("the parked prompt binds an interaction authority");
+        let filtered = engine::game::visibility::filter_state_for_viewer(&bound, P0);
+        let view = engine::game::interaction::derive_viewer_interaction(&bound, &filtered, P0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("the payer reads one energy opportunity, got {view:?}");
+        };
+        assert!(
+            matches!(
+                &opportunity.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Number { max: 4, .. },
+                    ..
+                }
+            ),
+            "the public projection advertises the narrowed maximum, got {:?}",
+            opportunity.response
+        );
+    }
+
+    let over = restored.act(GameAction::SubmitPayAmount { amount: 5 });
+    assert!(
+        matches!(over, Err(EngineError::InvalidAction(_))),
+        "one past the restored maximum is outside the prompt's range, got {over:?}"
+    );
+    restored
+        .act(GameAction::SubmitPayAmount { amount: 4 })
+        .expect("the restored maximum is payable");
+    assert_eq!(restored.state().players[P0.0 as usize].energy, 8);
+    assert_eq!(
+        restored.state().objects[&ogre].damage_marked,
+        4,
+        "the restored prompt continues to Harnessed Lightning's damage"
+    );
+    assert!(restored.state().stack.is_empty());
+}
+
+/// CR 107.14: the printed Harnessed Lightning, cast and resolved through its own
+/// "pay any amount of {E}" prompt while the player has an energy reserve above i32::MAX
+/// and the per-turn paid-or-lost tally has room for the full signed limit.
+/// The prompt the spell mints publishes i32::MAX as its maximum — not the reserve —
+/// one past it is refused with the prompt still open, and paying i32::MAX lands the
+/// tally exactly on the signed limit and deals that much damage (#10543).
+#[test]
+fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_signed_limit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ogre = scenario.add_creature(P1, "Target Ogre", 2, 6).id();
+    let lightning = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harnessed Lightning", true, HARNESSED_LIGHTNING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    // Reserve above i32::MAX, tally at zero so the signed limit is decisive.
+    runner.state_mut().players[P0.0 as usize].energy = i32::MAX as u32 + 100;
+    runner.state_mut().players[P0.0 as usize].energy_paid_or_lost_this_turn = 0;
+
+    let outcome = runner
+        .cast(lightning)
+        .target_object(ogre)
+        .accept_optional()
+        .resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::PayAmountChoice {
+            player,
+            resource,
+            max,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *resource,
+                engine::types::game_state::PayableResource::Energy
+            );
+            assert_eq!(
+                *max,
+                i32::MAX as u32,
+                "the minted prompt offers the signed representable limit, not the reserve"
+            );
+        }
+        other => panic!("expected the printed energy prompt, got {other:?}"),
+    }
+    assert!(
+        runner.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "the spell's {{1}}{{R}} was paid"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].energy,
+        i32::MAX as u32 + 103,
+        "reach guard: the spell's own three energy resolved before the prompt"
+    );
+
+    let over = runner.act(GameAction::SubmitPayAmount {
+        amount: i32::MAX as u32 + 1,
+    });
+    assert!(
+        matches!(over, Err(EngineError::InvalidAction(ref msg)) if msg.contains("outside legal range")),
+        "one past the signed limit is refused by the prompt's range check, got {over:?}"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice { max, .. } if max == i32::MAX as u32
+        ),
+        "the refusal keeps the minted prompt open, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::SubmitPayAmount {
+            amount: i32::MAX as u32,
+        })
+        .expect("the signed limit is payable");
+    let player = &runner.state().players[P0.0 as usize];
+    assert_eq!(player.energy, 103, "i32::MAX energy paid");
+    assert_eq!(
+        player.energy_paid_or_lost_this_turn,
+        i32::MAX as u32,
+        "the payment lands the tally exactly on the signed limit"
+    );
+    // The ogre dies from the damage, so check the DamageDealt event for the amount.
+    let damage_dealt = result.events.iter().find_map(|e| match e {
+        GameEvent::DamageDealt { amount, .. } => Some(*amount),
+        _ => None,
+    });
+    assert_eq!(
+        damage_dealt,
+        Some(i32::MAX as u32),
+        "Harnessed Lightning deals the amount paid"
+    );
+    // The ogre should be in the graveyard (destroyed by lethal damage).
+    assert_eq!(runner.state().objects[&ogre].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&lightning].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 
 /// CR 107.14 + CR 601.2f + CR 732.2a/c: three printed Modules refund Assembly Line's
@@ -1525,6 +1997,7 @@ fn loop_shortcut_acting_player_reads_proposer() {
         leading_aims: Vec::new(),
         counted_take: Default::default(),
         period: Default::default(),
+        deliverable_capacity: Some(1000),
     };
     let wf_r = WaitingFor::RespondToShortcut {
         player: P2,
@@ -1870,7 +2343,10 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         unbounded: vec![],
         rising: vec![],
         win_kind: Some(WinKind::LethalDamage),
-        win_kind_at: None,
+        // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
+        // take ends at, as every production mint does — here the last repetition the engine's
+        // budget drives, so every place below it stays inside the sequence.
+        win_kind_at: Some(1_000),
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
@@ -1946,6 +2422,7 @@ fn declare_illegal_pin_falls_back_legal_ingests() {
         // capacity at the global cap.
         repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
         deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+        headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
         points: vec![DecisionPoint {
             slot: slot.clone(),
             kind: DecisionPointKind::Targets {
@@ -3611,6 +4088,7 @@ fn loop_shortcut_schema_redacts_hidden_targets_for_non_controller() {
         // capacity at the global cap.
         repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
         deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+        headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
         points: vec![DecisionPoint {
             slot,
             kind: DecisionPointKind::Targets {
@@ -3777,6 +4255,7 @@ fn respond_to_shortcut_template_redacts_a_hidden_pin_for_non_proposers() {
                 leading_aims: Vec::new(),
                 counted_take: Default::default(),
                 period: Default::default(),
+                deliverable_capacity: Some(3),
             },
         };
         state
@@ -4149,9 +4628,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
 
     // ── the classifier's own reach-guard: the enum was actually found ──
     let total = enum_variants(&enum_src, "WaitingFor").len();
+    // 151: + `LibraryTopArrangement`, which carries no `DecisionTemplate`.
+    // 152: + `ChooseDrawStepOrder`, which carries no `DecisionTemplate`.
     assert_eq!(
-        total, 150,
-        "`WaitingFor` has 150 variants at this tip, read off the `syn` parse. This number is \
+        total, 152,
+        "`WaitingFor` has 152 variants at this tip, read off the `syn` parse. This number is \
          pinned so a variant REMOVED is as visible as one added; if you added a variant and it \
          carries no `DecisionTemplate`, update this number. A wildly different count means the \
          reader lost its anchor, and every assertion below would then be measuring an empty enum"
@@ -4253,6 +4734,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // `GameAction::SelectCards` in `engine_resolution_choices`. Measured, not inferred
     // from the diff: that body holds NO `DecisionTemplate` (zero matches), so it is not a
     // third carrier and the carrier assertion below is unchanged by it.
+
+    // 151 ⇒ 152 is ADJUDICATED: CR 121.2d + CR 805.6a shared-team draw-step ordering added
+    // `ChooseDrawStepOrder { player: PlayerId, candidates: Vec<PlayerId>, ordered: Vec<PlayerId> }`.
+    // Its body holds NO `DecisionTemplate`, directly or through a field type, and carries only
+    // public seat ids, so neither the carrier assertion nor the redaction loop changes.
 
     let carriers = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, true);
     assert_eq!(
@@ -5225,6 +5711,88 @@ fn migrated_dump_decodes_through_both_decoders_and_unmigrated_through_neither() 
 /// its call) ⇒ the `0` arm decodes `Ok` ⇒ FAILS. The wire-`5` arm is the anti-vacuity half:
 /// it proves the mutation instrument reaches the field and that the invariant refuses `0`
 /// specifically rather than refusing every mutated save.
+/// CR 732.2a: a restored proposal's deliverable capacity is a PROOF, never a default. A save
+/// that omits the field (written before it existed) and one that states zero prove no count and
+/// fail the load; an explicit full-budget capacity is a proof and loads.
+#[test]
+fn a_wire_proposal_without_a_proved_capacity_fails_the_load() {
+    let json = gunzip_dump(include_bytes!(
+        "../fixtures/tenacity_exquisite_blood_4p.json.gz"
+    ));
+    let envelope: serde_json::Value =
+        serde_json::from_str(&json).expect("dump envelope parses as JSON");
+    let base = envelope["gameState"].clone();
+
+    let with_capacity = |capacity: Option<u32>| {
+        let proposal = engine::analysis::loop_check::ShortcutProposal {
+            proposer: engine::types::player::PlayerId(0),
+            predicted_winner: None,
+            count: engine::analysis::decision_template::IterationCount::Fixed(2),
+            unbounded: vec![],
+            rising: vec![],
+            win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
+            win_kind_at: None,
+            template: None,
+            per_cycle: None,
+            shortened_by: None,
+            published_declaration: None,
+            leading_aims: Vec::new(),
+            counted_take: Default::default(),
+            period: Default::default(),
+            deliverable_capacity: capacity,
+        };
+        let waiting = engine::types::game_state::WaitingFor::RespondToShortcut {
+            player: engine::types::player::PlayerId(1),
+            remaining_players: vec![],
+            proposal,
+        };
+        let mut v = base.clone();
+        v["waiting_for"] = serde_json::to_value(&waiting).expect("a WaitingFor serializes");
+        if capacity.is_none() {
+            v["waiting_for"]["data"]["proposal"]
+                .as_object_mut()
+                .expect("the proposal is an object")
+                .remove("deliverable_capacity")
+                .expect("the field was serialized before removal");
+        }
+        v
+    };
+
+    let omitted = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+        with_capacity(None),
+    )
+    .expect_err("an omitted capacity proves nothing and must fail the load")
+    .to_string();
+    assert!(
+        omitted.contains("deliverable_capacity"),
+        "the rejection must name the field, got: {omitted}"
+    );
+
+    let zero = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
+        with_capacity(Some(0)),
+    )
+    .expect_err("a stated zero capacity proves no count and must fail the load")
+    .to_string();
+    assert!(
+        zero.contains("deliverable_capacity"),
+        "the rejection must name the field, got: {zero}"
+    );
+
+    assert!(
+        serde_json::from_value::<engine::types::game_state::PersistedGameState>(with_capacity(
+            Some(1_000)
+        ))
+        .is_ok(),
+        "an explicit full-budget capacity is a proof and must load"
+    );
+    assert!(
+        serde_json::from_value::<engine::types::game_state::PersistedGameState>(with_capacity(
+            Some(2)
+        ))
+        .is_ok(),
+        "a narrowed capacity is a proof and must load"
+    );
+}
 /// A PRE-SPLIT persisted offer decodes to the boundedness verdict it had, through both
 /// production raw-JSON ingresses, plus the zero the load still refuses.
 ///
@@ -5822,6 +6390,7 @@ fn template_none_against_a_pin_consuming_schema_falls_back_to_manual_play() {
         iteration_count: IterationCount::Fixed(1),
         repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
         deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+        headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
         points: vec![DecisionPoint {
             slot: DecisionSlot::first(source, ChoicePoint::AnnouncedTarget),
             kind: DecisionPointKind::Targets {
@@ -8678,6 +9247,475 @@ fn bounded_fixed_count_commits_exactly_n_periods() {
     }
 }
 
+/// CR 732.1b + CR 732.2c: a recorded take of the real Dina/Conqueror drain keeps its first and last
+/// repetition. One repetition: a Dina, Soul Steeper trigger ("Whenever you gain life, each opponent
+/// loses 1 life.") makes P1, P2 and P3 each lose 1 (CR 119.3); each loss triggers Bloodthirsty
+/// Conqueror ("Whenever an opponent loses life, you gain that much life.") once (CR 603.2c); one of
+/// those resolves and P0 gains 1, and the Dina trigger that gain makes goes on top of the other two
+/// (CR 405.2) and resolves first (CR 405.5).
+#[test]
+fn a_recorded_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
+    const P3: PlayerId = PlayerId(3);
+    for (count, kept) in [(1, vec![1]), (2, vec![1, 2]), (3, vec![1, 3])] {
+        let mut state = restore_dump(&gunzip_dump(include_bytes!(
+            "../fixtures/dina_conqueror_4p.json.gz"
+        )));
+        drive_to_bounded_offer(&mut state, 400).expect("the bounded offer");
+        let WaitingFor::LoopShortcut { proposer, .. } = &state.waiting_for else {
+            unreachable!("the bounded offer")
+        };
+        assert_eq!(*proposer, P0);
+        let offered: Vec<i32> = state.players.iter().map(|p| p.life).collect();
+
+        let result = take_recorded(&mut state, count);
+
+        assert_eq!(
+            markers(&result.events),
+            kept.iter()
+                .map(|repetition| (P0, *repetition))
+                .collect::<Vec<_>>(),
+            "Fixed({count})"
+        );
+        for events in repetitions(&result.events) {
+            let mut changes: Vec<(PlayerId, i32)> = events
+                .iter()
+                .filter_map(|event| match *event {
+                    GameEvent::LifeChanged {
+                        player_id, amount, ..
+                    } => Some((player_id, amount)),
+                    _ => None,
+                })
+                .collect();
+            changes.sort();
+            assert_eq!(
+                changes,
+                [(P0, 1), (P1, -1), (P2, -1), (P3, -1)],
+                "Fixed({count})"
+            );
+        }
+        let per_repetition = [1, -1, -1, -1];
+        let expected: Vec<i32> = offered
+            .iter()
+            .zip(per_repetition)
+            .map(|(life, delta)| life + count as i32 * delta)
+            .collect();
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            expected,
+            "Fixed({count})"
+        );
+    }
+}
+
+/// CR 732.2a + CR 119.3: the real Dina/Conqueror drain near the life limit (#10543). With P0
+/// at `i32::MAX - 2` on the offer frame and opponents holding enough life for 30 repetitions,
+/// the offer's exact-gain sizing (the engine's `repetition_budget`) bounds declaration at the two
+/// gains that land in full at or below the cap; declaring three exceeds the offer's capacity and
+/// is handed back, and taking two completes and lands P0 on `i32::MAX`.
+#[test]
+fn a_recorded_take_of_the_dina_drain_near_the_life_limit_is_bounded_and_lands_on_max() {
+    let mut state = restore_dump(&gunzip_dump(include_bytes!(
+        "../fixtures/dina_conqueror_4p.json.gz"
+    )));
+    // P0 gains 1 life across the detection beats to the offer; starting at MAX-3 lands P0 at
+    // MAX-2 on the offer frame.
+    state.players[0].life = i32::MAX - 3;
+    drive_to_bounded_offer(&mut state, 400).expect("the bounded offer");
+    let WaitingFor::LoopShortcut {
+        proposer, schema, ..
+    } = &state.waiting_for
+    else {
+        unreachable!("the bounded offer")
+    };
+    assert_eq!(*proposer, P0);
+    assert_eq!(state.players[0].life, i32::MAX - 2);
+    assert_eq!(
+        schema.deliverable_capacity, 2,
+        "opponents have 30 life, but only 2 of P0's gains land exactly below the cap"
+    );
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(2));
+
+    // Declaring 3 is refused
+    let mut refused = state.clone();
+    let result = apply(
+        &mut refused,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: None,
+        },
+    )
+    .expect("refused declaration does not error");
+    assert_eq!(
+        result.waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "declaring past the representable count returns to priority without opening a response window"
+    );
+
+    // Declaring and taking 2 completes and lands P0 on MAX
+    let result = take_recorded(&mut state, 2);
+    assert_eq!(markers(&result.events), vec![(P0, 1), (P0, 2)], "Fixed(2)");
+    assert_eq!(state.players[0].life, i32::MAX);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the take completed and handed priority back, got {:?}",
+        state.waiting_for
+    );
+}
+
+/// 2-player drain using printed-card ingress: Dina, Soul Steeper ("Whenever you gain life, each
+/// opponent loses 1 life.") and Bloodthirsty Conqueror ("Whenever an opponent loses life, you gain
+/// that much life."), with P1 holding a castable Lightning Bolt off a Mountain making the loop OPTIONAL.
+fn setup_2p_optional_dina_conqueror(
+    mode: LoopDetectionMode,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 20);
+    scenario.with_life(P1, 20);
+    let dina = scenario
+        .add_creature_from_oracle(P0, "Dina, Soul Steeper", 1, 3, DRAIN_CLERIC)
+        .id();
+    scenario.add_creature_from_oracle(P0, "Bloodthirsty Conqueror", 5, 5, BLOODTHIRSTY_CONQUEROR);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_bolt_to_hand(P1);
+    let kickoff = scenario
+        .add_spell_to_hand_from_oracle(P0, "Test Lifegain Kickoff", false, KICKOFF)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = mode;
+    (runner, kickoff, bolt, dina)
+}
+
+/// CR 732.2a + CR 704.5a: the PRINTED Dina–Conqueror drain whose crossing lies past the
+/// engine's repetition horizon is offered at the full reachable count — and that count COMMITS.
+/// The offer names no winner, drives every repetition it states, and hands priority back with
+/// the drained seat still alive.
+#[test]
+fn printed_dina_conqueror_long_fixed_offer_commits_its_full_count() {
+    let reachable: u32 = 1_000;
+    let (mut runner, kickoff, _bolt, _cleric) =
+        setup_2p_optional_dina_conqueror(LoopDetectionMode::Interactive);
+    // The drain is 1 life per repetition (the kickoff's own trigger chain drains one before the
+    // offer), so 2,500 life needs 2,499 repetitions — past the 1,000-repetition horizon. The offer
+    // therefore states the reachable count.
+    runner.state_mut().players[P1.0 as usize].life = 2_500;
+    let p0_before = runner.state().players[P0.0 as usize].life;
+    let _ = runner.cast(kickoff).resolve();
+    let (_events, wf) = drive_collect(&mut runner, 500);
+    let WaitingFor::LoopShortcut {
+        proposer,
+        predicted_winner,
+        schema,
+        ..
+    } = wf
+    else {
+        panic!("the long printed drain must offer its reachable count, got {wf:?}");
+    };
+    assert_eq!(proposer, P0);
+    assert_eq!(
+        predicted_winner, None,
+        "a fixed count promises no crossing, so the offer names no winner"
+    );
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(reachable));
+    assert_eq!(schema.deliverable_capacity, reachable);
+    assert!(
+        schema.is_bounded(),
+        "the cascade measured the threshold; its count is the offer's own"
+    );
+    // The AI answers the offer at its offered count, not only by declining: the count is the take
+    // the offer states, threshold or none.
+    let candidates = engine::ai_support::legal_actions(runner.state());
+    assert!(
+        candidates.contains(&GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(reachable),
+            template: None,
+        }),
+        "the AI's candidates carry the offered count, got {candidates:?}"
+    );
+    assert!(candidates.contains(&GameAction::DeclineShortcut));
+    let p1_at_offer = runner.state().players[P1.0 as usize].life;
+
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(reachable),
+            template: None,
+        })
+        .expect("the offered count is admitted");
+    runner
+        .act(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        })
+        .expect("accept the offered count");
+
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_at_offer - reachable as i32,
+        "each stated repetition committed its printed drain"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize].life > 0,
+        "the fixed count ends short of lethal"
+    );
+    assert!(
+        runner.state().players[P0.0 as usize].life > p0_before,
+        "the printed gain leg committed alongside the drain"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the long take completed and handed priority back, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The near-limit printed Dina–Conqueror board of `representable_count_bounds_the_offer`'s second
+/// arm: two more of P0's gains land exactly below the cap and P1 falls on the second repetition.
+fn near_limit_dina_offer() -> GameRunner {
+    let (mut runner, kickoff, _bolt, _cleric) =
+        setup_2p_optional_dina_conqueror(LoopDetectionMode::Interactive);
+    runner.state_mut().players[P0.0 as usize].life = i32::MAX - 4;
+    runner.state_mut().players[P1.0 as usize].life = 4;
+    let _ = runner.cast(kickoff).resolve();
+    let (_events, wf) = drive_collect(&mut runner, 500);
+    let WaitingFor::LoopShortcut { schema, .. } = &wf else {
+        panic!("the near-limit drain must be offered, got {wf:?}");
+    };
+    assert_eq!(schema.deliverable_capacity, 2, "two gains fit");
+    assert_eq!(
+        schema.headroom,
+        engine::analysis::decision_template::RepresentableHeadroom::Measured,
+        "the producer records that it measured the headroom"
+    );
+    runner
+}
+
+/// Restores `payload` through the checked persistence ingress into a fresh runner.
+fn restore_runner(payload: serde_json::Value) -> GameRunner {
+    GameRunner::from_state(
+        serde_json::from_value::<engine::types::game_state::PersistedGameState>(payload)
+            .expect("the payload decodes")
+            .into_game_state()
+            .expect("the payload satisfies the checked restore contract"),
+    )
+}
+
+/// CR 732.2a: an offer carrying neither its per-period signature nor its confirmed period gives
+/// the declare seam nothing to measure again, so the seam trusts its capacity only where the
+/// schema records the producer's measurement. A PREDECESSOR's offer — the shape the mint
+/// published before the measurement existed: the full engine budget as capacity, no crossing,
+/// no headroom record, no signature and no period — is retired on checked restore to Priority,
+/// and publishes no shortcut endings to AI candidates or viewer interaction.
+#[test]
+fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
+    let runner = near_limit_dina_offer();
+    let payload = serde_json::to_value(runner.state()).expect("the offer board serializes");
+
+    // The predecessor's payload, built from the live offer by undoing exactly what it lacked.
+    let mut predecessor = payload.clone();
+    let offer = &mut predecessor["waiting_for"]["data"];
+    let cert = offer["certificate"]
+        .as_object_mut()
+        .expect("the certificate is an object");
+    cert.remove("win_kind_at");
+    cert.remove("per_cycle");
+    offer["period"] =
+        serde_json::to_value(engine::game::period_confirm::ConfirmedPeriod::default())
+            .expect("the empty ConfirmedPeriod serializes");
+    let schema = offer["schema"]
+        .as_object_mut()
+        .expect("the schema is an object");
+    schema
+        .remove("headroom")
+        .expect("the headroom record was serialized before removal");
+    schema.insert(
+        "deliverable_capacity".into(),
+        serde_json::json!(ShortcutDecisionSchema::default().deliverable_capacity),
+    );
+
+    // Checked restore retires an unprovable predecessor offer to Priority.
+    let restored = restore_runner(predecessor);
+    assert_eq!(
+        restored.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "an unprovable predecessor offer is retired to priority on restore"
+    );
+
+    // AI candidates on restored state emit no DeclareShortcut
+    let candidates = engine::ai_support::legal_actions(restored.state());
+    assert!(
+        !candidates
+            .iter()
+            .any(|a| matches!(a, GameAction::DeclareShortcut { .. })),
+        "restored predecessor offer exposes no shortcut declaration candidates to AI; got {candidates:?}"
+    );
+
+    // Interaction view on restored state publishes no shortcut opportunity
+    let mut state = restored.state().clone();
+    engine::game::interaction::bind_interaction_authority(
+        &mut state,
+        engine::types::interaction::InteractionSessionId("test".into()),
+    )
+    .expect("binds authority");
+    let filtered = engine::game::visibility::filter_state_for_viewer(&state, P0);
+    let view = engine::game::interaction::derive_viewer_interaction(&state, &filtered, P0);
+    assert!(
+        !view.opportunities.iter().any(|o| matches!(
+            &o.response,
+            engine::types::interaction::InteractionOpportunityResponse::Schema {
+                spec: engine::types::interaction::InteractionResponseSpec::Shortcut { .. },
+                ..
+            }
+        )),
+        "restored predecessor offer publishes no shortcut opportunity to interaction"
+    );
+
+    // Direct authority test: if an unprovable offer state bypasses restore, interaction and AI
+    // still refuse to publish shortcut endings.
+    let mut unproven_state = runner.state().clone();
+    if let WaitingFor::LoopShortcut {
+        schema,
+        certificate,
+        period,
+        ..
+    } = &mut unproven_state.waiting_for
+    {
+        schema.headroom = engine::analysis::decision_template::RepresentableHeadroom::Unmeasured;
+        certificate.per_cycle = None;
+        certificate.win_kind_at = None;
+        *period = engine::game::period_confirm::ConfirmedPeriod::default();
+    }
+    engine::game::interaction::bind_interaction_authority(
+        &mut unproven_state,
+        engine::types::interaction::InteractionSessionId("unproven".into()),
+    )
+    .expect("binds authority");
+    let unproven_filtered = engine::game::visibility::filter_state_for_viewer(&unproven_state, P0);
+    let unproven_view = engine::game::interaction::derive_viewer_interaction(
+        &unproven_state,
+        &unproven_filtered,
+        P0,
+    );
+    assert!(
+        !unproven_view.opportunities.iter().any(|o| matches!(
+            &o.response,
+            engine::types::interaction::InteractionOpportunityResponse::Schema {
+                spec: engine::types::interaction::InteractionResponseSpec::Shortcut { .. },
+                ..
+            }
+        )),
+        "unprovable offer publishes no shortcut opportunity to interaction"
+    );
+
+    let unproven_candidates = engine::ai_support::legal_actions(&unproven_state);
+    assert!(
+        !unproven_candidates
+            .iter()
+            .any(|a| matches!(a, GameAction::DeclareShortcut { .. })),
+        "unprovable offer exposes no shortcut declaration to AI; got {unproven_candidates:?}"
+    );
+
+    // Declaring against an unprovable offer returns to priority without opening a response window
+    let p0_life = unproven_state.players[P0.0 as usize].life;
+    for count in [3, 2, 1] {
+        let mut declared = GameRunner::from_state(unproven_state.clone());
+        declared
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: None,
+            })
+            .expect("the refusal is a handback, not an error");
+        assert!(
+            matches!(declared.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+            "Fixed({count}): an unmeasured offer opens no response window, got {:?}",
+            declared.state().waiting_for
+        );
+        assert_eq!(declared.state().players[P0.0 as usize].life, p0_life);
+    }
+
+    // Control: the genuine measured offer restores with its capacity, opens the response window,
+    // and completes to the life limit.
+    let mut honest = restore_runner(payload);
+    honest
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(2),
+            template: None,
+        })
+        .expect("the measured offer admits the two gains that fit");
+    assert!(
+        matches!(
+            honest.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "the measured offer opens the response window, got {:?}",
+        honest.state().waiting_for
+    );
+    honest
+        .act(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        })
+        .expect("the measured take is accepted");
+    assert_eq!(honest.state().players[P0.0 as usize].life, i32::MAX);
+}
+
+/// CR 732.2a + CR 119.3: an offer restored from a save that carries no capacity decodes the engine
+/// budget. A life total stops at `i32::MAX` rather than refusing the change, so that budget is a
+/// count the take can perform: on the near-limit Dina board the offer proves two gains, and with
+/// its capacity stripped — the shape every save written before the field had — a declaration of
+/// three opens the response window, while two is still taken to the life limit (#10543, #10416).
+#[test]
+fn a_restored_budget_only_offer_declares_past_the_life_limit() {
+    let mut state = restore_dump(&gunzip_dump(include_bytes!(
+        "../fixtures/dina_conqueror_4p.json.gz"
+    )));
+    state.players[0].life = i32::MAX - 3;
+    drive_to_bounded_offer(&mut state, 400).expect("the bounded offer");
+    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+        unreachable!("the bounded offer")
+    };
+    assert_eq!(schema.deliverable_capacity, 2, "reach guard: two gains fit");
+
+    let mut legacy = serde_json::to_value(&state).expect("the offer board serializes");
+    legacy["waiting_for"]["data"]["schema"]
+        .as_object_mut()
+        .expect("the schema is an object")
+        .remove("deliverable_capacity")
+        .expect("the capacity was serialized before removal");
+    let restored = serde_json::from_value::<engine::types::game_state::PersistedGameState>(legacy)
+        .expect("a pre-field offer still decodes")
+        .into_game_state()
+        .expect("a pre-field offer satisfies the checked restore contract");
+    let WaitingFor::LoopShortcut { schema, .. } = &restored.waiting_for else {
+        panic!(
+            "the restored offer survives, got {:?}",
+            restored.waiting_for
+        );
+    };
+    assert_eq!(
+        schema.deliverable_capacity, 1_000,
+        "reach guard: the stripped capacity decodes the budget, which proves nothing"
+    );
+
+    let mut over = restored.clone();
+    let result = apply(
+        &mut over,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: None,
+        },
+    )
+    .expect("the declaration is dispatched");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::RespondToShortcut { .. }),
+        "life saturates, so three opens the response window, got {:?}",
+        result.waiting_for
+    );
+
+    let mut restored = restored;
+    let result = take_recorded(&mut restored, 2);
+    assert_eq!(markers(&result.events), vec![(P0, 1), (P0, 2)]);
+    assert_eq!(restored.players[0].life, i32::MAX);
+}
 /// ITEM 2 (CR 732.2a) — the ACCEPT side: an opponent's play in the window's trace must not divert
 /// an accepted bounded grant away from the drain materializer.
 ///
@@ -9352,6 +10390,7 @@ fn restored_proposal(
         leading_aims: Vec::new(),
         counted_take: Default::default(),
         period: Default::default(),
+        deliverable_capacity: Some(n),
     }
 }
 
@@ -10869,6 +11908,7 @@ fn g1_declare_verdict(
         // capacity at the global cap.
         repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
         deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+        headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
         points: vec![DecisionPoint {
             slot: slot.clone(),
             kind: DecisionPointKind::Targets {
@@ -11255,6 +12295,35 @@ fn r5_probe_delta() -> i32 {
     delta
 }
 
+/// CR 119.3: on the printed Sanguine Bond board ("Whenever you gain life, target opponent loses
+/// that much life."), a declaration re-aiming the Bond at P2 drains P2. A life change advances
+/// the per-turn gained or lost tally by saturating at `u32::MAX` and never fails, so no tally
+/// state — full gained, full lost, or neither — refuses the declaration (#10543, #10416). Two
+/// repetitions, because the first resolves the trigger already on the stack, aimed at P1
+/// (CR 603.3d + CR 601.2c); the second drains P2.
+#[test]
+fn a_full_per_turn_life_tally_does_not_refuse_a_declaration() {
+    let declare = |gained: u32, lost: u32| {
+        let (mut runner, slot, _bond, _hexproof_src, _lives) = r5_reach_offer();
+        let p2 = &mut runner.state_mut().players[P2.0 as usize];
+        p2.life_gained_this_turn = gained;
+        p2.life_lost_this_turn = lost;
+        runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(2),
+                template: Some(r5_pin_template(slot, P2, 2)),
+            })
+            .expect("a declaration is answered, not an error");
+        runner.state().waiting_for.clone()
+    };
+    for (gained, lost) in [(0, 0), (u32::MAX, 0), (0, u32::MAX)] {
+        assert!(
+            matches!(declare(gained, lost), WaitingFor::RespondToShortcut { .. }),
+            "tallies ({gained}, {lost}): the declaration aimed at P2 opens the response window"
+        );
+    }
+}
+
 /// ITEM 2 / R5 ⭐ — **a declared target made illegal mid-drive stops the drive short and is
 /// NEVER re-chosen.** Governing ruling, ledgered verbatim: *stop-short/abort, never silently
 /// re-choose or skip.*
@@ -11444,6 +12513,38 @@ fn a_declared_target_made_illegal_mid_drive_stops_short_and_never_retargets() {
         runner.state().battlefield.contains(&hexproof_src),
         "the roll-back is scoped to the DRIVE: the board change that made the pin illegal is \
          not undone by the abort"
+    );
+}
+
+/// CR 732.2a + CR 119.3: when an offer's choices re-aim a drain from the observed victim (P1)
+/// onto another legal victim (P2), the re-aimed seat's per-turn lost tally is advanced by the
+/// drain. That tally saturates at `u32::MAX` and a life change never fails on it, so a tally one
+/// short of the limit refuses no count: the declaration opens its window and the take leaves the
+/// tally at the limit (#10543, #10416).
+#[test]
+fn a_drain_retargeted_to_a_near_full_lost_tally_saturates_it() {
+    let (mut runner, slot, _bond, _hexproof_src, _l0) = r5_reach_offer();
+    runner.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
+
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: Some(r5_pin_template(slot, P2, 3)),
+        })
+        .expect("declare Fixed(3)");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "the declaration opens its response window; got {:?}",
+        runner.state().waiting_for
+    );
+    accept_all_opponents(&mut runner);
+    assert_eq!(
+        runner.state().players[P2.0 as usize].life_lost_this_turn,
+        u32::MAX,
+        "the tally stops at the limit"
     );
 }
 
@@ -12167,6 +13268,7 @@ fn d7_a_pre_declaration_save_decodes_with_no_declaration() {
             iteration_count: IterationCount::Fixed(3),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![DecisionPoint {
                 slot: slot.clone(),
                 kind: DecisionPointKind::Targets {
@@ -12846,6 +13948,263 @@ fn object_growth_self_damage_recast_is_counted() {
     };
     assert!(!schema.is_bounded());
 }
+
+fn r5_piecewise_pin_template(slot: DecisionSlot, p1_count: u32, p2_count: u32) -> DecisionTemplate {
+    let source = slot.source.clone();
+    let total = p1_count + p2_count;
+    let seat = |s: PlayerId| Ranking::one(AnnouncementSubject::Seat(s));
+    DecisionTemplate {
+        owner: P0,
+        decisions: vec![PinnedDecision::Targets {
+            slot,
+            targets: vec![TargetPin::Scheduled(TargetSchedule::Piecewise(vec![
+                (0, seat(P1)),
+                (p1_count, seat(P2)),
+            ]))],
+        }],
+        replay: ReplayMode::Scheduled {
+            count: IterationCount::Fixed(total),
+        },
+        key: DecisionGroupKey::from_sources(
+            std::slice::from_ref(&source),
+            DecisionKind::LoopChoice,
+        ),
+    }
+}
+
+/// CR 732.2a + CR 119.3: a piecewise schedule re-aims the Sanguine Bond drain from P1 to P2
+/// partway through a take. P2's per-turn lost tally saturates at `u32::MAX` rather than refusing
+/// the loss, so a tally one short of the limit bounds no segment of the schedule: Fixed(4) opens
+/// its window, runs to its ending point, and leaves the tally at the limit (#10543, #10416).
+#[test]
+fn sanguine_bond_piecewise_schedule_saturates_a_later_pins_tally() {
+    let (mut runner, slot, _bond, _hexproof_src, _l0) = r5_reach_offer();
+    runner.state_mut().players[P2.0 as usize].life_lost_this_turn = u32::MAX - 1;
+
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(4),
+            template: Some(r5_piecewise_pin_template(slot, 1, 3)),
+        })
+        .expect("declare Fixed(4)");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ),
+        "Fixed(4) opens its response window, got {:?}",
+        runner.state().waiting_for
+    );
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ) {
+        runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("respond to shortcut");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the admitted take ends at priority; got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().players[P2.0 as usize].life_lost_this_turn,
+        u32::MAX,
+        "the tally stops at the limit"
+    );
+}
+
+/// CR 732.2b: a fixed-count proposal publishes its own shortening range.
+/// A zero, absent or over-budget deliverable capacity proves no count.
+#[test]
+fn proposal_shortening_range_and_zero_capacity_fallback() {
+    let mut proposal = ShortcutProposal {
+        proposer: P0,
+        predicted_winner: Some(P0),
+        count: IterationCount::Fixed(10),
+        unbounded: Vec::new(),
+        rising: Vec::new(),
+        win_kind: Some(WinKind::Advantage),
+        win_kind_at: None,
+        template: None,
+        per_cycle: None,
+        shortened_by: None,
+        published_declaration: None,
+        leading_aims: Vec::new(),
+        counted_take: Default::default(),
+        period: Default::default(),
+        deliverable_capacity: Some(5),
+    };
+    // The published range is the proposal's own ends: a place above the drive's capacity is
+    // still published, so the responder is told rather than pre-refused by the projection.
+    assert_eq!(proposal.shortening_places(), 0..=9);
+    // The drive's own ceiling is the capacity the offer published.
+    assert_eq!(proposal.effective_deliverable_capacity(), Some(5));
+
+    // An explicit zero, an absent capacity (a save written before the field existed) and one
+    // past the budget all prove nothing: the capacity comes from the offer's
+    // ShortcutDecisionSchema at declare time, never from a fallback.
+    proposal.deliverable_capacity = Some(0);
+    assert_eq!(proposal.effective_deliverable_capacity(), None);
+    proposal.deliverable_capacity = None;
+    assert_eq!(proposal.effective_deliverable_capacity(), None);
+    proposal.deliverable_capacity = Some(1_001);
+    assert_eq!(proposal.effective_deliverable_capacity(), None);
+    // The full budget, stated explicitly, IS a proof.
+    proposal.deliverable_capacity = Some(1_000);
+    assert_eq!(proposal.effective_deliverable_capacity(), Some(1_000));
+}
+
+const BOON_REFLECTION: &str = "If you would gain life, you gain twice that much life instead.";
+
+/// CR 119.3 + CR 732.2a: a life total stops at the `i32` limit rather than refusing the change, so
+/// a parked collapse prompt near that limit keeps the count the players agreed to, restore leaves
+/// its maximum as it was, and the submitted count settles with life at the limit.
+#[test]
+fn a_life_stash_near_the_limit_keeps_the_agreed_count_and_saturates() {
+    let controller = P0;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut runner = scenario.build();
+    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
+    runner.state_mut().pending_unbounded_materialization.insert(
+        controller,
+        vec![
+            engine::types::game_state::PersistentAxisMaterialization::Life {
+                player: controller,
+                per_cycle_delta: 1,
+            },
+        ],
+    );
+    runner
+        .state_mut()
+        .pending_materialization_count
+        .insert(controller, 5);
+    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
+        player: controller,
+        resource: engine::types::game_state::PayableResource::LoopCollapse {
+            axis: engine::types::game_state::LoopCollapseAxis::Life,
+        },
+        min: 0,
+        max: 5,
+        accumulated: 0,
+        source_id: ObjectId(0),
+        pending_mana_ability: None,
+    };
+
+    engine::types::game_state::normalize_parked_pay_amount_max(runner.state_mut());
+    let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for else {
+        panic!("expected PayAmountChoice");
+    };
+    assert_eq!(max, 5, "life saturates, so no live total narrows the count");
+
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 5 })
+        .expect("the agreed count is admitted and life stops at the limit");
+    assert_eq!(runner.state().players[controller.0 as usize].life, i32::MAX);
+}
+
+/// CR 614.1 + CR 732.2a: a MIXED stash settles the axes the boundary accepts and leaves a
+/// declined axis ∞. Boon Reflection makes the life axis observed (so the boundary declines it),
+/// while the counter axis has no observer and applies; the prompt's maximum is sized from the
+/// boundary's own selection rather than from the declined growth.
+#[test]
+fn a_mixed_stash_settles_its_unobserved_axis_through_public_submit() {
+    use engine::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{CounterGrowth, PersistentAxisMaterialization};
+
+    let controller = P0;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(controller, "Boon Reflection", BOON_REFLECTION);
+    let bear = scenario
+        .add_creature_from_oracle(controller, "Test Bear", 2, 2, "")
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
+    let life_before = runner.state().players[controller.0 as usize].life;
+
+    let axes = [
+        ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
+        ResourceAxis::Life(controller),
+    ];
+    runner
+        .state_mut()
+        .mark_unbounded_loop(controller, &axes, &axes);
+    runner.state_mut().register_pending_materialization(
+        controller,
+        PersistentAxisMaterialization::Counters(vec![CounterGrowth {
+            object: bear,
+            counter: CounterType::Plus1Plus1,
+            per_cycle_delta: 1,
+        }]),
+    );
+    runner.state_mut().register_pending_materialization(
+        controller,
+        PersistentAxisMaterialization::Life {
+            player: controller,
+            per_cycle_delta: 1,
+        },
+    );
+    runner
+        .state_mut()
+        .pending_materialization_count
+        .insert(controller, 2);
+    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
+        player: controller,
+        resource: engine::types::game_state::PayableResource::LoopCollapse {
+            axis: engine::types::game_state::LoopCollapseAxis::Mixed,
+        },
+        min: 0,
+        max: 2,
+        accumulated: 0,
+        source_id: ObjectId(0),
+        pending_mana_ability: None,
+    };
+
+    let submitted = runner.act(GameAction::SubmitPayAmount { amount: 2 });
+    assert!(
+        submitted.is_ok(),
+        "the mixed stash's own maximum must be admitted, got {submitted:?}"
+    );
+    assert_eq!(
+        runner.state().players[controller.0 as usize].life,
+        life_before,
+        "the declined life axis applies nothing"
+    );
+    let counters = runner.state().objects[&bear]
+        .counters
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(
+        counters, 2,
+        "the unobserved counter axis settles its two repetitions"
+    );
+    assert!(
+        runner
+            .state()
+            .unbounded_resources
+            .get(&controller)
+            .is_some_and(|axes| axes.contains(&ResourceAxis::Life(controller))),
+        "the declined life axis stays ∞ for manual play"
+    );
+}
+
+// The poison half of `#10543` has NO offer-level fixture on this board shape, and that is a
+// property of the rules rather than of the test: a seat holding `u32::MAX` poison counters has
+// already lost by CR 704.5c, so the only way to keep it in the game is a `CantLoseTheGame` effect,
+// which takes precedence by CR 101.2 whether it comes from a permanent's static ability or from a
+// resolved spell such as Angel's Grace — and `live_mandatory_loop_winner` refuses any faller that
+// cannot lose, which is exactly the seat a poison-dripping loop makes a faller. A driver reaching
+// `LoopShortcut` on this board would have to be measuring something other than the poison
+// headroom. The frame-based authority is pinned where it IS reachable: `analysis::headroom`'s
+// `a_frame_measured_poison_increment_is_bounded_at_the_counter_width`, whose below-limit arm is
+// the reach guard.
 
 /// Verbatim Oracle texts (Scryfall) for the departure boards below.
 const BLESSED_WINE: &str =
