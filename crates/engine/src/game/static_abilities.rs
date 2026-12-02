@@ -2207,8 +2207,7 @@ pub fn player_cannot_be_targeted_by_with_source_name(
     use crate::game::keywords::ProtectionSourceRef;
 
     let source = state
-        .objects
-        .get(&source_id)
+        .targeting_source_object(source_id)
         .map_or(ProtectionSourceRef::NameOnly, ProtectionSourceRef::Live);
     player_cannot_be_targeted_from(
         state,
@@ -2293,7 +2292,7 @@ pub fn player_protection_from_with_source_name(
     player_protection_from_object_with_source_name(
         state,
         player_id,
-        source.and_then(|id| state.objects.get(&id)),
+        source.and_then(|id| state.targeting_source_object(id)),
         source_name,
     )
 }

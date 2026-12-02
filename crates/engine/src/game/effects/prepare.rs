@@ -2740,6 +2740,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(state.objects[&dealer].incarnation),
+            target_incarnation: None,
         };
 
         let stale = damage(&state);
@@ -2792,6 +2793,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(dealer_epoch),
+            target_incarnation: None,
         };
         let ability = ResolvedAbility::new(
             Effect::BecomePrepared {

@@ -210,6 +210,7 @@ fn deck_payload_from_current_pools(state: &GameState) -> Result<DeckPayload, Str
             bracket_tier: p.bracket_tier,
             estimated_bracket_tier: p.estimated_bracket_tier,
             printings: Vec::new(),
+            sleeve: None,
             printing_entry_names: Vec::new(),
         })
         .collect();
@@ -229,6 +230,7 @@ fn deck_payload_from_current_pools(state: &GameState) -> Result<DeckPayload, Str
             bracket_tier: p0.bracket_tier,
             estimated_bracket_tier: p0.estimated_bracket_tier,
             printings: Vec::new(),
+            sleeve: None,
             printing_entry_names: Vec::new(),
         },
         opponent: PlayerDeckPayload {
@@ -245,6 +247,7 @@ fn deck_payload_from_current_pools(state: &GameState) -> Result<DeckPayload, Str
             bracket_tier: p1.bracket_tier,
             estimated_bracket_tier: p1.estimated_bracket_tier,
             printings: Vec::new(),
+            sleeve: None,
             printing_entry_names: Vec::new(),
         },
         ai_decks,
@@ -612,6 +615,9 @@ fn restart_between_games_with_starting_player(
     next_state.card_db = state.card_db.clone();
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
+    for (next, current) in next_state.players.iter_mut().zip(&state.players) {
+        next.sleeve = current.sleeve;
+    }
     // `load_next_game_decks` (through `load_decks`) resets the booster shelf, and the hydration below
     // stocks one only when it is empty. Carry it for every source, set products
     // and Cube alike, before hydrating so game one's shelf is kept. Whether a
@@ -1140,6 +1146,56 @@ mod tests {
         }
 
         assert!(saw_p0 && saw_p1);
+    }
+
+    #[test]
+    fn sleeves_survive_between_games_rebuild() {
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let mut state = GameState::new_two_player(11);
+        state.match_config.match_type = MatchType::Bo3;
+        let db = crate::test_support::shared_card_db();
+        let sleeves = [
+            (SleevePattern::Panel, 0x171e2a),
+            (SleevePattern::Slash, 0x763137),
+        ]
+        .map(|(pattern, color)| {
+            Some(SleeveRef::Pattern {
+                pattern,
+                color: SleeveColor::from_rgb(color),
+            })
+        });
+        let deck = |name, sleeve| PlayerDeckPayload {
+            sleeve,
+            main_deck: vec![DeckEntry {
+                card: db.get_face_by_name(name).expect("basic land").clone(),
+                count: 10,
+            }],
+            ..Default::default()
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Forest", sleeves[0]),
+                opponent: deck("Island", sleeves[1]),
+                ..Default::default()
+            },
+        );
+        state.game_number = 2;
+        state.match_phase = MatchPhase::BetweenGames;
+
+        restart_between_games_with_starting_player(
+            &mut state,
+            PlayerId(1),
+            PlayerId(1),
+            &mut vec![],
+        )
+        .expect("game two starts");
+        assert_eq!(state.game_number, 2);
+        assert_eq!(state.match_phase, MatchPhase::InGame);
+        for (player, sleeve) in state.players.iter().zip(sleeves) {
+            assert_eq!(*player.sleeve.get(), sleeve);
+        }
     }
 
     #[test]

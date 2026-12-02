@@ -2315,7 +2315,9 @@ fn finalize_standard_search_selection(
     // CR 608.2c + CR 701.23a: A search choice produces the selected set for
     // any continuation that consumes "the chosen cards" or excludes them from
     // a searched-zone remainder. Publish it before the continuation resolves
-    // so a typed `Not(InTrackedSet)` excludes every selected card.
+    // so a typed `Not(InTrackedSet)` excludes every selected card. CR 706.3b:
+    // a later die roll's results-table rows are part of the same ability, so
+    // their "those cards" reads the selection too.
     let continuation_consumes_tracked_set = state
         .active_ability_continuation()
         .or_else(|| {
@@ -2323,7 +2325,9 @@ fn finalize_standard_search_selection(
                 .outer_ability_continuation_of_active_post_replacement_draw()
                 .map(|continuation| &continuation.pending)
         })
-        .is_some_and(|continuation| effects::chain_references_tracked_set(&continuation.chain));
+        .is_some_and(|continuation| {
+            effects::search_continuation_reads_found_set(&continuation.chain)
+        });
     if continuation_consumes_tracked_set {
         effects::publish_fresh_tracked_set(state, chosen.to_vec());
     }

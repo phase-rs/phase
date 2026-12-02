@@ -9138,6 +9138,7 @@ fn project_out_player_consumables(p: &mut Player) {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     // CR 119: life is monotone in a drain/lifegain loop.
     *life = 0;
@@ -9756,6 +9757,7 @@ fn projected_player_axes(p: &Player) -> Vec<i64> {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![
         *poison_counters as i64,
@@ -9821,6 +9823,7 @@ fn projected_player_maps(
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![player_counters]
 }
@@ -10274,6 +10277,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: source,
                         source_incarnation: incarnation,
+                        target_incarnation: None,
                         target,
                         amount: 1,
                         is_combat: false,
@@ -11705,6 +11709,7 @@ mod tests {
             let event = GameEvent::DamageDealt {
                 source_id: dealer,
                 source_incarnation: Some(3),
+                target_incarnation: None,
                 target: TargetRef::Object(doll),
                 amount: 3,
                 is_combat: false,
@@ -12053,6 +12058,7 @@ mod tests {
         let second_event = GameEvent::DamageDealt {
             source_id: ObjectId(20),
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Object(other),
             amount: 2,
             is_combat: true,
@@ -15367,6 +15373,7 @@ mod tests {
         *trigger_event = Some(GameEvent::DamageDealt {
             source_id: dealer,
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
             is_combat: true,
@@ -17369,6 +17376,7 @@ mod tests {
         let event = GameEvent::DamageDealt {
             source_id: grown,
             source_incarnation: Some(incarnation),
+            target_incarnation: None,
             target: TargetRef::Object(grown),
             amount: 1,
             is_combat: false,
@@ -17448,6 +17456,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: target,
                         source_incarnation: Some(stamp),
+                        target_incarnation: None,
                         target: TargetRef::Object(target),
                         amount: 1,
                         is_combat: false,

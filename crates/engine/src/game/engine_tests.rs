@@ -3299,7 +3299,7 @@ fn turn_face_up_restricted_mana_funds_special_action() {
     assert!(
         result.events.iter().any(|e| matches!(
             e,
-            GameEvent::TurnedFaceUp { object_id } if *object_id == morph
+            GameEvent::TurnedFaceUp { object_id, .. } if *object_id == morph
         )),
         "a TurnedFaceUp event must fire"
     );

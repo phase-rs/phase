@@ -61,6 +61,7 @@ use super::lower::{
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
+    order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
     parse_same_zone_owner_target_constraint, parse_total_mana_value_target_constraint,
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
@@ -5163,6 +5164,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // (max(N − X, 0)). Must run after where-X binding has populated the
     // prevention node's `amount_dynamic`, which happens during IR lowering above.
     fold_deal_damage_then_prevent_into_computed_amount(&mut result);
+    // CR 608.2c + CR 615.12: a source-scoped "The damage can't be prevented."
+    // rider modifies the damage printed before it, so it must be in force when
+    // that damage is dealt.
+    order_source_damage_prevention_disabled_before_its_damage(&mut result);
     // CR 105.4 + CR 608.2c: supply a colour choice for a clause that printed its
     // own ("of the color of your choice") on an object filter. Gated on DECLARED
     // per-clause provenance, never on a shape scan. Runs BEFORE the keyword-grant

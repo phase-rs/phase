@@ -2604,24 +2604,6 @@ fn assert_owned_by_you(filter: &TargetFilter) {
     }
 }
 
-fn assert_owned_by_opponent(filter: &TargetFilter) {
-    match filter {
-        TargetFilter::Typed(typed) => assert!(
-            typed.properties.contains(&FilterProp::Owned {
-                controller: ControllerRef::Opponent,
-            }),
-            "expected Owned(Opponent) property in {typed:?}"
-        ),
-        TargetFilter::Or { filters } => {
-            assert!(!filters.is_empty(), "expected non-empty Or filter");
-            for filter in filters {
-                assert_owned_by_opponent(filter);
-            }
-        }
-        other => panic!("expected Typed or Or filter, got {other:?}"),
-    }
-}
-
 #[test]
 fn parse_post_spell_modifier_creature_type_does_not_share_reference() {
     use crate::types::ability::{FilterProp, SharedQuality, SharedQualityRelation, TargetFilter};
@@ -14372,11 +14354,32 @@ fn trigger_a_player_casts_spell_they_dont_own() {
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::TriggeringPlayer));
-    assert_owned_by_opponent(
-        def.valid_card
-            .as_ref()
-            .expect("spell they don't own must carry valid_card"),
-    );
+    assert!(matches!(
+        def.valid_card,
+        Some(TargetFilter::Typed(ref filter))
+            if filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(FilterProp::Owned {
+                    controller: ControllerRef::TriggeringPlayer,
+                }),
+            })
+    ));
+}
+
+fn assert_not_owned_by_you(filter: &TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => assert!(typed.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You,
+            }),
+        })),
+        TargetFilter::Or { filters } => {
+            assert!(!filters.is_empty());
+            for filter in filters {
+                assert_not_owned_by_you(filter);
+            }
+        }
+        other => panic!("expected Typed or Or filter, got {other:?}"),
+    }
 }
 
 #[test]
@@ -14387,7 +14390,7 @@ fn trigger_you_cast_spell_you_dont_own() {
         );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
-    assert_owned_by_opponent(
+    assert_not_owned_by_you(
         def.valid_card
             .as_ref()
             .expect("spell you don't own must carry valid_card"),
@@ -14406,7 +14409,7 @@ fn trigger_you_cast_instant_or_sorcery_spell_you_dont_own() {
         .valid_card
         .as_ref()
         .expect("instant or sorcery spell you don't own must carry valid_card");
-    assert_owned_by_opponent(valid_card);
+    assert_not_owned_by_you(valid_card);
 }
 
 #[test]
@@ -38373,11 +38376,12 @@ fn agent_of_treachery_end_step_draw_is_gated_by_not_owned_count() {
         "the counted permanents are ones YOU control (CR 109.4)"
     );
     assert!(
-        tf.properties.contains(&FilterProp::Owned {
-            controller: ControllerRef::Opponent,
+        tf.properties.contains(&FilterProp::Not {
+            prop: Box::new(FilterProp::Owned {
+                controller: ControllerRef::You
+            }),
         }),
-        "the counted permanents are ones you DON'T own — Owned{{Opponent}} \
-             (runtime: owner != controller); got {:?}",
+        "the counted permanents must negate Owned{{You}}; got {:?}",
         tf.properties
     );
 
@@ -40357,7 +40361,7 @@ fn bare_you_attack_trigger_stays_you_attack_without_defender_scope() {
 fn cards_exiled_by_source_cmp(comparator: Comparator, value: i32) -> TriggerCondition {
     TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator,
         rhs: QuantityExpr::Fixed { value },
@@ -40516,7 +40520,7 @@ fn u9_ge_zero_never_entails() {
 fn u10_non_fixed_rhs_never_entails() {
     let condition = TriggerCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
-            qty: QuantityRef::CardsExiledBySource,
+            qty: QuantityRef::CardsExiledBySource { card_types: vec![] },
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Ref {
@@ -40650,7 +40654,7 @@ fn valakut_exploration_end_step_trigger_hoists_gate_and_keeps_damage_shape() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40692,6 +40696,7 @@ fn valakut_exploration_end_step_trigger_hoists_gate_and_keeps_damage_shape() {
                         },
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!(
             "expected DamageEachPlayer(PreviousEffectAmount::Total, Opponent), got {other:?}"
@@ -40753,7 +40758,7 @@ fn evercoat_ursine_combat_damage_gate_binds_and_swallow_warning_clears() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
@@ -40844,7 +40849,7 @@ fn search_the_city_no_cards_exiled_gate_attaches_to_sacrifice_clause() {
         Some(AbilityCondition::QuantityCheck {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::EQ,
             rhs: QuantityExpr::Fixed { value: 0 },
@@ -40889,7 +40894,7 @@ fn the_mysterious_sphere_sweep_binds_to_pool_and_create_stays_red() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 3 },
@@ -40995,7 +41000,7 @@ fn river_songs_diary_singular_it_keeps_parent_target_chain() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource { .. },
                 },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 4 },
@@ -41058,6 +41063,7 @@ fn shadowheart_cleric_of_war_event_fed_damage_stays_ungated() {
                     qty: QuantityRef::EventContextAmount,
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(EventContextAmount, Opponent), got {other:?}"),
     }
@@ -41196,6 +41202,7 @@ fn synthetic_fixed_amount_damage_rider_after_mass_move_stays_ungated() {
         Effect::DamageEachPlayer {
             amount: QuantityExpr::Fixed { value: 2 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(Fixed(2), Opponent), got {other:?}"),
     }
@@ -41228,6 +41235,7 @@ fn synthetic_sentence_separated_mass_move_damage_keeps_event_context_amount() {
                     qty: QuantityRef::EventContextAmount,
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(EventContextAmount, Opponent), got {other:?}"),
     }
@@ -46729,7 +46737,7 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     for condition in ["When ~ blocks", "Whenever ~ attacks or blocks"] {
         assert_eq!(
             trigger_object_pronoun_ref_for_condition(condition, &TargetFilter::SelfRef),
-            Some(TargetFilter::SelfRef),
+            Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject)),
             "{condition}"
         );
     }
@@ -49878,4 +49886,573 @@ fn source_owner_shuffle_requires_the_proven_trigger_antecedent() {
             }
         ));
     }
+}
+
+/// CR 120.1 + CR 120.2b + CR 608.2k: All 7 trigger-sourced cards in the non-self
+/// `DamageEachPlayer` class bind `damage_source: Some(DamageSource::TriggeringSource)`
+/// with zero `Effect::Unimplemented` on their damage trigger chains.
+#[test]
+fn damage_each_player_non_self_triggering_source_class_cards() {
+    // 1. Ingris Stingerquill (FRA)
+    let ingris = parse_oracle_text(
+        "Flying\nWhenever a creature you control attacks, that creature deals 1 damage to each opponent.\n{4}: Create a 2/2 colorless Wizard Soldier creature token named Cadet. Then creatures you control gain haste until end of turn.",
+        "Ingris Stingerquill",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Elder".to_string(), "Sphinx".to_string()],
+    );
+    let ingris_trig = ingris
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("Ingris Stingerquill attack trigger");
+    let ingris_body = ingris_trig.execute.as_deref().expect("Ingris body");
+    assert_no_unimplemented(ingris_body);
+    assert!(
+        matches!(
+            ingris_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Ingris Stingerquill must bind TriggeringSource, got {:?}",
+        ingris_body.effect
+    );
+    assert_no_unimplemented(&ingris.abilities[0]);
+
+    // 2. Hawkeye's Bow (MSH)
+    let bow = parse_oracle_text(
+        "Equipped creature gets +1/+0 and has reach.\nWhenever equipped creature becomes tapped, it deals 1 damage to each opponent.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)",
+        "Hawkeye's Bow",
+        &["Equip".to_string()],
+        &["Artifact".to_string()],
+        &["Equipment".to_string()],
+    );
+    let bow_trig = bow
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Taps)
+        .expect("Hawkeye's Bow tap trigger");
+    let bow_body = bow_trig.execute.as_deref().expect("Hawkeye's Bow body");
+    assert_no_unimplemented(bow_body);
+    assert!(
+        matches!(
+            bow_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Hawkeye's Bow must bind TriggeringSource, got {:?}",
+        bow_body.effect
+    );
+
+    // 3. Champion of the Path (ECL)
+    let champion = parse_oracle_text(
+        "As an additional cost to cast this spell, behold an Elemental and exile it. (Exile an Elemental you control or an Elemental card from your hand.)\nWhenever another Elemental you control enters, it deals damage equal to its power to each opponent.\nWhen this creature leaves the battlefield, return the exiled card to its owner's hand.",
+        "Champion of the Path",
+        &["Behold".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Sorcerer".to_string()],
+    );
+    let champ_trig = champion
+        .triggers
+        .iter()
+        .find(|t| {
+            t.mode == TriggerMode::ChangesZone
+                && t.execute
+                    .as_deref()
+                    .is_some_and(|e| matches!(e.effect.as_ref(), Effect::DamageEachPlayer { .. }))
+        })
+        .expect("Champion of the Path ETB damage trigger");
+    let champ_body = champ_trig.execute.as_deref().expect("Champion body");
+    assert_no_unimplemented(champ_body);
+    assert!(
+        matches!(
+            champ_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::EventSource,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Champion of the Path must bind TriggeringSource + EventSource power, got {:?}",
+        champ_body.effect
+    );
+
+    // 4. Pyrotechnic Performer (MKM)
+    let performer = parse_oracle_text(
+        "Disguise {R} (You may cast this card face down for {3} as a 2/2 creature with ward {2}. Turn it face up any time for its disguise cost.)\nWhenever this creature or another creature you control is turned face up, that creature deals damage equal to its power to each opponent.",
+        "Pyrotechnic Performer",
+        &["Disguise".to_string()],
+        &["Creature".to_string()],
+        &["Lizard".to_string(), "Assassin".to_string()],
+    );
+    let perf_trig = performer
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::TurnFaceUp)
+        .expect("Pyrotechnic Performer TurnFaceUp trigger");
+    let perf_body = perf_trig.execute.as_deref().expect("Performer body");
+    assert_no_unimplemented(perf_body);
+    assert!(
+        matches!(
+            perf_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::EventSource,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Pyrotechnic Performer must bind TriggeringSource + EventSource power, got {:?}",
+        perf_body.effect
+    );
+
+    // 5. Sorcerer Class (AFR) Level 3
+    let sorcerer = parse_oracle_text(
+        "(Gain the next level as a sorcery to add its ability.)\nWhen this Class enters, draw two cards, then discard two cards.\n{U}{R}: Level 2\nCreatures you control have \"{T}: Add {U} or {R}. Spend this mana only to cast an instant or sorcery spell or to gain a Class level.\"\n{3}{U}{R}: Level 3\nWhenever you cast an instant or sorcery spell, that spell deals damage to each opponent equal to the number of instant and sorcery spells you've cast this turn.",
+        "Sorcerer Class",
+        &[],
+        &["Enchantment".to_string()],
+        &["Class".to_string()],
+    );
+    let sorc_trig = sorcerer
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("Sorcerer Class Level 3 SpellCast trigger");
+    let sorc_body = sorc_trig.execute.as_deref().expect("Sorcerer Class body");
+    assert_no_unimplemented(sorc_body);
+    assert!(
+        matches!(
+            sorc_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+                ..
+            }
+        ),
+        "Sorcerer Class Level 3 must bind TriggeringSource, got {:?}",
+        sorc_body.effect
+    );
+
+    // 6. Kediss, Emberclaw Familiar (CMR)
+    let kediss = parse_oracle_text(
+        "Whenever a commander you control deals combat damage to an opponent, it deals that much damage to each other opponent.\nPartner (You can have two commanders if both have partner.)",
+        "Kediss, Emberclaw Familiar",
+        &["Partner".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Lizard".to_string()],
+    );
+    let kediss_trig = kediss
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("Kediss DamageDone trigger");
+    let kediss_body = kediss_trig.execute.as_deref().expect("Kediss body");
+    assert_no_unimplemented(kediss_body);
+    assert!(
+        matches!(
+            kediss_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Kediss must bind TriggeringSource + OpponentOtherThanTriggering, got {:?}",
+        kediss_body.effect
+    );
+
+    // 7. Super State (SLD)
+    let super_state = parse_oracle_text(
+        "Enchant creature you control\nEnchanted creature has base power and toughness 9/9 and has flying, first strike, trample, and haste.\nWhenever enchanted creature deals combat damage to an opponent, it deals that much damage to each other opponent.",
+        "Super State",
+        &[
+            "Enchant".to_string(),
+            "First strike".to_string(),
+            "Trample".to_string(),
+        ],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let ss_trig = super_state
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("Super State DamageDone trigger");
+    let ss_body = ss_trig.execute.as_deref().expect("Super State body");
+    assert_no_unimplemented(ss_body);
+    assert!(
+        matches!(
+            ss_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Super State must bind TriggeringSource + OpponentOtherThanTriggering, got {:?}",
+        ss_body.effect
+    );
+}
+
+/// CR 201.5 + CR 608.2c + CR 120.1: Negative guards with paired positive reach-guards for
+/// `DamageEachPlayer` non-self binding and `instead` override-body pronoun scoping:
+/// - Pain for All (passive-voice recipient "is dealt damage" binds `EventTarget` — the
+///   damaged enchanted creature — never `TriggeringSource` and never `None`)
+/// - Vivi Ornitier (multi-clause SpellCast self-source "it" must NOT bind TriggeringSource)
+/// - The Destined Black Mage (SpellCast self-source + ConditionInstead "it deals 3 ... instead"
+///   must keep `damage_source: None` on both base and override branches)
+/// - Purifying Dragon (targeted attack trigger + ConditionInstead `"to it"` must preserve
+///   `TargetFilter::ParentTarget`, never `TargetFilter::SelfRef`)
+#[test]
+fn damage_each_player_non_self_negative_guards_with_reach_guards() {
+    // (a) Pain for All (EOE) — passive-voice recipient, NOT incoming dealer and NOT the Aura.
+    let pain = parse_oracle_text(
+        "Enchant creature you control\nWhen this Aura enters, enchanted creature deals damage equal to its power to any other target.\nWhenever enchanted creature is dealt damage, it deals that much damage to each opponent.",
+        "Pain for All",
+        &["Enchant".to_string()],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let pain_trig = pain
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageReceived)
+        .expect("Pain for All DamageReceived trigger");
+    let pain_body = pain_trig.execute.as_deref().expect("Pain for All body");
+    assert_no_unimplemented(pain_body);
+    let Effect::DamageEachPlayer {
+        amount,
+        player_filter,
+        damage_source,
+    } = pain_body.effect.as_ref()
+    else {
+        panic!("expected DamageEachPlayer, got {:?}", pain_body.effect);
+    };
+    assert_eq!(
+        *amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    );
+    assert_eq!(*player_filter, PlayerFilter::Opponent);
+    assert_ne!(
+        *damage_source,
+        Some(DamageSource::TriggeringSource),
+        "Pain for All must NOT blame the incoming damage dealer"
+    );
+    assert_ne!(
+        *damage_source, None,
+        "Pain for All must NOT blame the Aura itself"
+    );
+    assert_eq!(
+        *damage_source,
+        Some(DamageSource::EventTarget),
+        "Pain for All must attribute outgoing damage to the damaged enchanted creature (EventTarget)"
+    );
+
+    // (b) Vivi Ornitier (FIN) — multi-clause SpellCast trigger where "it" refers back to Vivi.
+    let vivi = parse_oracle_text(
+        "{0}: Add X mana in any combination of {U} and/or {R}, where X is Vivi Ornitier's power. Activate only during your turn and only once each turn.\nWhenever you cast a noncreature spell, put a +1/+1 counter on Vivi Ornitier and it deals 1 damage to each opponent.",
+        "Vivi Ornitier",
+        &[],
+        &["Creature".to_string()],
+        &["Wizard".to_string()],
+    );
+    let vivi_trig = vivi
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("Vivi Ornitier SpellCast trigger");
+    let vivi_body = vivi_trig.execute.as_deref().expect("Vivi Ornitier body");
+    assert_no_unimplemented(vivi_body);
+    assert!(
+        matches!(vivi_body.effect.as_ref(), Effect::PutCounter { .. }),
+        "Vivi Ornitier head must be PutCounter, got {:?}",
+        vivi_body.effect
+    );
+    let vivi_damage = vivi_body
+        .sub_ability
+        .as_deref()
+        .expect("Vivi Ornitier chained DamageEachPlayer");
+    assert!(
+        matches!(
+            vivi_damage.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "Vivi Ornitier 'it' refers to Vivi itself (damage_source: None), got {:?}",
+        vivi_damage.effect
+    );
+
+    // (c) The Destined Black Mage (FIC) — self-sourced SpellCast trigger + full-party instead override.
+    let black_mage = parse_oracle_text(
+        "Deathtouch\n{B}, {T}: Another target creature you control gains deathtouch until end of turn.\nWhenever you cast a noncreature spell, The Destined Black Mage deals 1 damage to each opponent. If you have a full party, it deals 3 damage to each opponent instead.",
+        "The Destined Black Mage",
+        &["Deathtouch".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let bm_trig = black_mage
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("The Destined Black Mage SpellCast trigger");
+    let bm_body = bm_trig.execute.as_deref().expect("Black Mage body");
+    assert_no_unimplemented(bm_body);
+    assert!(
+        matches!(
+            bm_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "The Destined Black Mage base branch must have damage_source: None, got {:?}",
+        bm_body.effect
+    );
+    let bm_instead = bm_body
+        .sub_ability
+        .as_deref()
+        .expect("The Destined Black Mage ConditionInstead override");
+    assert!(
+        matches!(
+            bm_instead.condition.as_ref(),
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "Black Mage override must carry ConditionInstead, got {:?}",
+        bm_instead.condition
+    );
+    assert!(
+        matches!(
+            bm_instead.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "The Destined Black Mage 'it deals 3 ... instead' must keep damage_source: None (NOT TriggeringSource), got {:?}",
+        bm_instead.effect
+    );
+
+    // (d) Purifying Dragon (MID) — targeted attack trigger + ConditionInstead `"to it"`.
+    let dragon = parse_oracle_text(
+        "Flying\nWhenever this creature attacks, it deals 1 damage to target creature defending player controls. If that creature is a Zombie, this creature deals 2 damage to it instead.",
+        "Purifying Dragon",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    let dragon_trig = dragon
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("Purifying Dragon Attacks trigger");
+    let dragon_body = dragon_trig
+        .execute
+        .as_deref()
+        .expect("Purifying Dragon body");
+    assert_no_unimplemented(dragon_body);
+    assert!(
+        matches!(
+            dragon_body.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 1 },
+                damage_source: None,
+                ..
+            }
+        ),
+        "Purifying Dragon base branch must be DealDamage(1), got {:?}",
+        dragon_body.effect
+    );
+    let dragon_instead = dragon_body
+        .sub_ability
+        .as_deref()
+        .expect("Purifying Dragon ConditionInstead override");
+    assert!(
+        matches!(
+            dragon_instead.condition.as_ref(),
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "Purifying Dragon override must carry ConditionInstead, got {:?}",
+        dragon_instead.condition
+    );
+    assert!(
+        matches!(
+            dragon_instead.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::ParentTarget,
+                damage_source: None,
+                ..
+            }
+        ),
+        "Purifying Dragon override must preserve target: ParentTarget, got {:?}",
+        dragon_instead.effect
+    );
+
+    // (e) Zhur-Taa Druid (DGM) — self-object player-actor tap-for-mana trigger:
+    // "it" refers to Zhur-Taa Druid itself (damage_source: None, NOT TriggeringSource).
+    let druid = parse_oracle_text(
+        "{T}: Add {G}.\nWhenever you tap this creature for mana, it deals 1 damage to each opponent.",
+        "Zhur-Taa Druid",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Druid".to_string()],
+    );
+    let druid_trig = druid
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::TapsForMana)
+        .expect("reach-guard: Zhur-Taa Druid TapsForMana trigger");
+    let druid_body = druid_trig
+        .execute
+        .as_deref()
+        .expect("Zhur-Taa Druid trigger body");
+    assert_no_unimplemented(druid_body);
+    assert!(
+        matches!(
+            druid_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "CR 608.2k: Zhur-Taa Druid 'it' refers to self (damage_source: None), got {:?}",
+        druid_body.effect
+    );
+
+    // (f) Know Naught but Fire (ARC) — self-object player-actor scheme set-in-motion trigger:
+    // "it" refers to the scheme itself (damage_source: None, NOT TriggeringSource).
+    let scheme = parse_oracle_text(
+        "When you set this scheme in motion, it deals damage to each opponent equal to the number of cards in that player's hand.",
+        "Know Naught but Fire",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let scheme_trig = scheme
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: Know Naught but Fire SetInMotion trigger");
+    let scheme_body = scheme_trig
+        .execute
+        .as_deref()
+        .expect("Know Naught but Fire trigger body");
+    assert_no_unimplemented(scheme_body);
+    assert!(
+        matches!(
+            scheme_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: Know Naught but Fire 'it' refers to self (damage_source: None), got {:?}",
+        scheme_body.effect
+    );
+
+    // (g) Dance, Pathetic Marionette (ARC) — paired Scheme object-position regression guard:
+    // "When you set this scheme in motion" sets `ctx.subject = SelfRef` (not `object_pronoun_ref`),
+    // so object-position "put it onto the battlefield under your control" keeps `ParentTarget`
+    // (never `SelfRef`).
+    let marionette = parse_oracle_text(
+        "When you set this scheme in motion, each opponent reveals cards from the top of their library until they reveal a creature card. Choose one of the revealed creature cards and put it onto the battlefield under your control. Put all other cards revealed this way into their owners' graveyards.",
+        "Dance, Pathetic Marionette",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let marionette_trig = marionette
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: Dance, Pathetic Marionette SetInMotion trigger");
+    let marionette_body = marionette_trig
+        .execute
+        .as_deref()
+        .expect("Dance, Pathetic Marionette trigger body");
+    assert_no_unimplemented(marionette_body);
+    let marionette_choose = marionette_body
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette choose node");
+    let marionette_put = marionette_choose
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette 'put it' node");
+    assert!(
+        matches!(
+            marionette_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: Dance, Pathetic Marionette object-position 'put it' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        marionette_put.effect
+    );
+
+    // (h) A Premonition of Your Demise (DSC) — paired Scheme object-position regression guard:
+    // object-position "put them into your hand" must keep `ParentTarget` (never `SelfRef`).
+    let premonition = parse_oracle_text(
+        "When you set this scheme in motion, reveal the top two cards of your library and put them into your hand. When you reveal one or more nonland cards this way, this scheme deals damage equal to their total mana value to any target.",
+        "A Premonition of Your Demise",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let premonition_trig = premonition
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: A Premonition of Your Demise SetInMotion trigger");
+    let premonition_body = premonition_trig
+        .execute
+        .as_deref()
+        .expect("A Premonition of Your Demise trigger body");
+    assert_no_unimplemented(premonition_body);
+    let premonition_put = premonition_body
+        .sub_ability
+        .as_deref()
+        .expect("A Premonition of Your Demise 'put them' node");
+    assert!(
+        matches!(
+            premonition_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: A Premonition of Your Demise object-position 'put them' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        premonition_put.effect
+    );
 }

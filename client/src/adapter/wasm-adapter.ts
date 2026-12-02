@@ -2,6 +2,7 @@ import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
 import type { EngineDiagnosticSnapshot } from "../services/troubleshooting";
 import { trackEvent } from "../services/telemetry";
+import type { SleeveRef } from "../services/sleeves";
 import { draftSessionAuthorityOf } from "../services/draftFormatConfig";
 import type {
   AiActionProposal,
@@ -12,6 +13,7 @@ import type {
   ContestClickInput,
   ContestDriveResult,
   DebugHandRevealCapability,
+  DeckPrinting,
   EngineAdapter,
   EngineSnapshot,
   FormatConfig,
@@ -56,6 +58,7 @@ import type {
 import { isBracketEstimate } from "../types/bracketEstimate";
 import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
+import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
 import {
   ENGINE_QUERIES,
@@ -1147,12 +1150,24 @@ export class WasmAdapter
     }
   }
 
-  async restoreState(state: PersistedGameState): Promise<void> {
+  async restoreState(state: PersistedGameState, source?: "external"): Promise<void> {
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
-    if (this.engine) await this.engine.restoreState(json);
-    else await this.fallback!.restoreState(json);
+    try {
+      const backend = this.engine ?? this.fallback!;
+      if (source === "external") await backend.restoreState(json, source);
+      else await backend.restoreState(json);
+    } catch (error) {
+      // The restore ingress has a legacy string refusal, unlike init's typed
+      // envelope. Normalize it once for worker and main-thread callers: this
+      // says nothing about the saved data's compatibility.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
+        throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+      }
+      throw error;
+    }
     this.invalidateAiDecisionDiagnostics();
   }
 
@@ -1378,6 +1393,24 @@ export class WasmAdapter
     return this.fallback!.checkDeckPrintingsBounds(printings);
   }
 
+  async resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown> {
+    await this.initialize();
+    return (this.engine ?? this.fallback!).resolveDeckPrintingFinishes(inputs);
+  }
+
+  async admitDeckPrintings(printings: unknown): Promise<DeckPrinting[]> {
+    await this.initialize();
+    return await (this.engine ?? this.fallback!).admitDeckPrintings(printings) as DeckPrinting[];
+  }
+
+  async decodeDeckSleeve(sleeve: unknown): Promise<SleeveRef | undefined> {
+    const bounded = boundedSleeveInput(sleeve);
+    if (!bounded) return;
+    await this.initialize();
+    const decoded = await (this.engine ?? this.fallback!).decodeDeckSleeve(bounded);
+    return (decoded ?? undefined) as SleeveRef | undefined;
+  }
+
   /**
    * Axis A: ask the ENGINE to capture a lobby `FormatConfig` as a saved
    * custom-format definition. Rejects (with the engine's own message) for a
@@ -1452,10 +1485,10 @@ export class WasmAdapter
    * End a multiplayer host session's hold on this adapter — the single
    * authority for undoing a host session.
    *
-   * A private host adapter is disposed outright (today's behaviour). The
-   * shared adapter keeps its worker — the card database and TurboFan-compiled
-   * code stay resident for the rest of the tab — and instead clears the
-   * multiplayer flag plus any game state the host installed. Branching on
+   * A private host adapter is disposed after its queued reads and release
+   * settle. The shared adapter keeps its worker — the card database and
+   * TurboFan-compiled code stay resident — and clears only the multiplayer
+   * flag plus game state the host installed. Branching on
    * identity (`sharedAdapter === this`) rather than a stored mode flag mirrors
    * `dispose()` below.
    *
@@ -1472,6 +1505,19 @@ export class WasmAdapter
         if (!owner) throw new Error("Main-thread host release requires its owner handle");
         try {
           await this.fallback.releaseHostSession(owner);
+        } finally {
+          this.dispose();
+        }
+        return;
+      }
+      if (claimed && this.engine) {
+        // Final recipient reads may already be posted. Release in worker order,
+        // just like the shared-worker branch, rather than terminating the worker
+        // underneath those reads. No guest receipt participates in this release.
+        const flagCleared = this.setMultiplayerMode(false);
+        const stateCleared = this.resetGameState();
+        try {
+          await Promise.all([flagCleared, stateCleared]);
         } finally {
           this.dispose();
         }
@@ -1668,6 +1714,7 @@ export class WasmAdapter
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     owner?: HostSessionOwner,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeMultiplayerHostGame");
     if (deckData) {
@@ -1683,6 +1730,7 @@ export class WasmAdapter
         playerCount,
         firstPlayer,
         draftSessionAuthorityOf(formatConfig),
+        retainedDeckPrintings,
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1696,6 +1744,7 @@ export class WasmAdapter
       firstPlayer,
       owner,
       draftSessionAuthorityOf(formatConfig),
+      retainedDeckPrintings,
     );
     this.invalidateAiDecisionDiagnostics();
     return { events: result.events, log_entries: result.log_entries };
@@ -1784,7 +1833,7 @@ interface MainThreadFallback {
   ): Promise<AiLlmProposalResult | null>;
   llmProviderCatalog(): Promise<unknown>;
   exportState(): Promise<string>;
-  restoreState(stateJson: string): Promise<void>;
+  restoreState(stateJson: string, source?: "external"): Promise<void>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -1815,12 +1864,16 @@ interface MainThreadFallback {
     firstPlayer?: number,
     owner?: HostSessionOwner,
     draftSessionMinDeckSize?: number,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult>;
   estimateBracketForDeck(request: BracketEstimateRequest): Promise<BracketEstimate | null>;
   deckSignalsForDeck(deck: BracketDeckRequest): Promise<DeckSignals | null>;
   evaluateDeckCompatibility(request: unknown): Promise<unknown>;
   evaluateDeckFormatGate(request: unknown): Promise<unknown>;
   checkDeckPrintingsBounds(printings: unknown): Promise<void>;
+  resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown>;
+  admitDeckPrintings(printings: unknown): Promise<unknown>;
+  decodeDeckSleeve(sleeve: unknown): Promise<unknown>;
   customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown>;
   formatConfigForCustomRules(customRules: unknown): Promise<unknown>;
   getCardFaceData(cardName: string): Promise<unknown>;
@@ -2068,8 +2121,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
-    restoreState: (stateJson: string) =>
-      enqueue(() => wasm.restore_game_state(stateJson)),
+    restoreState: (stateJson: string, source?: "external") =>
+      enqueue(() => source === "external"
+        ? wasm.import_game_state(stateJson)
+        : wasm.restore_game_state(stateJson)),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({
@@ -2159,12 +2214,14 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       firstPlayer?: number,
       owner?: HostSessionOwner,
       draftSessionMinDeckSize?: number,
+      retainedDeckPrintings?: true,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
         const r = draftSessionMinDeckSize === undefined
           ? wasm.initialize_multiplayer_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+            retainedDeckPrintings,
           )
           : wasm.initialize_draft_match_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
@@ -2208,6 +2265,11 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     checkDeckPrintingsBounds: (printings: unknown) =>
       enqueue(() => wasm.checkDeckPrintingsBounds(printings)),
+    resolveDeckPrintingFinishes: (inputs: unknown) =>
+      enqueue(() => wasm.resolveDeckPrintingFinishes(inputs)),
+    admitDeckPrintings: (printings: unknown) =>
+      enqueue(() => wasm.admitDeckPrintings(printings)),
+    decodeDeckSleeve: (sleeve: unknown) => enqueue(() => wasm.decodeDeckSleeve(sleeve)),
 
     customFormatFromLobbyConfig: (name: string, formatConfig: unknown) =>
       enqueue(() => wasm.customFormatFromLobbyConfig(name, formatConfig)),

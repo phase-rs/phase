@@ -1882,6 +1882,8 @@ pub(crate) enum UtilityImperativeAst {
     },
     Copy {
         target: TargetFilter,
+        /// CR 601.2c + CR 115.6: announced target cardinality.
+        multi_target: Option<MultiTargetSpec>,
         /// CR 707.10c: set when the imperative remainder is a copy-retarget grant.
         retarget: CopyRetargetPermission,
         /// CR 707.9a + CR 707.10: typed modifications declared by a trailing

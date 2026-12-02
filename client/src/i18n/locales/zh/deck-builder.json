@@ -102,6 +102,9 @@
     "unrated": "未评级"
   },
   "card": {
+    "finishFoil": "闪卡",
+    "finishEtched": "蚀刻闪卡",
+    "finishSurge": "波纹闪卡",
     "addOne": "添加一张{{name}}",
     "alternateArtRightClick": "有可用的异画插画——右键点击以选择",
     "alternateArtTap": "有可用的异画插画——点按以选择",
@@ -146,6 +149,10 @@
       "setAsSignatureSpell": "设为标志性咒语："
     },
     "singletonViolations": "违反单张限制：{{cards}}"
+  },
+  "finish": {
+    "label": "表面工艺",
+    "normal": "普通"
   },
   "contextMenu": {
     "chooseArt": "选择插画…",

@@ -128,7 +128,7 @@ export function DebugPanel({
       return;
     }
 
-    const err = await restoreGameState(state);
+    const err = await restoreGameState(state, { source: "external" });
     if (err) {
       setStatus({ type: "error", message: err });
     } else {
@@ -158,7 +158,7 @@ export function DebugPanel({
       return;
     }
 
-    const err = await restoreGameState(state);
+    const err = await restoreGameState(state, { source: "external" });
     if (err) {
       setStatus({ type: "error", message: err });
     } else {

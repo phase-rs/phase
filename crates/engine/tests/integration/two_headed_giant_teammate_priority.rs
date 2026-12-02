@@ -1000,6 +1000,173 @@ fn teammate_cast(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId, tar
     teammate_cast_finish(runner, caster, target);
 }
 
+const SPELLJACK_ORACLE: &str = "Counter target spell. If that spell is countered this way, exile it instead of putting it into its owner's graveyard. You may play it without paying its mana cost for as long as it remains exiled. (If it has X in its mana cost, X is 0.)";
+
+/// CR 112.2 + CR 603.2: the spell's owner stays the same when a teammate
+/// casts it, so Nita triggers when her controller casts the exiled spell.
+#[test]
+fn nita_triggers_for_teammate_owned_spell_and_skips_own_spell() {
+    use engine::game::casting::can_cast_object_now;
+    use engine::types::ability::TargetRef;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = team_turn_board();
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let nita = scenario.add_real_card(P0, "Nita, Forum Conciliator", Zone::Battlefield, db);
+    let spelljack = scenario
+        .add_spell_to_hand_from_oracle(P0, "Spelljack", true, SPELLJACK_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue; 3],
+        })
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let target = scenario.add_vanilla(P2, 0, 8);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    teammate_cast(&mut runner, P1, bolt, TargetRef::Object(target));
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Stack);
+    teammate_cast(&mut runner, P0, spelljack, TargetRef::Object(bolt));
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Stack);
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "casting the controller's own Spelljack must leave only the two spells"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spelljack].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+
+    let exiled_bolt = &runner.state().objects[&bolt];
+    assert_eq!(exiled_bolt.zone, Zone::Exile);
+    assert_eq!(exiled_bolt.owner, P1);
+    assert!(can_cast_object_now(runner.state(), P0, bolt));
+    let outcome = runner.cast(bolt).target_object(target).resolve();
+    outcome.assert_zone(&[bolt], Zone::Graveyard);
+    outcome.assert_stack_size(0);
+    outcome.assert_power_toughness(nita, 3, 4);
+}
+
+// CR 108.3 + CR 601.2a: the recast spell keeps its owner and is controlled
+// by the player casting it. Gonti awards the Treasure to that player.
+fn gonti_with_spelljack(mut scenario: GameScenario, caster: PlayerId, owner: PlayerId) {
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(
+            P0,
+            "Gonti, Night Minister",
+            3,
+            4,
+            "Whenever a player casts a spell they don't own, that player creates a Treasure token.\nWhenever a creature deals combat damage to one of your opponents, its controller looks at the top card of that opponent's library and exiles it face down. They may play that card for as long as it remains exiled. Mana of any type can be spent to cast a spell this way.",
+        )
+        .as_legendary()
+        .with_subtypes(vec!["Aetherborn", "Rogue"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Black; 2],
+        });
+    let spelljack = scenario
+        .add_spell_to_hand_from_oracle(caster, "Spelljack", true, SPELLJACK_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue; 3],
+        })
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            owner,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .id();
+    let target = scenario.add_vanilla(P0, 0, 8);
+    scenario.with_mana_pool(
+        caster,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    scenario.with_mana_pool(
+        owner,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    teammate_cast(&mut runner, owner, bolt, TargetRef::Object(target));
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    if caster == P1 {
+        runner
+            .pass_holding_team()
+            .expect("pass to Spelljack's caster");
+    }
+    teammate_cast(&mut runner, caster, spelljack, TargetRef::Object(bolt));
+    let own_spell_stack = runner.stack_names();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&bolt].owner, owner);
+    if caster == P1 {
+        runner
+            .pass_holding_team()
+            .expect("pass to Lightning Bolt's new caster");
+    }
+    teammate_cast(&mut runner, caster, bolt, TargetRef::Object(target));
+    assert_eq!(
+        runner.stack_names(),
+        ["Lightning Bolt", "Gonti, Night Minister"]
+    );
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    let treasures: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Treasure")
+        .map(|obj| (obj.owner, obj.controller))
+        .collect();
+    assert_eq!(own_spell_stack, ["Lightning Bolt", "Spelljack"]);
+    assert_eq!(treasures, [(caster, caster)]);
+}
+
+#[test]
+fn gonti_rewards_casting_a_teammates_spell() {
+    gonti_with_spelljack(team_turn_board(), P0, P1);
+}
+
+#[test]
+fn gonti_rewards_opponent_casting_gonti_controllers_spell() {
+    gonti_with_spelljack(GameScenario::new(), P1, P0);
+}
+
 /// VM-S1 (F3/D2.2): a teammate's direct auto-pass stores under the teammate's
 /// own key, and the boundary runner consumes the teammate's own pass. CR
 /// 805.5b: per-seat decision bookkeeping on a shared team turn.

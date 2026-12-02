@@ -2008,7 +2008,8 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
             trigger_context,
             trigger_firing,
             attachment_choice,
-            attachment_remainder: _,
+            attachment_remainder,
+            attach_completion,
             player_scope_tail,
             player_scope_queue_end,
             head_payment_origin,
@@ -2062,7 +2063,18 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         let mut chain_progress = None;
         let mut execution_failed = false;
         if !player_scope_queue_end {
-            if !reads_arrival_controller(&chain)
+            if let Some(completion) = attach_completion {
+                chain_progress = settle_attach_reflexive(state, &chain, completion, events, 1)
+                    .inspect_err(|_| execution_failed = true)
+                    .ok();
+            } else if let Some(operation) =
+                attachment_remainder.and_then(|pending| pending.operation)
+            {
+                chain_progress =
+                    attach::resume_reflexive_attach_members(state, &chain, operation, events)
+                        .inspect_err(|_| execution_failed = true)
+                        .ok();
+            } else if !reads_arrival_controller(&chain)
                 && bound_result_is_empty(&chain)
                 && ability_chain_depends_on_missing_forward_result(&chain)
             {
@@ -2289,7 +2301,7 @@ fn begin_return_result_occurrence(
 /// CR 608.2c: A repeated instruction executes afresh each iteration. Its
 /// settled zone-change result belongs to that iteration, including across a
 /// player-choice pause, while an enclosing instruction keeps its own result.
-fn with_iteration_return_result_occurrence<T>(
+pub(super) fn with_iteration_return_result_occurrence<T>(
     state: &mut GameState,
     ability: &ResolvedAbility,
     run: impl FnOnce(&mut GameState) -> Result<T, EffectError>,
@@ -3673,6 +3685,12 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
         .take_active_repeat_for()
         .expect("repeat-for drain may consume only the active repeat-for frame")
     {
+        if pending.staged_copies.is_some() {
+            if drive_spell_copy_batch(state, pending, events).is_pending() {
+                return;
+            }
+            continue;
+        }
         let crate::types::game_state::PendingRepeatIteration {
             ability,
             tracked_members,
@@ -3680,6 +3698,9 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             next_iteration,
             total_iterations,
             order_fixed,
+            staged_copies: _,
+            spell_copy_sources: _,
+            spell_copy_base_counts: _,
         } = pending;
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
@@ -3699,7 +3720,14 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             if game_has_ended(state) {
                 return;
             }
-            if open_member_order_choice(state, &ability, &tracked_members, iteration, order_fixed) {
+            if open_member_order_choice(
+                state,
+                &ability,
+                &tracked_members,
+                iteration,
+                order_fixed,
+                &[],
+            ) {
                 let boundary = state.resolution_stack.capture_child_boundary();
                 park_repeat_for_after_current_iteration(
                     state,
@@ -3710,6 +3738,9 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         next_iteration: iteration,
                         total_iterations,
                         order_fixed,
+                        staged_copies: None,
+                        spell_copy_sources: Default::default(),
+                        spell_copy_base_counts: None,
                     },
                     boundary,
                 );
@@ -3790,6 +3821,9 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             next_iteration: next,
                             total_iterations,
                             order_fixed,
+                            staged_copies: None,
+                            spell_copy_sources: Default::default(),
+                            spell_copy_base_counts: None,
                         },
                         stack_depth_before_iteration,
                     );
@@ -3868,6 +3902,234 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 }
 
+fn adjusted_spell_copy_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    spell: ObjectId,
+    repetitions: usize,
+    snapshot: Option<&crate::types::game_state::DepartedStackSpell>,
+) -> usize {
+    let mut bound = ability.clone();
+    rebind_member_driven_parent_target(&mut bound, spell);
+    if let Some(snapshot) = snapshot {
+        // CR 608.2h + CR 614.1: use the departed spell's last known
+        // information and the replacement effects active now.
+        copy_spell::copy_count_for_source(state, &bound, &snapshot.entry, repetitions)
+    } else {
+        copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+    }
+}
+
+/// CR 614.1 + CR 707.10 + CR 707.10c: copy-count replacements apply when the
+/// batch is published to the stack. A staged copy can still be dropped.
+fn refresh_spell_copy_counts(state: &mut GameState, controller_changed: bool) {
+    let Some(frame) = state.active_repeat_for() else {
+        return;
+    };
+    // CR 608.2c + CR 707.10 + CR 800.4d: no iteration of this batch has
+    // published yet. A restored controller starts the entire instruction anew.
+    let next = if controller_changed {
+        0
+    } else {
+        frame.next_iteration
+    };
+    let staged = if controller_changed {
+        &[][..]
+    } else {
+        frame.staged_copies.as_deref().expect("copy batch")
+    };
+    let mut staged_counts = HashMap::<ObjectId, usize>::new();
+    for copy in staged {
+        *staged_counts.entry(copy.original_id).or_default() += 1;
+    }
+    let mut base_counts = frame.spell_copy_base_counts.clone();
+    let mut adjusted_counts = Vec::new();
+    if let Some(counts) = &mut base_counts {
+        counts.retain_mut(|(spell, base)| {
+            let adjusted = if copy_spell::is_copyable_stack_member(state, *spell) {
+                adjusted_spell_copy_count(state, &frame.ability, *spell, *base, None)
+            } else if let Some(snapshot) =
+                departed_batch_source(state, &frame.spell_copy_sources, *spell)
+            {
+                adjusted_spell_copy_count(state, &frame.ability, *spell, *base, Some(snapshot))
+            } else {
+                let staged_count = staged_counts.get(spell).copied().unwrap_or_default();
+                *base = (*base).min(staged_count);
+                staged_count
+            };
+            adjusted_counts.push((*spell, adjusted));
+            adjusted > 0
+        });
+    }
+    // Frames without base counts carry only their adjusted repetitions.
+    let remaining = base_counts.is_none().then(|| {
+        frame.tracked_members[next..]
+            .iter()
+            .copied()
+            .filter(|&spell| can_copy_batch_member(state, &frame.spell_copy_sources, spell))
+            .collect::<Vec<_>>()
+    });
+
+    let frame = state.active_repeat_for_mut().expect("active copy batch");
+    frame.tracked_members.truncate(next);
+    let staged = frame.staged_copies.as_mut().expect("copy batch");
+    if controller_changed {
+        staged.clear();
+    }
+    if let Some(remaining) = remaining {
+        frame.tracked_members.extend(remaining);
+        frame.next_iteration = next;
+    } else {
+        frame.spell_copy_base_counts = base_counts;
+        // Preserve the chosen order of the earliest iterations that still
+        // fit the adjusted counts and drop staged copies above those counts.
+        let mut unfilled_counts: HashMap<_, _> = adjusted_counts.iter().copied().collect();
+        frame
+            .tracked_members
+            .retain(|spell| take_spell_copy_slot(&mut unfilled_counts, spell));
+        let mut staged_slots: HashMap<_, _> = adjusted_counts
+            .iter()
+            .map(|&(spell, adjusted)| (spell, adjusted - unfilled_counts[&spell]))
+            .collect();
+        staged.retain(|copy| take_spell_copy_slot(&mut staged_slots, &copy.original_id));
+        frame.next_iteration = frame.tracked_members.len();
+        frame.tracked_members.extend(
+            adjusted_counts
+                .into_iter()
+                .flat_map(|(spell, _)| std::iter::repeat_n(spell, unfilled_counts[&spell])),
+        );
+    }
+    frame
+        .spell_copy_sources
+        .retain(|snapshot| frame.tracked_members.contains(&snapshot.entry.id));
+    frame.total_iterations = frame.tracked_members.len();
+    frame.order_fixed = Some(frame.next_iteration);
+}
+
+fn take_spell_copy_slot(slots: &mut HashMap<ObjectId, usize>, spell: &ObjectId) -> bool {
+    let Some(remaining) = slots.get_mut(spell).filter(|remaining| **remaining > 0) else {
+        return false;
+    };
+    *remaining -= 1;
+    true
+}
+
+fn can_copy_batch_member(
+    state: &GameState,
+    sources: &[crate::types::game_state::DepartedStackSpell],
+    spell: ObjectId,
+) -> bool {
+    copy_spell::is_copyable_stack_member(state, spell)
+        || departed_batch_source(state, sources, spell).is_some()
+}
+
+fn departed_batch_source<'a>(
+    state: &GameState,
+    sources: &'a [crate::types::game_state::DepartedStackSpell],
+    spell: ObjectId,
+) -> Option<&'a crate::types::game_state::DepartedStackSpell> {
+    if state.stack.iter().any(|entry| entry.id == spell) {
+        return None;
+    }
+    crate::types::game_state::DepartedStackSpell::find_source(sources, spell)
+}
+
+fn reopen_spell_copy_order_choice(state: &mut GameState) -> bool {
+    let Some(frame) = state.active_repeat_for() else {
+        return false;
+    };
+    let ability = frame.ability.clone();
+    let members = frame.tracked_members.clone();
+    let next = frame.next_iteration;
+    let order_fixed = frame.order_fixed;
+    let sources = frame.spell_copy_sources.clone();
+    open_member_order_choice(state, &ability, &members, next, order_fixed, &sources)
+}
+
+/// CR 608.2f + CR 707.10c: members are chosen and retargeted in stack
+/// order, but the frame keeps the entries and their objects out of the
+/// live game until all choices have completed.
+fn drive_spell_copy_batch(
+    state: &mut GameState,
+    mut pending: crate::types::game_state::PendingRepeatIteration,
+    events: &mut Vec<GameEvent>,
+) -> ResolutionProgress {
+    if game_has_ended(state) {
+        return ResolutionProgress::Complete;
+    }
+    while pending.next_iteration < pending.total_iterations {
+        let iteration = pending.next_iteration;
+        let spell = pending.tracked_members[iteration];
+        let sources = &pending.spell_copy_sources;
+        if !can_copy_batch_member(state, sources, spell) {
+            pending.next_iteration += 1;
+            continue;
+        }
+        let mut bound = (*pending.ability).clone();
+        rebind_member_driven_parent_target(&mut bound, spell);
+        // CR 800.4d + CR 707.10: a departed copier neither orders nor
+        // creates a spell copy. Keep advancing through the remaining members.
+        let copier = copy_spell::resolve_copy_controller(state, &bound);
+        if !crate::game::players::is_alive(state, copier) {
+            pending.next_iteration += 1;
+            continue;
+        }
+        if open_member_order_choice(
+            state,
+            &pending.ability,
+            &pending.tracked_members,
+            iteration,
+            pending.order_fixed,
+            sources,
+        ) {
+            state.push_repeat_for(pending);
+            return ResolutionProgress::Waiting;
+        }
+        pending.next_iteration += 1;
+        let Ok(Some(copy)) =
+            copy_spell::prepare_batch_copy(state, &bound, spell, &mut pending.spell_copy_sources)
+        else {
+            continue;
+        };
+        let id = copy.entry.id;
+        let controller = copy.entry.controller;
+        pending
+            .staged_copies
+            .as_mut()
+            .expect("copy batch")
+            .push(copy);
+        if copy_spell::may_retarget(&bound) {
+            // The walk reads its entry from the active frame, including after
+            // restore. Leave the frame parked if the walk opens a prompt.
+            state.push_repeat_for(pending);
+            if copy_choice::open_copy_retarget_walk(
+                state,
+                controller,
+                id,
+                EffectKind::CopySpell,
+                id,
+            ) {
+                return ResolutionProgress::Waiting;
+            }
+            pending = state
+                .take_active_repeat_for()
+                .expect("active copy batch")
+                .expect("parked copy batch");
+        }
+    }
+    copy_spell::publish_batch(
+        state,
+        pending.staged_copies.take().expect("copy batch"),
+        pending.ability.source_id,
+        events,
+    );
+    if waits_for_resolution_choice(&state.waiting_for) {
+        ResolutionProgress::Waiting
+    } else {
+        ResolutionProgress::Complete
+    }
+}
+
 /// CR 608.2f + CR 405.3 + CR 707.10: before `iteration` of a member-driven loop
 /// runs, let the loop's controller pick which member is processed next, while
 /// two or more members remain. Covers a batch of spell copies (the chosen spell
@@ -3881,6 +4143,7 @@ fn open_member_order_choice(
     tracked_members: &[crate::types::identifiers::ObjectId],
     iteration: usize,
     order_fixed: Option<usize>,
+    sources: &[crate::types::game_state::DepartedStackSpell],
 ) -> bool {
     let Some(fixed_through) = order_fixed else {
         return false;
@@ -3888,16 +4151,20 @@ fn open_member_order_choice(
     if iteration < fixed_through {
         return false;
     }
+    let purpose = member_order_purpose(ability);
     let mut choices: Vec<crate::types::identifiers::ObjectId> = Vec::new();
     for &member in tracked_members.get(iteration..).unwrap_or_default() {
-        if !choices.contains(&member) {
+        // CR 608.2d: a spell that cannot be copied is not an order choice.
+        if !choices.contains(&member)
+            && (purpose != MemberOrderPurpose::SpellCopies
+                || can_copy_batch_member(state, sources, member))
+        {
             choices.push(member);
         }
     }
     if choices.len() < 2 {
         return false;
     }
-    let purpose = member_order_purpose(ability);
     let player = match purpose {
         MemberOrderPurpose::SpellCopies => {
             let mut bound = ability.clone();
@@ -4243,6 +4510,11 @@ fn prepend_to_pending_continuation_with_producer(
     if x_announcement.is_none()
         && state.active_ability_continuation().is_some_and(|active| {
             active.x_announcement.is_none()
+                && active.attach_completion.is_none()
+                && active
+                    .attachment_remainder
+                    .as_ref()
+                    .is_none_or(|pending| pending.operation.is_none())
                 && active.replacement_action == crate::game::quantity::current_replacement_action()
         })
     {
@@ -4261,6 +4533,7 @@ fn prepend_to_pending_continuation_with_producer(
             trigger_firing,
             attachment_choice,
             attachment_remainder,
+            attach_completion,
             player_scope_tail,
             player_scope_queue_end,
             x_announcement: existing_x_announcement,
@@ -4292,6 +4565,7 @@ fn prepend_to_pending_continuation_with_producer(
                 trigger_firing,
                 attachment_choice,
                 attachment_remainder,
+                attach_completion,
                 player_scope_tail,
                 player_scope_queue_end,
                 x_announcement: None,
@@ -5591,6 +5865,10 @@ fn try_materialize_reflexive_trigger_step(
             reflexive,
             parent,
             effect_context_object,
+            parent
+                .filter(|parent| matches!(parent.effect, Effect::Attach { .. }))
+                .and_then(ResolvedAbility::attach_host_target)
+                .copied(),
             events,
             depth,
         )
@@ -5603,11 +5881,60 @@ fn try_materialize_reflexive_trigger_step(
     result
 }
 
+fn continue_after_missed_attach_reflexive(
+    state: &mut GameState,
+    reflexive: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    depth: u32,
+) -> Result<ResolutionProgress, EffectError> {
+    let mut next = reflexive.sub_ability.as_deref();
+    while let Some(node) = next {
+        if starts_independent_instruction(node)
+            && !node
+                .condition
+                .as_ref()
+                .is_some_and(AbilityCondition::has_when_you_do_marker)
+        {
+            return resolve_ability_chain_step(state, node, events, depth + 1);
+        }
+        next = node.sub_ability.as_deref();
+    }
+    Ok(ResolutionProgress::Complete)
+}
+
+/// CR 603.12 + CR 603.2c: the printed reflexive's grouped event is satisfied
+/// when this Attach instruction delivers at least one member.
+fn settle_attach_reflexive(
+    state: &mut GameState,
+    reflexive: &ResolvedAbility,
+    completion: crate::types::game_state::AttachCompletion,
+    events: &mut Vec<GameEvent>,
+    depth: u32,
+) -> Result<ResolutionProgress, EffectError> {
+    if completion.delivered.is_empty() {
+        return continue_after_missed_attach_reflexive(state, reflexive, events, depth);
+    }
+    settle_entries_before_instruction(state, events, reflexive, None);
+    crate::game::quantity::with_reflexive_resolution_scope(|| {
+        try_materialize_reflexive_trigger_inner(
+            state,
+            reflexive,
+            None,
+            None,
+            Some(completion.host),
+            events,
+            depth,
+        )
+    })
+    .map(|progress| progress.unwrap_or(ResolutionProgress::Complete))
+}
+
 fn try_materialize_reflexive_trigger_inner(
     state: &mut GameState,
     reflexive: &ResolvedAbility,
     parent: Option<&ResolvedAbility>,
     effect_context_object: Option<&CostPaidObjectSnapshot>,
+    attach_host: Option<crate::types::identifiers::ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<Option<ResolutionProgress>, EffectError> {
@@ -5669,6 +5996,35 @@ fn try_materialize_reflexive_trigger_inner(
         apply_parent_chain_context(&mut owned, parent, effect_context_object, state);
         reflexive_context_owned = owned;
         &reflexive_context_owned
+    } else {
+        reflexive
+    };
+
+    // CR 120.1 + CR 608.2h: source and power read the same host incarnation.
+    let pinned_reflexive;
+    let reflexive = if let Effect::DealDamage {
+        damage_source: Some(crate::types::ability::DamageSource::Referent { object: None }),
+        ..
+    } = &reflexive.effect
+    {
+        let Some(host) = attach_host else {
+            return Ok(Some(ResolutionProgress::Complete));
+        };
+        let mut pinned = reflexive.clone();
+        if let Effect::DealDamage {
+            damage_source: Some(crate::types::ability::DamageSource::Referent { object }),
+            amount:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Power { scope },
+                },
+            ..
+        } = &mut pinned.effect
+        {
+            *object = Some(host);
+            *scope = ObjectScope::SpecificObject { object: host };
+        }
+        pinned_reflexive = pinned;
+        &pinned_reflexive
     } else {
         reflexive
     };
@@ -5912,6 +6268,9 @@ fn is_one_sided_fight_damage_sub(effect: &Effect) -> bool {
             damage_source: Some(crate::types::ability::DamageSource::Target),
             ..
         } | Effect::DamageAll {
+            damage_source: Some(crate::types::ability::DamageSource::Target),
+            ..
+        } | Effect::DamageEachPlayer {
             damage_source: Some(crate::types::ability::DamageSource::Target),
             ..
         }
@@ -16440,10 +16799,11 @@ impl ResolutionProgress {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TailOwnership {
     Caller,
     Transferred,
+    AttachReflexive(Option<crate::types::game_state::AttachCompletion>),
 }
 
 pub(crate) struct EffectStep {
@@ -16644,6 +17004,22 @@ fn resolve_effect_node(
             parked_zone_group: None,
             tail: TailOwnership::Caller,
         }),
+        Effect::Attach { .. } if attach::has_attach_reflexive(ability) => {
+            let boundary = LegacyEffectBoundary::capture(state);
+            let (progress, completion) = attach::resolve_reflexive_attach(state, ability, events)?;
+            retire_empty_replacement_frames(state, &boundary);
+            Ok(EffectStep {
+                progress,
+                result: None,
+                battlefield_arrivals: None,
+                parked_zone_group: None,
+                tail: if progress.is_pending() {
+                    TailOwnership::Transferred
+                } else {
+                    TailOwnership::AttachReflexive(completion)
+                },
+            })
+        }
         Effect::Clash => {
             let clash = clash::resolve(state, ability, events)?;
             Ok(finish_clash_resolution(state, ability, clash))
@@ -17502,18 +17878,31 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
 pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     state: &mut GameState,
 ) -> Option<PlayerId> {
-    let (chain, _) = open_resolution_object_choice(state)?;
-    let parked = chain.controller;
+    open_resolution_object_choice(state)?;
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    })
+}
+
+/// CR 608.2c + CR 800.4a: after a control effect ends, the resolving
+/// object's current controller owns the remaining instructions.
+fn rebind_parked_ability_to_live_controller(
+    state: &mut GameState,
+    parked_ability: impl FnOnce(&mut GameState) -> Option<&mut ResolvedAbility>,
+) -> Option<PlayerId> {
     let entry = state.resolving_stack_entry.as_ref()?;
     let live = crate::game::stack::resolving_object_controller(state, entry);
-    if live == parked {
+    let ability = parked_ability(state)?;
+    if live == ability.controller {
         return None;
     }
-    state
-        .active_ability_continuation_frame_mut()?
-        .pending
-        .chain
-        .set_controller_recursive(live);
+    ability.set_controller_recursive(live);
     Some(live)
 }
 
@@ -18082,6 +18471,81 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         }
     }
     false
+}
+
+/// CR 701.23a + CR 706.3b: Does a search's parked continuation read the found
+/// cards — directly through its own chain, or through a results-table row of a
+/// die roll later in the same ability?
+///
+/// A search that states no destination ("search your library for up to two
+/// basic land cards and reveal them, then roll a d20", Druid of the Emerald
+/// Grove) leaves the found cards in the library; the rows' "those cards" are
+/// their only consumer. CR 706.3b makes the results table part of the same
+/// ability, so the rows read the search's population as surely as a sibling
+/// instruction would.
+///
+/// Deliberately scoped to the SEARCH-choice publish site rather than folded
+/// into [`effect_references_tracked_set`]: that predicate gates every producer
+/// (mass exiles, top-of-library exiles, …), and widening it there made rows
+/// whose own lowering is not yet rules-correct start acting on sets they never
+/// saw before (Lae'zel's Acrobatics' singular "return those cards", Journey to
+/// the Lost City's "a land card from among those cards"). Only the die-result
+/// edge is walked: it is the one inline-branch edge whose rows have a search
+/// antecedent in the corpus.
+pub(crate) fn search_continuation_reads_found_set(continuation: &ResolvedAbility) -> bool {
+    chain_references_tracked_set(continuation) || chain_die_table_reads_tracked_set(continuation)
+}
+
+/// CR 706.3b + CR 700.2: does this node, or any later node of its chain before
+/// a mode boundary, roll a die whose results table reads the tracked set?
+fn chain_die_table_reads_tracked_set(node: &ResolvedAbility) -> bool {
+    if crosses_modal_boundary(node) {
+        return false;
+    }
+    let rows_read_set = matches!(
+        &node.effect,
+        Effect::RollDie { results, .. }
+            if results
+                .iter()
+                .any(|row| definition_references_tracked_set(&row.effect))
+    );
+    rows_read_set
+        || node
+            .child_links()
+            .any(|(_, child)| chain_die_table_reads_tracked_set(child))
+}
+
+/// CR 608.2c: Returns true when an inline nested `AbilityDefinition` (a
+/// die-result row) consumes the enclosing chain's tracked set through its own
+/// effect, modifiers, condition, or sub/else chain.
+fn definition_references_tracked_set(def: &AbilityDefinition) -> bool {
+    matches!(
+        def.effect.as_ref(),
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: true,
+            ..
+        } | Effect::ChooseFromZone { .. }
+    ) || effect_references_tracked_set(&def.effect)
+        || def
+            .repeat_for
+            .as_ref()
+            .is_some_and(quantity_expr_references_tracked_set)
+        || def
+            .player_scope
+            .as_ref()
+            .is_some_and(player_filter_references_tracked_set)
+        || def.condition.as_ref().is_some_and(|condition| {
+            condition.any_quantity_expr(&quantity_expr_references_tracked_set)
+                || condition.any_filter_grammar(&filter_grammar_node_consumes_tracked_set)
+        })
+        || def
+            .sub_ability
+            .as_deref()
+            .is_some_and(definition_references_tracked_set)
+        || def
+            .else_ability
+            .as_deref()
+            .is_some_and(definition_references_tracked_set)
 }
 
 /// CR 608.2c: Does a [`CardTypeSetSource`] population read the chain's tracked
@@ -21126,6 +21590,24 @@ fn tracked_set_member_repetitions(qty: &QuantityExpr) -> Option<usize> {
     }
 }
 
+/// CR 601.2c + CR 608.2b: this loop reads the enclosing target slot.
+fn copies_each_parent_target(effect: &Effect, qty: &QuantityExpr) -> bool {
+    matches!(
+        (effect, qty),
+        (
+            Effect::CopySpell {
+                target: TargetFilter::ParentTarget,
+                ..
+            },
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::ParentTarget,
+                },
+            },
+        )
+    )
+}
+
 fn effect_iterates_over_parent_target(effect: &Effect) -> bool {
     if matches!(
         effect,
@@ -23160,6 +23642,9 @@ fn drive_repeat_for_outermost(
                         next_iteration,
                         total_iterations: base_iterations,
                         order_fixed: None,
+                        staged_copies: None,
+                        spell_copy_sources: Default::default(),
+                        spell_copy_base_counts: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -31388,18 +31873,15 @@ fn resolve_chain_body(
                     &effective.effect,
                     effective.sub_ability.as_deref(),
                 );
-            // Set by the "copy each of those spells" arm, which folds the copy
+            // Set by the per-source copy arm, which folds the copy
             // replacements into each member's own count.
             let mut per_member_copy_counts = false;
-            let iter_tracked_members: Vec<crate::types::identifiers::ObjectId> = match &ability
-                .repeat_for
-            {
-                // CR 707.10 + CR 608.2c: a copy of "each of those spells"
-                // (Finale of Promise) iterates the members of the chain's
-                // set that are spells on the stack — a member the player
-                // chose not to cast never became one of "those spells" —
-                // once per printed repetition. Count and bindings come from
-                // this one snapshot.
+            let mut spell_copy_base_counts = None;
+            let iter_tracked_members: Vec<ObjectId> = match &ability.repeat_for {
+                // CR 707.10 + CR 608.2b + CR 608.2c: iterate the parent slot's legal
+                // targets (Display of Power) or the chain's tracked spells
+                // still on the stack (Finale of Promise). Count and bindings
+                // come from the same member population.
                 //
                 // CR 614.1a + CR 707.10: copying each spell is its own copy
                 // event, so a "copy it that many times plus an additional
@@ -31412,32 +31894,49 @@ fn resolve_chain_body(
                             target: TargetFilter::ParentTarget,
                             ..
                         }
-                    ) && tracked_set_member_repetitions(qty).is_some() =>
+                    ) && (tracked_set_member_repetitions(qty).is_some()
+                        || copies_each_parent_target(&effective.effect, qty)) =>
                 {
                     member_driven = true;
                     per_member_copy_counts = true;
-                    let repetitions = tracked_set_member_repetitions(qty).unwrap_or(0);
-                    let spells: Vec<crate::types::identifiers::ObjectId> = state
-                        .chain_tracked_set_id
-                        .and_then(|id| state.tracked_object_sets.get(&id))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .filter(|id| state.stack.iter().any(|entry| entry.id == *id))
-                        .collect();
-                    spells
+                    let (members, repetitions) =
+                        if let Some(repetitions) = tracked_set_member_repetitions(qty) {
+                            let tracked_members = state
+                                .chain_tracked_set_id
+                                .and_then(|id| state.tracked_object_sets.get(&id))
+                                .map(Vec::as_slice)
+                                .unwrap_or_default();
+                            (tracked_members, repetitions)
+                        } else {
+                            (
+                                effective
+                                    .context
+                                    .parent_target_iteration_members
+                                    .as_deref()
+                                    .unwrap_or_default(),
+                                1,
+                            )
+                        };
+                    let base_counts: Vec<_> = members
                         .iter()
-                        .flat_map(|&spell| {
-                            let copies = if ability.copy_count_status.is_pending() {
-                                let mut bound = effective.clone();
-                                rebind_member_driven_parent_target(&mut bound, spell);
-                                copy_spell::copy_count_with_replacements(state, &bound, repetitions)
+                        .copied()
+                        .filter(|&spell| copy_spell::is_copyable_stack_member(state, spell))
+                        .map(|spell| (spell, repetitions))
+                        .collect();
+                    let apply_replacements = ability.copy_count_status.is_pending();
+                    let iterations = base_counts
+                        .iter()
+                        .flat_map(|&(spell, base)| {
+                            let copies = if apply_replacements {
+                                adjusted_spell_copy_count(state, effective, spell, base, None)
                             } else {
-                                repetitions
+                                base
                             };
                             std::iter::repeat_n(spell, copies)
                         })
-                        .collect()
+                        .collect();
+                    spell_copy_base_counts = apply_replacements.then_some(base_counts);
+                    iterations
                 }
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::TrackedSetSize,
@@ -31536,8 +32035,8 @@ fn resolve_chain_body(
 
             // CR 707.10 + CR 614.1a: "copy an additional time" replacement
             // effects (Twinning Staff) increase how many copies a copy-a-spell
-            // effect produces (except for the "copy each of those spells" arm
-            // above, which folds them into each member's own count). Applied
+            // effect produces (except for per-source copying above, which
+            // folds them into each member's own count). Applied
             // once here at the copy-count site because
             // copies are created through this `repeat_for` loop, not the
             // `ProposedEvent` replacement pipeline. The adjusted count flows into
@@ -31567,6 +32066,30 @@ fn resolve_chain_body(
                 None
             };
 
+            let iterations = if per_member_copy_counts {
+                let mut template = effective.clone();
+                template.repeat_for = None;
+                template.sub_ability = None;
+                template.copy_count_status = crate::types::ability::CopyCountStatus::Finalized;
+                progress = drive_spell_copy_batch(
+                    state,
+                    crate::types::game_state::PendingRepeatIteration {
+                        ability: Box::new(template),
+                        tracked_members: iter_tracked_members.clone(),
+                        iterated_counter_kinds: Vec::new(),
+                        next_iteration: 0,
+                        total_iterations: iterations,
+                        order_fixed: Some(0),
+                        staged_copies: Some(Vec::new()),
+                        spell_copy_sources: Default::default(),
+                        spell_copy_base_counts,
+                    },
+                    events,
+                );
+                0
+            } else {
+                iterations
+            };
             let mut iteration = 0usize;
             // CR 608.2c: A `repeat_for` count scopes only the instructions that
             // are part of the repeated process. A member-/kind-driven loop ("For
@@ -31594,7 +32117,8 @@ fn resolve_chain_body(
                 .repeat_for
                 .as_ref()
                 .is_some_and(QuantityExpr::iterates_published_population);
-            let repeated_full_chain = ability.repeat_for.is_some()
+            let repeated_full_chain = !per_member_copy_counts
+                && ability.repeat_for.is_some()
                 && (effective.sub_ability.as_deref().is_some_and(|sub| {
                     (member_driven && !iterates_published_population)
                         || kind_driven
@@ -31604,14 +32128,9 @@ fn resolve_chain_body(
                     // through resolve_ability_chain so its individual bound
                     // target reaches the payment gate before the effect resolves.
                     || ((member_driven || kind_driven) && effective.unless_pay.is_some()));
-            // CR 608.2f + CR 405.3 + CR 707.10: a loop whose iterations pause
-            // for player input is ordered by its controller, one member at a
-            // time — a batch of copies of several spells, and a per-member
-            // unless-payment instruction loop (Sword-Point Diplomacy's ruling:
-            // "You choose the order to perform this process for the cards").
-            let order_fixed = (per_member_copy_counts
-                || has_tracked_set_unless_member_loop(effective))
-            .then_some(0);
+            // CR 608.2f: the controller orders per-member unless payments
+            // such as Sword-Point Diplomacy one member at a time.
+            let order_fixed = has_tracked_set_unless_member_loop(effective).then_some(0);
             while iteration < iterations {
                 // CR 104.1: a prior iteration ended the game; the counted loop
                 // must not resolve its effect again.
@@ -31624,6 +32143,7 @@ fn resolve_chain_body(
                     &iter_tracked_members,
                     iteration,
                     order_fixed,
+                    &[],
                 ) {
                     let mut resume_ability = effective.clone();
                     resume_ability.repeat_for = None;
@@ -31639,6 +32159,9 @@ fn resolve_chain_body(
                             next_iteration: iteration,
                             total_iterations: iterations,
                             order_fixed,
+                            staged_copies: None,
+                            spell_copy_sources: Default::default(),
+                            spell_copy_base_counts: None,
                         },
                         boundary,
                     );
@@ -31920,6 +32443,9 @@ fn resolve_chain_body(
                                 next_iteration,
                                 total_iterations: iterations,
                                 order_fixed,
+                                staged_copies: None,
+                                spell_copy_sources: Default::default(),
+                                spell_copy_base_counts: None,
                             },
                             stack_depth_before_iteration,
                         );
@@ -32664,6 +33190,20 @@ fn resolve_chain_body(
     match tail_ownership {
         TailOwnership::Transferred => return Ok(progress),
         TailOwnership::Caller => {}
+        TailOwnership::AttachReflexive(completion) => {
+            let mut reflexive = ability
+                .sub_ability
+                .as_deref()
+                .expect("Attach dispatch owns its reflexive tail")
+                .clone();
+            apply_parent_chain_context(&mut reflexive, ability, None, state);
+            return match completion {
+                Some(completion) => {
+                    settle_attach_reflexive(state, &reflexive, completion, events, depth)
+                }
+                None => continue_after_missed_attach_reflexive(state, &reflexive, events, depth),
+            };
+        }
     }
 
     // CR 608.2c + CR 616.1: a remaining continuation node of an already-paused damage
@@ -32923,7 +33463,8 @@ fn resolve_chain_body(
             // over the corpus: no fanout head carries a tail at all, so this
             // exemption preserves a tested shape rather than a shipping card.
             let is_per_opponent_fanout =
-                crate::game::ability_utils::is_per_opponent_target_fanout(ability);
+                crate::game::ability_utils::per_player_target_fanout_population(ability)
+                    == Some(&crate::types::ability::PlayerFilter::Opponent);
             let tail_is_in_scope = |tail: &ResolvedAbility| {
                 if is_per_opponent_fanout || !cast_slots.is_empty() {
                     return true;
@@ -33587,6 +34128,9 @@ fn resolve_chain_body(
                     .resolution_stack
                     .copy_token_at_child_boundary(child_stack_start)
                     .is_some()
+                || state
+                    .active_repeat_for()
+                    .is_some_and(|frame| frame.staged_copies.is_some())
                 || deal_damage::is_multi_event_damage_instruction(&ability.effect))
                 && state.resolution_stack.capture_child_boundary() > child_stack_start
             {
@@ -34311,7 +34855,13 @@ fn resolve_chain_body(
                 state,
             );
             progress = resolve_ability_chain_step(state, &sub_with_context, events, depth + 1)?;
-        } else if sub.targets.is_empty() && !ability.targets.is_empty() {
+        } else if !ability.targets.is_empty()
+            && (sub.targets.is_empty()
+                || sub
+                    .repeat_for
+                    .as_ref()
+                    .is_some_and(|qty| copies_each_parent_target(&sub.effect, qty)))
+        {
             let mut sub_with_targets = sub.as_ref().clone();
             // CR 115.6 + CR 608.2c (issue #5281): Inherit the parent instruction's
             // targets, but NEVER hand a parent OBJECT target to an independent
@@ -34402,6 +34952,15 @@ fn resolve_chain_body(
                 effect_context_object.as_ref(),
                 state,
             );
+            // CR 608.2b: the cast pipeline may have cached the first parent
+            // target on this child. The copy batch uses the entire legal slot.
+            if sub_with_targets
+                .repeat_for
+                .as_ref()
+                .is_some_and(|qty| copies_each_parent_target(&sub_with_targets.effect, qty))
+            {
+                stamp_parent_target_iteration_members(&mut sub_with_targets);
+            }
             progress = resolve_ability_chain_step(state, &sub_with_targets, events, depth + 1)?;
         } else if sub.targets.is_empty()
             && ability.targets.is_empty()
@@ -40116,6 +40675,7 @@ mod tests {
                     Effect::DamageEachPlayer {
                         amount: QuantityExpr::Fixed { value: 1 },
                         player_filter: scope.clone(),
+                        damage_source: None,
                     },
                     Effect::RevealChosenNumbers {
                         players: scope.clone(),
@@ -45967,6 +46527,7 @@ mod tests {
         let mut pending = PendingContinuation::new(Box::new(remainder_chain), &state);
         pending.attachment_remainder = Some(crate::types::game_state::PendingAttachmentRemainder {
             producer: Box::new(producer.clone()),
+            operation: None,
         });
 
         assert!(
@@ -51809,6 +52370,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         }];
 
         let snapshot = damaged_object_context_from_events(&state, &events)
@@ -51844,6 +52406,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::DamageDealt {
                 source_id: ObjectId(99),
@@ -51852,6 +52415,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
         ];
         assert!(damaged_object_context_from_events(&state, &events).is_none());
@@ -51869,6 +52433,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         }];
         assert!(damaged_object_context_from_events(&state, &events).is_none());
     }
@@ -59827,6 +60392,9 @@ mod tests {
             next_iteration: 1,
             total_iterations: 2,
             order_fixed: None,
+            staged_copies: None,
+            spell_copy_sources: Default::default(),
+            spell_copy_base_counts: None,
         };
 
         // An owned repeat template on top.
@@ -59970,6 +60538,9 @@ mod tests {
             next_iteration: 1,
             total_iterations: 3,
             order_fixed: None,
+            staged_copies: None,
+            spell_copy_sources: Default::default(),
+            spell_copy_base_counts: None,
         });
 
         let mut events = Vec::new();
@@ -77536,6 +78107,9 @@ mod entry_observation_settlement_tests {
             next_iteration: 1,
             total_iterations: 2,
             order_fixed: None,
+            staged_copies: None,
+            spell_copy_sources: Default::default(),
+            spell_copy_base_counts: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -77598,6 +78172,7 @@ mod entry_observation_settlement_tests {
             let mut pending = PendingContinuation::new(Box::new(node(put_counter())), &state);
             pending.attachment_remainder = Some(PendingAttachmentRemainder {
                 producer: Box::new(producer),
+                operation: None,
             });
             state
                 .resolution_stack
@@ -77656,6 +78231,7 @@ mod entry_observation_settlement_tests {
                     local_target_pins: Vec::new(),
                     keyed_target_incarnations: Vec::new(),
                     declared_player: None,
+                    chain_tracked_set_id: None,
                 })));
             state
         };
@@ -78790,6 +79366,7 @@ mod resolution_progress_contract_tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             });
             let branch = AbilityDefinition::new(
                 AbilityKind::Spell,
@@ -79469,6 +80046,9 @@ mod resolution_progress_contract_tests {
             next_iteration: 1,
             total_iterations: 3,
             order_fixed: None,
+            staged_copies: None,
+            spell_copy_sources: Default::default(),
+            spell_copy_base_counts: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);
@@ -82860,6 +83440,7 @@ mod saturating_amount_tests {
             is_combat: false,
             excess,
             source_incarnation: None,
+            target_incarnation: None,
         }
     }
 
@@ -83242,6 +83823,120 @@ mod cycling_candidate_scalar_tests {
             assert_eq!(count(filter.clone()), 0);
             assert!(!matches_player_scope(state, P0, &filter, P0, card));
         }
+    }
+
+    /// CR 701.23a + CR 706.3b: a search's selection publishes for a later die
+    /// roll whose results-table rows read "those cards", while the generic
+    /// producer predicate (`effect_references_tracked_set`, which gates every
+    /// mass exile and top-of-library exile) still does NOT look inside inline
+    /// branches. Pins the narrowed reach: Lae'zel's Acrobatics and Journey to
+    /// the Lost City keep their pre-existing behaviour because their exile
+    /// producers never see their rows.
+    #[test]
+    fn only_search_continuations_read_tracked_set_through_die_result_rows() {
+        use crate::types::ability::{
+            ChooseOneOfKind, DelayedTriggerCondition, DieResultBranch, Effect,
+            LibraryInstructionActor, LibraryShuffleMode, PlayerFilter, TargetFilter,
+        };
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::phase::Phase;
+        use crate::types::zones::EtbTapState;
+
+        let tracked_move = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChangeZoneAll {
+                actor: LibraryInstructionActor::default(),
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: LibraryShuffleMode::default(),
+                random_order: false,
+            },
+        );
+        let draw_one = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+        let roll = |row: AbilityDefinition| Effect::RollDie {
+            count: QuantityExpr::Fixed { value: 1 },
+            sides: 20,
+            results: vec![DieResultBranch {
+                min: 1,
+                max: 20,
+                effect: Box::new(row),
+            }],
+            modifier: None,
+        };
+        let node = |effect: Effect| ResolvedAbility::new(effect, vec![], ObjectId(1), PlayerId(0));
+
+        // A row that moves the tracked set, and a row whose delayed trigger
+        // carries it: both read the search's selection.
+        let delayed_row = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(draw_one.clone()),
+                uses_tracked_set: true,
+            },
+        );
+        for row in [tracked_move.clone(), delayed_row] {
+            let effect = roll(row);
+            assert!(
+                search_continuation_reads_found_set(&node(effect.clone())),
+                "a search continuation must see die rows that read the set"
+            );
+            // Reach guard: the generic producer gate stays blind to rows, so
+            // a mass exile before the same roll does not start publishing.
+            assert!(
+                !effect_references_tracked_set(&effect),
+                "the generic producer predicate must not descend into die rows"
+            );
+        }
+
+        // The die roll later in the chain (after a non-consuming sibling) is
+        // still part of the search's ability.
+        let later = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        })
+        .sub_ability(node(roll(tracked_move.clone())));
+        assert!(search_continuation_reads_found_set(&later));
+
+        // CR 700.2: a later mode's roll is a different instruction.
+        let mut next_mode = node(roll(tracked_move.clone()));
+        next_mode.modal_instruction_ordinal = Some(1);
+        let across_mode = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        })
+        .sub_ability(next_mode);
+        assert!(!search_continuation_reads_found_set(&across_mode));
+
+        // Negative: rows that never read the set.
+        assert!(!search_continuation_reads_found_set(&node(roll(
+            draw_one.clone()
+        ))));
+
+        // Only the die-result edge is walked: a modal-choice branch reading the
+        // set is not a search consumer through this predicate.
+        let choose_one = Effect::ChooseOneOf {
+            chooser: PlayerFilter::Controller,
+            branches: vec![draw_one, tracked_move],
+            kind: ChooseOneOfKind::Ordinary,
+        };
+        assert!(!search_continuation_reads_found_set(&node(choose_one)));
     }
 }
 

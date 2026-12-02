@@ -1,6 +1,6 @@
 use crate::types::ability::{
     Effect, EffectError, EffectKind, FilterProp, GameRestriction, PossessionAxis,
-    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, TargetFilter,
+    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, RestrictionScope, TargetFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -109,6 +109,17 @@ fn fill_runtime_fields(
         | GameRestriction::CantEnterBattlefieldFrom { source, .. } => {
             *source = ability.source_id;
         }
+    }
+
+    // CR 608.2c + CR 615.12: "The damage can't be prevented." names the damage the
+    // resolving source deals; the parser emits the source scope with a placeholder
+    // id, bound here to that source.
+    if let GameRestriction::DamagePreventionDisabled {
+        scope: Some(RestrictionScope::SpecificSource(source)),
+        ..
+    } = restriction
+    {
+        *source = ability.source_id;
     }
 
     // CR 201.2a + CR 608.2h: capture the target's names while the resolving

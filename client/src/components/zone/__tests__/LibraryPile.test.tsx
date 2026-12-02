@@ -1,3 +1,5 @@
+import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { sleeveAsset } from "../../../services/sleeves";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +18,7 @@ import { LibraryPile } from "../LibraryPile.tsx";
 
 vi.mock("../../../hooks/useCardImage", () => ({
   useCardBackImage: () => ({ src: "/test-card-back.png", isLoading: false }),
-  useCardImage: () => ({ src: null, isLoading: false }),
+  useCardImage: vi.fn(() => ({ src: null, isLoading: false })),
 }));
 
 const dispatchMock = vi.fn(async () => undefined);
@@ -223,6 +225,39 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("uses the projected library sleeve without reading the hidden top card", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        players: state.players.map((player) =>
+          player.id === 0 ? { ...player, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } : player),
+      },
+    });
+    render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+  });
+
+  it("turns only an opponent's library back upside down", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        // Both seats hold the same hidden card so each pile renders a back.
+        players: state.players.map((player) => ({
+          ...player, library: [42], sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" },
+        })),
+      },
+    });
+    const { unmount } = render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).not.toHaveClass("rotate-180");
+    unmount();
+    render(<LibraryPile playerId={1} />);
+    expect(screen.getByRole("img")).toHaveClass("rotate-180");
   });
 
   it("dispatches the CastSpell action when the top card is castable (Mystic Forge)", () => {
@@ -504,4 +539,42 @@ describe("LibraryPile flight veil", () => {
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Sol Ring" })).toBeInTheDocument();
   });
+});
+
+it("clears the foil on the revealed top when the projection conceals it", () => {
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const printed_ref = { oracle_id: oracleId, face_name: name };
+  const image = { src, isLoading: false, isRotated: false, isFlip: false };
+  const ownerFace = { printing, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } } as const;
+
+  setStore({ canPeek: true, actions: [], topCardName: name });
+  const state = useGameStore.getState().gameState!;
+  state.objects[42] = { ...state.objects[42], printed_ref, printing };
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? { ...image, ownerFace } : previous(cardName, options));
+  try {
+    const { container } = render(<LibraryPile playerId={0} />);
+    const node = screen.getByAltText(name);
+
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src, configurable: true },
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 680, configurable: true },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+
+    act(() => setStore({ canPeek: false, actions: [] }));
+    expect(screen.getByAltText("Card back")).toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+  }
 });

@@ -65,8 +65,8 @@ use super::oracle_classifier::{
     is_collect_evidence_alt_cost_pattern, is_compound_turn_limit, is_defiler_cost_pattern,
     is_enters_tapped_cant_untap_compound, is_enters_with_counter_replacement_line,
     is_enters_with_counter_trigger, is_flashback_equal_mana_cost, is_granted_static_line,
-    is_instead_replacement_line, is_one_time_boon_grant_line, is_opening_hand_begin_game,
-    is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
+    is_instead_replacement_line, is_instruction_led_replacement_rider, is_one_time_boon_grant_line,
+    is_opening_hand_begin_game, is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
     is_spells_alternative_cost_pattern, is_static_pattern, is_vehicle_tier_line, lower_starts_with,
     should_defer_spell_to_effect, split_flashback_trailing_self_spell_cost_reduction,
     strip_entry_this_way_riders,
@@ -85,9 +85,9 @@ use super::oracle_effect::{
     lower_ability_ir, mass_population_filter, parse_ability_ir_standalone,
     parse_ability_ir_with_context, parse_additional_cost_instead_condition_fragment,
     parse_effect_chain_with_context_and_provenance, parse_phase_name_set,
-    parse_windowed_replacement_install_ir, rewrite_condition_keyword,
-    rewrite_conditional_grant_parent_to_filter, target_filter_controller_ref,
-    try_parse_temporal_delayed_trigger_ability,
+    parse_windowed_replacement_install_ir, pending_tracked_set_before_roll,
+    rewrite_condition_keyword, rewrite_conditional_grant_parent_to_filter,
+    target_filter_controller_ref, try_parse_temporal_delayed_trigger_ability,
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
@@ -2526,7 +2526,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
         | QuantityRef::Devotion { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -6455,17 +6455,20 @@ fn attach_trigger_die_result_branches(
     lines: &[&str],
     start_line: usize,
 ) -> usize {
-    if !triggers.iter().any(TriggerIr::has_terminal_roll_die) {
+    let Some(roll_chain) = triggers.iter().find_map(TriggerIr::terminal_roll_die_chain) else {
         return start_line;
-    }
+    };
+    let pending_tracked_set = pending_tracked_set_before_roll(&roll_chain.clauses, true);
 
-    // CR 608.2c + CR 608.2k: a trigger-owned results table is part of the
-    // triggered ability, so its rows keep the event-source anaphor binding.
+    // CR 608.2c + CR 608.2k + CR 706.3b: a trigger-owned results table is part
+    // of the triggered ability, so its rows keep both the event-source anaphor
+    // binding and any pre-roll pending tracked-set provenance.
     let (branches, next_line) = parse_die_result_branches_ir(
         lines,
         start_line,
         AbilityKind::Spell,
         SpellAnaphorBinding::EventSource,
+        pending_tracked_set,
     );
     for trigger in triggers
         .iter_mut()
@@ -6495,11 +6498,13 @@ fn attach_following_die_result_table(
         return start_line;
     }
 
+    let pending_tracked_set = pending_tracked_set_before_roll(&ir.body.clauses, false);
     let (branches, next_line) = parse_die_result_branches_ir(
         lines,
         start_line,
         AbilityKind::Spell,
         SpellAnaphorBinding::ParentTarget,
+        pending_tracked_set,
     );
     if branches.is_empty() {
         return start_line;
@@ -8853,7 +8858,26 @@ fn parse_normalized_oracle_ir(
         // routing it here feeds the wrapper to the counter grammar and
         // publishes a prose counter type (issue #7495). The spell catch-all
         // below parses the grant via `try_parse_boon_creation` instead.
-        if is_replacement_pattern(&lower) && !is_one_time_boon_grant_line(&lower) {
+        //
+        // CR 608.2c + CR 611.2a: an instant/sorcery line that LEADS with an
+        // instruction and carries its replacement wording only in a later
+        // sentence ("~ deals 4 damage to target player or planeswalker. … If that
+        // player … would gain life this turn, that player gains no life
+        // instead." — Flames of the Blood Hand) is one spell ability: the rider is
+        // a continuous effect with a stated duration created by the resolution,
+        // read together with the instruction it follows. It skips the card-hosted
+        // replacement routes here, which would claim the whole line as a single
+        // replacement and drop the instruction, and reaches the spell chain at
+        // Priority 9. Lines whose head sentence is itself the replacement — a
+        // standalone replacement line (Nexus of Fate), a windowed installer
+        // (Yawgmoth's Will), a durational lead (Plagiarize) — keep every route
+        // below.
+        let is_spell_instruction_with_replacement_rider =
+            is_spell && is_instruction_led_replacement_rider(&lower);
+        if !is_spell_instruction_with_replacement_rider
+            && is_replacement_pattern(&lower)
+            && !is_one_time_boon_grant_line(&lower)
+        {
             // The replacement classifier correctly recognizes this prevention
             // wording, but the engine cannot yet model its continuous,
             // repeatable damage-event watcher. Preserve the precise `prevent`
@@ -15669,6 +15693,7 @@ mod die_result_row_failure_marker_tests {
             0,
             AbilityKind::Spell,
             SpellAnaphorBinding::ParentTarget,
+            None,
         );
         // A row that VANISHES is worse than a row that fails: the table would
         // silently shrink and the printed instruction would be unrecoverable.
@@ -15702,6 +15727,7 @@ mod die_result_row_failure_marker_tests {
             0,
             AbilityKind::Spell,
             SpellAnaphorBinding::ParentTarget,
+            None,
         );
         let parseable = lower_ability_ir(&branches[0].effect);
         assert!(
@@ -15748,7 +15774,7 @@ mod die_result_row_spell_anaphor_tests {
             ),
         ] {
             let (branches, _) =
-                parse_die_result_branches_ir(&LINES, 0, AbilityKind::Spell, binding);
+                parse_die_result_branches_ir(&LINES, 0, AbilityKind::Spell, binding, None);
             // Reach guard: both rows were collected, so row 20 is the Counter row.
             assert_eq!(
                 branches.len(),

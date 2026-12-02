@@ -937,6 +937,14 @@ const HandCard = memo(function HandCard({
   // current after a reorder. A gentle spring keeps cards from oscillating;
   // prefers-reduced-motion binds the raw target so the gap snaps open/closed.
   const shouldReduceMotion = useReducedMotion();
+  const foilDragX = useMotionValue(0);
+  const foilDragY = useMotionValue(0);
+  useEffect(() => {
+    if (!isDragging || shouldReduceMotion) {
+      foilDragX.set(0);
+      foilDragY.set(0);
+    }
+  }, [isDragging, shouldReduceMotion, foilDragX, foilDragY]);
   const displaceTarget = useTransform(
     [insertionSlotMV, draggingIndexMV, gapPxMV],
     ([slot, draggingIndex, gapPx]: number[]) =>
@@ -1020,8 +1028,16 @@ const HandCard = memo(function HandCard({
         inspectObject(null);
         onDragStartProp(objectId);
       }}
-      onDrag={(_event, info) => onDrag(objectId, info)}
+      onDrag={(_event, info) => {
+        if (!shouldReduceMotion && ownerPrinting) {
+          foilDragX.set(Math.max(-5, Math.min(5, info.offset.x / 24)));
+          foilDragY.set(Math.max(-5, Math.min(5, info.offset.y / 24)));
+        }
+        onDrag(objectId, info);
+      }}
       onDragEnd={(event, info) => {
+        foilDragX.set(0);
+        foilDragY.set(0);
         setDragging(false);
         onDragStop();
         const didPlay = onDragEnd(objectId, event, info);
@@ -1067,6 +1083,9 @@ const HandCard = memo(function HandCard({
           oracleId={oracleId}
           faceName={faceName}
           ownerPrinting={ownerPrinting}
+          foilObjectId={objectId}
+          foilHidden={flightHidden || isMobileDragged}
+          foilTilt={isDragging && !shouldReduceMotion ? { x: foilDragX, y: foilDragY } : undefined}
           unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
@@ -1238,6 +1257,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         <CardImage
           cardName={cardName}
           ownerPrinting={ownerPrinting}
+          foilObjectId={objectId}
+          foilHidden={flightHidden}
           ownerPrintedRef={ownerPrintedRef}
           size="normal"
           unimplementedMechanics={unimplementedMechanics}

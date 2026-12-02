@@ -47,6 +47,7 @@
     "disconnected": "Desconectado"
   },
   "connectionToast": {
+    "lobbyOnly": "Este servidor só aceita conexões com o lobby.",
     "opponentDisconnected": "Oponente desconectado",
     "forfeitCountdown": "— {{seconds}}s para desistir",
     "retry": "Tentar novamente",
