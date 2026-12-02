@@ -2465,30 +2465,14 @@ fn rebuild_target_selection_progress_for_slots(
                 prefix.push(answer.clone());
             }
         }
-        if !prefix.is_empty() {
-            if let Ok(progress) = build_target_selection_progress_with_specs(
-                state,
-                ability,
-                specs,
-                target_slots,
-                constraints,
-                prefix.len(),
-                prefix,
-            ) {
-                return Ok(Some(progress));
-            }
-        }
     }
-    // CR 601.2c + CR 603.3d: a mapped choice that is no longer legal or has
-    // no legal continuation cannot be carried forward; start a fresh walk.
-    build_target_selection_progress_with_specs(
+    longest_legal_target_selection_progress(
         state,
         ability,
         specs,
         target_slots,
         constraints,
-        0,
-        Vec::new(),
+        &prefix,
     )
     .map(Some)
 }
@@ -2513,7 +2497,7 @@ pub(super) fn replay_announcing_prefix(
     }
 
     let old = target_declaration_addresses(prefix.iter().map(|answer| &answer.spec));
-    let mut len = old
+    let matched = old
         .zip(target_declaration_addresses(&specs))
         .zip(prefix)
         .take_while(|(((old_address, old_spec), (address, spec)), answer)| {
@@ -2528,27 +2512,47 @@ pub(super) fn replay_announcing_prefix(
         })
         .count();
 
+    let selected: Vec<_> = prefix[..matched]
+        .iter()
+        .map(|answer| answer.target.clone())
+        .collect();
+    let selection = longest_legal_target_selection_progress(
+        state,
+        ability,
+        &specs,
+        &slots,
+        constraints,
+        &selected,
+    )?;
+    Ok(Some(RebuiltDepartureTargetSelection::Walk {
+        slots,
+        selection,
+        checked_specs: Some(specs),
+    }))
+}
+
+/// CR 601.2c + CR 603.3d: keep the longest mapped prefix whose choices
+/// are still legal and admit a legal continuation.
+fn longest_legal_target_selection_progress(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    selected: &[Option<TargetRef>],
+) -> Result<TargetSelectionProgress, EngineError> {
+    let mut len = selected.len();
     loop {
-        let selected = prefix[..len]
-            .iter()
-            .map(|answer| answer.target.clone())
-            .collect();
         match build_target_selection_progress_with_specs(
             state,
             ability,
-            &specs,
-            &slots,
+            specs,
+            target_slots,
             constraints,
             len,
-            selected,
+            selected[..len].to_vec(),
         ) {
-            Ok(selection) => {
-                return Ok(Some(RebuiltDepartureTargetSelection::Walk {
-                    slots,
-                    selection,
-                    checked_specs: Some(specs),
-                }));
-            }
+            Ok(progress) => return Ok(progress),
             Err(error) if len == 0 => return Err(error),
             Err(_) => len -= 1,
         }

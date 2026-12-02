@@ -1254,6 +1254,78 @@ fn r29_offering_retires_the_parked_announcement_when_the_caster_leaves() {
     assert_priority(&cast.runner, P3);
 }
 
+/// CR 800.4g: a departing opponent does not need a replacement for a choice
+/// they have already made that remains legal.
+#[test]
+fn r32_offering_keeps_departed_announcers_completed_land_choice() {
+    let opponents = &[P1, P2, P3, P4];
+    let mut cast = OfferingAnnouncement::<1>::at_initial_election(
+        OfferingAnnouncement::scenario(5),
+        P3,
+        [P4],
+        [P1, P4],
+    );
+    let first_land = cast.first_land;
+    let [land_p4] = cast.lands;
+    let [bear_p1, bear_p4] = cast.bears;
+    cast.elect(opponents, 1, CoreType::Land, P1);
+    cast.elect(opponents, 2, CoreType::Creature, P2);
+    cast.choose(0, P0, first_land);
+    cast.choose(1, P1, land_p4);
+    cast.choose(2, P0, bear_p1);
+    cast.assert_target_prefix(P2, bear_p4, &[first_land, land_p4, bear_p1]);
+
+    let events = cast.concede(P1);
+    let slots = cast.assert_target_prefix(P0, bear_p4, &[first_land, land_p4]);
+    assert_eq!(slots[3].chooser, Some(P2));
+    cast.assert_no_announcement_events(&events);
+    let battlefield = &cast.runner.state().battlefield;
+    assert!(!battlefield.contains(&bear_p1));
+    for survivor in [first_land, land_p4, bear_p4] {
+        assert!(battlefield.contains(&survivor));
+    }
+
+    cast.finish(2, [P1, P2], [first_land, land_p4, bear_p4, bear_p4]);
+}
+
+/// CR 601.2c + CR 800.4g: keep the first land while replacing the opponent
+/// whose answered land has become illegal and needs a new choice.
+#[test]
+fn r32_offering_parks_first_land_when_departure_also_loses_second_land() {
+    let opponents = &[P1, P2, P3, P4];
+    let mut cast = OfferingAnnouncement::at_initial_election(
+        OfferingAnnouncement::scenario(5),
+        P3,
+        [P1, P4],
+        [P1, P4],
+    );
+    let first_land = cast.first_land;
+    let [land_p1, land_p4] = cast.lands;
+    let [bear_p1, bear_p4] = cast.bears;
+    cast.elect(opponents, 1, CoreType::Land, P1);
+    cast.elect(opponents, 2, CoreType::Creature, P2);
+    cast.choose(0, P0, first_land);
+    cast.choose(1, P1, land_p1);
+    cast.choose(2, P0, bear_p1);
+    cast.assert_target_prefix(P2, bear_p4, &[first_land, land_p1, bear_p1]);
+
+    let events = cast.concede(P1);
+    let survivors = &[P2, P3, P4];
+    cast.assert_election(survivors, 1, CoreType::Land);
+    cast.assert_no_announcement_events(&events);
+    let battlefield = &cast.runner.state().battlefield;
+    assert!(!battlefield.contains(&land_p1));
+    assert!(!battlefield.contains(&bear_p1));
+    for survivor in [first_land, land_p4, bear_p4] {
+        assert!(battlefield.contains(&survivor));
+    }
+
+    cast.elect(survivors, 1, CoreType::Land, P3);
+    let slots = cast.assert_target_prefix(P3, land_p4, &[first_land]);
+    assert_eq!(slots[3].chooser, Some(P2));
+    cast.finish(1, [P3, P2], [first_land, land_p4, bear_p4, bear_p4]);
+}
+
 fn r30_five_seat_offering(last_land_owner: PlayerId) -> (OfferingAnnouncement, [ObjectId; 2]) {
     let db = shared_card_db().expect("printed Volcanic Offering test card database");
     let mut scenario = OfferingAnnouncement::scenario(5);
@@ -2167,9 +2239,7 @@ fn f4n_a_departed_announced_target_restarts_the_walk() {
 /// completes with no second prompt and carries exactly that target.
 #[test]
 fn f6_an_announced_target_survives_a_departure_on_the_spell_route() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
+    let db = shared_card_db().expect("printed A Good Day to Pie test card database");
     let mut scenario = three_player_game();
     for _ in 0..2 {
         scenario.add_basic_land(P0, ManaColor::White);
@@ -2263,6 +2333,7 @@ fn f6_an_announced_target_survives_a_departure_on_the_spell_route() {
         runner.state().objects[&own_bear].tapped,
         "the announced Bear is tapped when the spell resolves"
     );
+    assert_priority(&runner, P0);
 }
 
 /// R-F5 (F4 discriminator, divided damage at X = 2): the announcement offers
