@@ -1,3 +1,4 @@
+use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::types::ability::{
@@ -9,6 +10,7 @@ use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
     AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute, CastingVariant,
+    EntryTokenStatus,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -108,7 +110,8 @@ pub fn check_spell_timing(
         || obj.card_types.core_types.contains(&CoreType::Instant)
         || obj.has_keyword(&Keyword::Flash);
 
-    // CR 307.1 / CR 116.1: Sorcery-speed spells can only be cast during controller's main phase with empty stack.
+    // CR 117.1a + CR 805.4a: Noninstant spells require the caster's main phase
+    // and an empty stack. A shared main phase belongs to the whole active team.
     // Permanent spells with no spell ability (ability_def is None) are still sorcery-speed.
     let is_spell_kind = ability_def
         .map(|a| a.kind == crate::types::ability::AbilityKind::Spell)
@@ -127,9 +130,9 @@ pub fn check_spell_timing(
                 "Sorcery-speed spells can only be cast when the stack is empty".to_string(),
             ));
         }
-        if state.active_player != player {
+        if !acts_on_active_turn(state, player) {
             return Err(EngineError::ActionNotAllowed(
-                "Sorcery-speed spells can only be cast by the active player".to_string(),
+                "Sorcery-speed spells can only be cast on the caster's own turn".to_string(),
             ));
         }
     }
@@ -256,6 +259,34 @@ pub(crate) fn open_flash_timing_routes(
     .collect()
 }
 
+/// CR 601.3 + CR 702.62a: could `player` begin to cast the noninstant hand card `object_id` at
+/// instant speed, as things stand now? The begin-to-cast sibling of
+/// [`spell_confined_to_sorcery_timing`], for suspend's "If you could begin to cast this card": a
+/// granted alternative cost counts even if it can't be paid (CR 601.3c), and Sneak counts only in
+/// its own window.
+fn hand_cast_may_begin_at_instant_speed(
+    state: &crate::types::game_state::GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    // CR 702.190a + CR 805.4a: "Any time you could cast an instant during your declare blockers
+    // step" (Bobby, Another Dwarf gives sneak to Ith, High Arcanist in hand).
+    let sneak_window = state.phase == Phase::DeclareBlockers
+        && super::players::is_turn_player(state, player)
+        && super::keywords::effective_sneak_cost(state, object_id).is_some();
+    sneak_window
+        || !open_flash_timing_routes(state, player, object_id, CastingVariant::Normal).is_empty()
+        // CR 601.3c: Primal Prayers, with or without {E} to pay.
+        || super::casting::granted_spell_alternative_cost_for(
+            state,
+            player,
+            object_id,
+            false,
+            Some(CastTimingPermission::AsThoughHadFlash),
+        )
+        .is_some()
+}
+
 /// CR 307.5 + CR 602.5d: Is `player`'s activation of ability `ability_index`
 /// of `source_id` confined to sorcery timing now? It is when one of its
 /// activation restrictions confines it (`restriction_confines_to_sorcery_timing`,
@@ -263,8 +294,8 @@ pub(crate) fn open_flash_timing_routes(
 /// timing as `AsSorcery`, the restriction the loyalty authority reads. The
 /// ability is resolved through the activation authority's own lookup, so
 /// runtime-granted abilities are covered. A `MatchesCardCastTiming` ability is
-/// read by the source's card type only, as legality reads it; a flash route
-/// for the card is not consulted. The sorcery window is not tested. A missing
+/// read for beginning the cast (flash routes count, prohibitions don't), as
+/// legality reads its timing. The sorcery window is not tested. A missing
 /// object or ability makes no claim.
 pub fn ability_confined_to_sorcery_timing(
     state: &crate::types::game_state::GameState,
@@ -471,6 +502,11 @@ pub fn record_attackers_declared(
 
     // CR 508.6 + CR 508.5: record the defending players attacked this declaration.
     // `players_attacked_this_step` already holds this declaration's defenders.
+    // COLLAPSED read by construction (planeswalker/battle → defending
+    // player): serves defending-player and explicit-disjunct consumers only
+    // (e.g. Wanderglyph's "or a planeswalker you control"). Retrospective
+    // "attacked you" predicates without such a disjunct read the uncollapsed
+    // `attacked_players_directly_this_turn` ledger instead.
     let active = state.active_player;
     state
         .attacked_defenders_this_turn
@@ -502,13 +538,26 @@ pub fn record_card_discarded(state: &mut crate::types::game_state::GameState, ob
 }
 
 pub fn record_token_created(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
+    record_token_created_into(state, object_id, Zone::Battlefield);
+}
+
+/// CR 111.1 + CR 614.6: the token-creation ledger rows for a token created in
+/// `to`. A creation whose entry a replacement sent elsewhere (Hallowed
+/// Moonlight) is still a creation: the first-creation set and the turn's
+/// created-token ledger record it, with the zone the token was actually
+/// created in.
+pub fn record_token_created_into(
+    state: &mut crate::types::game_state::GameState,
+    object_id: ObjectId,
+    to: Zone,
+) {
     if let Some(obj) = state.objects.get(&object_id) {
         state
             .players_who_created_token_this_turn
             .insert(obj.controller);
         state
             .created_tokens_this_turn
-            .push_back(obj.snapshot_for_zone_change(object_id, None, Zone::Battlefield));
+            .push_back(obj.snapshot_for_zone_change(object_id, None, to));
     }
 }
 
@@ -543,6 +592,11 @@ pub(crate) fn battlefield_entry_record_for(
     obj: &GameObject,
 ) -> crate::types::game_state::BattlefieldEntryRecord {
     crate::types::game_state::BattlefieldEntryRecord {
+        token_status: Some(if obj.is_token {
+            EntryTokenStatus::Token
+        } else {
+            EntryTokenStatus::Nontoken
+        }),
         object_id: obj.id,
         name: obj.name.clone(),
         core_types: obj.card_types.core_types.clone(),
@@ -683,7 +737,10 @@ fn entry_type_filter_matches(
         // Exhaustive on purpose: a new `TypeFilter` variant must fail to compile rather
         // than silently join this arm while `ledger_filter_is_evaluable`
         // keeps reporting type filters evaluable.
-        TypeFilter::Instant | TypeFilter::Sorcery => false,
+        // CR 314.1: scheme cards are nontraditional cards that are never
+        // permanents and never enter the battlefield, so a battlefield-entry
+        // record is never a scheme either.
+        TypeFilter::Instant | TypeFilter::Sorcery | TypeFilter::Scheme => false,
     }
 }
 
@@ -741,6 +798,9 @@ pub(crate) fn battlefield_entry_matches_filter(
                 // source context the predicate cannot exclude self, so it stays
                 // false (the prior behavior for this prop on these paths).
                 FilterProp::Another => source_id.is_some_and(|s| record.object_id != s),
+                // CR 111.1 + CR 608.2i: use the token identity captured at entry.
+                FilterProp::Token => record.token_status == Some(EntryTokenStatus::Token),
+                FilterProp::NonToken => record.token_status == Some(EntryTokenStatus::Nontoken),
                 _ => false,
             })
         }
@@ -802,8 +862,13 @@ pub fn check_casting_restrictions(
     source_id: ObjectId,
     restrictions: &[CastingRestriction],
 ) -> Result<(), EngineError> {
+    let anchor = if restrictions.contains(&CastingRestriction::DuringCombat) {
+        CombatWindowAnchor::CombatInProgress
+    } else {
+        CombatWindowAnchor::FirstCombatOfTurn
+    };
     for restriction in restrictions {
-        if !casting_restriction_applies(state, player, source_id, restriction) {
+        if !casting_restriction_applies(state, player, source_id, restriction, anchor) {
             return Err(EngineError::ActionNotAllowed(format!(
                 "Casting restriction not satisfied: {restriction:?}"
             )));
@@ -840,6 +905,11 @@ pub fn check_activation_restrictions_with_static_gates(
     restrictions: &[ActivationRestriction],
     gates: &ActivationRestrictionStaticGates,
 ) -> Result<(), EngineError> {
+    let anchor = if restrictions.contains(&ActivationRestriction::DuringCombat) {
+        CombatWindowAnchor::CombatInProgress
+    } else {
+        CombatWindowAnchor::FirstCombatOfTurn
+    };
     for restriction in restrictions {
         if !activation_restriction_applies(
             state,
@@ -848,6 +918,7 @@ pub fn check_activation_restrictions_with_static_gates(
             ability_index,
             restriction,
             gates,
+            anchor,
         ) {
             return Err(EngineError::ActionNotAllowed(format!(
                 "Activation restriction not satisfied: {restriction:?}"
@@ -984,6 +1055,45 @@ pub(crate) fn object_cant_tap(state: &crate::types::game_state::GameState, id: O
     // ctx{ target_id: Some(id) })` OR-branch here exactly as `CantAttack` does —
     // no call-site changes required.
     active_static_definitions(state, obj).any(|sd| matches!(sd.mode, StaticMode::CantTap))
+}
+
+/// CR 601.2b + CR 601.2h: whether `id` is held for the in-flight spell's
+/// deferred tap cost (conspire or teamwork selected before targets). Until the
+/// payment commit taps it, a held permanent can't pay another part of that cost
+/// (convoke, Harmonize, another tap cost), and automatic payment won't tap it
+/// for mana; the player may still tap it for mana (CR 601.2g,
+/// `ManaActivationPurpose::Explicit`) if it is untapped again by the commit.
+/// This is a payment reservation, not CR 701.26a "can't become
+/// tapped", so effect taps and `object_cant_tap` don't read it. The single
+/// authority read at every payment-eligibility chokepoint; the in-flight root is
+/// `state.pending_cast` (published through `with_payment_root` during payment
+/// preparation).
+pub(crate) fn payment_tap_reserved(
+    state: &crate::types::game_state::GameState,
+    id: ObjectId,
+) -> bool {
+    state
+        .pending_cast
+        .as_deref()
+        .is_some_and(|pending| pending.holds_tap_reservation(id))
+}
+
+/// CR 107.14 and CR 601.2h: energy held for a spell's locked costs is
+/// unavailable to the mana abilities used to pay that same spell.
+pub(crate) fn energy_available_for_payment(
+    state: &crate::types::game_state::GameState,
+    player: PlayerId,
+) -> u32 {
+    let held = state
+        .pending_cast
+        .as_deref()
+        .or_else(|| state.waiting_for.pending_cast_ref())
+        .filter(|pending| pending.ability.controller == player)
+        .map_or(0, |pending| pending.unpaid_replicate_energy);
+    state
+        .players
+        .get(player.0 as usize)
+        .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
 /// CR 701.26a: Tap `id` to pay a cost, honoring any `StaticMode::CantTap`
@@ -1359,14 +1469,15 @@ fn restriction_confines_to_sorcery_timing(
             };
             !permitted
         }
-        // CR 702.62a: "If you could begin to cast this card": a noninstant
-        // card is confined to its sorcery timing. A missing source makes no
-        // claim; legality refuses it separately. Only the card type is read,
-        // as legality has always read it.
-        ActivationRestriction::MatchesCardCastTiming => state
-            .objects
-            .get(&source_id)
-            .is_some_and(|obj| !obj.card_types.core_types.contains(&CoreType::Instant)),
+        // CR 702.62a: "If you could begin to cast this card": confined unless the card is an
+        // instant (CR 304.1) or its cast could begin at instant speed now. A missing source
+        // makes no claim; legality refuses it separately.
+        ActivationRestriction::MatchesCardCastTiming => {
+            state.objects.get(&source_id).is_some_and(|obj| {
+                !obj.card_types.core_types.contains(&CoreType::Instant)
+                    && !hand_cast_may_begin_at_instant_speed(state, player, source_id)
+            })
+        }
         // Not sorcery timing: other windows, activation counts, conditions
         // and source states.
         ActivationRestriction::AsInstant
@@ -1394,6 +1505,7 @@ fn activation_restriction_applies(
     ability_index: usize,
     restriction: &ActivationRestriction,
     gates: &ActivationRestrictionStaticGates,
+    anchor: CombatWindowAnchor,
 ) -> bool {
     // CR 602.5c: the usage budget is per acquisition, not per index. A slot
     // that no longer resolves reads a missing entry as count 0.
@@ -1418,32 +1530,34 @@ fn activation_restriction_applies(
             matches!(state.waiting_for, crate::types::WaitingFor::Priority { player: holder } if holder == player)
                 && state.pending_cast.is_none()
         }
-        // CR 702.62a: "If you could begin to cast this card by putting it onto the
-        // stack from your hand" — defer to the underlying card type's natural
-        // cast timing. Instants activate any time priority is held; sorceries
-        // (and other non-instant card types) require the sorcery-speed window.
-        // Used by Suspend's hand-activated ability so future
-        // cast-timing-mirroring activations (Foretell, etc.) reuse this primitive.
-        // A missing source can't be activated.
+        // CR 702.62a + CR 702.62c: "If you could begin to cast this card by putting it onto the
+        // stack from your hand": its timing, split second, and the prohibitions checked by the cast
+        // proposal. The window is tested first, so the flash scans run only outside it. A missing
+        // source can't be activated.
         ActivationRestriction::MatchesCardCastTiming => {
-            state.objects.contains_key(&source_id)
-                && (!restriction_confines_to_sorcery_timing(
+            (is_sorcery_speed_window(state, player)
+                || !restriction_confines_to_sorcery_timing(
                     state,
                     player,
                     source_id,
                     ability_index,
                     restriction,
                     Some(gates),
-                ) || is_sorcery_speed_window(state, player))
+                ))
+                && super::casting::hand_cast_may_begin(state, player, source_id)
         }
         ActivationRestriction::DuringYourTurn => state.active_player == player,
         ActivationRestriction::DuringYourUpkeep => {
             state.active_player == player && state.phase == Phase::Upkeep
         }
-        // CR 508.1c / CR 509.1b: Combat-phase restrictions on activation timing.
+        // CR 500.1 + CR 506.1: combat-phase activation windows.
         ActivationRestriction::DuringCombat => state.phase.is_combat(),
-        ActivationRestriction::BeforeAttackersDeclared => is_before_attackers_declared(state),
-        ActivationRestriction::BeforeCombatDamage => is_before_combat_damage(state.phase),
+        ActivationRestriction::BeforeAttackersDeclared => {
+            before_combat_step(state, Phase::DeclareAttackers, anchor)
+        }
+        ActivationRestriction::BeforeCombatDamage => {
+            before_combat_step(state, Phase::CombatDamage, anchor)
+        }
         // CR 602.5b: Per-turn activation limit tracked via ability activation counter.
         // CR 702.142b: ModifyActivationLimit statics may raise the limit for tagged abilities.
         ActivationRestriction::OnlyOnceEachTurn => {
@@ -1549,6 +1663,7 @@ fn casting_restriction_applies(
     player: PlayerId,
     source_id: ObjectId,
     restriction: &CastingRestriction,
+    anchor: CombatWindowAnchor,
 ) -> bool {
     match restriction {
         // CR 307.1: A player may cast a sorcery during a main phase of their turn when the stack is empty.
@@ -1558,16 +1673,13 @@ fn casting_restriction_applies(
         // Under shared team turns a turn where a teammate holds `active_player`
         // still belongs to the caster's own team, so `active_player != player`
         // over-permits. Same authority as `ParsedCondition::IsOpponentsTurn`.
-        CastingRestriction::DuringOpponentsTurn => {
-            super::players::is_opponent(state, player, state.active_player)
-        }
+        CastingRestriction::DuringOpponentsTurn => super::players::is_opponents_turn(state, player),
         CastingRestriction::DuringYourTurn => state.active_player == player,
         CastingRestriction::DuringYourUpkeep => {
             state.active_player == player && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringOpponentsUpkeep => {
-            super::players::is_opponent(state, player, state.active_player)
-                && state.phase == Phase::Upkeep
+            super::players::is_opponents_turn(state, player) && state.phase == Phase::Upkeep
         }
         CastingRestriction::DuringAnyUpkeep => state.phase == Phase::Upkeep,
         CastingRestriction::DuringYourEndStep => {
@@ -1581,9 +1693,11 @@ fn casting_restriction_applies(
         CastingRestriction::DeclareAttackersStep => state.phase == Phase::DeclareAttackers,
         // CR 509.1: Declare blockers step.
         CastingRestriction::DeclareBlockersStep => state.phase == Phase::DeclareBlockers,
-        CastingRestriction::BeforeAttackersDeclared => is_before_attackers_declared(state),
+        CastingRestriction::BeforeAttackersDeclared => {
+            before_combat_step(state, Phase::DeclareAttackers, anchor)
+        }
         CastingRestriction::BeforeBlockersDeclared => {
-            matches!(state.phase, Phase::BeginCombat | Phase::DeclareAttackers)
+            before_combat_step(state, Phase::DeclareBlockers, anchor)
         }
         // CR 509.1 + CR 510.1 + CR 511.1: "after blockers are declared" opens
         // once the declare-blockers turn-based action has placed blockers and
@@ -1595,7 +1709,9 @@ fn casting_restriction_applies(
             state.phase,
             Phase::DeclareBlockers | Phase::CombatDamage | Phase::EndCombat
         ),
-        CastingRestriction::BeforeCombatDamage => is_before_combat_damage(state.phase),
+        CastingRestriction::BeforeCombatDamage => {
+            before_combat_step(state, Phase::CombatDamage, anchor)
+        }
         CastingRestriction::AfterCombat => matches!(
             state.phase,
             Phase::EndCombat | Phase::PostCombatMain | Phase::End | Phase::Cleanup
@@ -1726,6 +1842,13 @@ fn evaluate_condition_for_granter(
     condition: &ParsedCondition,
 ) -> bool {
     match condition {
+        ParsedCondition::SourceMatchesFilter { filter } => {
+            let context =
+                super::filter::FilterContext::from_source_with_controller(source_id, player)
+                    .with_granting_object(granting_object);
+            state.objects.contains_key(&source_id)
+                && super::filter::matches_target_filter(state, source_id, filter, &context)
+        }
         ParsedCondition::SourceInZone { zone } => state
             .objects
             .get(&source_id)
@@ -2150,6 +2273,11 @@ fn evaluate_condition_for_granter(
         // CR 702.131c: The city's blessing is a player designation that effects
         // and restrictions may identify.
         ParsedCondition::HasCityBlessing => state.city_blessing.contains(&player),
+        // CR 725.1: "if you're the monarch" reads the monarch designation off
+        // the activating player (CR 109.5), not off the source's controller —
+        // CR 602.2 can let someone else activate the ability. If no player
+        // is the monarch, the leaf is false.
+        ParsedCondition::IsMonarch => eval_is_monarch(state, player),
         // CR 702.195b: The enduring story is a player designation effects and
         // restrictions may identify.
         ParsedCondition::HasEnduringStory => state.enduring_story.contains(&player),
@@ -2216,9 +2344,7 @@ fn evaluate_condition_for_granter(
         // where a TEAMMATE holds `active_player` (CR 805.4 shared team turns —
         // the active team is still `player`'s own team) is NOT reported as an
         // opponent's turn, which `active_player != player` would do.
-        ParsedCondition::IsOpponentsTurn => {
-            super::players::is_opponent(state, player, state.active_player)
-        }
+        ParsedCondition::IsOpponentsTurn => super::players::is_opponents_turn(state, player),
         // CR 500.1 + CR 602.5: the game is in one of the named steps; player
         // scope, if any, is composed by the caller via `And`.
         ParsedCondition::CurrentPhaseIs { phases } => phases.contains(&state.phase),
@@ -2589,35 +2715,77 @@ pub(crate) fn target_dependent_flash_permission_feasible(
 /// active player (or, under the shared team turns option, any player on the
 /// active team — CR 805.5a: "A player may cast a spell, activate an ability,
 /// or take a special action when their team has priority") has priority.
+/// CR 805.4a + CR 805.5a: whether `player` may act on the active turn — the
+/// active player themselves, or any living teammate when the active player's
+/// side takes shared team turns (the turn-structure predicate in
+/// `topology::side_takes_shared_turn`, so a future individual-turn team
+/// format stays correctly excluded).
+/// The single membership authority behind spell timing,
+/// `is_sorcery_speed_window`, the teammate-aware special-action gates
+/// (foretell, ninjutsu-family offers, room unlocks), and the auto-pass
+/// recommendation rungs: one spelling, so offer and enforcement cannot drift.
+/// (Phase-stop scope used to consult this too; `GameState::phase_stop_hit`
+/// now matches `PhaseStopScope` against `is_turn_player`/`is_opponents_turn`
+/// so a turn without an active player quiets both directional scopes per
+/// CR 800.4j.)
+pub(crate) fn acts_on_active_turn(
+    state: &crate::types::game_state::GameState,
+    player: PlayerId,
+) -> bool {
+    state.active_player == player
+        || (super::topology::side_takes_shared_turn(state, state.active_player)
+            && super::topology::team_members(state, state.active_player).contains(&player))
+}
+
 pub(crate) fn is_sorcery_speed_window(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
 ) -> bool {
     matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
         && state.stack.is_empty()
-        && (state.active_player == player
-            || super::players::teammates(state, state.active_player).contains(&player))
+        && acts_on_active_turn(state, player)
 }
 
-fn is_before_attackers_declared(state: &crate::types::game_state::GameState) -> bool {
-    // CR 508.1 + CR 508.2: attackers are declared as the first turn-based action
-    // of the declare-attackers step, BEFORE any player receives priority. So
-    // "before attackers are declared" is a pure PHASE property — we are strictly
-    // before that step — independent of which player currently holds priority.
-    // This is deliberately not priority-gated: a non-active player casting an
-    // instant during the active player's pre-combat (Siren's Call, Master
-    // Warcraft) is correctly inside the window, and turn-control (CR 723) can't
-    // affect a check that never reads priority. Turn-qualified cards (the
-    // `DuringYourTurn` activations) remain pinned to the active player by their
-    // own restriction, which is AND-composed with this one.
-    matches!(state.phase, Phase::PreCombatMain | Phase::BeginCombat)
+/// CR 506.1: the combat phase a "before <combat step>" window is measured in.
+#[derive(Clone, Copy)]
+enum CombatWindowAnchor {
+    /// Bare "before blockers are declared": a point in the turn, so the turn's first combat phase.
+    FirstCombatOfTurn,
+    /// "During combat before blockers are declared": each combat phase.
+    CombatInProgress,
 }
 
-fn is_before_combat_damage(phase: Phase) -> bool {
-    matches!(
-        phase,
-        Phase::BeginCombat | Phase::DeclareAttackers | Phase::DeclareBlockers
-    )
+/// CR 500.1 + CR 506.1: whether `step` of the combat phase `anchor` names has not begun yet.
+/// A turn property, not priority-gated (CR 508.1 + CR 508.2: attackers are declared before priority).
+fn before_combat_step(
+    state: &crate::types::game_state::GameState,
+    step: Phase,
+    anchor: CombatWindowAnchor,
+) -> bool {
+    use crate::types::phase::{PhaseGroup, TurnSegment};
+    // `Phase` orders steps in turn order.
+    match anchor {
+        // Chosen only alongside `DuringCombat`, which confines the phase to a combat step.
+        CombatWindowAnchor::CombatInProgress => state.phase < step,
+        CombatWindowAnchor::FirstCombatOfTurn => {
+            // CR 500.11 + CR 505.1a: outside combat, open while a combat phase is ahead — the turn's
+            // own combat (an added main phase is labelled postcombat) or a queued added one.
+            let ahead = if state.phase.is_combat() {
+                state.phase < step
+            } else {
+                state
+                    .extra_phase_resume
+                    .first()
+                    .map_or(state.phase, |unit| unit.anchor)
+                    < Phase::BeginCombat
+                    || state
+                        .extra_phases
+                        .iter()
+                        .any(|ep| ep.segment == TurnSegment::Phase(PhaseGroup::Combat))
+            };
+            ahead && !super::turns::first_phase_of_turn_has_ended(state, PhaseGroup::Combat)
+        }
+    }
 }
 
 fn you_control_creature_with_keyword(
@@ -2976,6 +3144,68 @@ mod tests {
     use crate::types::game_state::{ArrivalIdentity, WaitingFor, ZoneChangeRecord};
     use crate::types::identifiers::CardId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn suspended_source_restriction_reads_the_grant_on_the_exiled_card() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::ActivationRestriction;
+        use crate::types::counter::CounterType;
+        use crate::types::keywords::KeywordKind;
+        use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let spell = scenario.add_spell_to_hand_from_oracle(P0, "Suspend", true,
+            "Exile target creature and put two time counters on it. If it doesn't have suspend, it gains suspend. (At the beginning of its owner's upkeep, they remove a time counter. When the last is removed, they may play it without paying its mana cost. If it's a creature, it has haste.)")
+            .with_mana_cost(ManaCost::Cost { generic: 0, shards: vec![ManaCostShard::Blue] }).id();
+        let mut runner = scenario.build();
+        runner.cast(spell).target_object(bear).resolve();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Suspend 10—{R}\nSacrifice an artifact, creature, or land: Remove a time counter from this card. Activate only if this card is suspended.",
+            "Greater Gargadon", &["Suspend".into()], &["Creature".into()], &[]);
+        let condition = parsed
+            .abilities
+            .iter()
+            .flat_map(|a| &a.activation_restrictions)
+            .find_map(|r| match r {
+                ActivationRestriction::RequiresCondition {
+                    condition: Some(condition),
+                } => Some(condition),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Exile);
+        assert_eq!(
+            runner.state().objects[&bear].counters[&CounterType::Time],
+            2
+        );
+        assert!(crate::game::keywords::object_has_effective_keyword_kind(
+            runner.state(),
+            bear,
+            KeywordKind::Suspend
+        ));
+        assert!(evaluate_condition(runner.state(), P0, bear, condition));
+        // A second exile incarnation with time counters does not inherit that grant.
+        for zone in [Zone::Graveyard, Zone::Exile] {
+            crate::game::zones::move_to_zone(runner.state_mut(), bear, zone, &mut vec![]);
+        }
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters
+            .insert(CounterType::Time, 2);
+        assert!(!crate::game::keywords::object_has_effective_keyword_kind(
+            runner.state(),
+            bear,
+            KeywordKind::Suspend
+        ));
+        assert!(!evaluate_condition(runner.state(), P0, bear, condition));
+    }
 
     /// CR 109.5 + CR 400.1: the shared cast-origin predicate's whole matrix —
     /// caster vs the origin zone's owner, each pool, a graveyard vs a shared
@@ -3566,6 +3796,7 @@ mod tests {
     #[test]
     fn entry_type_filter_answers_instant_false_per_cr_403_3() {
         let record = BattlefieldEntryRecord {
+            token_status: Some(EntryTokenStatus::Nontoken),
             object_id: ObjectId(10),
             name: "Bbfu10 Permanent".to_string(),
             core_types: vec![CoreType::Creature],
@@ -3839,6 +4070,7 @@ mod tests {
         state
             .battlefield_entries_this_turn
             .push_back(BattlefieldEntryRecord {
+                token_status: Some(EntryTokenStatus::Nontoken),
                 object_id: ObjectId(99),
                 name: "Green Creature".to_string(),
                 core_types: vec![CoreType::Creature],
@@ -3909,6 +4141,7 @@ mod tests {
                     state
                         .battlefield_entries_this_turn
                         .push_back(BattlefieldEntryRecord {
+                            token_status: Some(EntryTokenStatus::Nontoken),
                             object_id: ObjectId(next_id),
                             name: "Bear".to_string(),
                             core_types: vec![CoreType::Creature],
@@ -5770,23 +6003,13 @@ mod tests {
     }
 
     /// T23 — the ANTI-DRIFT BINDER for [`ledger_filter_is_evaluable`]'s allow-list.
-    /// It replaces a 98-arm exhaustive `match`: the two functions are driven AS A
-    /// PAIR against one record that positively satisfies every allowed prop, so a
-    /// prop in the allow-list that the matcher does not actually answer fails here.
-    ///
-    /// REVERT-PROBES, both measured:
-    /// - add `FilterProp::NonToken` to the allow-list → the paired matcher drive
-    ///   returns `false` while the guard says `true` → FAIL.
-    /// - delete an allowed prop from the list → its paired row FAILS on the guard side.
+    /// Each supported predicate must have a matching entry snapshot and pass the guard.
     #[test]
     fn ledger_guard_agrees_with_matcher() {
         let player = PlayerId(0);
         let source_id = ObjectId(99);
-        // Positively satisfies four of the five answerable props: green, on the
-        // battlefield, flying, and not the ability source. FaceDown is covered by
-        // the separate face-down record below. Also legendary and
-        // nontoken/untapped-in-fact, none of which the SNAPSHOT can express.
         let record = BattlefieldEntryRecord {
+            token_status: Some(EntryTokenStatus::Nontoken),
             object_id: ObjectId(10),
             name: "Bbfu10 Binder Entrant".to_string(),
             core_types: vec![CoreType::Creature],
@@ -5832,6 +6055,7 @@ mod tests {
 
         // FaceDown — test with a face-down record.
         let face_down_record = BattlefieldEntryRecord {
+            token_status: Some(EntryTokenStatus::Nontoken),
             object_id: ObjectId(11),
             name: "Face Down Creature".to_string(),
             core_types: vec![CoreType::Creature],
@@ -5866,24 +6090,45 @@ mod tests {
             "FaceDown must NOT match a face-up record"
         );
 
-        // NOT ALLOWED — unanswerable from the entry snapshot, so the guard must
-        // refuse. (The record IS legendary and nontoken, so the matcher's `false`
-        // for those is the fail-closed arm, not a genuine mismatch.)
-        for prop in [
-            FilterProp::NonToken,
-            FilterProp::Token,
-            FilterProp::Tapped,
-            FilterProp::HasSupertype {
-                value: Supertype::Legendary,
-            },
+        for (prop, expected_status) in [
+            (FilterProp::Token, EntryTokenStatus::Token),
+            (FilterProp::NonToken, EntryTokenStatus::Nontoken),
         ] {
-            assert!(
-                !ledger_filter_is_evaluable(&typed(vec![prop.clone()], None)),
-                "{prop:?} is not answerable from a BattlefieldEntryRecord"
-            );
+            let filter = typed(vec![prop], None);
+            assert!(ledger_filter_is_evaluable(&filter));
+            for status in [
+                Some(EntryTokenStatus::Token),
+                Some(EntryTokenStatus::Nontoken),
+                None,
+            ] {
+                let snapshot = BattlefieldEntryRecord {
+                    token_status: status,
+                    ..record.clone()
+                };
+                assert_eq!(
+                    battlefield_entry_matches_filter(
+                        &snapshot,
+                        &filter,
+                        player,
+                        &[],
+                        Some(source_id)
+                    ),
+                    status == Some(expected_status),
+                    "{filter:?} against {status:?}"
+                );
+                assert_eq!(snapshot.clone(), snapshot);
+                let mut serialized = serde_json::to_value(&snapshot).unwrap();
+                if status.is_none() {
+                    assert_eq!(
+                        serialized.as_object_mut().unwrap().remove("token_status"),
+                        Some(serde_json::Value::Null)
+                    );
+                }
+                let decoded: BattlefieldEntryRecord = serde_json::from_value(serialized).unwrap();
+                assert_eq!(decoded, snapshot);
+            }
         }
 
-        // Structure: monotone connectives recurse; every leaf must be answerable.
         let bare = typed(vec![], None);
         let green = typed(
             vec![FilterProp::HasColor {
@@ -5891,14 +6136,29 @@ mod tests {
             }],
             None,
         );
-        let nontoken = typed(vec![FilterProp::NonToken], None);
         let tapped = typed(vec![FilterProp::Tapped], None);
+        let legendary = typed(
+            vec![FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            }],
+            None,
+        );
+        for unsupported in [&tapped, &legendary] {
+            assert!(!ledger_filter_is_evaluable(unsupported));
+            assert!(!battlefield_entry_matches_filter(
+                &record,
+                unsupported,
+                player,
+                &[],
+                Some(source_id)
+            ));
+        }
         assert!(ledger_filter_is_evaluable(&TargetFilter::Any));
         assert!(ledger_filter_is_evaluable(&TargetFilter::Or {
             filters: vec![bare.clone(), green]
         }));
         assert!(!ledger_filter_is_evaluable(&TargetFilter::Or {
-            filters: vec![bare.clone(), nontoken]
+            filters: vec![bare.clone(), tapped.clone()]
         }));
         assert!(!ledger_filter_is_evaluable(&TargetFilter::And {
             filters: vec![bare.clone(), tapped]

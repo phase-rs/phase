@@ -72,7 +72,7 @@
   },
   "comboDetector": {
     "label": "コンボ検出（実験的）",
-    "title": "無限ループを検出: 必須ループを自動終了し、∞リソースを表示（既定ではオフ）",
+    "title": "無限ループを検出: 必須ループを自動終了し、プレイヤーが制御するループにはショートカットを提案し、∞リソースを表示（既定ではオフ）",
     "off": "オフ",
     "interactive": "対話式"
   },
@@ -132,6 +132,8 @@
     "waiting": "待機中…",
     "seatLabel": "座席{{id}}",
     "addAi": "AIを追加",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "削除",
     "human": "人間",
     "kick": "キック",
@@ -457,5 +459,66 @@
   },
   "savedDeckChanged": {
     "description": "操作の実行前にこのデッキが変更されたため、何も変更されませんでした。デッキを確認してもう一度お試しください。"
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "{{name}}の名前を変更",
+    "custom": "カスタム画像 {{number}}",
+    "library": "カスタムスリーブ",
+    "uploadImages": "設定 → データでカスタム画像をアップロード",
+    "manageImages": "設定 → データでカスタム画像を管理",
+    "delete": "削除",
+    "deleteNamed": "{{name}}を削除",
+    "deleteTitle": "カスタムスリーブを削除しますか？",
+    "deleteMessage": "この端末からこの画像を削除しますか？",
+    "deleteUsed": "この画像は {{uses}} で使用されています。削除すると、別のカード裏面が表示されます。",
+    "upload": "スリーブの画像をアップロード",
+    "saving": "スリーブを保存中…",
+    "errors": {
+      "secureContext": "カスタムスリーブには安全な接続（HTTPS または localhost）が必要です。",
+      "limit": "カスタム画像は3枚まで保存できます。追加するには1枚削除してください。",
+      "type": "PNG、JPEG、WebP のいずれかの画像を選択してください。",
+      "size": "5 MB 以下の画像を選択してください。",
+      "dimensions": "縦横ともに 4096 ピクセル以下の画像を選択してください。",
+      "decode": "画像を読み込めないか、WebP に変換できませんでした。",
+      "storage": "この端末にスリーブを保存できませんでした。"
+    },
+    "title": "カードスリーブ",
+    "deck": "デッキのスリーブ",
+    "profile": "プロフィールのスリーブ",
+    "inherit": "プロフィール設定を使う",
+    "default": "標準のカード裏面",
+    "showOpponents": "対戦相手のスリーブを表示",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "スレート",
+      "coral": "コーラル",
+      "lagoon": "ラグーン",
+      "moss": "モス",
+      "dune": "砂丘",
+      "frost": "霜",
+      "orbit": "軌道",
+      "lattice": "格子"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

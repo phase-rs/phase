@@ -405,14 +405,15 @@ pub fn resolve_tally(
 
             while let Some(voter) = remaining_voters.first().copied() {
                 remaining_voters.remove(0);
-                let ballot_ability = build_per_ballot_ability(
+                resolve_ballot(
+                    state,
                     &per_choice_effect[idx],
                     voter,
                     source_id,
                     controller,
                     chain_root_targets,
-                );
-                resolve_ability_chain(state, &ballot_ability, events, 1)?;
+                    events,
+                )?;
 
                 // If the inner effect parked an interactive choice, suspend.
                 if state.waiting_for != initial_waiting_for {
@@ -687,6 +688,27 @@ fn build_per_ballot_ability(
     ability
 }
 
+/// CR 608.2c + CR 603.2c: one ballot's share of a "For each <choice> vote,
+/// <effect>" body. The ballots expand one instruction by a count ("Then for
+/// each aid vote, put a +1/+1 counter on each creature you control" is one
+/// placement per creature), so every ballot runs inside the counted-repeat
+/// fence and its counter placements keep one group per recipient.
+fn resolve_ballot(
+    state: &mut GameState,
+    template: &AbilityDefinition,
+    voter: PlayerId,
+    source_id: ObjectId,
+    controller: PlayerId,
+    chain_root_targets: &[TargetRef],
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let ballot_ability =
+        build_per_ballot_ability(template, voter, source_id, controller, chain_root_targets);
+    super::within_counted_repeat_iteration(state, |state| {
+        resolve_ability_chain(state, &ballot_ability, events, 1)
+    })
+}
+
 /// CR 701.38d: Resume per-ballot vote iteration after an interactive choice
 /// resolves. Processes the next voter's ballot; if it pauses again, re-stashes
 /// remaining voters. When all voters are processed, emits `EffectResolved`.
@@ -709,9 +731,17 @@ pub(crate) fn drain_active_vote_ballot(state: &mut GameState, events: &mut Vec<G
 
     while let Some(voter) = remaining_voters.first().copied() {
         remaining_voters.remove(0);
-        let ballot_ability =
-            build_per_ballot_ability(&template, voter, source_id, controller, &chain_root_targets);
-        if resolve_ability_chain(state, &ballot_ability, events, 1).is_err() {
+        if resolve_ballot(
+            state,
+            &template,
+            voter,
+            source_id,
+            controller,
+            &chain_root_targets,
+            events,
+        )
+        .is_err()
+        {
             // On error, drop remaining ballots (matches existing error handling).
             return;
         }
@@ -848,6 +878,7 @@ mod tests {
             targets: vec![],
             source_id: ObjectId(1),
             cast_occurrence: None,
+            cycling_occurrence: None,
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -861,6 +892,7 @@ mod tests {
             illegal_target_slots: Vec::new(),
             unjudged_target_slots: Vec::new(),
             illegal_local_target_slots: Vec::new(),
+            declared_player_target_slots: Vec::new(),
             controller,
             original_controller: None,
             scoped_player: None,
@@ -882,6 +914,7 @@ mod tests {
             selected_mode_labels: Vec::new(),
             modal_instruction_ordinal: None,
             repeat_for: None,
+            repeat_timing: crate::types::ability::RepeatForTiming::Sequential,
             min_x_value: 0,
             announced_x: None,
             cant_be_copied: false,
@@ -909,6 +942,7 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,
@@ -984,6 +1018,7 @@ mod tests {
             targets: vec![],
             source_id: ObjectId(1),
             cast_occurrence: None,
+            cycling_occurrence: None,
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -997,6 +1032,7 @@ mod tests {
             illegal_target_slots: Vec::new(),
             unjudged_target_slots: Vec::new(),
             illegal_local_target_slots: Vec::new(),
+            declared_player_target_slots: Vec::new(),
             controller,
             original_controller: None,
             scoped_player: None,
@@ -1018,6 +1054,7 @@ mod tests {
             selected_mode_labels: Vec::new(),
             modal_instruction_ordinal: None,
             repeat_for: None,
+            repeat_timing: crate::types::ability::RepeatForTiming::Sequential,
             min_x_value: 0,
             announced_x: None,
             cant_be_copied: false,
@@ -1045,6 +1082,7 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,
@@ -1477,6 +1515,7 @@ mod tests {
             targets: vec![],
             source_id: ObjectId(1),
             cast_occurrence: None,
+            cycling_occurrence: None,
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -1490,6 +1529,7 @@ mod tests {
             illegal_target_slots: Vec::new(),
             unjudged_target_slots: Vec::new(),
             illegal_local_target_slots: Vec::new(),
+            declared_player_target_slots: Vec::new(),
             controller,
             original_controller: None,
             scoped_player: None,
@@ -1511,6 +1551,7 @@ mod tests {
             selected_mode_labels: Vec::new(),
             modal_instruction_ordinal: None,
             repeat_for: None,
+            repeat_timing: crate::types::ability::RepeatForTiming::Sequential,
             min_x_value: 0,
             announced_x: None,
             cant_be_copied: false,
@@ -1538,6 +1579,7 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,
@@ -1670,6 +1712,7 @@ mod tests {
             targets: vec![],
             source_id,
             cast_occurrence: None,
+            cycling_occurrence: None,
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -1683,6 +1726,7 @@ mod tests {
             illegal_target_slots: Vec::new(),
             unjudged_target_slots: Vec::new(),
             illegal_local_target_slots: Vec::new(),
+            declared_player_target_slots: Vec::new(),
             controller,
             original_controller: None,
             scoped_player: None,
@@ -1704,6 +1748,7 @@ mod tests {
             selected_mode_labels: Vec::new(),
             modal_instruction_ordinal: None,
             repeat_for: None,
+            repeat_timing: crate::types::ability::RepeatForTiming::Sequential,
             min_x_value: 0,
             announced_x: None,
             cant_be_copied: false,
@@ -1731,6 +1776,7 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,

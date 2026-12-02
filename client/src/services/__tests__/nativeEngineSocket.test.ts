@@ -131,15 +131,16 @@ describe("NativeEngineSocket", () => {
       });
     });
 
-    emitChannelEvent({ type: "fragment", text: "a" });
+    const head = '{"type":"StateUpdate","data":{"derived":{"combat_damage_normal_total":';
+    emitChannelEvent({ type: "fragment", text: head });
     await resolveConnection(connection);
-    emitChannelEvent({ type: "message", text: "b" });
-    expect(messages).toEqual(["ab"]);
+    emitChannelEvent({ type: "message", text: "0}}}" });
+    expect(messages).toEqual([head + "0}}}"]);
 
-    emitChannelEvent({ type: "fragment", text: "ab" });
-    emitChannelEvent({ type: "fragment", text: "c" });
-    emitChannelEvent({ type: "message", text: "d" });
-    expect(messages).toEqual(["ab", "abcd"]);
+    emitChannelEvent({ type: "fragment", text: head });
+    emitChannelEvent({ type: "fragment", text: "2" });
+    emitChannelEvent({ type: "message", text: "}}}" });
+    expect(messages).toEqual([head + "0}}}", head + "2}}}"]);
   });
 
   it("finishes closing after a connection that was closed while connecting settles", async () => {

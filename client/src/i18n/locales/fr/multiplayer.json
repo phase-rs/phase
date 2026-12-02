@@ -47,6 +47,7 @@
     "disconnected": "Déconnecté"
   },
   "connectionToast": {
+    "lobbyOnly": "Ce serveur accepte uniquement les connexions au salon.",
     "opponentDisconnected": "Adversaire déconnecté",
     "forfeitCountdown": "— {{seconds}} s avant abandon",
     "retry": "Réessayer",
@@ -256,6 +257,7 @@
     "commanderDamage": "Blessures de commandant",
     "poisonCounters": "Marqueurs poison",
     "playerSeats": "Sièges des joueurs",
+    "archenemySeat": "Archenemy",
     "seat": "Siège {{number}}",
     "youHost": "Vous (Hôte)",
     "ai": "IA",

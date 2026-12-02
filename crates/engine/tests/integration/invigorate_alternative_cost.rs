@@ -221,9 +221,11 @@ fn cast_loop(
                 return trace;
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return trace,
+            // CR 805.5b: pass the whole holding team; a holder-only pass
+            // never advances a shared team.
             WaitingFor::Priority { .. } => {
                 runner
-                    .act(GameAction::PassPriority)
+                    .pass_holding_team()
                     .expect("priority pass should succeed");
             }
             other => panic!("unexpected prompt: {other:?}"),
@@ -411,7 +413,12 @@ fn v7cd_single_remaining_recipient_auto_binds_without_prompt() {
     scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
     let mut events = Vec::new();
-    engine::game::elimination::eliminate_player(runner.state_mut(), P2, &mut events);
+    engine::game::elimination::eliminate_player(
+        runner.state_mut(),
+        P2,
+        engine::types::events::LossReason::Conceded,
+        &mut events,
+    );
     assert!(
         runner.state().players[2].is_eliminated,
         "setup: P2 eliminated"
@@ -752,10 +759,18 @@ fn finish_resolution(runner: &mut GameRunner) {
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
-            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+            // CR 805.5b: pass the whole holding team through a live stack. A
+            // ManaPayment PassPriority finalizes payment instead and keeps
+            // its own arm.
+            WaitingFor::Priority { .. } => {
+                runner
+                    .pass_holding_team()
+                    .expect("priority pass should succeed");
+            }
+            WaitingFor::ManaPayment { .. } => {
                 runner
                     .act(GameAction::PassPriority)
-                    .expect("priority pass should succeed");
+                    .expect("mana payment should finalize");
             }
             other => panic!("unexpected prompt while resolving: {other:?}"),
         }
@@ -1083,7 +1098,12 @@ fn v11_non_candidate_answer_is_refused_without_mutation() {
     scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
     let mut events = Vec::new();
-    engine::game::elimination::eliminate_player(runner.state_mut(), P3, &mut events);
+    engine::game::elimination::eliminate_player(
+        runner.state_mut(),
+        P3,
+        engine::types::events::LossReason::Conceded,
+        &mut events,
+    );
     let prompt = to_recipient_prompt(&mut runner, inv, bear);
     let WaitingFor::ChooseGiftRecipient { candidates, .. } = &prompt else {
         unreachable!()

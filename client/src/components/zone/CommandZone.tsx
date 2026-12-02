@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -9,7 +10,7 @@ import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { cardImageLookup, ownerPrintedRefOf } from "../../services/cardImageLookup.ts";
+import { cardImageLookup, ownerPrintedRefOf, printingComparison } from "../../services/cardImageLookup.ts";
 import {
   collectObjectActions,
   deriveActivationAffordances,
@@ -81,7 +82,7 @@ function groupEmblems(
       const lookup = cardImageLookup(emblem);
       const p = lookup.ownerPrinting;
       const ref = ownerPrintedRefOf(lookup);
-      const ownerArtKey = p && ref ? [p.set_code, p.collector_number, ref.oracle_id, ref.face_name] : null;
+      const ownerArtKey = printingComparison(p, ref);
       key = JSON.stringify([legacyKey, ownerArtKey]);
     }
     const existing = byKey.get(key);
@@ -147,7 +148,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
   // identity is always resolved per-object below, never from this representative.
   const emblem = group.members[0];
   const imageLookup = cardImageLookup(emblem);
-  const { src: artSrc, advanceFailedSource } = useCardImage(imageLookup.name, {
+  const { src: artSrc, advanceFailedSource, ownerFace } = useCardImage(imageLookup.name, {
     size: "art_crop",
     faceIndex: imageLookup.faceIndex,
     oracleId: imageLookup.oracleId,
@@ -256,8 +257,9 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
       }
     >
       {/* No-delay custom hover tooltip — the chip is too small to show "where
-          it came from" and "what it does" inline. */}
-      <GameplayTooltip>
+          it came from" and "what it does" inline. A tap on an activatable chip
+          activates it, so only an inert chip opens its tooltip on a tap. */}
+      <GameplayTooltip touch={isActivatable ? "ignore" : "toggle"}>
         <span className="font-semibold text-amber-200">
           {label}
           {group.sourceName ? ` — ${group.sourceName}` : ""}
@@ -276,7 +278,9 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
       <div className="absolute inset-0 rounded-[5px] border border-black bg-[#151515] p-[2px]">
         <div className="relative h-full w-full overflow-hidden rounded-[3px] border border-amber-500/40 bg-gradient-to-b from-amber-700 via-amber-900 to-stone-950">
           {artSrc ? (
-            <img
+            <CardFoilImage
+              ownerFace={ownerFace}
+              foilObjectId={emblem.id}
               src={artSrc}
               alt={group.sourceName ?? label}
               draggable={false}

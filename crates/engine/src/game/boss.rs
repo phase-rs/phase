@@ -527,7 +527,10 @@ fn attacking_boss_creature_filter() -> crate::types::ability::TargetFilter {
     TargetFilter::Typed(TypedFilter {
         type_filters: vec![TypeFilter::Creature],
         controller: Some(ControllerRef::You),
-        properties: vec![FilterProp::Attacking { defender: None }],
+        properties: vec![FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None,
+        }],
     })
 }
 
@@ -1923,6 +1926,9 @@ fn apply_one_hero_event_step(
                 *card,
                 counter.clone(),
                 *count,
+                // CR 614.16: the hero event's counters are placed by a
+                // resolving effect.
+                crate::types::proposed_event::CounterCause::ResolvingEffect,
                 events,
             );
         }

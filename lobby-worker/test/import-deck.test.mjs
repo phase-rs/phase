@@ -368,3 +368,72 @@ test("ALLOWED_ORIGINS: matching origin echoed; non-matching falls back to first 
   );
   assert.equal(fallback.headers.get("Access-Control-Allow-Origin"), "https://phase-rs.dev");
 });
+
+test("Moxfield: emits separate lines for two printings of one card", async () => {
+  mockUpstream({
+    name: "Forests",
+    mainboard: {
+      a: { quantity: 4, card: { name: "Forest", set: "one", cn: "276" } },
+      b: { quantity: 3, card: { name: "Forest", set: "dmu", cn: "277" } },
+    },
+  });
+  const response = await call("https://moxfield.com/decks/forests");
+  assert.equal(await response.text(), "Name: Forests\n[Main]\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n");
+});
+
+test("Archidekt: emits separate lines for two printings of one card", async () => {
+  mockUpstream({
+    name: "Forests",
+    cards: [
+      { quantity: 4, card: { oracleCard: { name: "Forest" }, edition: { editioncode: "one" }, collectorNumber: "276" } },
+      { quantity: 3, card: { oracleCard: { name: "Forest" }, edition: { editioncode: "dmu" }, collectorNumber: "277" } },
+    ],
+  });
+  const response = await call("https://archidekt.com/decks/123/forests");
+  assert.equal(await response.text(), "Name: Forests\n[Main]\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n");
+});
+test("Archidekt retains its captured Foil modifier in main and sideboard", async () => {
+  // The captured deck defines Sideboard without any cards in it.
+  const marked = {
+    quantity: 1, modifier: "Foil", categories: ["Ramp"],
+    card: { oracleCard: { name: "A Realm Reborn" }, edition: { editioncode: "fin" }, collectorNumber: "196" },
+  };
+  const normal = {
+    quantity: 1, modifier: "Normal", categories: ["Draw"],
+    card: {
+      oracleCard: { name: "Aesi, Tyrant of Gyre Strait" },
+      edition: { editioncode: "plst" }, collectorNumber: "CMR-365",
+    },
+  };
+  mockUpstream({
+    cards: [marked, normal, { ...marked, categories: ["Sideboard"] }],
+    categories: [{ name: "Sideboard", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/123456");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Main]", "1 A Realm Reborn (FIN) 196 *F*", "1 Aesi, Tyrant of Gyre Strait (PLST) CMR-365",
+    "[Sideboard]", "1 A Realm Reborn (FIN) 196 *F*", "",
+  ].join("\n"));
+});
+
+test("Archidekt marks its Etched modifier as etched and its Foil modifier as foil", async () => {
+  // Entries captured from a public Archidekt deck (15766659).
+  const entry = (name, modifier, category, set, collectorNumber) => ({
+    quantity: 1, modifier, categories: [category],
+    card: { oracleCard: { name }, edition: { editioncode: set }, collectorNumber },
+  });
+  mockUpstream({
+    cards: [
+      entry("Brainstorm", "Etched", "Draw", "sta", "76"),
+      entry("Big Score", "Foil", "Draw", "soa", "168"),
+      entry("Arcane Signet", "Normal", "Ramp", "ltc", "273"),
+    ],
+    categories: [{ name: "Draw", includedInDeck: true }, { name: "Ramp", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/15766659/gandalf_the_spellslinger");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Main]", "1 Brainstorm (STA) 76 *E*", "1 Big Score (SOA) 168 *F*", "1 Arcane Signet (LTC) 273", "",
+  ].join("\n"));
+});

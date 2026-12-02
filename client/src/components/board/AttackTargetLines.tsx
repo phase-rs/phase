@@ -8,6 +8,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import { getVisibleBoardPlayerIds, isOneOnOne } from "../../viewmodel/gameStateView.ts";
 import {
   arcPath,
@@ -231,7 +232,7 @@ function useHudAttackIndicators(
       return;
     }
     stableCountRef.current = 0;
-    let rafId: number;
+    let rafId = 0;
 
     function targetSelector(target: AttackerArrowTarget): string {
       return target.kind === "player"
@@ -246,8 +247,8 @@ function useHudAttackIndicators(
         const hudEl = document.querySelector(`[data-player-hud="${attackingPlayerId}"]`);
         const targetEl = document.querySelector(targetSelector(target));
         if (!hudEl || !targetEl) continue;
-        const hudRect = hudEl.getBoundingClientRect();
-        const targetRect = targetEl.getBoundingClientRect();
+        const hudRect = visibleRect(hudEl);
+        const targetRect = visibleRect(targetEl);
         const targetKey = target.kind === "player" ? `p${target.playerId}` : `o${target.objectId}`;
         next.push({
           key: `hud:${attackingPlayerId}:${attackerId}->${targetKey}`,
@@ -265,11 +266,24 @@ function useHudAttackIndicators(
 
       if (stableCountRef.current < 10) {
         rafId = requestAnimationFrame(poll);
+      } else {
+        rafId = 0;
       }
     }
 
-    rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
+    const restartPolling = () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      stableCountRef.current = 0;
+      rafId = requestAnimationFrame(poll);
+    };
+    restartPolling();
+    window.addEventListener("scroll", restartPolling, true);
+    window.addEventListener("resize", restartPolling);
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", restartPolling, true);
+      window.removeEventListener("resize", restartPolling);
+    };
   }, [offScreenAttacks, blockedAttackerIds]);
 
   return indicators;

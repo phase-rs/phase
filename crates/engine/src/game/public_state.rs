@@ -24,6 +24,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     normalize_legacy_attach_waiting_for(state);
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
+    super::engine::refresh_equip_target_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -55,7 +56,8 @@ pub fn finalize_public_state(state: &mut GameState) {
 ///   These are a sub-step of the declaration with their own re-entry
 ///   (`engine_combat::handle_pay_combat_tax`), not the declaration itself.
 /// * `MeldAttackTargetChoice`, `EntryAttackTargetChoice` — CR 508.4 "put onto
-///   the battlefield attacking". This is a RESOLUTION-time choice: CR 508.4d
+///   the battlefield attacking", and CR 508.7 reselection: resolution-time
+///   choices. CR 508.4d
 ///   explicitly contemplates it during the declare blockers, combat damage, and
 ///   end of combat steps, and `combat::choose_entry_attack_target_or_enter` is
 ///   reached from effect resolution in any phase.
@@ -82,6 +84,16 @@ fn step_bound_phase(waiting_for: &WaitingFor) -> Option<Phase> {
 
 pub fn sync_waiting_for(state: &mut GameState, waiting_for: &WaitingFor) {
     state.waiting_for = waiting_for.clone();
+    // CR 800.4j: the active player who left would receive priority, so the next player in turn
+    // order does; the installs naming it open a window with no pass recorded (CR 117.3a /
+    // CR 117.3b).
+    if let WaitingFor::Priority { player } = state.waiting_for {
+        if player == state.active_player && !super::players::is_alive(state, player) {
+            state.waiting_for = WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
+        }
+    }
     // CR 703.1: a turn-based action happens automatically when its own step
     // begins or ends, so a prompt that is a player's answer to one is answerable
     // only during that step. Installing one outside that step produces a
@@ -504,7 +516,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // display field depends on the mill itself.
             | GameEvent::Milled { .. }
             | GameEvent::PhaseChanged { .. }
-            | GameEvent::PhaseChangedForPlayer { .. }
+            | GameEvent::PhaseChangedFor { .. }
             | GameEvent::PriorityPassed { .. }
             | GameEvent::SpellCast { .. }
             | GameEvent::SpellCopied { .. }
@@ -514,6 +526,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::MulliganStarted
             | GameEvent::LandPlayed { .. }
             | GameEvent::StackPushed { .. }
+            | GameEvent::AbilityTriggered { .. }
             | GameEvent::StackResolved { .. }
             // CR 714.2: a notification consumed by triggers only; the chapter
             // ability's own effects dirty whatever display state they touched.
@@ -639,7 +652,8 @@ mod tests {
     ///   — CR 508.1g optional attack costs (CR 701.43d exert, CR 702.154b
     ///   enlist): a sub-step of the declaration, not the declaration.
     /// * `MeldAttackTargetChoice`, `EntryAttackTargetChoice` — CR 508.4 "put
-    ///   onto the battlefield attacking", a resolution-time choice that CR 508.4d
+    ///   onto the battlefield attacking", and CR 508.7 reselection:
+    ///   resolution-time choices that CR 508.4d
     ///   explicitly contemplates during declare blockers, combat damage, and end
     ///   of combat.
     /// * `Priority` (CR 117.3a) and `OrderTriggers` (CR 603.3b) are not
@@ -777,6 +791,7 @@ mod tests {
                 player: PlayerId(0),
                 object_id: ObjectId(1),
                 valid_targets: Vec::new(),
+                purpose: Default::default(),
             }),
             None,
         );
@@ -884,6 +899,7 @@ mod tests {
             mass_library_order: None,
             is_cost_payment: false,
             duration: None,
+            privacy_zones: None,
         };
 
         finalize_rules_state(&mut state);
@@ -1245,6 +1261,7 @@ mod tests {
                 object_id: land_id,
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
+                instruction_lead: None,
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.

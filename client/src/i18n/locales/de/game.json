@@ -31,7 +31,6 @@
     "accept": "Accept",
     "shorten": "Shorten it",
     "decline": "Decline the shortcut",
-    "untilLethal": "Repeat until the game ends.",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
     "fixedCount_other": "Repeat at most {{count}} times.",
@@ -51,16 +50,13 @@
     "allocationSum": "{{allocated}} von {{total}} Wiederholungen verteilt.",
     "evenSplit": "Auf die gleichmäßige Verteilung zurücksetzen",
     "customDistribution": "Eigene Verteilung — die Engine hat für diese Aufteilung keine Vorschau berechnet.",
-    "announceTitle": "Wähle das Ziel, das jede Wiederholung ansagt:",
-    "announce": "Ansagen",
-    "announceAria": "{{subject}} ansagen",
     "mayTitle": "Optionale Fähigkeit {{group}} — diese Wahl in jeder Iteration wiederholen?",
     "mayTake": "Nutzen",
     "mayDecline": "Ablehnen",
     "mayTakeAria": "Optionale Fähigkeit {{group}} nutzen",
     "mayDeclineAria": "Optionale Fähigkeit {{group}} ablehnen",
     "winKind": {
-      "LethalDamage": "This loop deals lethal damage.",
+      "LethalDamage": "This loop reduces an opponent's life total to 0 or less.",
       "PoisonLoss": "This loop gives lethal poison counters.",
       "Decking": "This loop decks an opponent.",
       "ImmediateWin": "This loop wins the game.",
@@ -70,6 +66,7 @@
     "respondDeclaredTitle": "Vorgeschlagene Deklaration:",
     "respondAllocationEntry": "{{subject}} — ×{{repetitions}}",
     "respondOrderEntry": "{{position}}. {{subject}}",
+    "respondReplacementOrderEntry": "{{position}}. Ersatzeffekt von {{subject}}",
     "respondDecision": {
       "take": "{{subject}} — in jeder Iteration genutzt",
       "decline": "{{subject}} — in jeder Iteration abgelehnt"
@@ -155,7 +152,8 @@
     "loading": "{{name}} wird geladen",
     "unimplemented": "Nicht implementiert: {{mechanics}}",
     "dfc": "DFC",
-    "tapped": "Getappt"
+    "tapped": "Getappt",
+    "reloadArt": "Zum Neuladen des Artworks tippen"
   },
   "preview": {
     "holdCtrlBack": "Strg halten für Rückseite",
@@ -164,6 +162,8 @@
     "flip": "Umdrehen",
     "report": "Problem melden",
     "reported": "Gemeldet ✓",
+    "reportNotSent": "Nicht gesendet",
+    "reloadArt": "Artwork neu laden",
     "altParsedAbilities": "Alt: eingelesene Fähigkeiten",
     "debugId": "ID: {{id}}",
     "engineParse": "Engine-Parse",
@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Spieler — {{life}} Leben)",
     "playerTargetProjected": "{{name}} (Spieler — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Spieler — {{life}} → {{projectedLife}} · Tödlich)",
+    "hordeTarget": "{{name}} (Horde — {{library}} Karten)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Schlacht)",
     "you": "Du",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
     "libraryLabel": "KARTEN",
-    "libraryTooltip": "Die Horde hat keine Lebenspunkte. Schaden und Lebensverlust lassen sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen – sie ist besiegt, wenn ihre Bibliothek leer ist. Diese Zahl ist ihre echte Uhr."
+    "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
+    "creaturesLeft_one": "{{count}} Kreatur übrig",
+    "creaturesLeft_few": "{{count}} Kreaturen übrig",
+    "creaturesLeft_many": "{{count}} Kreaturen übrig",
+    "creaturesLeft_other": "{{count}} Kreaturen übrig"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -658,6 +663,7 @@
     "onlyForXCosts": "Nur für Kosten ausgeben, die {X} enthalten",
     "onlyForAny": "Nur für eine der aufgeführten Verwendungen ausgeben",
     "onlyForSpecialAction": "Nur für eine bestimmte Sonderaktion ausgeben",
+    "onlyForSpellProperty": "Nur zum Wirken von Zaubersprüchen mit einer bestimmten Eigenschaft ausgeben",
     "impossible": "Dieses Mana kann nicht ausgegeben werden",
     "convokePayment": "Beschwörbeitrag-Bezahlung",
     "grantsProperty": "Verleiht dem Zauberspruch eine Eigenschaft",
@@ -832,13 +838,24 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "{{amount}} Kampfschaden zuteilen",
+    "noDamageToAssignTitle": "Kein Kampfschaden zuzuteilen",
     "assignDamageSubtitle": "{{name}} — Verbleibend: {{remaining}}",
     "assignDamageButton": "Schaden zuteilen",
+    "damageAssignmentMode": "Art der Schadenszuteilung",
+    "assignDamageNormally": "Schaden wie üblich zuteilen",
+    "assignDamageAsThoughUnblocked": "Schaden zuteilen, als wäre die Kreatur nicht geblockt worden",
     "lethalLabel": "tödlich: {{amount}}",
     "lethalBadge": "Tödlich",
     "planeswalkerLoyalty": "Planeswalker (Loyalität: {{loyalty}})",
     "defendingPlayerTrample": "Verteidigender Spieler (Trampelschaden)",
+    "attackTargetTrample": "{{name}} (Trampelschaden)",
     "pwControllerTrample": "PW-Beherrscher (Trampelschaden über PW)",
+    "lethalButton": "Tödlich",
+    "clearButton": "Zurücksetzen",
+    "assignLethalTo": "{{target}} tödlichen Schaden zuweisen",
+    "clearDamageFor": "Schadenszuweisung für {{target}} zurücksetzen",
+    "lethalFirstButton": "Tödlicher Schaden zuerst",
+    "lethalFirstTitle": "Weise der Reihe nach jedem Blocker tödlichen Schaden zu, dann den restlichen Schaden",
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Die verbleibenden {{count}} Schaden {{target}} zuteilen",
     "assignRemainingTo_many": "Die verbleibenden {{count}} Schaden {{target}} zuteilen",
@@ -857,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stapel",
     "collapsePanel": "Stapelleiste einklappen",
-    "expandPanel": "Stapelleiste ausklappen",
+    "expandPanelWithCount": "Stapel anzeigen ({{count}}), als Nächstes: {{next}}",
+    "allTargets": "Alle Ziele",
+    "moreTargets_one": "+{{count}} weiteres",
+    "moreTargets_other": "+{{count}} weitere",
+    "moreTargets_few": "+{{count}} weitere",
+    "moreTargets_many": "+{{count}} weitere",
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
@@ -866,10 +888,6 @@
     "activated": "Aktiviert",
     "triggered": "Ausgelöst",
     "triggeredFrom": "Ausgelöst — von {{source}}",
-    "controllerYou": "Du",
-    "controllerOpp": "Geg",
-    "controllerInitialYou": "D",
-    "controllerInitialOpp": "S{{seat}}",
     "targetingLabel": "Visiert {{label}} an",
     "titleTargets": "Ziele: {{targets}}",
     "titlePaid": "Bezahlt: {{paid}}",
@@ -1283,9 +1301,17 @@
       "onlyForSpellColor": "Nur für Zaubersprüche der Farbe {{color}}.",
       "onlyForSpellFromZone": "Nur für Zaubersprüche {{polarity}} {{zone}}.",
       "cannotCastSpellFromZone": "Kann nicht für Zaubersprüche aus {{zone}} ausgegeben werden.",
+      "cannotCastSpellsOutsideType": "Dieses Mana kann nicht zum Wirken von Zaubersprüchen ausgegeben werden, die nicht den Typ {{spellType}} haben.",
       "onlyForFaceDownSpell": "Nur für verdeckte Zaubersprüche.",
       "onlyForAny": "Nur für eine dieser Verwendungen: {{restrictions}}",
       "onlyForSpecialAction": "Nur für die Sonderaktion {{action}}.",
+      "onlyForSpellProperty": "Nur für {{property}}.",
+      "spellProperty": {
+        "commander": "deinen Kommandeur",
+        "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
+        "noAbilities": "Zaubersprüche ohne Fähigkeiten",
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+      },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",
       "anySpell": "beliebige"
@@ -1340,6 +1366,8 @@
         "Ticket": "Ticket"
       },
       "generic": "Kosten",
+      "blight": "Verheerung {{count}}",
+      "blightBoundedX": "Verheerung X (bis zur höchsten Widerstandskraft unter den Kreaturen, die du kontrollierst)",
       "pay": "{{cost}} bezahlen",
       "draw": "ziehe eine Karte",
       "drawCount_one": "ziehe {{count}} Karte",
@@ -1351,7 +1379,8 @@
       "title": "{{effect}}, sofern du nicht bezahlst",
       "titleChooseOne": "{{effect}}, sofern du nicht eines bezahlst",
       "dontPay": "Nicht bezahlen",
-      "takeEffect": "Den Effekt hinnehmen"
+      "takeEffect": "Den Effekt hinnehmen",
+      "priorChoice": "Spieler {{id}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "An Arkan koppeln?",
@@ -1438,6 +1467,9 @@
       "poisonCounters": "Giftmarken",
       "players": "Spieler",
       "whoGoesFirst": "Wer beginnt",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "Du",
+      "archenemyOpponent": "Gegner {{number}}",
       "firstPlayer": {
         "random": "Zufällig",
         "play": "Spielen",
@@ -1456,6 +1488,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Wähle eine Kreatur zum Kopieren",
+      "singlePrompt": "Die gewählte Kreatur wird kopiert.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Bestätigen",
@@ -1536,9 +1570,11 @@
       "badgeTop": "Oben {{order}}",
       "badgeBottom": "Unten",
       "hintSplit": "Zum Umsortieren ziehen · grüne Karten kommen nach oben (ganz links zuoberst), graue nach unten",
-      "moveEarlier": "{{card}} nach vorne verschieben",
-      "moveLater": "{{card}} nach hinten verschieben",
       "hintSplitOrderOnly": "Ziehen oder die Pfeiltasten nutzen, um innerhalb jedes Stapels umzusortieren · welche Karten nach oben kommen, hat ein anderer Spieler gewählt"
+    },
+    "reorder": {
+      "moveEarlier": "{{card}} an Position {{position}} nach vorne verschieben",
+      "moveLater": "{{card}} an Position {{position}} nach hinten verschieben"
     },
     "surveil": {
       "title": "Überwachen",
@@ -1815,6 +1851,10 @@
       "title": "Kopien ordnen",
       "subtitle": "Wähle den Zauberspruch, dessen Kopie als Nächstes auf den Stapel kommt"
     },
+    "memberOrder": {
+      "title": "Karten sortieren",
+      "subtitle": "Wähle, welche Karte als Nächstes behandelt wird"
+    },
     "collectEvidence": {
       "title": "Beweise sammeln",
       "subtitle": "Schicke Karten aus deinem Friedhof mit einem Gesamtmanawert von {{minimum}} oder mehr ins Exil"
@@ -1855,6 +1895,13 @@
       "titleExact_one": "Wirf eine Karte ab",
       "titleExact_other": "Wirf {{count}} Karten ab",
       "titleWard": "Schutz — Wirf eine Karte ab",
+      "instructionWithReason": "{{reason}}: {{instruction}}",
+      "reason": {
+        "ward": "Schutz",
+        "connive": "Tricksen",
+        "additionalCost": "Zusätzliche Kosten",
+        "manaAbility": "Manafähigkeit"
+      },
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte zum Abwerfen",
       "subtitleUpTo_other": "Wähle bis zu {{count}} Karten zum Abwerfen",
       "subtitleUnless": "Wähle {{count}} Karten oder 1 passende Karte zum Abwerfen",
@@ -1939,9 +1986,15 @@
       "title": "Die restlichen Karten unter die Bibliothek legen",
       "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
       "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
-      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel",
-      "moveLeft": "Nach links verschieben",
-      "moveRight": "Nach rechts verschieben"
+      "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
+    },
+    "libraryArrangement": {
+      "title": "Bibliothekskarten anordnen",
+      "subtitle": "Verschiebe Karten zwischen den Stapeln und ordne jeden Stapel von der ersten bis zur letzten Karte.",
+      "library": "Bibliothek von {{player}}",
+      "moveEarlier": "Nach vorne",
+      "moveToTop": "Nach oben legen",
+      "moveToBottom": "Nach unten legen"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2014,7 +2067,8 @@
     "scrollLeft": "Nach links scrollen",
     "scrollRight": "Nach rechts scrollen",
     "confirm": "Bestätigen",
-    "cancel": "Abbrechen"
+    "cancel": "Abbrechen",
+    "titleWithInstruction": "{{title}} • {{instruction}}"
   },
   "adventureCast": {
     "eyebrow": "Abenteuer",
@@ -2146,7 +2200,26 @@
     "title": "Kontrolleur beim Eintreten wählen",
     "subtitle": "Wähle, welcher Gegner diese bleibende Karte beim Eintreten kontrolliert."
   },
+  "drawStepOrder": {
+    "title": "Ziehreihenfolge wählen",
+    "subtitle": "Wähle, welches Teammitglied in diesem Ziehsegment als Nächstes zieht."
+  },
+  "replacementDecisionOrder": {
+    "title": "Wähle die erste Entscheidung",
+    "subtitle": "Diese Ersetzungsentscheidungen fallen gleichzeitig an. Wähle, welche du zuerst triffst.",
+    "unknownObject": "Unbekanntes Objekt",
+    "attachedTo": "An {{host}}",
+    "attachments": "Mit {{names}}"
+  },
   "optionalCost": {
+    "replicate": {
+      "title": "Reproduktion bezahlen?",
+      "again": "Reproduktion erneut bezahlen? ({{times}}× bezahlt)",
+      "decline": "Fertig",
+      "tapSubtype": "Tappe einen ungetappten {{subtype}}, den du kontrollierst",
+      "tapCreature": "Tappe eine ungetappte Kreatur",
+      "payEnergy": "Bezahle {{amount}} Energie"
+    },
     "gift": {
       "title": "Ein Geschenk versprechen?",
       "pay": "{{gift}} versprechen",
@@ -2217,7 +2290,17 @@
     "decline": "Ablehnen",
     "discoverDeclineSuffix": "(den Rest unter die Bibliothek legen)",
     "cascadeDeclineSuffix": "(alle ins Exil geschickten Karten unter die Bibliothek mischen)",
-    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)"
+    "graveyardPaidDeclineSuffix": "(im Friedhof lassen)",
+    "alternativePaidEyebrow": "Alternative Kosten",
+    "subtitleAlternativePaid": "Wirke {{name}}, indem du {{cost}}, statt seine Manakosten zu bezahlen. Oder lehne ab und lass es, wo es ist.",
+    "castAlternativeSuffix": "({{cost}} statt seiner Manakosten)",
+    "alternativePaidDeclineSuffix": "(lassen, wo es ist)",
+    "altCostEnergyAmount": "{{amount}} Energie bezahlst",
+    "altCostEnergyManaValue": "Energie in Höhe seines Manabetrags bezahlst",
+    "altCostLifeAmount": "{{amount}} Lebenspunkte bezahlst",
+    "altCostLifeManaValue": "Lebenspunkte in Höhe seines Manabetrags bezahlst",
+    "altCostDiscard": "eine Karte abwirfst",
+    "altCostGeneric": "alternative Kosten bezahlst"
   },
   "freeCastWindow": {
     "eyebrow": "Kostenlos wirken",
@@ -2312,6 +2395,13 @@
     "creatureFallback": "Kreatur {{id}}"
   },
   "distributeAmong": {
+    "assignRemainingButton": "+{{amount}}",
+    "assignRemainingTo_few": "Die verbleibenden {{count}} Punkte {{target}} zuweisen",
+    "assignRemainingTo_many": "Die verbleibenden {{count}} Punkte {{target}} zuweisen",
+    "assignRemainingTo_one": "Den verbleibenden {{count}} Punkt {{target}} zuweisen",
+    "assignRemainingTo_other": "Die verbleibenden {{count}} Punkte {{target}} zuweisen",
+    "clearButton": "Zurücksetzen",
+    "clearTarget": "Zuweisung für {{target}} zurücksetzen",
     "unitCounter": "{{counter}}-Marke",
     "unitDamage": "Schaden",
     "unitLife": "Leben",
@@ -2440,6 +2530,9 @@
     "optionalTriggers": "Optionale ausgelöste Fähigkeiten ({{count, number}})",
     "replacementChoices": "Ersetzungsentscheidungen ({{count, number}})"
   },
+  "choiceModal": {
+    "holdForFullCard": "Gedrückt halten, um die ganze Karte zu sehen"
+  },
   "optionalEffect": {
     "sourceFallback": "Effekt",
     "title": "{{name}} - Optionaler Effekt",
@@ -2449,6 +2542,10 @@
     "dontAskAgainForSameCard": "Diese Entscheidung für jede Kopie dieser Karte in diesem Spiel verwenden"
   },
   "keywordDetail": {
+    "protectionOr": " oder ",
+    "protectionYouControl": "{{quality}}, die du kontrollierst",
+    "protectionOpponentsControl": "{{quality}}, die deine Gegner kontrollieren",
+    "protectionFrom": "vor {{quality}}",
     "selfManaCost": "seine Manakosten",
     "selfManaValue": "sein Manawert",
     "manaCostReduced": "seine Manakosten, verringert um {{reduction}}",
@@ -2554,7 +2651,7 @@
     "appliedLast": "Zuletzt angewendet — dieser gilt",
     "resultLabel": "Ergebnis: {{outcome}}",
     "confirmOrder": "Reihenfolge bestätigen",
-    "dragHint": "Zum Umsortieren ziehen oder die Pfeile benutzen.",
+    "dragHint": "Zum Umsortieren am Griff <grip>⠿</grip> ziehen oder die Pfeile benutzen.",
     "chooseSubtitle": "Wähle, welcher Ersatzeffekt angewendet wird.",
     "candidateFallback": "Ersatzeffekt {{number}}",
     "orderSubtitleComposing": "Diese Effekte ändern alle, wie dieses Ereignis geschieht. Ziehe, um die Reihenfolge festzulegen — jeder wird angewendet, die Reihenfolge ändert das Ergebnis (CR 616.1).",
@@ -2563,6 +2660,7 @@
     "composesNote": "Jeder Effekt wird angewendet — die Reihenfolge ändert ihre Kombination.",
     "moveUpNamed": "{{name}} nach vorne verschieben",
     "moveDownNamed": "{{name}} nach hinten verschieben",
+    "dragHandleNamed": "{{name}} zum Umsortieren ziehen",
     "positionAnnounce": "Position {{position}} von {{total}}"
   },
   "retargetChoice": {
@@ -2582,6 +2680,9 @@
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",
     "partitionSubtitleRemaining_one": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen. ({{count}} weiterer Spieler nach dir)",
     "partitionSubtitleRemaining_other": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen. ({{count}} weitere Spieler nach dir)",
+    "partitionInstruction": "{{chooser}} wählt einen",
+    "partitionInstructionRemaining_one": "{{chooser}} wählt einen ({{count}} weiterer Spieler nach dir)",
+    "partitionInstructionRemaining_other": "{{chooser}} wählt einen ({{count}} weitere Spieler nach dir)",
     "pileALabel": "Stapel A:",
     "pileBLabel": "Stapel B:",
     "pileAria": "{{name}} — Stapel {{pile}}",
@@ -2690,6 +2791,20 @@
     "End": "Endschritt",
     "Cleanup": "Aufräumen"
   },
+  "phaseShortName": {
+    "Untap": "Enttappen",
+    "Upkeep": "Versorgung",
+    "Draw": "Ziehen",
+    "PreCombatMain": "Haupt 1",
+    "BeginCombat": "Kampf",
+    "DeclareAttackers": "Angreifer",
+    "DeclareBlockers": "Blocker",
+    "CombatDamage": "Schaden",
+    "EndCombat": "Kampfende",
+    "PostCombatMain": "Haupt 2",
+    "End": "Ende",
+    "Cleanup": "Aufräumen"
+  },
   "counterMoveDistribution": {
     "title": "Move {{counter}} counters",
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
@@ -2745,6 +2860,9 @@
       "single": "{{action}} a permanent",
       "exactCount_one": "{{action}} {{count}} permanent",
       "exactCount_other": "{{action}} {{count}} permanents",
+      "protectedObject": "Bezahle, um {{object}} zu schützen",
+      "blightCounters_one": "Lege eine -1/-1-Marke auf eine Kreatur, die du kontrollierst",
+      "blightCounters_other": "Lege {{count}} -1/-1-Marken auf eine Kreatur, die du kontrollierst",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3051,5 +3169,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "+{{n}} weitere"
   }
 }

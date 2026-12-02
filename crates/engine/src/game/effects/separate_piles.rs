@@ -480,6 +480,8 @@ fn sub_effect_as_resolved(
     resolved.sub_link = def.sub_link;
     // CR 611.2e: carry the parser-stamped onset like every other def → resolved copy.
     resolved.entry_onset = def.entry_onset;
+    // CR 608.2c: carry the parser-stamped list-slot identity like `sub_link`.
+    resolved.instruction_join = Some(def.instruction_join);
     resolved
 }
 
@@ -507,7 +509,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::Sacrifice {
                 target: TargetFilter::ParentTarget,
-                count: QuantityExpr::Fixed { value: 1 },
+                count: QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
         ))
@@ -617,7 +619,12 @@ mod tests {
                 state.players[1].is_phased_out(),
                 "P1 must read as phased out"
             );
-            crate::game::elimination::eliminate_player(&mut state, PlayerId(2), &mut setup_events);
+            crate::game::elimination::eliminate_player(
+                &mut state,
+                PlayerId(2),
+                crate::types::events::LossReason::Conceded,
+                &mut setup_events,
+            );
             assert!(state.players[2].is_eliminated, "P2 must read as eliminated");
             state
         }
@@ -702,6 +709,7 @@ mod tests {
                 exiled_id: exiled,
                 source_id,
                 kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
             assert!(
                 !crate::game::players::linked_exile_cards_for_source(&state, source_id).is_empty(),

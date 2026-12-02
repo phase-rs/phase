@@ -31,6 +31,7 @@
     "server": "专用服务器"
   },
   "connectionToast": {
+    "lobbyOnly": "此服务器仅支持大厅连接。",
     "forfeitCountdown": "— {{seconds}} 秒后认输",
     "opponentDisconnected": "对手已断开连接",
     "retry": "重试",
@@ -123,6 +124,7 @@
     "p2pSeatCap": "P2P 牌桌最多容纳 {{max}} 名牌手，因此座位数已受限。",
     "passwordPlaceholder": "牌局密码",
     "playerSeats": "牌手座位",
+    "archenemySeat": "Archenemy",
     "players": "牌手",
     "hordePlayers": "牌手（包括部落）",
     "ranked": "排名",

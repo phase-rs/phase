@@ -1,24 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeckPrinting, DeckSection } from "../../adapter/types";
-import { STORAGE_KEY_PREFIX } from "../../constants/storage";
-import { usePreferencesStore, type CardArtOverride } from "../../stores/preferencesStore";
-import { captureSubmissionArtPreferences, submitDeckList, submitParsedDeck, type SubmissionDeck } from "../deckSubmission";
+import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { usePreferencesStore, type ArtChainEntry, type CardArtOverride } from "../../stores/preferencesStore";
+import { captureActiveDeckSleeve, captureAiDeckSleeve, captureSeatSleeve, captureSubmissionArtPreferences, captureSubmissionSleeve, submitDeckList, submitParsedDeck, type SubmissionDeck } from "../deckSubmission";
 import { detectAndParseDeck, expandParsedDeck, type ParsedDeck } from "../deckParser";
 import { pileSeatDeck } from "../pileSource";
 import type { PrintingEntry } from "../scryfall";
 import type * as Scryfall from "../scryfall";
 
 const io = vi.hoisted(() => ({
-  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(),
+  face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), supply: vi.fn(), resolveFinishes: vi.fn(),
 }));
 vi.mock("../../adapter/wasm-adapter", () => ({
-  getSharedAdapter: () => ({ getCardFaceData: io.face, checkDeckPrintingsBounds: io.bounds }),
+  getSharedAdapter: () => ({
+    getCardFaceData: io.face,
+    checkDeckPrintingsBounds: io.bounds,
+    resolveDeckPrintingFinishes: io.resolveFinishes,
+  }),
 }));
 vi.mock("../scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: io.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
-vi.mock("../engineRuntime", () => ({ deckSupplyForFormat: io.supply, isCardCommanderEligible: vi.fn() }));
+vi.mock("../engineRuntime", () => ({ deckSupplyForFormat: io.supply }));
 
 const A: PrintingEntry = {
   id: "a", set: "aaa", set_name: "A", collector_number: "001", released_at: "2000-01-01",
@@ -36,7 +41,6 @@ function pin(printing: PrintingEntry): CardArtOverride {
 function row(section: DeckSection, name: string, count: number, printing: PrintingEntry): DeckPrinting {
   return { section, name, count, printing: { set_code: printing.set, collector_number: printing.collector_number } };
 }
-/** Separate entry contexts are valid ParsedDeck input, unlike normalized imports. */
 function separateSources(): ParsedDeck {
   return {
     main: [
@@ -55,7 +59,7 @@ function held<T>() {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+  usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
   io.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
   io.printings.mockResolvedValue(CATALOG);
   io.bounds.mockResolvedValue(undefined);
@@ -63,6 +67,363 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => { vi.useRealTimers(); });
+
+describe("finish submission", () => {
+  const witness: PrintingEntry = {
+    ...A, id: "39704000-65d3-4d39-849e-a3b617376bbc",
+    set: "cmm", set_name: "Commander Masters", collector_number: "286",
+    games: ["paper"], finishes: ["foil", "nonfoil"],
+  };
+  const base = detectAndParseDeck("Deck\n2 Eternal Witness (CMM) 286");
+  const mixed = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*\n1 Eternal Witness (CMM) 286");
+  const snapshot = { artChain: [], artOverrides: {} };
+  const expected = row("main_deck", "Eternal Witness", 2, witness);
+
+  beforeEach(() => { io.printings.mockResolvedValue([witness]); });
+
+  it.each([[{ foil: 7 }, "nonfoil"], [], ["etched"], Array(2)].map((reply) => ({ reply })))(
+    "preserves the exact validated base when the finish reply is invalid %j",
+    async ({ reply }) => {
+      const plain = await submitParsedDeck(base, snapshot);
+      expect(plain.printings).toEqual([expected]);
+      io.bounds.mockClear();
+      io.resolveFinishes.mockClear();
+      io.resolveFinishes.mockResolvedValue(reply);
+      expect(await submitParsedDeck(mixed, snapshot)).toEqual(plain);
+      expect(io.resolveFinishes).toHaveBeenCalledWith([
+        expect.objectContaining({ intent: "foil", games: ["paper"] }),
+        expect.objectContaining({ intent: undefined, games: ["paper"] }),
+      ]);
+      expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    },
+  );
+
+  it("validates independent same-key finished and unmarked runs", async () => {
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }, "nonfoil"]);
+    const plain = row("main_deck", "Eternal Witness", 1, witness);
+    const finished = { ...plain, printing: { ...plain.printing, finish: { foil: "standard" } } };
+    expect((await submitParsedDeck(mixed, snapshot)).printings).toEqual([finished, plain]);
+    expect(io.bounds.mock.calls).toEqual([[[expected]], [[finished, plain]]]);
+  });
+
+  it("resolves a source-less multi-printing request when the base preferences select art", async () => {
+    const deck = detectAndParseDeck("Deck\n1 Eternal Witness *F*");
+    expect((await submitParsedDeck(deck, snapshot)).printings).toBeUndefined();
+    expect(io.face).toHaveBeenCalledWith("Eternal Witness");
+    expect(io.resolveFinishes).not.toHaveBeenCalled();
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    const resolved = await submitParsedDeck(deck, { artChain: [{ type: "newest" }], artOverrides: {} });
+    expect(resolved.printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+    ]);
+    expect(io.resolveFinishes).toHaveBeenCalledOnce();
+  });
+
+  it("passes the substituted printing's facts even for a keyed Surge request", async () => {
+    const surge = {
+      ...witness, id: "51df7137-8bfc-4140-b436-88834bd78b73",
+      set: "fin", collector_number: "547", finishes: ["foil"], promo_types: ["surgefoil"],
+    };
+    const standard = {
+      ...witness, id: "cc4e5234-fb41-48f7-91f4-039710542bc3",
+      set: "fin", collector_number: "243", promo_types: ["universesbeyond", "ffviii"],
+    };
+    const name = "Squall, SeeD Mercenary";
+    io.printings.mockResolvedValue([surge, standard]);
+    io.resolveFinishes.mockResolvedValue([{ foil: "standard" }]);
+    const deck = detectAndParseDeck(`Deck\n1 ${name} (FIN) 547 <surge foil>`);
+    const result = await submitParsedDeck(deck, { artChain: [], artOverrides: { [name]: pin(standard) } });
+    expect(io.resolveFinishes).toHaveBeenCalledWith([{
+      intent: "surge", games: standard.games, finishes: standard.finishes, promo_types: standard.promo_types,
+    }]);
+    const base = row("main_deck", name, 1, standard);
+    expect(result.printings).toEqual([{ ...base, printing: { ...base.printing, finish: { foil: "standard" } } }]);
+  });
+
+  it("resolves Commander art while keeping companions and signature spells art-only", async () => {
+    const card = (id: string, set: string, collector_number: string, finish = "foil"): PrintingEntry => ({
+      ...A, id, set, collector_number, games: ["paper"], finishes: [finish],
+    });
+    const medallion = card("33eec8c7-0391-4d9d-a388-d4bbd11abf03", "cmm", "612", "etched");
+    const titania = card("711f4094-9a78-42f7-8f75-f57af921dd2f", "sld", "2662");
+    const lurrus = card("c2c9065c-54e5-473b-b2cd-f2826d92bc17", "mul", "181z");
+    const garruk = card("68d3ec62-f33e-473f-bb65-da8166544b81", "peld", "191s");
+    const trophy = card("abd61b58-78d0-4e0c-aedd-d34feeaebe91", "sld", "2891");
+    const furnace = card("d89133d1-06e7-4b8f-8f42-e0551fd93a5b", "opca", "26", "nonfoil");
+    const printings = new Map<string, PrintingEntry>([
+      ["Eternal Witness", witness], ["Pearl Medallion", medallion],
+      ["Titania, Protector of Argoth", titania], ["Lurrus of the Dream-Den", lurrus],
+      ["Garruk, Cursed Huntsman", garruk], ["Assassin's Trophy", trophy], ["Furnace Layer", furnace],
+    ]);
+    io.printings.mockImplementation(async (name: string) => [printings.get(name)]);
+    const strategy = { artChain: [{ type: "newest" as const }], artOverrides: {} };
+    const witnessDeck = detectAndParseDeck("Deck\n1 Eternal Witness (CMM) 286 *F*");
+    const medallionDeck = detectAndParseDeck("Deck\n1 Pearl Medallion (CMM) 612 *E*");
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
+    expect((await submitParsedDeck({
+      ...witnessDeck, commander: ["Titania, Protector of Argoth"], planar_deck: ["Furnace Layer"],
+    }, strategy)).printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+      { ...row("commander", "Titania, Protector of Argoth", 1, titania),
+        printing: { set_code: "sld", collector_number: "2662", finish: { foil: "standard" } } },
+      row("planar_deck", "Furnace Layer", 1, furnace),
+    ]);
+    io.resolveFinishes.mockResolvedValueOnce(["etched"]);
+    expect((await submitParsedDeck({ ...medallionDeck, companion: "Lurrus of the Dream-Den" }, strategy)).printings).toEqual([
+      { ...row("main_deck", "Pearl Medallion", 1, medallion),
+        printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
+      row("companion", "Lurrus of the Dream-Den", 1, lurrus),
+    ]);
+    io.resolveFinishes.mockResolvedValueOnce([{ foil: "standard" }, { foil: "standard" }]);
+    expect((await submitParsedDeck({
+      ...witnessDeck, commander: ["Garruk, Cursed Huntsman"], signature_spell: ["Assassin's Trophy"],
+    }, strategy)).printings).toEqual([
+      { ...expected, count: 1, printing: { ...expected.printing, finish: { foil: "standard" } } },
+      { ...row("commander", "Garruk, Cursed Huntsman", 1, garruk),
+        printing: { set_code: "peld", collector_number: "191s", finish: { foil: "standard" } } },
+      row("signature_spell", "Assassin's Trophy", 1, trophy),
+    ]);
+    expect(io.resolveFinishes.mock.calls.map(([inputs]) => inputs.length)).toEqual([2, 1, 2]);
+  });
+
+  it("returns validated art at the original deadline even when the resolver replies late", async () => {
+    vi.useFakeTimers();
+    const batch = held<unknown>();
+    io.resolveFinishes.mockResolvedValueOnce(["nonfoil"]).mockReturnValue(batch.promise);
+    const plain = await submitParsedDeck(base, snapshot);
+    io.bounds.mockClear();
+    io.resolveFinishes.mockClear();
+    const pending = submitParsedDeck(mixed, snapshot);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    expect(io.resolveFinishes).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result).toEqual(plain);
+    batch.resolve([{ foil: "standard" }, "nonfoil"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.bounds.mock.calls).toEqual([[[expected]]]);
+    expect(result).toEqual(plain);
+  });
+});
+
+it("submits the selected deck sleeve even when the active deck and profile change during art lookup", async () => {
+  const pending = held<PrintingEntry[]>();
+  io.printings.mockReturnValue(pending.promise);
+  localStorage.setItem(ACTIVE_DECK_KEY, "Selected");
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { gallery: "slate" }, updatedAt: 1 } },
+  }));
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
+  const result = submitParsedDeck(separateSources(), undefined, captureActiveDeckSleeve());
+  localStorage.setItem(ACTIVE_DECK_KEY, "Different");
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" } });
+  pending.resolve(CATALOG);
+  expect((await result).sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+  expect(captureActiveDeckSleeve()).toEqual({ sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" } });
+  expect(captureSubmissionSleeve()).toEqual({ sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" } });
+});
+
+it("keeps both custom hashes private and submits a public pattern and color for engine seat projection", async () => {
+  const custom = "a".repeat(64);
+  const profile = "b".repeat(64);
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a", custom: profile } });
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { custom }, updatedAt: 1 } },
+  }));
+  const selection = captureSeatSleeve("Selected");
+  expect(selection.localSleeve).toEqual([custom, profile]);
+  const deck = await submitParsedDeck(separateSources(), undefined, selection.presentation);
+  expect(deck.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+  expect(JSON.stringify(deck)).not.toContain(custom);
+  expect(JSON.stringify(deck)).not.toContain(profile);
+  expect(deck).not.toHaveProperty("localSleeve");
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#213626" } });
+  expect(captureSubmissionSleeve("Selected")).toEqual({ sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } });
+});
+
+it("honors an explicit deck with no image even when the profile has one", () => {
+  const custom = "b".repeat(64);
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a", custom } });
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { pattern: "Slash", color: "#2468ac" }, updatedAt: 1 } },
+  }));
+  expect(captureSeatSleeve("Selected")).toEqual({
+    presentation: { sleeve: { type: "Pattern", pattern: "Slash", color: "#2468ac" } },
+  });
+});
+
+it("submits a custom AI deck’s own pattern and color and ignores profile defaults", () => {
+  const custom = "a".repeat(64);
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Custom: { addedAt: 1, sleeve: { choice: { pattern: "Lattice", color: "#123456", custom }, updatedAt: 1 } },
+    Inherited: { addedAt: 1, sleeve: { choice: "profileDefault", updatedAt: 1 } },
+  }));
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#213626" } });
+  expect(captureAiDeckSleeve("Custom")).toEqual({ presentation: { sleeve: { type: "Pattern", pattern: "Lattice", color: "#123456" } }, localSleeve: [custom] });
+  expect(captureAiDeckSleeve("Inherited")).toEqual({ presentation: {} });
+  expect(captureAiDeckSleeve("No override")).toEqual({ presentation: {} });
+
+  usePreferencesStore.setState({ defaultSleeve: null });
+  expect(captureAiDeckSleeve("Custom")).toEqual({ presentation: { sleeve: { type: "Pattern", pattern: "Lattice", color: "#123456" } }, localSleeve: [custom] });
+});
+
+describe("catalog-covered basic land submission", () => {
+  const forest = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";
+  const imported: PrintingEntry = {
+    ...A, id: "3279314f-d639-4489-b2ab-3621bb3ca64b", set: "m21",
+    set_name: "Core Set 2021", collector_number: "272", released_at: "2020-07-03",
+  };
+  const pinned = { ...imported, id: "a4df3e89-610c-4f42-a93a-e694342307cc", collector_number: "273" };
+  const newest = { ...D, set: "zzz", collector_number: "003", released_at: "2026-01-01" };
+  const printings = [newest, pinned, imported];
+  const missingSet = { type: "set", setCode: "missing", label: "Missing" } as const;
+  const newestChain: ArtChainEntry[] = [{ type: "newest" }];
+  const stalePin = { [forest]: pin({ ...pinned, id: "absent" }) };
+  const list = { main_deck: Array<string>(4).fill("Forest"), sideboard: [] };
+
+  const parsedProjection = { ...expandParsedDeck({ main: [], sideboard: [] }), ...list };
+
+  beforeEach(() => {
+    io.face.mockResolvedValue({ scryfall_oracle_id: forest });
+    io.printings.mockResolvedValue(printings);
+  });
+
+  function entry(printing: PrintingEntry, count: number) {
+    return {
+      name: "Forest", count,
+      sourcePrinting: { setCode: printing.set, collectorNumber: printing.collector_number },
+    };
+  }
+
+  function expectRows(result: SubmissionDeck, projection: SubmissionDeck, rows: DeckPrinting[]) {
+    expect(result).toEqual({ ...projection, printings: rows });
+    expect(io.bounds).toHaveBeenLastCalledWith(rows);
+  }
+
+  it("prefers a valid pin by ID, then the import before the newest preference", async () => {
+    const deck = detectAndParseDeck("Deck\n4 Forest (M21) 272");
+    usePreferencesStore.setState({ artChain: newestChain, artOverrides: { [forest]: pin(pinned) } });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, pinned)]);
+    usePreferencesStore.setState({ artOverrides: {} });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, imported)]);
+  });
+
+  it("falls through a stale pin to the exact import or a matching preference", async () => {
+    usePreferencesStore.setState({ artChain: newestChain, artOverrides: stalePin });
+    const deck = detectAndParseDeck("Deck\n4 Forest (M21) 272");
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, imported)]);
+    const invalid = detectAndParseDeck("Deck\n4 Forest (M21) 999");
+    expectRows(await submitParsedDeck(invalid), parsedProjection, [row("main_deck", "Forest", 4, newest)]);
+    expectRows(await submitDeckList(list), list, [row("main_deck", "Forest", 4, newest)]);
+    expect(io.printings.mock.calls).toEqual([[forest], [forest], [forest]]);
+  });
+
+  it.each<{ chain: ArtChainEntry[]; printing: PrintingEntry }>([
+    { chain: newestChain, printing: newest },
+    { chain: [{ type: "oldest" }], printing: imported },
+    { chain: [missingSet, { type: "set", setCode: "m21", label: "Core Set 2021" }, ...newestChain], printing: pinned },
+  ])("stamps every copy using the first matching preference: $chain", async ({ chain, printing }) => {
+    usePreferencesStore.setState({ artChain: chain });
+    expectRows(await submitDeckList(list), list, [row("main_deck", "Forest", 4, printing)]);
+    const parsed: ParsedDeck = {
+      main: [{ name: "Forest", count: 4 }],
+      sideboard: [{ name: "Forest", count: 2 }],
+    };
+    expectRows(await submitParsedDeck(parsed), { ...parsedProjection, sideboard: ["Forest", "Forest"] }, [
+      row("main_deck", "Forest", 4, printing), row("sideboard", "Forest", 2, printing),
+    ]);
+  });
+
+  it("leaves vacancies for plain lists and unresolved choices, including a partially sourced pair", async () => {
+    expect(await submitDeckList(list)).toStrictEqual(list);
+    expect(io.face).not.toHaveBeenCalled();
+    expect(io.printings).not.toHaveBeenCalled();
+    expect(io.bounds).not.toHaveBeenCalled();
+
+    usePreferencesStore.setState({ artChain: [missingSet], artOverrides: stalePin });
+    const invalid = detectAndParseDeck("Deck\n4 Forest (M21) 999");
+    expect(await submitParsedDeck(invalid)).toStrictEqual(expandParsedDeck(invalid));
+    expect(io.printings).toHaveBeenCalledWith(forest);
+    expect(io.bounds).not.toHaveBeenCalled();
+
+    const partial: ParsedDeck = {
+      main: [{ name: "Forest", count: 1 }, entry(imported, 1)], sideboard: [],
+    };
+    expectRows(await submitParsedDeck(partial), expandParsedDeck(partial), [row("main_deck", "Forest", 1, imported)]);
+    usePreferencesStore.setState({ artChain: newestChain });
+    expectRows(await submitParsedDeck(invalid), expandParsedDeck(invalid), [row("main_deck", "Forest", 4, newest)]);
+  });
+
+  it("preserves A/B/A order, rejects the whole candidate at bounds, and coalesces equal choices", async () => {
+    const deck: ParsedDeck = { main: [entry(imported, 2), entry(pinned, 1), entry(imported, 1)], sideboard: [] };
+    const expected = [
+      row("main_deck", "Forest", 2, imported), row("main_deck", "Forest", 1, pinned), row("main_deck", "Forest", 1, imported),
+    ];
+    io.bounds.mockRejectedValueOnce(new Error("engine resource bound"));
+    expect(await submitParsedDeck(deck)).toStrictEqual(expandParsedDeck(deck));
+    expect(io.bounds).toHaveBeenLastCalledWith(expected);
+    expectRows(await submitParsedDeck(deck), parsedProjection, expected);
+    usePreferencesStore.setState({ artOverrides: { [forest]: pin(pinned) } });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, pinned)]);
+  });
+
+  it("counts projected copies with a fractional parsed count and keeps sideboard rows separate", async () => {
+    const deck: ParsedDeck = { main: [entry(imported, 1.5)], sideboard: [entry(pinned, 1)] };
+    expectRows(await submitParsedDeck(deck), { ...parsedProjection, main_deck: ["Forest", "Forest"], sideboard: ["Forest"] }, [
+      row("main_deck", "Forest", 2, imported), row("sideboard", "Forest", 1, pinned),
+    ]);
+  });
+
+  it.each([[], [row("main_deck", "Forest", 1, imported)]].map((printings) => ({ printings })))(
+    "honors the existing sidecar with competing owner preferences: $printings",
+    async ({ printings }) => {
+      usePreferencesStore.setState({ artChain: newestChain, artOverrides: { [forest]: pin(pinned) } });
+      const deck = { ...list, printings };
+      const stateRead = vi.spyOn(usePreferencesStore, "getState");
+      try {
+        expect(await submitDeckList(deck)).toBe(deck);
+        expect(stateRead).not.toHaveBeenCalled();
+        expect(io.face).not.toHaveBeenCalled();
+        expect(io.printings).not.toHaveBeenCalled();
+        expect(io.bounds).not.toHaveBeenCalled();
+      } finally {
+        stateRead.mockRestore();
+      }
+      expectRows(await submitDeckList(list), list, [row("main_deck", "Forest", 4, pinned)]);
+    },
+  );
+
+  it("captures the parsed source and owner preferences while metadata is pending", async () => {
+    const deck: ParsedDeck = { main: [entry(imported, 4)], sideboard: [] };
+    usePreferencesStore.setState({ artChain: newestChain, artOverrides: stalePin });
+    const metadata = held<PrintingEntry[]>();
+    io.printings.mockReturnValueOnce(metadata.promise);
+    const submission = submitParsedDeck(deck);
+    await vi.waitFor(() => expect(io.printings).toHaveBeenCalledWith(forest));
+    deck.main[0].sourcePrinting!.collectorNumber = pinned.collector_number;
+    usePreferencesStore.setState({ artChain: [missingSet], artOverrides: { [forest]: pin(newest) } });
+    metadata.resolve(printings);
+    expectRows(await submission, parsedProjection, [row("main_deck", "Forest", 4, imported)]);
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, newest)]);
+    usePreferencesStore.setState({ artOverrides: {} });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, pinned)]);
+  });
+
+  it("keeps renderer-aligned precedence for resolved Oracle IDs outside the catalog", async () => {
+    const deck = detectAndParseDeck("Deck\n4 Forest (M21) 272");
+    usePreferencesStore.setState({ artChain: newestChain });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, imported)]);
+    const uncovered = "uncovered-oracle";
+    io.face.mockResolvedValue({ scryfall_oracle_id: uncovered });
+    expectRows(await submitParsedDeck(deck), parsedProjection, [row("main_deck", "Forest", 4, newest)]);
+    io.bounds.mockClear();
+    usePreferencesStore.setState({ artOverrides: { [uncovered]: stalePin[forest] } });
+    expect(await submitParsedDeck(deck)).toStrictEqual(expandParsedDeck(deck));
+    expect(io.printings.mock.calls).toEqual([[forest], [uncovered], [uncovered]]);
+    expect(io.bounds).not.toHaveBeenCalled();
+  });
+});
 
 describe("submission selection and source contexts (V1)", () => {
   it("selects every copy in its own supplied entry context without changing names", async () => {
@@ -83,11 +444,17 @@ describe("submission selection and source contexts (V1)", () => {
     expect((await submitParsedDeck(deck)).printings).toEqual([row("main_deck", "Forest", 2, D)]);
   });
 
-  it("characterizes the inherited import limit: the first source owns all merged same-name copies", async () => {
-    // d-15-10: this observes importer loss, not preservation of every imported choice.
-    const deck = detectAndParseDeck("Deck\n2 Forest (AAA) 001\n3 Forest (BBB) 002");
-    expect(deck.main).toEqual([{ name: "Forest", count: 5, sourcePrinting: { setCode: "aaa", collectorNumber: "001" } }]);
-    expect((await submitParsedDeck(deck)).printings).toEqual([row("main_deck", "Forest", 5, A)]);
+  it("submits three imported Forest printings in main deck order", async () => {
+    const one = { ...A, set: "one", collector_number: "276" };
+    const dmu = { ...B, set: "dmu", collector_number: "277" };
+    const neo = { ...C, set: "neo", collector_number: "292" };
+    io.printings.mockResolvedValue([neo, dmu, one]);
+    const deck = detectAndParseDeck("Deck\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n5 Forest (NEO) 292");
+    expect((await submitParsedDeck(deck)).printings).toEqual([
+      row("main_deck", "Forest", 4, one),
+      row("main_deck", "Forest", 3, dmu),
+      row("main_deck", "Forest", 5, neo),
+    ]);
   });
 
   it("uses valid pins rather than the pin's descriptive set and collector fields", async () => {

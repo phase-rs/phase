@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { observeViewportSize } from "../utils/screenScale.ts";
 
 const MOBILE_BREAKPOINT = 1024;
 
@@ -13,14 +14,9 @@ export function useIsMobile(breakpoint: number = MOBILE_BREAKPOINT): boolean {
     typeof window !== "undefined" && window.innerWidth < breakpoint,
   );
 
-  useEffect(() => {
-    function handleResize() {
-      setIsMobile(window.innerWidth < breakpoint);
-    }
-    handleResize();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [breakpoint]);
+  useEffect(() => observeViewportSize(() => {
+    setIsMobile(window.innerWidth < breakpoint);
+  }), [breakpoint]);
 
   return isMobile;
 }

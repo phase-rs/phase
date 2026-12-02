@@ -3,29 +3,27 @@ import { useTranslation } from "react-i18next";
 
 import { useCardImage } from "../../hooks/useCardImage";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
 import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
-import type { DeckEntry, ParsedDeck } from "../../services/deckParser";
-import type { SourcePrinting } from "../../hooks/useCardImage";
+import { deckEntryKey, type DeckEntry, type ParsedDeck } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { groupAccent, groupKey, groupRank, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
   deck: ParsedDeck;
   commanders: string[];
   cardDataCache: Map<string, ScryfallCard>;
-  onAddCard: (name: string) => void;
+  onAddCard: (entry: DeckEntry) => void;
   /** CR 100.2a: engine-resolved copy-limit predicate — disables the `+` on a
    *  card already at its ceiling for this format. */
   canAddCard: (name: string) => boolean;
-  onRemoveCard: (name: string, section: "main" | "sideboard") => void;
-  onMoveCard: (name: string, from: "main" | "sideboard") => void;
+  onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (cardName: string) => void;
   onCardHover?: CardHoverHandler;
   /** Deck format — resolves the sideboard policy so the second section
@@ -33,20 +31,20 @@ interface DeckStackProps {
   format?: GameFormat;
   /** Whether the main deck is sub-grouped by card type or by color. */
   groupMode: GroupMode;
+  onChangePrinting?: ChangeDeckCardPrinting;
+  onResetPrinting?: (target: DeckCardTarget) => void;
   /** Stable deck surface restored after the nested printing picker closes. */
   pickerReturnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
 }
 
 type DeckStackSection = "commander" | "main" | "sideboard";
 
-interface DeckStackItem {
-  count: number;
-  name: string;
+interface DeckStackItem extends DeckEntry {
   section: DeckStackSection;
   groupTitle: DeckGroup | null;
   sortKey: [number, number, string];
   scryfallId?: string;
-  sourcePrinting?: SourcePrinting;
+  printingLabel?: string;
 }
 
 type DeckStackTitle = DeckGroup | "maybeboardGroup" | "sideboardGroup";
@@ -77,6 +75,7 @@ function createDeckStackItems(
   commanders: string[],
   cardDataCache: Map<string, ScryfallCard>,
   mode: GroupMode,
+  translate: Parameters<typeof printingLabel>[2],
 ): Record<DeckStackSection, DeckStackItem[]> {
   const commandersItems: DeckStackItem[] = [];
   for (const name of commanders) {
@@ -92,13 +91,13 @@ function createDeckStackItems(
   }
 
   const mainItems: DeckStackItem[] = [];
+  const mainRepeatedNames = repeatedEntryNames(deck.main);
   for (const entry of deck.main) {
     const card = cardDataCache.get(entry.name);
     mainItems.push({
-      count: entry.count,
-      name: entry.name,
+      ...entry,
       scryfallId: card?.id,
-      sourcePrinting: entry.sourcePrinting,
+      printingLabel: printingLabel(entry, mainRepeatedNames, translate),
       section: "main",
       groupTitle: groupKey(mode, card),
       sortKey: [groupRank(mode, card), card?.cmc ?? 0, entry.name.toLowerCase()],
@@ -106,13 +105,13 @@ function createDeckStackItems(
   }
 
   const sideboardItems: DeckStackItem[] = [];
+  const sideboardRepeatedNames = repeatedEntryNames(deck.sideboard);
   for (const entry of deck.sideboard) {
     const card = cardDataCache.get(entry.name);
     sideboardItems.push({
-      count: entry.count,
-      name: entry.name,
+      ...entry,
       scryfallId: card?.id,
-      sourcePrinting: entry.sourcePrinting,
+      printingLabel: printingLabel(entry, sideboardRepeatedNames, translate),
       section: "sideboard",
       groupTitle: groupKey(mode, card),
       sortKey: [groupRank(mode, card), card?.cmc ?? 0, entry.name.toLowerCase()],
@@ -178,25 +177,32 @@ function DeckStackCard({
   className?: string;
   canAdd: boolean;
   isMaybeboard: boolean;
-  onAddCard: (name: string) => void;
-  onRemoveCard: (name: string, section: "main" | "sideboard") => void;
-  onMoveCard: (name: string, from: "main" | "sideboard") => void;
+  onAddCard: (entry: DeckEntry) => void;
+  onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (cardName: string) => void;
   onCardHover?: CardHoverHandler;
-  onContextMenu?: (cardName: string, x: number, y: number) => void;
+  onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
 }) {
   const { t } = useTranslation("deck-builder");
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(item.name, { size: "normal", sourcePrinting: item.sourcePrinting });
-  const printingsLoaded = usePrintingsLoaded();
-  const oracleId = printingsLoaded ? resolveOracleIdSync(item.name) : null;
+  const { oracleId, scryfallId } = useDeckEntryPrinting(item);
+  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(item.name, {
+    size: "normal", sourcePrinting: item.sourcePrinting, scryfallId,
+  });
   const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
   const isCommander = item.section === "commander";
   const hoverInfo = {
     name: item.name,
-    scryfallId: item.scryfallId,
+    scryfallId: scryfallId ?? item.scryfallId,
     sourcePrinting: item.sourcePrinting,
   };
   const showAddButton = item.section === "main";
+  // Same-name tiles differ only by printing, so their controls name it too.
+  const controlName = item.printingLabel ? `${item.name} (${item.printingLabel})` : item.name;
+  const removeLabel =
+    item.section === "commander"
+      ? t("stack.removeCommander", { name: item.name })
+      : t("stack.removeOne", { name: controlName });
   // The commander isn't part of the main/maybeboard partition, so it has no
   // move target. Main cards move out to the sideboard/maybeboard; second-section
   // cards move back to main — the destination is shown on the button label so
@@ -217,20 +223,22 @@ function DeckStackCard({
       onRemoveCommander(item.name);
       return;
     }
-    onRemoveCard(item.name, item.section);
+    onRemoveCard(item, item.section);
   };
 
   const handleAdd = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!canAdd) return;
-    onAddCard(item.name);
+    onAddCard(item);
   };
 
   const handleMove = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (item.section === "commander") return;
-    onMoveCard(item.name, item.section);
+    onMoveCard(item, item.section);
   };
+
+  const menuTrigger = useDeckCardMenuTrigger(onContextMenu && ((x, y) => onContextMenu(item, x, y)));
 
   return (
     <div
@@ -238,14 +246,9 @@ function DeckStackCard({
       style={{ zIndex, width: CARD_WIDTH }}
       // Tap previews the card on touch; hover previews on mouse (guarded so the
       // touch-compat mouseleave can't tear down the overlay the tap just opened).
-      onClick={() => onCardHover?.(hoverInfo)}
+      onClick={() => { if (!menuTrigger.firedRef.current) onCardHover?.(hoverInfo); }}
       {...mouseHoverPreview(onCardHover, hoverInfo)}
-      onContextMenu={(e) => {
-        if (onContextMenu) {
-          e.preventDefault();
-          onContextMenu(item.name, e.clientX, e.clientY);
-        }
-      }}
+      {...menuTrigger.handlers}
     >
       <div
         className={`group relative overflow-hidden rounded-xl bg-black/35 shadow-[0_16px_36px_rgba(0,0,0,0.32)] ${
@@ -279,7 +282,8 @@ function DeckStackCard({
             onClick={handleAdd}
             disabled={!canAdd}
             className="absolute right-10 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/78 text-sm font-bold text-emerald-300 transition hover:bg-emerald-500/85 hover:text-white disabled:cursor-not-allowed disabled:text-slate-500 disabled:hover:bg-black/78"
-            title={canAdd ? t("stack.addOne", { name: item.name }) : t("stack.copyLimit", { name: item.name })}
+            aria-label={canAdd ? t("stack.addOne", { name: controlName }) : t("stack.copyLimit", { name: controlName })}
+            title={canAdd ? t("stack.addOne", { name: controlName }) : t("stack.copyLimit", { name: controlName })}
           >
             +
           </button>
@@ -287,11 +291,8 @@ function DeckStackCard({
         <button
           onClick={handleRemove}
           className="absolute right-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/78 text-sm font-bold text-red-300 transition hover:bg-red-500/85 hover:text-white"
-          title={
-            item.section === "commander"
-              ? t("stack.removeCommander", { name: item.name })
-              : t("stack.removeOne", { name: item.name })
-          }
+          aria-label={removeLabel}
+          title={removeLabel}
         >
           -
         </button>
@@ -314,16 +315,17 @@ function DeckStackCard({
         {/* The overlay is pointer-events-none so the card body stays tappable
             for preview; the move pill re-enables pointer events for itself. */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end gap-1 bg-gradient-to-t from-black via-black/70 to-transparent px-2 pb-2 pt-8">
-          <div className="min-w-0 flex-1 truncate text-[11px] font-medium text-white">
-            {item.name}
+          <div className="min-w-0 flex-1 text-[11px] font-medium text-white">
+            <div className="truncate">{item.name}</div>
+            {item.printingLabel && <div className="whitespace-nowrap text-[9px] text-slate-400">{item.printingLabel}</div>}
           </div>
           {showMove && (
             <button
               type="button"
               onClick={handleMove}
               className="pointer-events-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-black/78 px-2 py-1 text-[10px] font-semibold text-sky-300 transition hover:bg-sky-500/85 hover:text-white"
-              aria-label={t("card.moveToTarget", { name: item.name, target: moveTargetLabel })}
-              title={t("card.moveToTarget", { name: item.name, target: moveTargetLabel })}
+              aria-label={t("card.moveToTarget", { name: controlName, target: moveTargetLabel })}
+              title={t("card.moveToTarget", { name: controlName, target: moveTargetLabel })}
             >
               <span aria-hidden="true">→</span>
               {moveTargetLabel}
@@ -360,13 +362,13 @@ function DeckStackSectionLane({
    *  to the Main Deck lane below the Lands subsection). */
   extraGroups?: DeckStackGroup[];
   isMaybeboard: boolean;
-  onAddCard: (name: string) => void;
+  onAddCard: (entry: DeckEntry) => void;
   canAddCard: (item: DeckStackItem) => boolean;
-  onRemoveCard: (name: string, section: "main" | "sideboard") => void;
-  onMoveCard: (name: string, from: "main" | "sideboard") => void;
+  onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
   onRemoveCommander: (cardName: string) => void;
   onCardHover?: CardHoverHandler;
-  onContextMenu?: (cardName: string, x: number, y: number) => void;
+  onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
 }) {
   const { t } = useTranslation("deck-builder");
   const groups = useMemo(() => {
@@ -385,7 +387,7 @@ function DeckStackSectionLane({
         </span>
       </div>
 
-      {entries.length === 0 ? (
+      {groups.every((group) => group.entries.length === 0) ? (
         <div className="flex min-h-[180px] items-center justify-center rounded-[16px] border border-dashed border-white/10 bg-black/10 text-sm text-slate-500">
           {emptyLabel}
         </div>
@@ -417,7 +419,7 @@ function DeckStackSectionLane({
                 >
                   {group.entries.map((item, itemIndex) => (
                     <DeckStackCard
-                      key={`${item.section}:${item.name}`}
+                      key={`${item.section}:${deckEntryKey(item)}`}
                       item={item}
                       zIndex={group.entries.length - itemIndex}
                       canAdd={canAddCard(item)}
@@ -452,13 +454,15 @@ export function DeckStack({
   onCardHover,
   format,
   groupMode,
+  onChangePrinting,
+  onResetPrinting,
   pickerReturnFocusRef,
 }: DeckStackProps) {
   const { t } = useTranslation("deck-builder");
   const isMaybeboard = isMaybeboardPolicy(useSideboardPolicy(format));
   const sections = useMemo(
-    () => createDeckStackItems(deck, commanders, cardDataCache, groupMode),
-    [deck, commanders, cardDataCache, groupMode],
+    () => createDeckStackItems(deck, commanders, cardDataCache, groupMode, t),
+    [deck, commanders, cardDataCache, groupMode, t],
   );
   const mainDeckCount = totalCards(deck.main) + commanders.length;
   const sideboardCount = totalCards(deck.sideboard);
@@ -494,24 +498,29 @@ export function DeckStack({
     [sections.sideboard, isMaybeboard],
   );
 
-  const [contextMenu, setContextMenu] = useState<{ cardName: string; x: number; y: number } | null>(null);
-  const [pickerCard, setPickerCard] = useState<{ cardName: string; oracleId: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ item: DeckStackItem; x: number; y: number } | null>(null);
+  const [pickerCard, setPickerCard] = useState<{ cardName: string; oracleId: string; target?: DeckCardTarget } | null>(null);
 
-  const handleContextMenu = useCallback((cardName: string, x: number, y: number) => {
-    setContextMenu({ cardName, x, y });
+  const handleContextMenu = useCallback((item: DeckStackItem, x: number, y: number) => {
+    setContextMenu({ item, x, y });
   }, []);
 
-  const handleChooseArt = useCallback(() => {
+  const contextItem = contextMenu?.item;
+  const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
+  const contextTarget = contextItem && contextItem.section !== "commander"
+    ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
+    : undefined;
+  const handleChooseArt = () => {
     if (!contextMenu) return;
-    const oracleId = resolveOracleIdSync(contextMenu.cardName);
+    const oracleId = resolveOracleIdSync(contextMenu.item.name);
     if (oracleId) {
-      setPickerCard({ cardName: contextMenu.cardName, oracleId });
+      setPickerCard({ cardName: contextMenu.item.name, oracleId, target: contextTarget });
     }
-  }, [contextMenu]);
+  };
 
   const handleClearOverride = useCallback(() => {
     if (!contextMenu) return;
-    const oracleId = resolveOracleIdSync(contextMenu.cardName);
+    const oracleId = resolveOracleIdSync(contextMenu.item.name);
     if (oracleId) clearArtOverride(oracleId);
   }, [contextMenu, clearArtOverride]);
 
@@ -589,9 +598,12 @@ export function DeckStack({
         <DeckCardContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          cardName={contextMenu.cardName}
-          hasOverride={!!artOverrides[resolveOracleIdSync(contextMenu.cardName) ?? ""]}
-          hasAlternates={hasAlternatePrintingsSync(resolveOracleIdSync(contextMenu.cardName) ?? "")}
+          cardName={contextMenu.item.name}
+          hasOverride={!!artOverrides[contextOracleId ?? ""]}
+          hasAlternates={hasAlternatePrintingsSync(contextOracleId ?? "")}
+          entry={contextTarget?.entry}
+          oracleId={contextOracleId}
+          onFinish={onChangePrinting && contextTarget && ((finish) => onChangePrinting(contextTarget, finish))}
           onChooseArt={handleChooseArt}
           onClearOverride={handleClearOverride}
           onClose={() => setContextMenu(null)}
@@ -602,6 +614,13 @@ export function DeckStack({
         <PrintingPickerModal
           cardName={pickerCard.cardName}
           oracleId={pickerCard.oracleId}
+          entry={pickerCard.target?.entry}
+          onApplyPrinting={onChangePrinting && pickerCard.target && ((finish, source) => {
+            if (pickerCard.target) onChangePrinting(pickerCard.target, finish, source);
+          })}
+          onResetPrinting={onResetPrinting && pickerCard.target && (() => {
+            if (pickerCard.target) onResetPrinting(pickerCard.target);
+          })}
           onCardHover={onCardHover}
           onClose={() => setPickerCard(null)}
           returnFocusRef={pickerReturnFocusRef}

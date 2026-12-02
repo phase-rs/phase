@@ -149,6 +149,7 @@ export function GameMenu({
   return (
     <div
       ref={menuRef}
+      data-game-menu-anchor
       /* Row, not a column: the engine badge sits beside the menu button. The
          dropdown below is absolutely positioned, so it stays anchored to this
          container's left edge and is unaffected by the row's flow. */

@@ -678,16 +678,20 @@ impl GameScenario {
         builder
     }
 
-    /// Add a nonbasic land to the battlefield with abilities parsed from Oracle
-    /// text. Mirrors `add_creature_from_oracle`; no existing helper places a
-    /// land on the battlefield with parsed Oracle text (`add_basic_land` wires a
-    /// hard-coded mana ability; `add_land_to_hand` places in `Zone::Hand`).
+    /// Add a nonbasic land to the battlefield with abilities parsed from Oracle text.
     pub fn add_land_from_oracle(
         &mut self,
         player: PlayerId,
         name: &str,
         oracle_text: &str,
     ) -> CardBuilder<'_> {
+        let mut builder = self.add_land(player, name);
+        builder.from_oracle_text(oracle_text);
+        builder
+    }
+
+    /// Add a nonbasic land to the battlefield so its type line can be set before parsing.
+    pub fn add_land(&mut self, player: PlayerId, name: &str) -> CardBuilder<'_> {
         let card_id = CardId(self.state.next_object_id);
         let id = create_object(
             &mut self.state,
@@ -706,12 +710,10 @@ impl GameScenario {
         // matching `add_creature`'s override.
         obj.summoning_sick = false;
 
-        let mut builder = CardBuilder {
+        CardBuilder {
             state: &mut self.state,
             id,
-        };
-        builder.from_oracle_text(oracle_text);
-        builder
+        }
     }
 
     /// Add a nonland, noncreature permanent (e.g. an enchantment) to the
@@ -947,6 +949,39 @@ impl GameScenario {
         builder
     }
 
+    /// Add an enchantment card to hand with abilities parsed from Oracle text.
+    ///
+    /// Mirrors `add_artifact_to_hand_from_oracle` for enchantments (CR 303.1).
+    /// Subtypes (e.g. Aura, CR 303.4) are the caller's concern — chain
+    /// `.with_subtypes(..)` on the returned builder.
+    pub fn add_enchantment_to_hand_from_oracle(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        oracle_text: &str,
+    ) -> CardBuilder<'_> {
+        let card_id = CardId(self.state.next_object_id);
+        let id = create_object(
+            &mut self.state,
+            card_id,
+            player,
+            name.to_string(),
+            Zone::Hand,
+        );
+        let obj = self.state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Enchantment);
+        obj.base_card_types = obj.card_types.clone();
+        // CR 208.3: a noncreature object not on the battlefield has power or
+        // toughness only if it has a power and toughness printed on it.
+
+        let mut builder = CardBuilder {
+            state: &mut self.state,
+            id,
+        };
+        builder.from_oracle_text(oracle_text);
+        builder
+    }
+
     /// Add an instant or sorcery to a player's hand without Oracle text.
     ///
     /// Use `is_instant: true` for instants, `false` for sorceries.
@@ -969,6 +1004,39 @@ impl GameScenario {
         is_instant: bool,
     ) -> CardBuilder<'_> {
         self.add_spell_to_zone(player, name, is_instant, Zone::Library)
+    }
+
+    /// Add a creature card to the top of a player's library. Mirrors
+    /// [`Self::add_creature_to_graveyard`]; used to stage the creature an
+    /// "exile/reveal cards until a creature card" loop stops on.
+    pub fn add_creature_to_library_top(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        power: i32,
+        toughness: i32,
+    ) -> CardBuilder<'_> {
+        let card_id = CardId(self.state.next_object_id);
+        let id = create_object(
+            &mut self.state,
+            card_id,
+            player,
+            name.to_string(),
+            Zone::Library,
+        );
+        let obj = self.state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.power = Some(power);
+        obj.toughness = Some(toughness);
+        obj.base_power = Some(power);
+        obj.base_toughness = Some(toughness);
+        self.place_on_library_top(player, id);
+
+        CardBuilder {
+            state: &mut self.state,
+            id,
+        }
     }
 
     /// Add a land to the top of a player's library. Mirrors
@@ -1648,8 +1716,10 @@ impl GameRunner {
                 && matches!(self.state.waiting_for, WaitingFor::Priority { .. })
                 && self.state.stack.is_empty()
             {
-                pass_events
-                    .extend(apply_as_current(&mut self.state, GameAction::PassPriority)?.events);
+                // CR 805.5b: the whole holding team must pass to leave the
+                // window — passing only the representative stalls a shared
+                // team here with no budget, so this loop would never end.
+                pass_events.extend(self.pass_holding_team()?);
             }
             let mut result = apply_as_current(&mut self.state, action)?;
             pass_events.append(&mut result.events);
@@ -1724,6 +1794,67 @@ impl GameRunner {
         let _ = apply_as_current(&mut self.state, GameAction::PassPriority);
     }
 
+    /// CR 805.5b: pass priority once for the current holder and every living
+    /// teammate, collecting the emitted events.
+    ///
+    /// A team passes only when no member wishes to act, and the engine
+    /// advances a window only after every living player has passed — so a
+    /// driver that passes solely as the current holder stalls on any
+    /// shared-team window (the holder's pass alone never advances it).
+    /// Passing holder + teammates is exactly one current-holder pass in
+    /// individual-turn formats (`teammates` is empty there), so single-seat
+    /// drivers keep their behavior.
+    ///
+    /// CR 723.3 + CR 723.5: each seat's pass is submitted as its authorized
+    /// submitter, so a controlled seat's pass is made by its controller —
+    /// the same mapping `apply_as_current` performs.
+    pub fn pass_holding_team(&mut self) -> Result<Vec<GameEvent>, EngineError> {
+        let holder = match &self.state.waiting_for {
+            WaitingFor::Priority { player } => *player,
+            other => {
+                return Err(EngineError::InvalidAction(format!(
+                    "pass_holding_team needs a Priority window, got {other:?}"
+                )))
+            }
+        };
+        let holding_team = super::topology::team_id(&self.state, holder);
+        let mut seats = vec![holder];
+        seats.extend(super::players::teammates(&self.state, holder));
+        // CR 117.3d + CR 117.4: the holder holds priority, so its pass is
+        // always submitted — even over a pass recorded earlier in the window
+        // (CR 117.5: a trigger put on the stack as a player would receive
+        // priority hands priority back without clearing that record). Skipping the holder would submit nothing and leave every
+        // drain loop spinning on an unchanged window. CR 805.5b: a teammate
+        // that already passed is skipped — its pass stands until a game
+        // action clears it. Collected up front: the filter borrows the pass
+        // records while the submit loop below needs the state mutably.
+        let seats: Vec<PlayerId> = seats
+            .into_iter()
+            .filter(|&seat| seat == holder || !self.state.priority_passes.contains(&seat))
+            .collect();
+        let mut events = Vec::new();
+        for seat in seats {
+            let submitter = super::turn_control::authorized_submitter_for_player(&self.state, seat);
+            events.extend(
+                super::engine::apply(&mut self.state, submitter, GameAction::PassPriority)?.events,
+            );
+            // CR 805.5b + CR 805.8: a submitter outside the team (a whole-team
+            // controller) can complete the team's pass early — stop once the
+            // window leaves the holding team instead of submitting stale
+            // passes into the next team's window and losing these events to
+            // the `?` above.
+            let still_holding = matches!(
+                &self.state.waiting_for,
+                WaitingFor::Priority { player }
+                    if super::topology::team_id(&self.state, *player) == holding_team
+            );
+            if !still_holding {
+                break;
+            }
+        }
+        Ok(events)
+    }
+
     /// Drive `auto_advance` and then drain Upkeep and Draw priority windows so
     /// callers can test PreCombatMain trigger behavior without rebuilding the
     /// "skip empty priority steps" optimization at every call site. Stops as
@@ -1738,8 +1869,9 @@ impl GameRunner {
         let mut waiting = crate::game::turns::auto_advance(&mut self.state, &mut events);
 
         // Drain priority windows until the active player has priority during
-        // PreCombatMain. Each iteration passes both players through one step;
-        // bounded loop guards against unexpected non-priority states.
+        // PreCombatMain. Each iteration passes the holding team through one
+        // step (one seat in individual-turn formats); bounded loop guards
+        // against unexpected non-priority states.
         for _ in 0..8 {
             if self.state.phase == Phase::PreCombatMain {
                 break;
@@ -1747,11 +1879,9 @@ impl GameRunner {
             if !matches!(waiting, WaitingFor::Priority { .. }) {
                 break;
             }
-            let r1 = apply_as_current(&mut self.state, GameAction::PassPriority);
-            let r2 = apply_as_current(&mut self.state, GameAction::PassPriority);
-            match (r1, r2) {
-                (Ok(_), Ok(result)) => waiting = result.waiting_for,
-                _ => break,
+            match self.pass_holding_team() {
+                Ok(_) => waiting = self.state.waiting_for.clone(),
+                Err(_) => break,
             }
         }
         waiting
@@ -1784,15 +1914,14 @@ impl GameRunner {
             if !matches!(waiting, WaitingFor::Priority { .. }) {
                 break;
             }
-            let r1 = apply_as_current(&mut self.state, GameAction::PassPriority);
-            let r2 = apply_as_current(&mut self.state, GameAction::PassPriority);
-            match (r1, r2) {
-                (Ok(first), Ok(result)) => {
-                    events.extend(first.events);
-                    events.extend(result.events);
-                    waiting = result.waiting_for;
+            // CR 805.5b: pass the holding team, not a fixed two seats — a
+            // shared team (or a wider table) needs every living member.
+            match self.pass_holding_team() {
+                Ok(passed) => {
+                    events.extend(passed);
+                    waiting = self.state.waiting_for.clone();
                 }
-                _ => break,
+                Err(_) => break,
             }
         }
         events
@@ -1911,8 +2040,8 @@ impl GameRunner {
             if !matches!(self.state.waiting_for, WaitingFor::Priority { .. }) {
                 break;
             }
-            match apply_as_current(&mut self.state, GameAction::PassPriority) {
-                Ok(result) => events.extend(result.events),
+            match self.pass_holding_team() {
+                Ok(passed) => events.extend(passed),
                 Err(_) => break,
             }
         }
@@ -1971,7 +2100,9 @@ impl GameRunner {
             if self.state.stack.len() < initial_stack_len {
                 break;
             }
-            if apply_as_current(&mut self.state, GameAction::PassPriority).is_err() {
+            // CR 805.5b: the holding team passes together, or a shared-team
+            // window never advances past its representative.
+            if self.pass_holding_team().is_err() {
                 break;
             }
         }
@@ -2020,7 +2151,9 @@ impl GameRunner {
             if self.state.stack.is_empty() {
                 break;
             }
-            if apply_as_current(&mut self.state, GameAction::PassPriority).is_err() {
+            // CR 805.5b: the holding team passes together, or a shared-team
+            // window never advances past its representative.
+            if self.pass_holding_team().is_err() {
                 break;
             }
         }
@@ -2134,6 +2267,7 @@ impl GameRunner {
             WaitingFor::GameOver { .. } => "GameOver",
             WaitingFor::ReplacementChoice { .. } => "ReplacementChoice",
             WaitingFor::EntryControllerChoice { .. } => "EntryControllerChoice",
+            WaitingFor::ReplacementDecisionOrder { .. } => "ReplacementDecisionOrder",
             WaitingFor::OrderTriggers { .. } => "OrderTriggers",
             WaitingFor::CopyTargetChoice { .. } => "CopyTargetChoice",
             WaitingFor::ExploreChoice { .. } => "ExploreChoice",
@@ -2145,6 +2279,7 @@ impl GameRunner {
             WaitingFor::RippleBottomOrder { .. } => "RippleBottomOrder",
             WaitingFor::RevealUntilBottomOrder { .. } => "RevealUntilBottomOrder",
             WaitingFor::DigBottomOrder { .. } => "DigBottomOrder",
+            WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
             WaitingFor::ArrangePlanarDeckTopChoice { .. } => "ArrangePlanarDeckTopChoice",
             WaitingFor::RedistributeLifeTotals { .. } => "RedistributeLifeTotals",
             WaitingFor::CoinFlipKeepChoice { .. } => "CoinFlipKeepChoice",
@@ -2159,7 +2294,7 @@ impl GameRunner {
             WaitingFor::ChooseFromZoneChoice { .. } => "ChooseFromZoneChoice",
             WaitingFor::BeholdChoice { .. } => "BeholdChoice",
             WaitingFor::EmpowerJaceChoice { .. } => "EmpowerJaceChoice",
-            WaitingFor::SpellCopyOrderChoice { .. } => "SpellCopyOrderChoice",
+            WaitingFor::MemberOrderChoice { .. } => "MemberOrderChoice",
             WaitingFor::ChooseOneOfBranch { .. } => "ChooseOneOfBranch",
             WaitingFor::ConniveDiscard { .. } => "ConniveDiscard",
             WaitingFor::DiscardChoice { .. } => "DiscardChoice",
@@ -2171,6 +2306,7 @@ impl GameRunner {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -2308,6 +2444,7 @@ impl GameRunner {
             WaitingFor::WardDiscardChoice { .. } => "WardDiscardChoice",
             WaitingFor::WardSacrificeChoice { .. } => "WardSacrificeChoice",
             WaitingFor::UnlessBounceChoice { .. } => "UnlessBounceChoice",
+            WaitingFor::UnlessBlightChoice { .. } => "UnlessBlightChoice",
             WaitingFor::LearnChoice { .. } => "LearnChoice",
             WaitingFor::CrewVehicle { .. } => "CrewVehicle",
             WaitingFor::StationTarget { .. } => "StationTarget",
@@ -2411,6 +2548,7 @@ pub struct SpellCast<'a> {
     adventure_creature: Option<bool>,
     casting_variant: Option<CastingVariant>,
     casting_variant_face: Option<CastingVariantFace>,
+    casting_keyword: Option<crate::types::keywords::Keyword>,
     free_cast: bool,
     modes: Option<Vec<usize>>,
     x: Option<u32>,
@@ -2441,6 +2579,7 @@ impl<'a> SpellCast<'a> {
             adventure_creature: None,
             casting_variant: None,
             casting_variant_face: None,
+            casting_keyword: None,
             free_cast: false,
             modes: None,
             x: None,
@@ -2528,6 +2667,14 @@ impl<'a> SpellCast<'a> {
     ) -> Self {
         self.casting_variant = Some(variant);
         self.casting_variant_face = Some(face);
+        self
+    }
+
+    /// With [`Self::casting_variant`], choose the option that pays this keyword
+    /// instance, for a card with several instances of one alternative-cost
+    /// keyword (CR 113.2c + CR 601.2b).
+    pub fn casting_keyword(mut self, keyword: crate::types::keywords::Keyword) -> Self {
+        self.casting_keyword = Some(keyword);
         self
     }
 
@@ -2682,6 +2829,7 @@ impl<'a> SpellCast<'a> {
             adventure_creature,
             casting_variant,
             casting_variant_face,
+            casting_keyword,
             free_cast,
             modes,
             x,
@@ -2820,7 +2968,10 @@ impl<'a> SpellCast<'a> {
                             .enumerate()
                             .filter_map(|(index, option)| {
                                 (option.variant == variant
-                                    && casting_variant_face.is_none_or(|face| option.face == face))
+                                    && casting_variant_face.is_none_or(|face| option.face == face)
+                                    && casting_keyword.as_ref().is_none_or(|keyword| {
+                                        option.alternative_cost_keyword.as_ref() == Some(keyword)
+                                    }))
                                 .then_some(index)
                             })
                             .collect();
@@ -3292,6 +3443,7 @@ fn waiting_for_variant_name(waiting: &WaitingFor) -> &'static str {
         WaitingFor::Priority { .. } => "Priority",
         WaitingFor::OrderTriggers { .. } => "OrderTriggers",
         WaitingFor::ScryChoice { .. } => "ScryChoice",
+        WaitingFor::LibraryTopArrangement { .. } => "LibraryTopArrangement",
         WaitingFor::ArrangePlanarDeckTopChoice { .. } => "ArrangePlanarDeckTopChoice",
         WaitingFor::SearchChoice { .. } => "SearchChoice",
         WaitingFor::OptionalCostChoice { .. } => "OptionalCostChoice",
@@ -4120,9 +4272,12 @@ fn drive_resolution(
                 if runner.state.stack.is_empty() {
                     break;
                 }
-                match runner.act(GameAction::PassPriority) {
-                    Ok(result) => events.extend(result.events),
-                    // An unrepresentable life change is an engine limit, not an
+                // CR 805.5b: the holding team passes together — passing only
+                // the representative stalls a shared-team window with a live
+                // stack, so the spell under test would never resolve.
+                match runner.pass_holding_team() {
+                    Ok(passed) => events.extend(passed),
+                    // An unrepresentable player-counter or energy change is an engine limit, not an
                     // unhandled prompt: the driver must report it rather than
                     // silently stop with a partially resolved effect.
                     Err(error @ EngineError::LifeChangeUnrepresentable { .. }) => {
@@ -5289,7 +5444,8 @@ mod tests {
                     target: filter.clone(),
                     count: QuantityExpr::up_to(QuantityExpr::Ref {
                         qty: crate::types::ability::QuantityRef::ObjectCount { filter },
-                    }),
+                    })
+                    .into(),
                     min_count: 0,
                 },
             ))),
@@ -5501,18 +5657,36 @@ mod tests {
             crate::game::effects::resolve_ability_chain(runner.state_mut(), &put, &mut events, 0)
                 .expect("start the forwarded move");
             let mut replacement_choices = 0;
+            let mut decision_orders = 0;
             for _ in 0..8 {
-                if !matches!(
-                    runner.state().waiting_for,
-                    WaitingFor::ReplacementChoice { .. }
-                ) {
-                    break;
+                match runner.state().waiting_for.clone() {
+                    // CR 101.4c + CR 616.1: the staged sweep consulted both
+                    // entrants, so with both pausing P0 holds both decisions
+                    // and makes them in announcement order.
+                    WaitingFor::ReplacementDecisionOrder { player, objects } => {
+                        assert_eq!(player, P0);
+                        assert_eq!(objects, vec![first, second]);
+                        decision_orders += 1;
+                        runner
+                            .act(GameAction::SelectCards {
+                                cards: vec![objects[0]],
+                            })
+                            .unwrap();
+                    }
+                    WaitingFor::ReplacementChoice { .. } => {
+                        replacement_choices += 1;
+                        runner
+                            .act(GameAction::ChooseReplacement { index: 0 })
+                            .unwrap();
+                    }
+                    _ => break,
                 }
-                replacement_choices += 1;
-                runner
-                    .act(GameAction::ChooseReplacement { index: 0 })
-                    .unwrap();
             }
+            assert_eq!(
+                decision_orders,
+                if only_second_pauses { 0 } else { 1 },
+                "P0 orders its decisions only when both entrants hold one ({only_second_pauses})"
+            );
             assert!(
                 replacement_choices >= if only_second_pauses { 1 } else { 2 },
                 "the move must pause for its replacement choice ({only_second_pauses})"
@@ -6145,29 +6319,67 @@ mod tests {
             })
             .expect("selected move parks for replacement ordering");
 
-        assert!(matches!(
+        // CR 101.4c + CR 616.1: the staged sweep consulted all three selected
+        // cards and P0 holds one ordering decision for each, so the move parks
+        // first on P0's choice of which to make first.
+        assert_eq!(
             runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ));
-        assert!(runner.state().active_change_zone_frame().is_some());
+            WaitingFor::ReplacementDecisionOrder {
+                player: P0,
+                objects: selected.to_vec(),
+            }
+        );
+        // R4c: a three-member ChangeZone population parks the staged marker +
+        // batch child; the legacy `pending` carrier is gone for this shape. The
+        // typed completion is the family authority.
+        assert!(
+            runner.state().active_change_zone_frame().is_none(),
+            "a multi-member population must not fall back to the legacy carrier"
+        );
+        assert!(
+            runner.state().resolution_stack.iter().any(|frame| matches!(
+                frame,
+                crate::types::resolution::ResolutionFrame::BatchDelivery(batch)
+                    if batch.is_change_zone_population()
+            )),
+            "the ChangeZone delivery parks its staged resume carrier at the replacement choice"
+        );
         assert!(runner.state().resolution_stack.iter().any(|frame| matches!(
             frame,
             crate::types::resolution::ResolutionFrame::AbilityContinuation(_)
         )));
         assert!(!runner.state().objects[&wurm].assigns_no_combat_damage);
 
-        for _ in 0..selected.len() {
-            if !matches!(
-                runner.state().waiting_for,
-                WaitingFor::ReplacementChoice { .. }
-            ) {
-                break;
+        // Make the decisions in announcement order: P0 orders them while two or
+        // more remain, and each published choice is answered.
+        let mut answered = 0;
+        for _ in 0..2 * selected.len() {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ReplacementDecisionOrder { player, objects } => {
+                    assert_eq!(player, P0);
+                    assert_eq!(objects, selected[answered..].to_vec());
+                    assert!(!runner.state().objects[&wurm].assigns_no_combat_damage);
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: vec![objects[0]],
+                        })
+                        .expect("P0 makes the next selected card's decision first");
+                }
+                WaitingFor::ReplacementChoice { .. } => {
+                    assert!(!runner.state().objects[&wurm].assigns_no_combat_damage);
+                    runner
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .expect("chosen redirect advances the selected move");
+                    answered += 1;
+                }
+                _ => break,
             }
-            assert!(!runner.state().objects[&wurm].assigns_no_combat_damage);
-            runner
-                .act(GameAction::ChooseReplacement { index: 0 })
-                .expect("chosen redirect advances the selected move");
         }
+        assert_eq!(
+            answered,
+            selected.len(),
+            "every selected card's choice is asked"
+        );
 
         assert_ne!(runner.state().objects[&selected[0]].zone, Zone::Exile);
         assert!(runner.state().objects[&wurm].assigns_no_combat_damage);
@@ -6176,6 +6388,14 @@ mod tests {
             WaitingFor::Priority { .. }
         ));
         assert!(runner.state().active_change_zone_frame().is_none());
+        assert!(
+            !runner.state().resolution_stack.iter().any(|frame| matches!(
+                frame,
+                crate::types::resolution::ResolutionFrame::BatchDelivery(batch)
+                    if batch.staged.is_some()
+            )),
+            "answering the replacement choice drains the staged ChangeZone owner"
+        );
         assert!(runner.state().active_ability_continuation().is_none());
     }
 
@@ -6567,9 +6787,9 @@ mod tests {
         let state = runner.state();
         assert_eq!(state.players.len(), 4);
         assert_eq!(state.seat_order.len(), 4);
-        for i in 0..4 {
-            assert_eq!(state.players[i].id, PlayerId(i as u8));
-            assert_eq!(state.players[i].life, 20);
+        for (i, player) in state.players.iter().enumerate() {
+            assert_eq!(player.id, PlayerId(i as u8));
+            assert_eq!(player.life, 20);
         }
     }
 

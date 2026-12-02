@@ -285,6 +285,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             GameEvent::CombatDamageDealtToPlayer {
                 player_id: PlayerId(1),
@@ -312,6 +313,8 @@ mod tests {
                 controller: PlayerId(0),
                 object_id: ObjectId(22),
                 cast_mana_value: None,
+                cast_mana_spent: None,
+                cast_incarnation: None,
             },
             GameEvent::PhaseChanged {
                 phase: Phase::BeginCombat,

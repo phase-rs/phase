@@ -47,6 +47,7 @@
     "disconnected": "Disconnesso"
   },
   "connectionToast": {
+    "lobbyOnly": "Questo server supporta solo le connessioni alla lobby.",
     "opponentDisconnected": "Avversario disconnesso",
     "forfeitCountdown": "— {{seconds}}s alla resa",
     "retry": "Riprova",
@@ -256,6 +257,7 @@
     "commanderDamage": "Danno da comandante",
     "poisonCounters": "Segnalini veleno",
     "playerSeats": "Posti giocatore",
+    "archenemySeat": "Archenemy",
     "seat": "Posto {{number}}",
     "youHost": "Tu (Host)",
     "ai": "IA",

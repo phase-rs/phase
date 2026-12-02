@@ -18,8 +18,9 @@
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
 //! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot. [`retarget_dependencies`] classifies every position's
-//! filter exhaustively; any target-dependent read it does not name
+//! another declared slot or exclude all earlier occurrences.
+//! [`retarget_dependencies`] classifies target-dependent filter reads
+//! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative
 //! controllers/owners, ...) returns [`RetargetDeps::AllPositions`], which joins
 //! every position into one combined component. Because "keep everything" is a
@@ -164,7 +165,7 @@ pub(crate) fn retarget_dependencies(filter: &TargetFilter) -> RetargetDeps {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -203,6 +204,7 @@ fn type_filter_deps(filter: &TypeFilter) -> RetargetDeps {
         | TypeFilter::Kindred
         | TypeFilter::Permanent
         | TypeFilter::Card
+        | TypeFilter::Scheme
         | TypeFilter::Any
         | TypeFilter::Subtype(_) => RetargetDeps::Independent,
     }
@@ -221,7 +223,7 @@ fn controller_deps(controller: &ControllerRef) -> RetargetDeps {
         | ControllerRef::Opponent
         | ControllerRef::ScopedPlayer
         | ControllerRef::EventTargetController
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
@@ -269,14 +271,18 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
             CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget => {
                 RetargetDeps::AllPositions
             }
-            CombatRelationSubject::Source => RetargetDeps::Independent,
+            // Neither reads a declared slot: the resolving object, and the
+            // unannounced event narrowing.
+            CombatRelationSubject::Source | CombatRelationSubject::EventParentTarget => {
+                RetargetDeps::Independent
+            }
         },
-        FilterProp::Attacking { defender } => defender
+        FilterProp::Attacking { defender, .. } => defender
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
-        FilterProp::ProtectorMatches { controller } | FilterProp::Owned { controller } => {
-            controller_deps(controller)
-        }
+        FilterProp::CastThisTurn { caster: controller }
+        | FilterProp::ProtectorMatches { controller }
+        | FilterProp::Owned { controller } => controller_deps(controller),
         FilterProp::HasAttachment { controller, .. } => controller
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
@@ -314,11 +320,13 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::Other { .. } => RetargetDeps::AllPositions,
         FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::NotSupertype { .. }
@@ -422,7 +430,7 @@ pub(crate) struct OfferedPicks {
 /// (`chain_retarget_slots`), against the reducer's own validator.
 pub(crate) struct RetargetSearch<'s> {
     state: &'s GameState,
-    stack_entry_index: usize,
+    entry: &'s crate::types::game_state::StackEntry,
     pre: &'s ResolvedAbility,
     current_targets: Vec<TargetRef>,
     slots: Vec<RetargetSlotAddress>,
@@ -438,14 +446,28 @@ impl<'s> RetargetSearch<'s> {
     /// Build the search for the stack entry at `stack_entry_index`; `None`
     /// when it has no ability or no addressed position.
     pub(crate) fn for_stack_entry(state: &'s GameState, stack_entry_index: usize) -> Option<Self> {
-        let entry = state.stack.get(stack_entry_index)?;
+        Self::for_entry(state, state.stack.get(stack_entry_index)?)
+    }
+
+    pub(crate) fn for_entry(
+        state: &'s GameState,
+        entry: &'s crate::types::game_state::StackEntry,
+    ) -> Option<Self> {
         let pre = entry.ability()?;
         let bindings = chain_retarget_slots(pre);
         if bindings.is_empty() {
             return None;
         }
-        let slot_pools =
-            crate::game::effects::change_targets::derive_slot_pools(state, entry, pre, &bindings);
+        let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
+            state, entry,
+        ));
+        let slot_pools = crate::game::effects::change_targets::derive_slot_pools(
+            state,
+            entry,
+            pre,
+            &bindings,
+            trigger_context,
+        );
         let mut legal_new_targets: Vec<TargetRef> = Vec::new();
         for target in slot_pools.iter().flatten() {
             if !legal_new_targets.contains(target) {
@@ -463,7 +485,8 @@ impl<'s> RetargetSearch<'s> {
         let keep_is_distinct = retarget_keep_is_distinct(state, pre, &slots);
         let runs: Vec<Option<usize>> = bindings.iter().map(|binding| binding.run).collect();
 
-        // CR 115.7e: the coupling graph — runs and declared-slot reads.
+        // CR 115.7e: the coupling graph — runs, earlier-target exclusions,
+        // and declared-slot reads.
         let n = bindings.len();
         let declared = declared_position_addresses(pre);
         let position_of_declared = |slot: usize| -> Option<usize> {
@@ -505,6 +528,13 @@ impl<'s> RetargetSearch<'s> {
                     union(&mut parent, i, j);
                 }
             }
+            if bindings[i].excludes_earlier_targets() {
+                dependent[i] = true;
+                for (j, earlier_dependent) in dependent[..i].iter_mut().enumerate() {
+                    *earlier_dependent = true;
+                    union(&mut parent, i, j);
+                }
+            }
             if let RetargetDeps::Slots(read) = &deps[i] {
                 dependent[i] = true;
                 for slot in read {
@@ -530,7 +560,7 @@ impl<'s> RetargetSearch<'s> {
         }
         let mut search = RetargetSearch {
             state,
-            stack_entry_index,
+            entry,
             pre,
             current_targets,
             slots,
@@ -604,8 +634,8 @@ impl<'s> RetargetSearch<'s> {
         self.validator_calls.set(self.validator_calls.get() + 1);
         validate_retarget_submission(
             self.state,
+            self.entry,
             &RetargetProposal {
-                stack_entry_index: self.stack_entry_index,
                 scope: &RetargetScope::All,
                 current_targets: &self.current_targets,
                 slots: &self.slots,

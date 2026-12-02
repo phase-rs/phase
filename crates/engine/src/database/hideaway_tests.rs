@@ -297,6 +297,7 @@ fn hideaway_exiled_card_visible_to_controller_hidden_from_opponent() {
             lookers: std::collections::BTreeSet::new(),
             source_incarnation: state.objects[&source].incarnation,
         },
+        supplier: None,
     });
 
     // Controller (P0) may look — real identity survives the filter.
@@ -343,6 +344,7 @@ fn tracked_by_source_face_down_exile_stays_hidden_from_controller() {
         exiled_id: hidden,
         source_id: source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 
     // Even the controller of the exiling permanent may NOT look — Bomat-style
@@ -658,10 +660,18 @@ fn hideaway_look_latches_a_static_control_effects_controller() {
     });
     give_priority(&mut runner, P1);
     let aura_on = runner.cast(ids[0]).target_objects(&[creature]).resolve();
-    assert!(!aura_on
-        .events()
-        .iter()
-        .any(|e| matches!(e, GameEvent::ControllerChanged { .. })));
+    // CR 613.1b + CR 603.2: the static control effect's change is published once.
+    assert_eq!(
+        aura_on
+            .events()
+            .iter()
+            .filter(|e| matches!(
+                e,
+                GameEvent::ControllerChanged { object_id, .. } if *object_id == creature
+            ))
+            .count(),
+        1
+    );
     assert_eq!(runner.state().objects[&creature].controller, P1);
     assert_ne!(seen_as(runner.state(), P1, card), "Hidden Card");
 

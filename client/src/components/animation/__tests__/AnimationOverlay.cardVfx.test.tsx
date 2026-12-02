@@ -108,10 +108,11 @@ function castArcs() {
   return vi.mocked(CastArcAnimation).mock.calls.map(([props]) => props);
 }
 
-const hardcodedStackPoint = () => ({ x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 });
+/** The point Classic flights fall back to when no stack is rendered. */
+const fallbackStackPoint = () => ({ x: window.innerWidth * 0.75, y: window.innerHeight * 0.4 });
 
 function expectClassicCast() {
-  expect(castArcs()).toEqual([expect.objectContaining({ mode: "cast", to: hardcodedStackPoint() })]);
+  expect(castArcs()).toEqual([expect.objectContaining({ mode: "cast", to: fallbackStackPoint() })]);
   expect(particles.spellImpact).toHaveBeenCalledTimes(1);
 }
 
@@ -140,7 +141,7 @@ afterEach(() => {
 });
 
 describe("AnimationOverlay card VFX seam", () => {
-  it("V3-2a: the Classic style runs today's cast arc to the hardcoded point and never offers the layer", () => {
+  it("V3-2a: the Classic style runs today's cast arc to the stack fallback and never offers the layer", () => {
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     layer.supported = true;
     seedCast();

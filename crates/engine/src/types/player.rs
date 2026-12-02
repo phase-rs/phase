@@ -76,6 +76,13 @@ pub struct CompanionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub id: PlayerId,
+    /// Seat presentation selected at setup. Assign through the display-only carrier.
+    #[serde(
+        default,
+        skip_serializing_if = "DisplayOnly::is_none",
+        deserialize_with = "super::sleeve::deserialize_display"
+    )]
+    pub sleeve: DisplayOnly<Option<super::sleeve::SleeveRef>>,
     pub life: i32,
     /// This seat has NO life total, so `life` is meaningless for it and must not
     /// be presented as a resource. Damage and life loss it would take are
@@ -134,6 +141,14 @@ pub struct Player {
     /// Used by "if an opponent lost life during their last turn" intervening-if conditions.
     #[serde(default)]
     pub life_lost_last_turn: u32,
+    /// CR 601.2i + CR 603.4: Number of spells this player cast during the
+    /// previous turn, latched at the turn boundary from that turn's per-player
+    /// cast journal (`GameState::spells_cast_this_turn_by_player`) before the
+    /// journal is cleared. Read by `QuantityRef::SpellsCast { window: LastTurn }`
+    /// ("a player cast two or more spells last turn", the werewolf transform
+    /// clause). A player who has left the game keeps their snapshot (CR 800.4i).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub spells_cast_last_turn: u32,
     #[serde(default)]
     pub descended_this_turn: bool,
     #[serde(default)]
@@ -236,6 +251,15 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_attributes: Vec<crate::types::ability::ChosenAttribute>,
 
+    /// CR 601.2g-h + CR 118.3: the cards this player owns, in a hand or a
+    /// graveyard, that a payment probe holds for another leg of the cost it is
+    /// judging (`casting::CardHoldScratch`). A held card stays in its zone and
+    /// can't be chosen to pay a cost (`casting::is_held_by_payment_probe`). Set
+    /// only on a probe's scratch state, so it is empty on every live state;
+    /// never serialized.
+    #[serde(skip)]
+    pub(crate) probe_held_cards: Vec<ObjectId>,
+
     // Derived fields (computed in WASM bridge, not persisted)
     #[serde(skip_deserializing, default)]
     pub can_look_at_top_of_library: bool,
@@ -254,8 +278,10 @@ impl Default for Player {
     fn default() -> Self {
         Player {
             id: PlayerId(0),
+            sleeve: DisplayOnly::default(),
             life: 20,
             has_no_life_total: false,
+            probe_held_cards: Vec::new(),
             mana_pool: ManaPool::default(),
             library: im::Vector::new(),
             hand: im::Vector::new(),
@@ -272,6 +298,7 @@ impl Default for Player {
             life_lost_this_turn: 0,
             energy_paid_or_lost_this_turn: 0,
             life_lost_last_turn: 0,
+            spells_cast_last_turn: 0,
             descended_this_turn: false,
             cards_drawn_this_turn: 0,
             cards_drawn_last_turn: 0,
@@ -301,6 +328,11 @@ fn default_contraption_crank_sprocket() -> u8 {
 }
 
 impl Player {
+    /// Assign a display sleeve during seat setup. Existing games carry it on the seat.
+    pub fn set_setup_sleeve(&mut self, sleeve: Option<super::sleeve::SleeveRef>) {
+        self.sleeve = DisplayOnly::new(sleeve);
+    }
+
     /// CR 101.4 + CR 608.2d: The number this player most recently chose for a
     /// per-player `Effect::Choose { ChoiceType::NumberRange }` ("each player
     /// secretly chooses a number 0 or greater"). `None` when this player has

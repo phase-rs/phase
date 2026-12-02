@@ -1,12 +1,14 @@
+import { type DeckSleeveRecord, type ProfileSleeve } from "../../services/sleeves.ts";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { ScryfallCard } from "../../services/scryfall";
 import { resolveOracleIdSync } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useAppNotificationStore } from "../../stores/appToastStore";
-import type { ParsedDeck, DeckEntry } from "../../services/deckParser";
+import type { ParsedDeck, DeckEntry, FinishIntent } from "../../services/deckParser";
+import type { DeckCardTarget } from "./deckGrouping";
 import { resolveCommander } from "../../services/commanderResolution";
-import { deduplicateEntries, expandParsedDeck } from "../../services/deckParser";
+import { addOneCopy, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck } from "../../services/deckParser";
 import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
 import {
   STORAGE_KEY_PREFIX,
@@ -20,8 +22,10 @@ import {
   loadSavedDeckComboDeclaration,
   onSavedDeckRewritten,
   saveBuilderDeck,
+  requireSavedDeckUnchanged,
   setDeckFolder,
   stampDeckMeta,
+  setDeckSleeve,
   writeSavedDeckData,
   type SavedDeckSnapshot,
 } from "../../constants/storage";
@@ -48,6 +52,7 @@ import { useBracketEstimate } from "../../hooks/useBracketEstimate";
 import { useDeckSignals } from "../../hooks/useDeckSignals";
 import { projectSignatureSpellForFormat, serializeSavedDeck } from "../../services/savedDeckProjection";
 import {
+  commanderCandidates,
   commanderPartnerCandidates,
   companionCandidates,
   isCardCommanderEligibleForFormat,
@@ -105,6 +110,8 @@ export function useDeckBuilder({
   const [deck, setDeck] = useState<ParsedDeck>({ main: [], sideboard: [] });
   const [searchResults, setSearchResults] = useState<ScryfallCard[]>([]);
   const [deckName, setDeckName] = useState("");
+  const [sleeve, setSleeve] = useState<DeckSleeveRecord>();
+  const pendingSleeve = useRef<DeckSleeveRecord | undefined>(undefined);
   const [bracket, setBracket] = useState<CommanderBracket | null>(null);
   const [comboDeclaration, setComboDeclaration] =
     useState<ComboDeclaration>(UNDECLARED_COMBO);
@@ -172,25 +179,31 @@ export function useDeckBuilder({
     ...commanders,
   ]);
 
-  const [compatibility, setCompatibility] = useState<DeckCompatibilityResult | null>(null);
+  // The latest compatibility result and the request it answers.
+  const [compatibilityAnswer, setCompatibilityAnswer] = useState<{
+    request: ParsedDeck;
+    format: GameFormat;
+    result: DeckCompatibilityResult;
+  } | null>(null);
+  const compatibility = compatibilityAnswer?.result ?? null;
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
   const [companionCandidateNames, setCompanionCandidateNames] = useState<string[] | null>(null);
 
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
   const clearArtOverride = usePreferencesStore((s) => s.clearArtOverride);
-  const [listContextMenu, setListContextMenu] = useState<{ cardName: string; x: number; y: number } | null>(null);
-  const [listPickerCard, setListPickerCard] = useState<{ cardName: string; oracleId: string } | null>(null);
+  const [listContextMenu, setListContextMenu] = useState<{ cardName: string; x: number; y: number; target?: DeckCardTarget } | null>(null);
+  const [listPickerCard, setListPickerCard] = useState<{ cardName: string; oracleId: string; target?: DeckCardTarget } | null>(null);
 
-  const handleListContextMenu = useCallback((cardName: string, x: number, y: number) => {
-    setListContextMenu({ cardName, x, y });
+  const handleListContextMenu = useCallback((cardName: string, x: number, y: number, target: DeckCardTarget) => {
+    setListContextMenu({ cardName, x, y, target });
   }, []);
 
   const handleListChooseArt = useCallback(() => {
     if (!listContextMenu) return;
     const oracleId = resolveOracleIdSync(listContextMenu.cardName);
     if (oracleId) {
-      setListPickerCard({ cardName: listContextMenu.cardName, oracleId });
+      setListPickerCard({ cardName: listContextMenu.cardName, oracleId, target: listContextMenu.target });
     }
   }, [listContextMenu]);
 
@@ -203,14 +216,22 @@ export function useDeckBuilder({
   // Touch-friendly art selection: opens the printing picker directly (the picker
   // has both choose-art and use-default), so the alternate-art badge can be a
   // tap target on mobile where right-click context menus don't exist.
-  const handleOpenArtPicker = useCallback((cardName: string) => {
+  const handleOpenArtPicker = useCallback((cardName: string, target: DeckCardTarget) => {
     const oracleId = resolveOracleIdSync(cardName);
-    if (oracleId) setListPickerCard({ cardName, oracleId });
+    if (oracleId) setListPickerCard({ cardName, oracleId, target });
   }, []);
   const currentDeck = useMemo<ParsedDeck>(() => ({
     ...deck,
     commander: commanders.length > 0 ? commanders : undefined,
   }), [deck, commanders]);
+  const candidateRequest = useMemo(
+    () => ({ ...expandParsedDeck(currentDeck), selected_format: format }),
+    [currentDeck, format],
+  );
+  const [candidateAnswer, setCandidateAnswer] = useState<{
+    request: typeof candidateRequest;
+    names: string[] | null;
+  } | null>(null);
   const formatConfig = formatMetadata(format)?.default_config;
   // This editor offers only the commander family's dedicated companion slot.
   const offersDedicatedCompanion = formatMetadata(format)?.companion_slot.type === "CommanderFamily";
@@ -241,14 +262,15 @@ export function useDeckBuilder({
       && currentDeck.sideboard.length === 0
       && (currentDeck.planar_deck?.length ?? 0) === 0
       && (currentDeck.scheme_deck?.length ?? 0) === 0
+      && (currentDeck.commander?.length ?? 0) === 0
     ) {
-      setCompatibility(null);
+      setCompatibilityAnswer(null);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
-        if (!cancelled) setCompatibility(result);
+        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, result });
       }).catch(() => {
         // WASM may not be loaded yet; silently ignore
       });
@@ -258,8 +280,7 @@ export function useDeckBuilder({
 
   useEffect(() => {
     let cancelled = false;
-    const request = { ...expandParsedDeck(currentDeck), selected_format: format };
-    Promise.all([signatureSpellSelectionPolicy(request), companionCandidates(request)])
+    Promise.all([signatureSpellSelectionPolicy(candidateRequest), companionCandidates(candidateRequest)])
       .then(([signaturePolicy, companionCandidates]) => {
         if (cancelled) return;
         setSignatureSpellCandidates(
@@ -278,9 +299,26 @@ export function useDeckBuilder({
     return () => {
       cancelled = true;
     };
-  }, [currentDeck, deckKey, format, offersDedicatedCompanion]);
+  }, [candidateRequest, offersDedicatedCompanion]);
 
   const isCommander = formatConfig?.command_zone ?? false;
+  const commanderCandidateNames = isCommander && candidateAnswer?.request === candidateRequest
+    ? candidateAnswer.names
+    : null;
+
+  useEffect(() => {
+    if (!isCommander) return;
+    let cancelled = false;
+    commanderCandidates(candidateRequest, "commanders-outside")
+      .then((names) => {
+        if (!cancelled) setCandidateAnswer({ request: candidateRequest, names });
+      })
+      .catch(() => {
+        if (!cancelled) setCandidateAnswer({ request: candidateRequest, names: null });
+      });
+    return () => { cancelled = true; };
+  }, [candidateRequest, isCommander]);
+
   const deckSizeRule: DeckSizeRule = formatConfig?.deck_size ?? { type: "Minimum", data: 60 };
 
   useEffect(() => {
@@ -288,7 +326,7 @@ export function useDeckBuilder({
       setCommanderEligibleNames(new Set());
       return;
     }
-    const names = deck.main.map((entry) => entry.name);
+    const names = [...new Set(deck.main.map((entry) => entry.name))];
     if (names.length === 0) {
       setCommanderEligibleNames(new Set());
       return;
@@ -388,52 +426,19 @@ export function useDeckBuilder({
     cacheCards([card]);
     markDirty();
 
-    setDeck((prev) => {
-      const existing = prev.main.find((e) => e.name === card.name);
-      if (existing) {
-        return {
-          ...prev,
-          main: prev.main.map((e) =>
-            e.name === card.name ? { ...e, count: e.count + 1 } : e,
-          ),
-        };
-      }
-      return {
-        ...prev,
-        main: [...prev.main, { count: 1, name: card.name }],
-      };
-    });
+    setDeck((prev) => ({ ...prev, main: addOneCopy(prev.main, card.name) }));
   }, [cacheCards, markDirty]);
 
-  const handleAddCardByName = useCallback((name: string) => {
-    const card = cardDataCache.get(name);
-    if (!card) return;
-    handleAddCard(card);
-  }, [cardDataCache, handleAddCard]);
-
   const handleRemoveCard = useCallback(
-    (name: string, section: "main" | "sideboard") => {
+    (entry: DeckEntry, section: "main" | "sideboard") => {
+      if (removeOneCopy(deck[section], entry) === deck[section]) return;
       markDirty();
       setDeck((prev) => {
-        const entries = prev[section];
-        const existing = entries.find((e) => e.name === name);
-        if (!existing) return prev;
-
-        if (existing.count <= 1) {
-          return {
-            ...prev,
-            [section]: entries.filter((e) => e.name !== name),
-          };
-        }
-        return {
-          ...prev,
-          [section]: entries.map((e) =>
-            e.name === name ? { ...e, count: e.count - 1 } : e,
-          ),
-        };
+        const rows = removeOneCopy(prev[section], entry);
+        return rows === prev[section] ? prev : { ...prev, [section]: rows };
       });
     },
-    [markDirty],
+    [deck, markDirty],
   );
 
   // CR 100.4a: the copy limit applies to the main deck, sideboard, and command
@@ -507,56 +512,80 @@ export function useDeckBuilder({
   );
 
   const handleIncrementCard = useCallback(
-    (name: string, section: "main" | "sideboard") => {
-      if (!canIncrement(name)) return;
+    (entry: DeckEntry, section: "main" | "sideboard") => {
+      if (!canIncrement(entry.name)) return;
+      const key = deckEntryKey(entry);
+      if (!deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
+      markDirty();
+      setDeck((prev) => ({
+        ...prev,
+        [section]: prev[section].map((row) =>
+          row.count > 0 && deckEntryKey(row) === key ? { ...row, count: row.count + 1 } : row,
+        ),
+      }));
+    },
+    [canIncrement, deck, markDirty],
+  );
+
+  const replaceOnePrinting = useCallback(
+    ({ entry, section }: DeckCardTarget, replacement: DeckEntry) => {
+      const key = deckEntryKey(entry);
+      if (key === deckEntryKey(replacement) || !deck[section].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
+      const samePrinting = deckEntryPrintingKey(entry) === deckEntryPrintingKey(replacement);
+
       markDirty();
       setDeck((prev) => {
         const entries = prev[section];
-        if (!entries.some((e) => e.name === name)) return prev;
-        return {
-          ...prev,
-          [section]: entries.map((e) =>
-            e.name === name ? { ...e, count: e.count + 1 } : e,
-          ),
-        };
+        const index = entries.findIndex((row) => row.count > 0 && deckEntryKey(row) === key);
+        if (index === -1) return prev;
+        const rows = removeOneCopy(entries, entry);
+        // A finish-only edit keeps the printing group's first occurrence in place.
+        const insertAt = samePrinting ? index + Number(entries[index].count > 1) : rows.length;
+        return { ...prev, [section]: deduplicateEntries([
+          ...rows.slice(0, insertAt), replacement, ...rows.slice(insertAt),
+        ]) };
       });
     },
-    [canIncrement, markDirty],
+    [deck, markDirty],
+  );
+
+  const handleChangePrinting = useCallback(
+    (target: DeckCardTarget, finishIntent: FinishIntent | undefined, chosenSource?: DeckEntry["sourcePrinting"]) => {
+      const { entry } = target;
+      const sourcePrinting = chosenSource
+        ? { ...chosenSource, selection: "explicit" as const }
+        : entry.sourcePrinting;
+      replaceOnePrinting(target, {
+        name: entry.name, count: 1, finishIntent,
+        ...(sourcePrinting !== undefined || "sourcePrinting" in entry ? { sourcePrinting } : {}),
+      });
+    },
+    [replaceOnePrinting],
+  );
+
+  const handleResetPrinting = useCallback(
+    (target: DeckCardTarget) => replaceOnePrinting(target, { name: target.entry.name, count: 1 }),
+    [replaceOnePrinting],
   );
 
   const handleMoveCard = useCallback(
-    (name: string, from: "main" | "sideboard") => {
-      const to: "main" | "sideboard" = from === "main" ? "sideboard" : "main";
+    (entry: DeckEntry, from: "main" | "sideboard") => {
+      const to = from === "main" ? "sideboard" : "main";
+      const key = deckEntryKey(entry);
+      if (!deck[from].some((row) => row.count > 0 && deckEntryKey(row) === key)) return;
       markDirty();
       setDeck((prev) => {
-        const source = prev[from];
-        const target = prev[to];
-        const sourceEntry = source.find((e) => e.name === name);
-        if (!sourceEntry) return prev;
-
-        const targetEntry = target.find((e) => e.name === name);
-
-        const nextSource =
-          sourceEntry.count <= 1
-            ? source.filter((e) => e.name !== name)
-            : source.map((e) =>
-                e.name === name ? { ...e, count: e.count - 1 } : e,
-              );
-
-        const nextTarget = targetEntry
-          ? target.map((e) =>
-              e.name === name ? { ...e, count: e.count + 1 } : e,
-            )
-          : [...target, { count: 1, name }];
-
+        const current = prev[from].find((row) => row.count > 0 && deckEntryKey(row) === key);
+        if (!current) return prev;
+        const source = removeOneCopy(prev[from], current);
         return {
           ...prev,
-          [from]: nextSource,
-          [to]: nextTarget,
+          [from]: source,
+          [to]: deduplicateEntries([...prev[to], { ...current, count: 1 }]),
         };
       });
     },
-    [markDirty],
+    [deck, markDirty],
   );
 
   // User edits to the name, format and bracket advance editRevision like card edits, so a save that completes
@@ -612,19 +641,41 @@ export function useDeckBuilder({
     markDirty();
   }, [applyDeckToEditor, markDirty]);
 
+  const handleSleeveChange = useCallback(async (choice: ProfileSleeve) => {
+    const record: DeckSleeveRecord = {
+      choice: choice ?? "profileDefault",
+      updatedAt: Date.now(),
+    };
+    const captured = captureEditor();
+    const previous = savedDeckRef.current;
+    if (!previous || previous.raw === null) {
+      pendingSleeve.current = record;
+      setSleeve(record);
+      markDirty();
+      return;
+    }
+
+    const saved = await attemptSavedDeckWrite("save", () => withSavedDeckLibrary((txn) => {
+      // Follow a queued save or rename only while the same editor owns the baseline.
+      const current = editorChangedSince(captured).reloaded ? previous : savedDeckRef.current ?? previous;
+      requireSavedDeckUnchanged(txn, current);
+      const previousAt = getDeckMeta(current.name)?.sleeve?.updatedAt ?? 0;
+      const next = { ...record, updatedAt: Math.max(record.updatedAt, previousAt + 1) };
+      setDeckSleeve(txn, current.name, next);
+      return next;
+    }));
+    if (saved.ok && !editorChangedSince(captured).reloaded) setSleeve(saved.value);
+  }, [captureEditor, editorChangedSince, markDirty]);
+
   const handleSave = useCallback(async (): Promise<SaveOutcome> => {
     if (!deckName.trim()) return "refused";
     const captured = captureEditor();
     // Fixed now, before any await: the name this save should vacate if renamed, and the bytes
     // it should still hold, so a Load of a different deck queued behind this save cannot retarget it.
     const previous = savedDeckRef.current;
-    // Save-time commander inference: when a Commander-format deck is shaped
-    // like a 100-singleton list with no explicit commander, ask the engine
-    // (via resolveCommander → WASM isCardCommanderEligible) to pick one. This
-    // is the architectural successor to the deleted reactive auto-resolve
-    // effect — running here means the user is never surprised mid-edit, and
-    // every persisted record has a commander when one is derivable.
-    const resolved = isCommander ? await resolveCommander(currentDeck) : currentDeck;
+    const initialSleeve = pendingSleeve.current;
+    // Ask the engine to infer an unmarked commander at save time, outside the edit flow.
+    const resolved = isCommander ? await resolveCommander(currentDeck, format) : currentDeck;
     const inferred =
       (resolved.commander?.length ?? 0) > (currentDeck.commander?.length ?? 0);
     const changed = editorChangedSince(captured);
@@ -637,9 +688,14 @@ export function useDeckBuilder({
     const data = serializeSavedDeck(await canonicalizeDeckNames(resolved), format, bracket, comboDeclaration);
     const nextName = deckName.trim();
     const claimsEditor = () => !editorChangedSince(captured).reloaded;
+    let writtenSleeve: DeckSleeveRecord | undefined;
+    const readSleeve = () => {
+      writtenSleeve = claimsEditor() ? pendingSleeve.current : initialSleeve;
+      return writtenSleeve;
+    };
     const saved = await attemptSavedDeckWrite("save", async () => {
       try {
-        return await saveBuilderDeck(previous, savedDeckRef, claimsEditor, nextName, data);
+        return await saveBuilderDeck(previous, savedDeckRef, claimsEditor, nextName, data, readSleeve);
       } catch (error) {
         // Refused while this save still owns the editor: ask the user instead of toasting. A
         // refusal after the editor switched decks is rethrown and keeps today's toast
@@ -654,6 +710,7 @@ export function useDeckBuilder({
     if (!after.reloaded) {
       setJustSaved(true);
       if (!after.edited) setDirty(false);
+      if (pendingSleeve.current === writtenSleeve) pendingSleeve.current = undefined;
       showNotification({
         title: t("toolbar.savedToastTitle"),
         description: t("toolbar.savedToastDescription", { name: nextName }),
@@ -690,6 +747,7 @@ export function useDeckBuilder({
         const name = freeDeckName(txn, `${base} copy`, (i) => `${base} copy ${i}`);
         const copy = writeSavedDeckData(txn, name, data);
         stampDeckMeta(txn, name);
+        if (sleeve) setDeckSleeve(txn, name, sleeve);
         // A clone lands beside its source: inherit the click-time folder, but start
         // unstarred (the star is a deliberate per-deck pin, not a copyable property).
         // The folder may have been deleted while this transaction waited, so only
@@ -717,7 +775,8 @@ export function useDeckBuilder({
     setDeckName(cloneName);
     setJustSaved(true);
     setDirty(false);
-  }, [deckName, captureEditor, editorChangedSince, currentDeck, format, bracket, comboDeclaration, showNotification, t]);
+    pendingSleeve.current = undefined;
+  }, [deckName, sleeve, captureEditor, editorChangedSince, currentDeck, format, bracket, comboDeclaration, showNotification, t]);
 
   useEffect(() => {
     if (!justSaved) return;
@@ -725,11 +784,12 @@ export function useDeckBuilder({
     return () => clearTimeout(timer);
   }, [justSaved]);
 
+  // Load opens the deck as stored. Save infers a commander in command-zone formats.
   // Returns whether the load actually replaced the editor. Callers that only fire-and-forget a
   // Load ignore it; resolveSaveConflict's "load" case uses it to tell a genuine load from a bail
   // so it knows whether to continue a pending action.
   const handleLoad = useCallback(async (name: string): Promise<boolean> => {
-    // Captured before the resolveCommander await below: a newer Load/Clone (reloaded) or any edit
+    // Captured before the precon catalog await: a newer Load/Clone (reloaded) or any edit
     // that marks the deck dirty, including an Import (edited), must win over this Load.
     const captured = captureEditor();
     const parsed = loadSavedDeck(name);
@@ -740,7 +800,7 @@ export function useDeckBuilder({
       const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_PREFIX + `${entry.name} (${entry.code})` === name);
       if (!found) return false;
       const [deckId, deckEntry] = found;
-      const resolved = await resolveCommander(preconDeckEntryToParsedDeck(deckEntry));
+      const resolved = repairParsedDeck(preconDeckEntryToParsedDeck(deckEntry));
       const changedAfterPrecon = editorChangedSince(captured);
       if (changedAfterPrecon.reloaded || changedAfterPrecon.edited) return false;
       applyDeckToEditor(resolved);
@@ -749,42 +809,32 @@ export function useDeckBuilder({
       setDirty(false);
       setDeckName(`${deckEntry.name} (${deckEntry.code})`);
       savedDeckRef.current = null;
+      setSleeve(undefined);
+      pendingSleeve.current = undefined;
       setBracket(getPreconBracket(deckId) ?? null);
       setComboDeclaration(UNDECLARED_COMBO);
       return true;
     }
     const persisted = JSON.parse(stored.raw) as ParsedDeck & { format?: string };
-    // A rewrite that lands while resolveCommander runs is missed by the hook-level
-    // subscription, which follows savedDeckRef and not this Load.
-    let baseline: SavedDeckSnapshot = stored;
-    const stopAdopting = onSavedDeckRewritten((rewrite) => {
-      baseline = adoptSavedDeckRewrite(baseline, rewrite);
-    });
-    try {
-      const resolved = await resolveCommander(parsed);
-      const changedAfterLoad = editorChangedSince(captured);
-      if (changedAfterLoad.reloaded || changedAfterLoad.edited) {
-        return false;
-      }
-      const savedFormat = persisted.format
-        ? DECK_CONSTRUCTION_FORMATS.find(
-            (metadata) => metadata.format.toLowerCase() === persisted.format!.toLowerCase(),
-          )?.format
-        : undefined;
-      applyDeckToEditor(resolved, savedFormat);
-      setActiveSurface("deck");
-      deckIdentityRevision.current += 1;
-      setDirty(false);
-      if (savedFormat) {
-        onFormatChange(savedFormat);
-      } else if (resolved.commander?.length) {
-        onFormatChange("Commander");
-      }
-      setDeckName(name);
-      savedDeckRef.current = baseline;
-    } finally {
-      stopAdopting();
+    const resolved = repairParsedDeck(parsed);
+    const savedFormat = persisted.format
+      ? DECK_CONSTRUCTION_FORMATS.find(
+          (metadata) => metadata.format.toLowerCase() === persisted.format!.toLowerCase(),
+        )?.format
+      : undefined;
+    applyDeckToEditor(resolved, savedFormat);
+    setActiveSurface("deck");
+    deckIdentityRevision.current += 1;
+    setDirty(false);
+    if (savedFormat) {
+      onFormatChange(savedFormat);
+    } else if (resolved.commander?.length) {
+      onFormatChange("Commander");
     }
+    setDeckName(name);
+    savedDeckRef.current = stored;
+    setSleeve(getDeckMeta(name)?.sleeve);
+    pendingSleeve.current = undefined;
     setBracket(loadSavedDeckBracket(name));
     setComboDeclaration(loadSavedDeckComboDeclaration(name));
     return true;
@@ -833,8 +883,17 @@ export function useDeckBuilder({
   //      the new card as sole commander. This is the swap UX users need when
   //      cycling through legendary creatures to pick the right commander.
   const handleSetCommander = useCallback(
-    (cardName: string) => {
-      if (!commanderEligibleNames.has(cardName)) return;
+    (card: string | DeckEntry) => {
+      const cardName = typeof card === "string" ? card : card.name;
+      const printingKey = typeof card === "string" ? undefined : deckEntryPrintingKey(card);
+      // The panel passes a name from the engine's current candidate answer; a
+      // deck row passes its exact entry and answers to per-name eligibility,
+      // so a second copy of a designated card can still be picked from its row.
+      const eligible = typeof card === "string"
+        ? commanderCandidateNames?.includes(cardName)
+        : commanderEligibleNames.has(cardName);
+      if (!eligible) return;
+      const captured = captureEditor();
       // CR 702.124: a second pick joins as a co-commander only when the engine
       // confirms it legally pairs with the existing one; otherwise it swaps. The
       // pairing decision is queried on demand (authoritative at click time) so a
@@ -857,6 +916,8 @@ export function useDeckBuilder({
           } catch {
             return;
           }
+          // A Load or Clone can switch decks while the pairing check is pending.
+          if (editorChangedSince(captured).reloaded) return;
         }
         markDirty();
         const displaced =
@@ -873,29 +934,21 @@ export function useDeckBuilder({
           // already uses in `moveOneMainCardToSpecialSlot` below. Then
           // re-introduce any displaced commanders so they remain in the deck
           // for the user to re-pick.
-          const selected = prev.main.find((entry) => entry.name === cardName);
-          const filtered =
-            selected?.count === 1
-              ? prev.main.filter((entry) => entry.name !== cardName)
-              : prev.main.map((entry) =>
-                  entry.name === cardName
-                    ? { ...entry, count: entry.count - 1 }
-                    : entry,
-                );
-          const restored = displaced.reduce<DeckEntry[]>((acc, name) => {
-            const existing = acc.find((e) => e.name === name);
-            if (existing) {
-              return acc.map((e) =>
-                e.name === name ? { ...e, count: e.count + 1 } : e,
-              );
-            }
-            return [...acc, { count: 1, name }];
-          }, filtered);
+          // The clicked row can be gone by the time the pairing check
+          // returns; the designation still takes one copy of that name.
+          const printingSibling = printingKey === undefined ? undefined : prev.main.find(
+            (row) => row.count > 0 && deckEntryPrintingKey(row) === printingKey,
+          );
+          const exact = removeOneCopy(prev.main, card);
+          const filtered = exact === prev.main
+            ? removeOneCopy(prev.main, printingSibling ?? cardName)
+            : exact;
+          const restored = displaced.reduce(addOneCopy, filtered);
           return { ...prev, main: restored };
         });
       })();
     },
-    [commanderEligibleNames, commanders, markDirty],
+    [commanderCandidateNames, commanderEligibleNames, commanders, captureEditor, editorChangedSince, markDirty],
   );
 
   // Eligibility predicate consulted by each main-deck row. The set is loaded
@@ -910,13 +963,10 @@ export function useDeckBuilder({
   const handleRemoveCommander = useCallback((cardName: string) => {
     markDirty();
     setCommanders((prev) => prev.filter((n) => n !== cardName));
-    // CR 903.3: the exact inverse of `handleSetCommander`'s decrement. Routed
-    // through the merge this file already uses so a card still present in main
-    // gains a copy rather than gaining a DUPLICATE ROW; designate-then-remove
-    // therefore returns the deck to its exact prior multiset, for any count.
+    // Restore a name-only copy from the commander slot.
     setDeck((prev) => ({
       ...prev,
-      main: deduplicateEntries([...prev.main, { count: 1, name: cardName }]),
+      main: addOneCopy(prev.main, cardName),
     }));
   }, [markDirty]);
 
@@ -924,16 +974,11 @@ export function useDeckBuilder({
     (cardName: string, slot: "signature_spell" | "companion") => {
       markDirty();
       setDeck((prev) => {
-        const selected = prev.main.find((entry) => entry.name === cardName);
-        if (!selected) return prev;
+        const mainWithoutSelected = removeOneCopy(prev.main, cardName);
+        if (mainWithoutSelected === prev.main) return prev;
         const prior = slot === "signature_spell" ? prev.signature_spell?.[0] : prev.companion;
-        const mainWithoutSelected = selected.count === 1
-          ? prev.main.filter((entry) => entry.name !== cardName)
-          : prev.main.map((entry) => entry.name === cardName
-            ? { ...entry, count: entry.count - 1 }
-            : entry);
         const main = prior && prior !== cardName
-          ? deduplicateEntries([...mainWithoutSelected, { count: 1, name: prior }])
+          ? addOneCopy(mainWithoutSelected, prior)
           : mainWithoutSelected;
         return slot === "signature_spell"
           ? { ...prev, main, signature_spell: [cardName] }
@@ -956,7 +1001,7 @@ export function useDeckBuilder({
       return {
         ...prev,
         signature_spell: [],
-        main: deduplicateEntries([...prev.main, { count: 1, name: signature }]),
+        main: addOneCopy(prev.main, signature),
       };
     });
   }, [markDirty]);
@@ -973,7 +1018,7 @@ export function useDeckBuilder({
       return {
         ...prev,
         companion: undefined,
-        main: deduplicateEntries([...prev.main, { count: 1, name: prev.companion }]),
+        main: addOneCopy(prev.main, prev.companion),
       };
     });
   }, [markDirty]);
@@ -989,8 +1034,15 @@ export function useDeckBuilder({
     }
   }
   const colorDistribution = compatibility?.color_distribution ?? [];
+  // CR 903.4b: the commanders' identity is shown only for the request it answers, so an edit
+  // never shows the previous deck's identity beside the new commanders. It stays empty while
+  // the current request is pending, and after it fails.
+  const commanderColorIdentity = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format
+    ? compatibilityAnswer.result.commander_color_identity ?? []
+    : [];
 
-  const cardCounts = new Map(deck.main.map((entry) => [entry.name, entry.count]));
+  const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
     cardCounts.set(commander, (cardCounts.get(commander) ?? 0) + 1);
   }
@@ -1010,6 +1062,9 @@ export function useDeckBuilder({
 
   return {
     // State
+    sleeve,
+    sleeveEditorIdentity: deckIdentityRevision.current,
+    handleSleeveChange,
     deck,
     searchResults,
     deckName,
@@ -1044,6 +1099,7 @@ export function useDeckBuilder({
     signalsEmptyReason,
     cmcValues,
     colorDistribution,
+    commanderColorIdentity,
     cardCounts,
     warnings,
     // Handlers
@@ -1055,11 +1111,12 @@ export function useDeckBuilder({
     handleSearchResults,
     handleSearchTrigger,
     handleAddCard,
-    handleAddCardByName,
     handleRemoveCard,
     handleIncrementCard,
     canIncrement,
     handleMoveCard,
+    handleChangePrinting,
+    handleResetPrinting,
     handleImport,
     handleDeckNameChange,
     handleFormatChange,
@@ -1071,6 +1128,7 @@ export function useDeckBuilder({
     resolveSaveConflict,
     handleSetCommander,
     isCommanderEligible,
+    commanderCandidateNames,
     handleRemoveCommander,
     signatureSpellCandidates,
     companionCandidateNames,

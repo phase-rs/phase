@@ -3,8 +3,10 @@
 //! player controls. Destroy the chosen permanents." — Ultimate Magic: Meteor).
 //!
 //! The choice publishes the chosen permanents as the chain's tracked set and
-//! writes no targets. Exactly one follow-up is supported: the chain's final
-//! clause, immediately after the choice, destroying the whole chosen set. Every
+//! writes no targets. One follow-up is supported: the chain's final clause,
+//! immediately after the choice, either destroying the whole chosen set or
+//! creating a token copy of one of the chosen permanents ("Create a token
+//! that's a copy of one of those creatures, except …" — Benthic Anomaly). Every
 //! other clause after the choice is an honest gap. The rule is positional on
 //! purpose: it never has to recognize which later clause "reads" the chosen
 //! objects, so no reader shape can slip past it.
@@ -16,9 +18,14 @@ use nom::combinator::{all_consuming, not, opt, value};
 use nom::sequence::terminated;
 use nom::Parser;
 
+use super::become_copy_except;
+use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
-use crate::types::ability::{Effect, PerPlayerScope, TargetFilter, TypeFilter, ZoneOwner};
+use crate::types::ability::{
+    ContinuousModification, CopyChooseScope, Effect, PerPlayerScope, PlayerFilter, TargetFilter,
+    TypeFilter, ZoneOwner,
+};
 use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
@@ -45,6 +52,21 @@ enum ChosenSetQuantity {
 }
 
 type E<'a> = OracleError<'a>;
+
+impl ChosenSetNoun {
+    /// The type word this noun restates.
+    fn type_filter(self) -> TypeFilter {
+        match self {
+            ChosenSetNoun::Permanent => TypeFilter::Permanent,
+            ChosenSetNoun::Creature => TypeFilter::Creature,
+            ChosenSetNoun::Artifact => TypeFilter::Artifact,
+            ChosenSetNoun::Land => TypeFilter::Land,
+            ChosenSetNoun::Enchantment => TypeFilter::Enchantment,
+            ChosenSetNoun::Planeswalker => TypeFilter::Planeswalker,
+            ChosenSetNoun::Card => TypeFilter::Card,
+        }
+    }
+}
 
 fn plural_noun(input: &str) -> nom::IResult<&str, ChosenSetNoun, E<'_>> {
     terminated(
@@ -144,6 +166,60 @@ fn destroy_chosen_set(lower: &str) -> Option<(ChosenSetQuantity, ChosenSetNoun)>
     .map(|(_, reference)| reference)
 }
 
+/// "create a token that's a copy of one of those <plural noun>[, except
+/// <bodies>]" and nothing after it but terminal punctuation. The exception must
+/// read in full ([`become_copy_except::parse_except_clause_exact`]): a body the
+/// grammar skips would otherwise vanish from a clause this rule supports.
+fn copy_one_of_chosen_set(lower: &str) -> Option<(ChosenSetNoun, Vec<ContinuousModification>)> {
+    let (rest, noun) = nom::sequence::preceded(
+        (
+            tag::<_, _, E>("create a token that"),
+            alt((tag("'s"), tag("\u{2019}s"))),
+            tag(" a copy of one of those "),
+        ),
+        plural_noun,
+    )
+    .parse(lower.trim())
+    .ok()?;
+    // CR 608.2c: "those <noun>" in the exceptions names the chosen set too.
+    let ctx = ParseContext {
+        chosen_set_population: Some(noun.type_filter()),
+        ..ParseContext::default()
+    };
+    let (rest, copy_modifications) =
+        become_copy_except::parse_except_clause_exact(rest, "", &ctx).unwrap_or((rest, Vec::new()));
+    all_consuming((space0, opt(tag::<_, _, E>(".")), space0))
+        .parse(rest)
+        .ok()?;
+    Some((noun, copy_modifications))
+}
+
+/// The follow-up this rule supports after a per-opponent choice.
+enum ChosenSetContinuation {
+    /// CR 701.8a: destroy every chosen permanent.
+    DestroyAll,
+    /// CR 608.2d + CR 707.2: the controller chooses one chosen permanent and
+    /// creates a token copy of it, with these copy exceptions.
+    CopyOne {
+        copy_modifications: Vec<ContinuousModification>,
+    },
+}
+
+/// Read a final clause's printed text as a supported continuation whose noun
+/// the choice's filter implies.
+fn supported_continuation(
+    lower: &str,
+    choice_filter: Option<&TargetFilter>,
+) -> Option<ChosenSetContinuation> {
+    let implied = |noun| choice_filter.is_some_and(|filter| choice_filter_implies(filter, noun));
+    if let Some((quantity, noun)) = destroy_chosen_set(lower) {
+        return (quantity == ChosenSetQuantity::Whole && implied(noun))
+            .then_some(ChosenSetContinuation::DestroyAll);
+    }
+    let (noun, copy_modifications) = copy_one_of_chosen_set(lower)?;
+    implied(noun).then_some(ChosenSetContinuation::CopyOne { copy_modifications })
+}
+
 /// Does every permanent `filter` admits have the noun's type? `Permanent` is
 /// implied by any battlefield choice; a `Card` never is (the choice picks
 /// permanents on the battlefield).
@@ -185,9 +261,12 @@ fn per_opponent_battlefield_choice_filter(effect: &Effect) -> Option<Option<&Tar
 /// CR 608.2c + CR 608.2d: apply the reader rule to one chain's IR.
 ///
 /// Find the FIRST per-opponent battlefield choice. The only supported
-/// continuation is exactly one more clause — the chain's last — reading
-/// "destroy <whole-set reference>" with a noun the choice's filter implies;
-/// that clause becomes `DestroyAll { TrackedSet(0) }`. Every other clause after
+/// continuation is exactly one more clause — the chain's last — with a noun the
+/// choice's filter implies, reading either "destroy <whole-set reference>"
+/// (that clause becomes `DestroyAll { TrackedSet(0) }`) or "create a token
+/// that's a copy of one of those <noun>[, except …]" (that clause becomes the
+/// controller's `EachPlayerCopyChosen` pick from `TrackedSet(0)`, any
+/// controller's permanent eligible). Every other clause after
 /// the choice (including a second choice) is replaced by an honest gap carrying
 /// its printed text, and loses any patch it would have made to an earlier
 /// clause. Clauses before the choice are untouched.
@@ -196,7 +275,7 @@ fn per_opponent_battlefield_choice_filter(effect: &Effect) -> Option<Option<&Tar
 /// body is parsed as its own chain and then absorbed flat into the enclosing
 /// chain, so the enclosing pass sees the choice together with every later
 /// clause. Re-running the pass is safe: a clause it already rejected carries
-/// the gap and is never upgraded to supported, and a bound destroy is
+/// the gap and is never upgraded to supported, and a bound destroy or copy is
 /// re-derived from its printed text. Separate abilities, modes and trigger
 /// bodies are separate chains and never see another chain's choice.
 ///
@@ -225,42 +304,61 @@ pub(super) fn enforce_per_opponent_choice_tail(ir: &mut EffectChainIr) {
             Effect::Unimplemented { name, .. } if name == TRAILING_CLAUSE_GAP
         )
     });
-    let supported_final_destroy = !already_rejected && tail.len() == 1 && {
-        let clause = &tail[0];
-        let lower = clause
-            .source
-            .fragment()
-            .map(str::to_lowercase)
-            .unwrap_or_default();
-        clause.parsed.sub_ability.is_none()
-            && matches!(
-                clause.disposition,
-                ClauseDisposition::Emit {
-                    followup: None,
-                    intrinsic: None
-                }
-            )
-            && destroy_chosen_set(&lower).is_some_and(|(quantity, noun)| {
-                quantity == ChosenSetQuantity::Whole
-                    && choice_filter
-                        .as_ref()
-                        .is_some_and(|filter| choice_filter_implies(filter, noun))
-            })
+    let continuation = match tail {
+        [clause]
+            if !already_rejected
+                && clause.parsed.sub_ability.is_none()
+                && matches!(
+                    clause.disposition,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None
+                    }
+                ) =>
+        {
+            let lower = clause
+                .source
+                .fragment()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            supported_continuation(&lower, choice_filter.as_ref())
+        }
+        _ => None,
     };
 
-    if supported_final_destroy {
-        // CR 701.8a: destroy every permanent chosen for every opponent at once.
-        tail[0].parsed.effect = Effect::DestroyAll {
-            target: TargetFilter::TrackedSet {
-                id: TrackedSetId(0),
-            },
-            cant_regenerate: false,
-        };
-        return;
-    }
-
-    for clause in tail.iter_mut() {
-        clause.replace_with_gap(TRAILING_CLAUSE_GAP);
+    match continuation {
+        Some(ChosenSetContinuation::DestroyAll) => {
+            // CR 701.8a: destroy every permanent chosen for every opponent at once.
+            tail[0].parsed.effect = Effect::DestroyAll {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                cant_regenerate: false,
+            };
+        }
+        Some(ChosenSetContinuation::CopyOne { copy_modifications }) => {
+            // CR 608.2d + CR 707.2: the controller picks one permanent from the
+            // chosen set, whoever controls it, and creates a token copy of it.
+            // The exceptions read the chosen set while it is still the chain's
+            // tracked set ("the total power of those creatures").
+            let clause = &mut tail[0];
+            clause.reset_with_effect(Effect::EachPlayerCopyChosen {
+                choose_filter: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                min: 1,
+                max: 1,
+                copy_modifications,
+                scale: None,
+                choose_scope: CopyChooseScope::Any,
+            });
+            clause.player_scope = Some(PlayerFilter::Controller);
+        }
+        None => {
+            for clause in tail.iter_mut() {
+                clause.replace_with_gap(TRAILING_CLAUSE_GAP);
+            }
+        }
     }
 }
 
@@ -378,6 +476,74 @@ mod tests {
             assert!(tail.unless_pay.is_none() && tail.parsed.unless_pay.is_none(), "{text}");
             assert!(tail.repeat_for.is_none() && tail.player_scope.is_none(), "{text}");
             assert!(tail.condition.is_none() && tail.parsed.sub_ability.is_none(), "{text}");
+        }
+    }
+
+    fn chain(text: &str) -> EffectChainIr {
+        super::super::parse_effect_chain_ir(
+            text,
+            crate::types::ability::AbilityKind::Spell,
+            &mut crate::parser::oracle_ir::context::ParseContext::default(),
+        )
+    }
+
+    /// CR 608.2d + CR 707.2: a final "create a token that's a copy of one of
+    /// those creatures[, except …]" becomes the controller's pick from the
+    /// chosen set, any controller's creature eligible, with the exceptions
+    /// carried onto the copy (Benthic Anomaly).
+    #[test]
+    fn a_final_copy_of_one_of_the_chosen_set_is_the_controllers_pick() {
+        let ir = chain(
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its power is equal to the total power of those creatures, its toughness is equal to the total toughness of those creatures, and it's a colorless Eldrazi creature.",
+        );
+        let tail = ir.clauses.last().expect("trailing clause");
+        let Effect::EachPlayerCopyChosen {
+            choose_filter,
+            min: 1,
+            max: 1,
+            copy_modifications,
+            scale: None,
+            choose_scope: CopyChooseScope::Any,
+        } = &tail.parsed.effect
+        else {
+            panic!("the controller's copy pick: {:?}", tail.parsed.effect);
+        };
+        assert_eq!(
+            choose_filter,
+            &TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+        );
+        assert_eq!(tail.player_scope, Some(PlayerFilter::Controller));
+        assert!(copy_modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetPowerDynamic { .. })));
+        assert!(copy_modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetToughnessDynamic { .. })));
+        assert!(copy_modifications.contains(&ContinuousModification::SetColor { colors: vec![] }));
+    }
+
+    /// The copy continuation is fail-closed like the destroy one: a noun the
+    /// choice doesn't imply, an exception body the grammar can't read, or
+    /// another clause after it each leave the honest gap.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
+    #[test]
+    fn an_unsupported_copy_continuation_stays_a_gap() {
+        for text in [
+            "For each opponent, choose an artifact that player controls. Create a token that's a copy of one of those creatures.",
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its color is blue.",
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures. You gain 1 life.",
+        ] {
+            let ir = chain(text);
+            let tail = ir.clauses.last().expect("trailing clause");
+            assert!(
+                matches!(&tail.parsed.effect, Effect::Unimplemented { name, .. } if name == TRAILING_CLAUSE_GAP),
+                "{text}: {:?}",
+                tail.parsed.effect
+            );
+            assert!(tail.player_scope.is_none(), "{text}");
         }
     }
 

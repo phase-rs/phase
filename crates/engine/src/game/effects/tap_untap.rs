@@ -13,6 +13,34 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
 
+/// CR 608.2c: evaluate a chosen-group reader against one already-bound group
+/// member. The member is supplied by the group binding, so a `ParentTarget`
+/// leg is true by construction; the remaining filter legs still read the
+/// member's live characteristics and controller.
+fn chosen_group_member_matches(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    object_id: ObjectId,
+    filter: &TargetFilter,
+) -> bool {
+    match filter.chosen_group_member_matcher() {
+        crate::types::ability::ChosenGroupMemberMatcher::ParentTarget => true,
+        crate::types::ability::ChosenGroupMemberMatcher::And(filters) => filters
+            .iter()
+            .all(|filter| chosen_group_member_matches(state, ability, object_id, filter)),
+        crate::types::ability::ChosenGroupMemberMatcher::Or(filters) => filters
+            .iter()
+            .any(|filter| chosen_group_member_matches(state, ability, object_id, filter)),
+        crate::types::ability::ChosenGroupMemberMatcher::Not(filter) => {
+            !chosen_group_member_matches(state, ability, object_id, filter)
+        }
+        crate::types::ability::ChosenGroupMemberMatcher::Shared(filter) => {
+            let ctx = crate::game::filter::FilterContext::from_ability(ability);
+            crate::game::filter::matches_target_filter(state, object_id, filter, &ctx)
+        }
+    }
+}
+
 /// CR 603.7e + CR 608.2c: Resolve the objects a `Tap`/`Untap` effect acts on.
 ///
 /// - `SelfRef` → the source object — the printed-name "tap ~"/"untap ~"
@@ -77,12 +105,25 @@ pub(super) fn tap_untap_target_ids(
         // delayed trigger whose referents were pinned into `targets`
         // (CR 603.7c) keeps the pinned-target arm below.
         filter if ability.targets.is_empty() && super::EVENT_SUBJECT_ANAPHORS.contains(filter) => {
-            crate::game::targeting::resolve_event_referent_permanents(
-                state,
-                filter,
-                ability.source_id,
-            )
+            crate::game::targeting::resolve_event_referent_permanents_for(state, ability, filter)
         }
+        // CR 608.2c + CR 115.10a: a chosen-group reader can narrow the
+        // previously announced group ("the chosen permanents you control").
+        // Resolve the filter against the full bound occurrence list so its
+        // controller/type predicate selects the appropriate subset instead of
+        // applying the tap state to every member of the group.
+        filter if ability.reads_chosen_group.is_some() => ability
+            .live_object_targets(state)
+            .iter()
+            .filter_map(|target| match target {
+                TargetRef::Object(id)
+                    if chosen_group_member_matches(state, ability, *id, filter) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect(),
         // CR 400.7 + CR 603.7c: a delayed tap/untap whose pinned referent became
         // a new object taps nothing. This arm is a RAW read that never reaches
         // `resolved_targets`, so the targeting chokepoint cannot see this pin.
@@ -163,7 +204,10 @@ fn resolve_single(
     if prompt_resolution_tap_untap_choice(state, ability, target, effect_kind, events) {
         return Ok(());
     }
-    let target_ids = tap_untap_target_ids(state, ability, target);
+    let mut seen = HashSet::new();
+    let target_ids = tap_untap_target_ids(state, ability, target)
+        .into_iter()
+        .filter(|object_id| seen.insert(*object_id));
     for obj_id in target_ids {
         let outcome = match change {
             TapStateChange::Tap => process_one_tap(state, obj_id, ability.source_id, events)?,
@@ -393,6 +437,7 @@ fn prompt_resolution_tap_untap_choice(
         // Tap/untap selection performs no zone move, so no bounded-move
         // duration rides the round-trip.
         duration: None,
+        privacy_zones: None,
     };
     true
 }
@@ -730,8 +775,9 @@ mod tests {
     }
 
     /// CR 608.2b + CR 608.2k: class fence. A `SelfRef`-head → `TriggeringSource`
-    /// sub-effect (Blistercoil Weird: SpellCast trigger `Pump{SelfRef}` →
-    /// `SetTapState{TriggeringSource, "untap it"}`) with an EMPTY slot resolves
+    /// sub-effect (synthetic shape: after the CR 608.2c named-source rebinding,
+    /// Blistercoil Weird's "Untap it." parses to `SetTapState{SelfRef}`) with an
+    /// EMPTY slot resolves
     /// the anaphor from the published trigger event. Here no event is published,
     /// so the anaphor names no object
     /// and per CR 608.2b it must stay an inert no-op — it must NOT untap the
@@ -828,6 +874,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(source_epoch),
+            target_incarnation: None,
         });
         (state, source, recipient)
     }
@@ -1060,7 +1107,7 @@ mod tests {
             state.objects[&faerie].counters.get(&CounterType::Stun),
             Some(&1)
         );
-        assert!(events.iter().any(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1 } if *object_id == faerie)));
+        assert!(events.iter().any(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == faerie)));
         assert!(!events
             .iter()
             .any(|event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == faerie)));
@@ -1183,7 +1230,7 @@ mod tests {
             .transient_continuous_effects
             .iter()
             .all(|effect| effect.id != duration_id));
-        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1 } if *object_id == faerie)).count(), 1);
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == faerie)).count(), 1);
     }
 
     #[test]

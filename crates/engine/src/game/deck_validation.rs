@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::database::legality::{LegalityFormat, LegalityStatus};
+use crate::database::synthesis::{commander_qualification, CommanderQualification};
 use crate::database::CardDatabase;
 use crate::game::ante::face_uses_ante;
 use crate::game::companion::{
@@ -158,6 +159,154 @@ pub fn signature_spell_selection_policy(
     SignatureSpellSelectionPolicy::Required { candidates }
 }
 
+/// Describes where a candidate request lists its designated commander copies.
+/// CR 903.5a counts commanders as part of the deck. CR 903.13f(2)
+/// allows multiple same-name copies from a Commander Draft pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommanderDeckComposition {
+    /// Main-deck occurrences include the designated copies.
+    CommandersInside,
+    /// Designated copies are listed separately from the main-deck occurrences.
+    CommandersOutside,
+}
+
+/// Returns the first available main-deck occurrence of each card eligible for
+/// the selected format, in main-deck order. Counts by resolved card, so two
+/// printing rows or two spellings of one card are two copies. Pairing and
+/// whole-deck legality are left to `can_pair_commanders` and
+/// `evaluate_deck_compatibility`.
+pub fn commander_candidates(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    composition: CommanderDeckComposition,
+) -> Vec<String> {
+    let format = match request.selected_format.as_ref().map(SelectedFormat::tag) {
+        None | Some(GameFormat::Horde) => {
+            if horde_survivor_format(request) != Some(SurvivorDeckFormat::Commander) {
+                return Vec::new();
+            }
+            GameFormat::Horde
+        }
+        Some(format) => format,
+    };
+    let main_counts = resolved_name_counts(db, request.main_deck.iter().map(String::as_str));
+    let designation_counts = resolved_name_counts(db, request.commander.iter().map(String::as_str));
+    let mut seen = HashSet::new();
+    request
+        .main_deck
+        .iter()
+        .filter_map(|name| {
+            let face = db.get_face_by_name(name)?;
+            if !is_card_commander_eligible_for_format(face, format) {
+                return None;
+            }
+            let key = canonical_deck_count_key(db, name);
+            let designated = designation_counts.get(&key).copied().unwrap_or_default();
+            let available = match composition {
+                CommanderDeckComposition::CommandersInside => main_counts[&key] > designated,
+                CommanderDeckComposition::CommandersOutside => designated == 0,
+            };
+            (available && seen.insert(key)).then(|| name.clone())
+        })
+        .collect()
+}
+
+/// A counted main-deck row for unmarked Commander inference.
+#[derive(Deserialize)]
+pub struct CommanderInferenceRow {
+    pub name: String,
+    #[serde(deserialize_with = "deserialize_commander_inference_count")]
+    pub count: u64,
+}
+
+fn deserialize_commander_inference_count<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let count = f64::deserialize(deserializer)?;
+    if count.is_nan() || count < 0.0 || (count.is_finite() && count.fract() != 0.0) {
+        return Err(serde::de::Error::custom(
+            "expected a non-negative integer count",
+        ));
+    }
+    // Rust's saturating float cast also handles oversized parsed quantities.
+    Ok(count as u64)
+}
+
+/// Infers a commander from the counted main deck of an unmarked import.
+pub fn infer_commander(
+    db: &CardDatabase,
+    main: &[CommanderInferenceRow],
+    selected_format: Option<GameFormat>,
+) -> Option<String> {
+    let format = FormatConfig::commander();
+    // CR 903.5a: the potential commander is still included in the main deck.
+    let total = main
+        .iter()
+        .map(|row| row.count)
+        .fold(0, u64::saturating_add);
+    let total = usize::try_from(total).ok()?;
+    if !format.deck_size.accepts(total) {
+        return None;
+    }
+    let selected = match selected_format {
+        Some(tag)
+            if tag.commander_pairing().admits_count(1)
+                && tag.deck_size_subject() == DeckSizeSubject::MainDeckAndCommanders =>
+        {
+            Some(FormatConfig::for_format(tag).ok()?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
+
+    let mut positive_rows = main.iter().filter(|row| row.count > 0);
+    // The size check bounds every positive row and bucket to 100 cards.
+    let counts = weighted_resolved_name_counts(
+        db,
+        positive_rows
+            .clone()
+            .map(|row| (row.name.as_str(), row.count as u32)),
+    );
+    // CR 100.2a / CR 903.5b / CR 101.1: basic lands and printed copy
+    // limits are exceptions to the ordinary Commander singleton cap.
+    if counts.iter().any(|(key, &count)| {
+        let exceeds_limit = |rules| {
+            matches!(max_deck_copies(db, key, rules), DeckCopyLimit::UpTo(limit) if count > limit)
+        };
+        exceeds_limit(&format) || selected.as_ref().is_some_and(exceeds_limit)
+    }) {
+        return None;
+    }
+
+    positive_rows.find_map(|row| {
+        let key = canonical_deck_count_key(db, &row.name);
+        let face = db.get_face_by_name(&row.name)?;
+        // CR 702.124k: a pairing-only Background cannot fill a lone slot.
+        if counts[&key] != 1
+            || commander_qualification(face)
+                == CommanderQualification::OnlyAlongsideChooseABackground
+        {
+            return None;
+        }
+        let eligible = match selected_format {
+            Some(GameFormat::PauperCommander) => {
+                (CommanderVariantRules::pauper_commander().eligible)(face)
+            }
+            Some(tag) => {
+                is_commander_eligible(face) && is_card_commander_eligible_for_format(face, tag)
+            }
+            None => is_commander_eligible(face),
+        };
+        let fits_selected_size = selected.as_ref().is_none_or(|rules| {
+            effective_deck_size_rule(db, rules.deck_size, std::slice::from_ref(&row.name))
+                .accepts(total)
+        });
+        (eligible && fits_selected_size).then(|| row.name.clone())
+    })
+}
+
 /// Returns eligible companion cards that can be used with the deck under the
 /// selected format. Candidate evaluation uses the same typed predicate as
 /// pregame reveal validation and respects format minimum deck sizes.
@@ -259,6 +408,13 @@ pub struct DeckCompatibilityResult {
     /// Each entry is a single-letter color code: "W", "U", "B", "R", or "G".
     #[serde(default)]
     pub color_identity: Vec<String>,
+    /// CR 903.4 + CR 903.4b: the commanders' color identity, in WUBRG order: their printed
+    /// identities plus the colors the deck fixes for a pre-game color choice, the identity
+    /// the commander validators check every card against. Empty when the deck names no
+    /// commander. Unlike `color_identity`, a card outside the commanders' identity never
+    /// widens it.
+    #[serde(default)]
+    pub commander_color_identity: Vec<ManaColor>,
     /// Per-color distribution of known main-deck cards, in WUBRG order.
     #[serde(default)]
     pub color_distribution: Vec<DeckColorDistributionEntry>,
@@ -277,6 +433,24 @@ pub struct DeckCompatibilityResult {
 pub struct UnsupportedCard {
     pub name: String,
     pub gaps: Vec<String>,
+    /// The same gaps as `gaps`, in the order and shape the coverage report uses,
+    /// each with the printed clause or unhandled feature that makes the card
+    /// unsupported. The deck editor shows these as the reasons. Built by the
+    /// report's own authority (`CardFaceCoverage::explained_gap_details`), so for
+    /// a face the two are equal except for the deck-only entry-projection gaps
+    /// (`ENTRY_PROJECTION_GAP`, `ENTRY_CONSUMER_GAP`), which the verdict lists
+    /// and the report omits by policy. Those two carry the engine's own
+    /// plain-English explanation of the projection limit, not a printed clause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gap_details: Vec<crate::game::coverage::GapDetail>,
+    /// Every deck-request spelling (main, sideboard, commander, signature
+    /// spell, companion) that resolves to this card, sorted and deduplicated,
+    /// byte-exact as requested. The deck editor keys its unsupported-reason
+    /// lookup by the entry spelling the user typed, so a composite, glued or
+    /// alias spelling ("Fire//Ice", "Fire/Ice", "Nazgul") must be listed here
+    /// to reach the same card as its resolved face name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_names: Vec<String>,
     /// Number of copies of this card in the deck (main + sideboard + commander).
     #[serde(default = "default_one")]
     pub copies: usize,
@@ -324,6 +498,7 @@ pub fn evaluate_deck_compatibility(
     // time, so they are never BO3-ready regardless of slot occupancy.
     let bo3_ready = !request.sideboard.is_empty() && request.commander.is_empty();
     let color_identity = collect_color_identity(db, request);
+    let commander_color_identity = collect_commander_color_identity(db, request);
     let color_distribution = collect_main_deck_color_distribution(db, request);
 
     let (mut selected_format_compatible, mut selected_format_reasons) =
@@ -362,7 +537,7 @@ pub fn evaluate_deck_compatibility(
     ) && selected_format_reasons == [CUSTOM_FORMAT_UNRESOLVED.to_string()]
     {
         selected_format_compatible = None;
-        selected_format_reasons = Vec::new();
+        selected_format_reasons.clear();
     }
 
     let coverage = evaluate_deck_coverage(db, request);
@@ -376,6 +551,7 @@ pub fn evaluate_deck_compatibility(
         selected_format_compatible,
         selected_format_reasons,
         color_identity,
+        commander_color_identity,
         color_distribution,
         coverage: Some(coverage),
         format_legality,
@@ -426,6 +602,7 @@ fn evaluate_deck_compatibility_summary(
         selected_format_compatible,
         selected_format_reasons,
         color_identity: collect_color_identity(db, request),
+        commander_color_identity: collect_commander_color_identity(db, request),
         color_distribution: collect_main_deck_color_distribution(db, request),
         coverage: None,
         format_legality: BTreeMap::new(),
@@ -1902,14 +2079,10 @@ fn evaluate_commander_with_format(
         }
     }
 
-    // CR 903.4: Each non-commander card's color identity must be a subset of
-    // the commander(s)' combined color identity.
-    let mut commander_identity = HashSet::new();
-    for name in &request.commander {
-        if let Some(face) = db.get_face_by_name(name) {
-            commander_identity.extend(card_color_identity(face));
-        }
-    }
+    // CR 903.4 + CR 903.4b: Each non-commander card's color identity must be a subset of
+    // the commander(s)' combined color identity, including a color a commander chose before
+    // the game begins.
+    let commander_identity = request_commander_color_identity(db, request);
     let identity_violations = color_identity_violations(
         db,
         &request.main_deck,
@@ -2066,12 +2239,13 @@ fn evaluate_brawl(
         ));
     }
 
-    // CR 903.4: Each non-commander card's color identity must be a subset of
-    // the commander's color identity.
+    // CR 903.4 + CR 903.12a + CR 903.4b: Each non-commander card's color identity must be a
+    // subset of the commander's color identity, including a color the commander chose before
+    // the game begins (Brawl uses the normal Commander rules).
     if request.commander.len() == 1 {
         let cmd_name = &request.commander[0];
-        if let Some(face) = db.get_face_by_name(cmd_name) {
-            let commander_identity = card_color_identity(face);
+        if db.get_face_by_name(cmd_name).is_some() {
+            let commander_identity = request_commander_color_identity(db, request);
             // Same CR 903.5c subset check as the other command-zone formats —
             // share the one authority instead of re-deriving it, so the
             // command-zone skip and the violation keys stay resolved on both
@@ -2280,12 +2454,9 @@ fn evaluate_tiny_leaders(
         ));
     }
 
-    let mut commander_identity = HashSet::new();
-    for name in &request.commander {
-        if let Some(face) = db.get_face_by_name(name) {
-            commander_identity.extend(card_color_identity(face));
-        }
-    }
+    // CR 903.4 + CR 903.4b: the commanders' identity, including a color a commander chose
+    // before the game begins, bounds both the identity and the basic-land-type checks below.
+    let commander_identity = request_commander_color_identity(db, request);
 
     let mut identity_violations = BTreeSet::new();
     let mut basic_land_type_violations = BTreeSet::new();
@@ -3315,7 +3486,6 @@ fn quick_commander_check(
         ));
     }
 
-    let mut commander_identity = HashSet::new();
     for name in &request.commander {
         let Some(face) = db.get_face_by_name(name) else {
             return QuickCheckResult::unknown(name);
@@ -3323,8 +3493,10 @@ fn quick_commander_check(
         if !(rules.eligible)(face) {
             return QuickCheckResult::incompatible(format!("{}: {name}", rules.eligibility_error));
         }
-        commander_identity.extend(card_color_identity(face));
     }
+    // CR 903.4 + CR 903.4b: the full-path twin's commander identity, including a color a
+    // commander chose before the game begins.
+    let commander_identity = request_commander_color_identity(db, request);
     if request.commander.len() == 2 {
         let face_a = db.get_face_by_name(&request.commander[0]);
         let face_b = db.get_face_by_name(&request.commander[1]);
@@ -3812,9 +3984,17 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
     // entry counted once — not N entries each claiming the full copy count.
     let mut copy_counts: HashMap<String, usize> = HashMap::new();
     let mut unique_names: HashMap<String, &str> = HashMap::new();
+    // Every requested spelling per canonical key, keyed by the same
+    // `canonical_deck_count_key` as `unique_names`, so an unsupported card can
+    // state the spellings the deck editor must key its reason lookup by.
+    let mut spellings: HashMap<String, BTreeSet<String>> = HashMap::new();
     for name in all_deck_cards(request) {
         let canonical = canonical_deck_count_key(db, name);
         *copy_counts.entry(canonical.clone()).or_insert(0) += 1;
+        spellings
+            .entry(canonical.clone())
+            .or_default()
+            .insert(name.to_string());
         unique_names.entry(canonical).or_insert(name);
     }
 
@@ -3843,7 +4023,14 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
                 let copies = copy_counts.get(canonical).copied().unwrap_or(1);
                 unsupported_cards.push(UnsupportedCard {
                     name: face.name.clone(),
+                    entry_names: spellings
+                        .get(canonical)
+                        .map(|names| names.iter().cloned().collect())
+                        .unwrap_or_default(),
                     gaps: coverage.gap_handlers(),
+                    // The census is looked up by the database export key, which
+                    // `lookup_key` resolves for an alias or composite spelling too.
+                    gap_details: coverage.explained_gap_details(&db.lookup_key(name), face),
                     oracle_text: face.oracle_text.clone(),
                     parse_details: coverage.parse_details,
                     copies,
@@ -3987,6 +4174,223 @@ pub fn card_color_identity(face: &CardFace) -> HashSet<ManaColor> {
     colors
 }
 
+/// CR 903.4b: how a group of counted cards fixes its commanders' pre-game color choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PregameChoiceFit {
+    /// No commander chooses its color before the game begins.
+    NoChoice,
+    /// The colors the cards need beyond the commanders' printed identity fit the number of
+    /// choices, so they are the choice. A choice the cards leave open adds no color.
+    Covers(Vec<ManaColor>),
+    /// The cards need more colors than the commanders choose, so no choice makes every card
+    /// legal (CR 903.5c). The colors are the choice the validators report against.
+    Exceeds(Vec<ManaColor>),
+}
+
+/// CR 903.4b: fits `cards` to the pre-game color choices of `commanders`.
+///
+/// Both arguments are counted faces, as [`pregame_chosen_colors`] documents.
+///
+/// 1. The choice count is, over the commanders that choose a color before the game begins,
+///    the sum of copies times the colors each chooses. Without one the result is
+///    [`PregameChoiceFit::NoChoice`] and the cards are never read, which is the branch nearly
+///    every deck takes.
+/// 2. The printed identity is the commanders' own identities combined (CR 903.4 +
+///    CR 702.124c).
+/// 3. A card needs the choice to supply its colors outside the printed identity. A card with
+///    none, such as a commander listed in its own deck, changes nothing.
+/// 4. When the needed colors fit the choice count, they are the choice. A choice the cards
+///    leave open adds no color: asking the player for it is a current limitation, pending
+///    phase-rs/phase#5819.
+/// 5. When the needed colors exceed the choice count, no choice makes every card legal
+///    (CR 903.5c), and the result names the choice the validators report against.
+///
+/// Colors are in WUBRG order, without duplicates.
+fn fit_pregame_choice<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    cards: impl IntoIterator<Item = (&'a CardFace, u32)>,
+) -> PregameChoiceFit {
+    let mut choice_count: usize = 0;
+    let mut printed_identity: HashSet<ManaColor> = HashSet::new();
+    for (face, copies) in commanders {
+        printed_identity.extend(card_color_identity(face));
+        if let Some(choice) = face.pregame_color_choice {
+            // Copies can arrive from a transport payload as any count, so the sum saturates
+            // instead of overflowing. Five choices already cover every color.
+            let copy_count = usize::try_from(*copies).unwrap_or(usize::MAX);
+            let colors_chosen = choice.color_count().saturating_mul(copy_count);
+            choice_count = choice_count.saturating_add(colors_chosen);
+        }
+    }
+    if choice_count == 0 {
+        return PregameChoiceFit::NoChoice;
+    }
+
+    let mut needed_colors: HashSet<ManaColor> = HashSet::new();
+    let mut copies_needing_colors: Vec<(HashSet<ManaColor>, u32)> = Vec::new();
+    for (face, copies) in cards {
+        let extra_colors: HashSet<ManaColor> = card_color_identity(face)
+            .difference(&printed_identity)
+            .copied()
+            .collect();
+        if extra_colors.is_empty() {
+            continue;
+        }
+        needed_colors.extend(&extra_colors);
+        copies_needing_colors.push((extra_colors, copies));
+    }
+
+    let needed_in_wubrg: Vec<ManaColor> = ManaColor::ALL
+        .into_iter()
+        .filter(|color| needed_colors.contains(color))
+        .collect();
+    if needed_in_wubrg.len() <= choice_count {
+        return PregameChoiceFit::Covers(needed_in_wubrg);
+    }
+
+    // Which choice the report assumes is this engine's reporting policy, not a rule: no
+    // choice makes the cards legal, so the choice that admits the most copies (ties to the
+    // earlier WUBRG color list) leaves the fewest cards to remove. Mask order is not that
+    // order once two colors are chosen, so the comparison is explicit.
+    //
+    // At most five colors are needed, so there are at most 32 masks to try.
+    let mask_count = 1_u32 << needed_in_wubrg.len();
+    let best_fit = (0..mask_count)
+        .filter(|mask| mask.count_ones() as usize == choice_count)
+        .map(|mask| {
+            let candidate: Vec<ManaColor> = needed_in_wubrg
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| (mask & (1_u32 << *index)) != 0)
+                .map(|(_, color)| *color)
+                .collect();
+            let admitted_copies: u64 = copies_needing_colors
+                .iter()
+                .filter(|(extra_colors, _)| {
+                    extra_colors.iter().all(|color| candidate.contains(color))
+                })
+                .map(|(_, copies)| u64::from(*copies))
+                .sum();
+            (admitted_copies, candidate)
+        })
+        .max_by(|(left_copies, left_colors), (right_copies, right_colors)| {
+            left_copies
+                .cmp(right_copies)
+                .then_with(|| right_colors.cmp(left_colors))
+        })
+        .map(|(_, candidate)| candidate)
+        .expect("a choice count below the needed colors always leaves a candidate subset");
+    PregameChoiceFit::Exceeds(best_fit)
+}
+
+/// CR 903.4b: the colors a deck fixes for its commanders' pre-game color choices.
+///
+/// CR 903.4b: "If a commander has a static ability that causes a player to choose its color
+/// before the game begins, that choice applies during deck construction and throughout the
+/// game, even as the commander changes zones. That choice affects the commander's color
+/// identity. The player reveals that choice as they put their commander into the command zone
+/// before the game begins. See rules 103.2c and 607.2p."
+///
+/// `commanders` and `starting_deck` are counted faces: each `(face, copies)` pair stands for
+/// `copies` cards of one face. The validators pass one copy per listed name, and the deck
+/// loader passes `DeckEntry::count`, so two commanders of one name make two choices
+/// (CR 903.13e) wherever the choice is computed.
+///
+/// The starting deck fixes the choice first, because every card in it must fit the commanders'
+/// color identity (CR 903.5c). The companion is a card outside the game (CR 702.139a), so it
+/// joins the choice only when one choice covers it and the starting deck together. Otherwise
+/// the starting deck alone fixes the choice, and [`companion_fits_commander_identity`] refuses
+/// the companion. `fit_pregame_choice` says how cards fix a choice, including the choice the
+/// validators report against when the starting deck needs more colors than the commanders
+/// choose.
+///
+/// Returns the chosen colors in WUBRG order, without duplicates.
+pub fn pregame_chosen_colors<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)> + Clone,
+    companion: Option<&'a CardFace>,
+) -> Vec<ManaColor> {
+    if let Some(companion) = companion {
+        let with_companion = starting_deck.clone().chain(std::iter::once((companion, 1)));
+        if let PregameChoiceFit::Covers(colors) = fit_pregame_choice(commanders, with_companion) {
+            return colors;
+        }
+    }
+    match fit_pregame_choice(commanders, starting_deck) {
+        PregameChoiceFit::NoChoice => Vec::new(),
+        PregameChoiceFit::Covers(colors) | PregameChoiceFit::Exceeds(colors) => colors,
+    }
+}
+
+/// CR 903.11a + CR 903.4b: whether a companion fits its commanders' color identity during deck
+/// construction.
+///
+/// A companion inside the commanders' printed identity fits whatever they choose. One that
+/// needs a chosen color fits only when one choice covers the colors the starting deck and the
+/// companion need together: the starting deck must fit the choice (CR 903.5c), so the
+/// companion can take only a choice the starting deck leaves open. The choice the validators
+/// report against, for a starting deck no choice makes legal, never admits one. The arguments
+/// are counted faces, as [`pregame_chosen_colors`] documents.
+pub fn companion_fits_commander_identity<'a>(
+    commanders: &[(&'a CardFace, u32)],
+    starting_deck: impl Iterator<Item = (&'a CardFace, u32)>,
+    companion: &'a CardFace,
+) -> bool {
+    let printed_identity: HashSet<ManaColor> = commanders
+        .iter()
+        .flat_map(|(face, _)| card_color_identity(face))
+        .collect();
+    if card_color_identity(companion).is_subset(&printed_identity) {
+        return true;
+    }
+    let with_companion = starting_deck.chain(std::iter::once((companion, 1)));
+    matches!(
+        fit_pregame_choice(commanders, with_companion),
+        PregameChoiceFit::Covers(_)
+    )
+}
+
+/// CR 903.4 + CR 903.4b: this request's commanders' color identity during deck construction.
+///
+/// The commanders' printed identities combined (CR 702.124c), plus the colors the deck fixes
+/// for their pre-game color choices ([`pregame_chosen_colors`]). The one place deck
+/// construction derives a request's commander identity: the validators
+/// `evaluate_commander_with_format`, `quick_commander_check`, `evaluate_brawl` and
+/// `evaluate_tiny_leaders` check against it, and `DeckCompatibilityResult` reports it as
+/// `commander_color_identity`. Each listed commander that resolves counts as one copy, so two
+/// commanders of one name make two choices (CR 903.13e). The main deck fixes the choice, and
+/// the registered companion joins it when one choice covers both. A deck registers at most one
+/// companion (`validate_commander_companion` refuses more), so only the first is read. The
+/// sideboard never fixes the choice: it is set aside before the starting deck is fixed
+/// (CR 103.2a), and Commander games use none (CR 903.5e). An unknown name resolves to no face
+/// and is skipped, as the legality checks already report it.
+fn request_commander_color_identity(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> HashSet<ManaColor> {
+    let commanders: Vec<(&CardFace, u32)> = request
+        .commander
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1))
+        .collect();
+    let main_deck = request
+        .main_deck
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1));
+    let companion = request
+        .companion
+        .first()
+        .and_then(|name| db.get_face_by_name(name));
+    let mut identity: HashSet<ManaColor> = commanders
+        .iter()
+        .flat_map(|(face, _)| card_color_identity(face))
+        .collect();
+    identity.extend(pregame_chosen_colors(&commanders, main_deck, companion));
+    identity
+}
+
 /// Collects the combined color identity of all cards in the deck from their mana costs
 /// and color overrides, returned as single-letter codes in WUBRG order.
 fn collect_color_identity(db: &CardDatabase, request: &DeckCompatibilityRequest) -> Vec<String> {
@@ -4006,6 +4410,19 @@ fn collect_color_identity(db: &CardDatabase, request: &DeckCompatibilityRequest)
         .iter()
         .filter(|c| colors.contains(c))
         .map(mana_color_letter)
+        .collect()
+}
+
+/// The request's commanders' color identity ([`request_commander_color_identity`]) in WUBRG
+/// order, for the deck builder to show as the engine computed it.
+fn collect_commander_color_identity(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> Vec<ManaColor> {
+    let identity = request_commander_color_identity(db, request);
+    ManaColor::ALL
+        .into_iter()
+        .filter(|color| identity.contains(color))
         .collect()
 }
 
@@ -4255,16 +4672,32 @@ enum CommandZoneNetting {
     CountVerbatim,
 }
 
+fn resolved_name_counts<'a>(
+    db: &CardDatabase,
+    names: impl IntoIterator<Item = &'a str>,
+) -> HashMap<String, u32> {
+    weighted_resolved_name_counts(db, names.into_iter().map(|name| (name, 1)))
+}
+
+fn weighted_resolved_name_counts<'a>(
+    db: &CardDatabase,
+    rows: impl IntoIterator<Item = (&'a str, u32)>,
+) -> HashMap<String, u32> {
+    let mut counts = HashMap::new();
+    for (name, count) in rows {
+        *counts
+            .entry(canonical_deck_count_key(db, name))
+            .or_insert(0) += count;
+    }
+    counts
+}
+
 fn combined_copy_counts(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
     netting: CommandZoneNetting,
 ) -> HashMap<String, u32> {
-    let mut counts: HashMap<String, u32> = HashMap::new();
-    for name in construction_deck_cards(request) {
-        let canonical = canonical_deck_count_key(db, name);
-        *counts.entry(canonical).or_insert(0) += 1;
-    }
+    let mut counts = resolved_name_counts(db, construction_deck_cards(request));
     if netting == CommandZoneNetting::CountVerbatim {
         return counts;
     }
@@ -4295,22 +4728,16 @@ fn combined_copy_counts(
     // spell name one card — netting two copies away against a single main-deck
     // listing and hiding a genuine CR 903.5b violation. Netting must be the
     // exact CR 903.5a double-listing correction, never a blanket amnesty.
-    let mut main_deck_occurrences: HashMap<String, u32> = HashMap::new();
-    for name in &request.main_deck {
-        *main_deck_occurrences
-            .entry(canonical_deck_count_key(db, name))
-            .or_insert(0) += 1;
-    }
-    let mut command_zone_entries: HashMap<String, u32> = HashMap::new();
-    for entry in request
-        .commander
-        .iter()
-        .chain(request.signature_spell.iter())
-    {
-        *command_zone_entries
-            .entry(canonical_deck_count_key(db, entry))
-            .or_insert(0) += 1;
-    }
+    let main_deck_occurrences =
+        resolved_name_counts(db, request.main_deck.iter().map(String::as_str));
+    let command_zone_entries = resolved_name_counts(
+        db,
+        request
+            .commander
+            .iter()
+            .chain(&request.signature_spell)
+            .map(String::as_str),
+    );
     for (canonical, command_copies) in command_zone_entries {
         let netted = command_copies.min(
             main_deck_occurrences
@@ -4794,6 +5221,74 @@ fn summarize_cards(prefix: &str, cards: &BTreeSet<String>, max_names: usize) -> 
         listed.push(format!("+{} more", cards.len() - max_names));
     }
     format!("{prefix}: {}", listed.join(", "))
+}
+
+/// Returns the modeled per-card picker eligibility for `format`. Ordinary
+/// Commander uses CR 903.3. The per-card export and `commander_candidates`
+/// share this dispatch.
+pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat) -> bool {
+    // EXHAUSTIVE, deliberately: the `_ => false` this replaced is what made
+    // `GameFormat::CommanderDraft` silently answer "no card can be your
+    // commander" the moment the format became selectable. A wildcard here
+    // re-arms that for the next format, so every arm is named.
+    match format {
+        GameFormat::Commander | GameFormat::DuelCommander => is_commander_eligible(face),
+        // CR 903.3, unchanged by CR 810 seating: 2HG Commander decks
+        // designate commanders under Commander's own predicate.
+        GameFormat::TwoHeadedGiantCommander => is_commander_eligible(face),
+        // CR 904.13a + CR 903.3: Archenemy Commander decks designate
+        // commanders under Commander's own predicate.
+        GameFormat::ArchenemyCommander => is_commander_eligible(face),
+        GameFormat::PauperCommander => is_commander_eligible(face),
+        // CR 903.3, unchanged by CR 903.13f: the CR 903.13f(3) grant
+        // affects PAIRING, not eligibility, so Commander Draft uses
+        // Commander's own predicate.
+        GameFormat::CommanderDraft => is_commander_eligible(face),
+        GameFormat::FreeformCommander => is_freeform_commander_eligible(face),
+        GameFormat::TinyLeaders => is_tiny_leader_eligible(face),
+        GameFormat::Oathbreaker => face.is_oathbreaker,
+        GameFormat::Brawl | GameFormat::HistoricBrawl => is_brawl_commander_eligible(face),
+        // Horde is per-config (Commander-format survivors designate a
+        // standard-EDH-eligible commander; Constructed survivors have no
+        // commander slot and never consult this). Answer the EDH
+        // predicate: the only caller that can exist is the Commander
+        // horde's deck builder, and `false` here would silently tell it
+        // no card can be its commander.
+        GameFormat::Horde => is_commander_eligible(face),
+        // CR 903.3's commander eligibility test applies unchanged —
+        // planar doesn't change eligibility.
+        GameFormat::PlanechaseCommander => is_commander_eligible(face),
+        // Formats without a commander designation: nothing can be designated.
+        GameFormat::Standard
+        | GameFormat::Pioneer
+        | GameFormat::Modern
+        | GameFormat::Premodern
+        | GameFormat::Legacy
+        | GameFormat::Vintage
+        | GameFormat::Historic
+        | GameFormat::Timeless
+        | GameFormat::Pauper
+        | GameFormat::Momir
+        | GameFormat::Planechase
+        | GameFormat::Archenemy
+        | GameFormat::FreeForAll
+        | GameFormat::TwoHeadedGiant
+        | GameFormat::Limited
+        | GameFormat::Freeform
+        | GameFormat::Dandan => false,
+        // Phase 1d wired a real custom-format deck-legality evaluator
+        // (`evaluate_custom_format`), but it is scoped to non-command-zone
+        // (constructed-shaped) custom formats — a command-zone custom
+        // (`CommandZoneMode::Enabled`, the shape a saved Commander/Brawl/
+        // Tiny-Leaders/Oathbreaker lobby produces) fails closed there too.
+        // This function also only ever receives a bare `GameFormat`, never
+        // the resolved `CommanderEligibilityRule` a command-zone custom
+        // format declares, so eligibility genuinely cannot be answered
+        // here regardless. `false` is the fail-closed reading — a
+        // permissive `true` would offer an unvalidated card as a
+        // commander.
+        GameFormat::Custom(_) => false,
+    }
 }
 
 /// CR 903.3: A card is eligible to be a commander if it is a legendary creature
@@ -6950,7 +7445,7 @@ mod tests {
         // The verdict and the candidate list are two surfaces over one rule.
         assert_eq!(
             verdict.selected_format_compatible == Some(true),
-            candidates.contains(&"Yorion, Sky Nomad".to_string()),
+            candidates.iter().any(|i| i == "Yorion, Sky Nomad"),
             "compatibility verdict and candidate list must agree: {:?}",
             verdict.selected_format_reasons
         );
@@ -7076,7 +7571,7 @@ mod tests {
 
         let candidates = companion_candidates(&db, &request);
         assert!(
-            !candidates.contains(&"Lurrus".to_string()),
+            !candidates.iter().any(|i| i == "Lurrus"),
             "Lurrus must not be eligible when a second Lurrus copy remains in the starting main deck"
         );
 

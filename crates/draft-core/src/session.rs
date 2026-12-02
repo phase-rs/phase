@@ -2683,7 +2683,7 @@ fn apply_submit_deck(
     main_deck: Vec<String>,
     commanders: Vec<String>,
     companion: Option<String>,
-    printings: Vec<DeckPrinting>,
+    mut printings: Vec<DeckPrinting>,
 ) -> Result<Vec<DraftDelta>, DraftError> {
     if !session.deck_submission_open() {
         return Err(DraftError::InvalidTransition {
@@ -2744,6 +2744,11 @@ fn apply_submit_deck(
         DraftSeat::Human { player_id, .. } => *player_id,
         DraftSeat::Bot { .. } => PlayerId(seat),
     };
+
+    // Fresh draft submissions carry owner art only.
+    for row in &mut printings {
+        row.printing.finish = None;
+    }
 
     session.submitted_decks.insert(
         player_id,
@@ -2822,6 +2827,42 @@ mod tests {
     use engine::game::deck_validation::draft_set_concessions;
 
     #[test]
+    fn submit_deck_keeps_printing_art_and_strips_finish() {
+        use engine::types::card_printing::{CardPrinting, DeckSection};
+
+        let (mut session, _) = test_session(2);
+        session.status = DraftStatus::Deckbuilding;
+        let art = CardPrinting::owner("m21", "260");
+        let mut printing = art.clone();
+        printing.finish = Some(serde_json::json!("etched"));
+
+        let deltas = apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: vec!["Plains".into(); 40],
+                commanders: Vec::new(),
+                companion: None,
+                printings: vec![DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Plains".into(),
+                    count: 2,
+                    printing,
+                }],
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let rows = &session.submitted_decks[&PlayerId(0)].printings;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].printing.set_code, art.set_code);
+        assert_eq!(rows[0].printing.collector_number, art.collector_number);
+        assert_eq!(rows[0].printing.finish, None);
+    }
+
+    #[test]
     fn submitted_printings_replace_atomically_and_clear_on_empty_resubmission() {
         use engine::types::card_printing::{CardPrinting, DeckSection};
         let (mut session, _) = test_session(2);
@@ -2837,10 +2878,7 @@ mod tests {
                     section: DeckSection::MainDeck,
                     name: name.into(),
                     count: 2,
-                    printing: CardPrinting {
-                        set_code: set.into(),
-                        collector_number: "001".into(),
-                    },
+                    printing: CardPrinting::owner(set, "001"),
                 })
                 .collect(),
         };
@@ -3882,8 +3920,8 @@ mod tests {
         let (mut session, _) = test_session(2);
         session.status = DraftStatus::Deckbuilding;
 
-        for seat in 0..2 {
-            session.pools[seat] = (0..42)
+        for (seat, pool) in session.pools.iter_mut().enumerate().take(2) {
+            *pool = (0..42)
                 .map(|i| DraftCardInstance {
                     instance_id: format!("s{seat}-card-{i}"),
                     name: format!("Card {i}"),
@@ -4074,8 +4112,8 @@ mod tests {
             },
         ];
         session.status = DraftStatus::Deckbuilding;
-        for seat in 0..2 {
-            session.pools[seat] = (0..42)
+        for (seat, pool) in session.pools.iter_mut().enumerate().take(2) {
+            *pool = (0..42)
                 .map(|i| DraftCardInstance {
                     instance_id: format!("s{seat}-card-{i}"),
                     name: format!("Card {i}"),
@@ -4171,8 +4209,8 @@ mod tests {
     fn premier_pod_reaches_pairing_then_match_in_progress() {
         let (mut session, _) = test_session(2);
         session.status = DraftStatus::Deckbuilding;
-        for seat in 0..2 {
-            session.pools[seat] = (0..42)
+        for (seat, pool) in session.pools.iter_mut().enumerate().take(2) {
+            *pool = (0..42)
                 .map(|i| DraftCardInstance {
                     instance_id: format!("s{seat}-card-{i}"),
                     name: format!("Card {i}"),
@@ -4375,8 +4413,8 @@ mod tests {
     fn swiss_pairings_include_bot_filled_seats() {
         let (mut session, _) = test_session(8);
         session.status = DraftStatus::Deckbuilding;
-        for seat in 2..8 {
-            session.seats[seat] = DraftSeat::Bot {
+        for (seat, slot) in session.seats.iter_mut().enumerate().take(8).skip(2) {
+            *slot = DraftSeat::Bot {
                 name: format!("Bot {seat}"),
             };
         }

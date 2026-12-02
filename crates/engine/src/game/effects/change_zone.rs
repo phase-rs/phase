@@ -2,22 +2,24 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
-use crate::game::game_object::AttachTarget;
+use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
-    ControllerRef, Duration, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
-    LibraryPosition, LibraryShuffleMode, OpponentMayScope, QuantityExpr, ResolvedAbility,
-    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
+    EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
+    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ChangeZoneMemberEntry, GameState, MassLibraryOrderBatch, MassLibraryOrderMember,
-    PendingCounterPostAction, PendingMassLibraryOrderBatches, PendingMassLibraryOrderChoice,
-    PendingZoneChangeDelivery, WaitingFor, ZoneOpponentChooserPurpose,
+    ChangeZoneArrangementPlan, ChangeZoneMemberEntry, GameState, MassLibraryOrderBatch,
+    MassLibraryOrderMember, PendingContinuation, PendingCounterPostAction,
+    PendingMassLibraryOrderBatches, PendingMassLibraryOrderChoice, PendingZoneChangeDelivery,
+    WaitingFor, ZoneChangeAnnouncement, ZoneDeliveryExileTracking, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -81,6 +83,18 @@ fn resolve_forward_result_search_attach_host(
         {
             None
         }
+        // CR 400.7: an event-subject host that became a new object names no host;
+        // the source's prior host must not stand in for it (CR 301.5e).
+        TargetFilter::ParentTarget
+            if targets.is_empty()
+                && crate::game::targeting::resolve_event_referent(
+                    state,
+                    ability,
+                    &TargetFilter::ParentTarget,
+                ) == crate::game::targeting::EventReferentBinding::Unfindable =>
+        {
+            None
+        }
         TargetFilter::ParentTarget => targets
             .first()
             .map(|target| match target {
@@ -92,10 +106,10 @@ fn resolve_forward_result_search_attach_host(
                 // ("return this … attached to that creature" — Dragon Breath,
                 // Smoke Shroud) bind ParentTarget to the trigger-event referent
                 // (entering creature), not the Aura's prior host.
-                crate::game::targeting::resolve_event_context_target(
+                crate::game::targeting::affected_event_context_target(
                     state,
+                    ability,
                     &TargetFilter::ParentTarget,
-                    ability.source_id,
                 )
                 .map(|target| match target {
                     TargetRef::Object(id) => AttachTarget::Object(id),
@@ -130,11 +144,12 @@ fn resolve_forward_result_search_attach_host(
             }
         }
         TargetFilter::TriggeringSource | TargetFilter::AttachedTo => {
-            crate::game::targeting::resolve_event_context_target(state, target, ability.source_id)
-                .map(|target| match target {
+            crate::game::targeting::affected_event_context_target(state, ability, target).map(
+                |target| match target {
                     TargetRef::Object(id) => AttachTarget::Object(id),
                     TargetRef::Player(id) => AttachTarget::Player(id),
-                })
+                },
+            )
         }
         TargetFilter::Player => targets
             .iter()
@@ -198,18 +213,26 @@ pub fn shuffle_library(state: &mut GameState, player: PlayerId, events: &mut Vec
 /// — so a `ChangeZone` selecting "from among" such a set must scan the
 /// members' actual zones, not the battlefield default.
 ///
+/// CR 730.3c: the reader scans the zones of what its membership predicate
+/// accepts, so the components of a merged permanent the producer moved are
+/// scanned too ([`crate::game::merge::tracked_set_found_objects`]); `reader`
+/// carries the D7 provenance. A `None` reader scans raw members only.
+///
 /// The `TrackedSetId(0)` sentinel resolves through the same chain-first binding
 /// authority as `matches_target_filter`. Returns `None` when the filter is not
 /// tracked-set-backed or the set is empty/unbound.
-fn tracked_set_member_zones(state: &GameState, filter: &TargetFilter) -> Option<Vec<Zone>> {
+fn tracked_set_member_zones(
+    state: &GameState,
+    filter: &TargetFilter,
+    reader: Option<&ResolvedAbility>,
+) -> Option<Vec<Zone>> {
     let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, filter.clone());
-    let id = match &filter {
-        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => *id,
+    let (id, caused_by) = match &filter {
+        TargetFilter::TrackedSet { id } => (*id, None),
+        TargetFilter::TrackedSetFiltered { id, caused_by, .. } => (*id, caused_by.as_ref()),
         _ => return None,
     };
-    let zones = state
-        .tracked_object_sets
-        .get(&id)?
+    let zones = crate::game::merge::tracked_set_found_objects(state, id, reader, caused_by)
         .iter()
         .filter_map(|obj_id| state.objects.get(obj_id).map(|obj| obj.zone))
         .fold(Vec::new(), |mut zones, zone| {
@@ -224,17 +247,31 @@ fn tracked_set_member_zones(state: &GameState, filter: &TargetFilter) -> Option<
 /// Returns the zones scanned by a `ChangeZoneAll` before its target is resolved.
 /// Kept shared with compatibility validation so an archived mass-order prompt
 /// cannot admit cards from a zone the original producer would not have scanned.
+///
+/// No reader: no D7 provenance, so raw members (E3). The compatibility
+/// validator is that caller.
 pub(crate) fn change_zone_all_origin_zones(
     state: &GameState,
     origin: Option<Zone>,
     target: &TargetFilter,
+) -> Vec<Zone> {
+    change_zone_all_origin_zones_for_reader(state, origin, target, None)
+}
+
+/// [`change_zone_all_origin_zones`] for the resolving `reader`, which carries the
+/// CR 730.3c provenance that lets a merged permanent's components be scanned.
+pub(crate) fn change_zone_all_origin_zones_for_reader(
+    state: &GameState,
+    origin: Option<Zone>,
+    target: &TargetFilter,
+    reader: Option<&ResolvedAbility>,
 ) -> Vec<Zone> {
     let extracted = target.extract_zones();
     if !extracted.is_empty() {
         extracted
     } else if let Some(origin) = origin {
         vec![origin]
-    } else if let Some(zones) = tracked_set_member_zones(state, target) {
+    } else if let Some(zones) = tracked_set_member_zones(state, target, reader) {
         zones
     } else {
         vec![Zone::Battlefield]
@@ -408,6 +445,52 @@ pub(crate) fn resolve_enters_under_player(
     }
 }
 
+/// CR 609.3 + CR 402.3: a mandatory, rider-free hand pick takes what exists.
+///
+/// The printed hand class ("target opponent exiles two cards from their hand")
+/// lets its owner choose from however many cards the hand holds; a one-card
+/// hand still exiles that card (Aim for the Head, Vessel of Malignity, Witness
+/// the End rulings). This predicate is scoped to that mandatory, rider-free
+/// hand-origin exile only. A graveyard origin, an optional pick, an
+/// `optional_for` fan-out, and a rider that reads the pick's own outcome are
+/// outside this change's scope and keep their prior behavior unchanged; saying
+/// nothing about whether that behavior is right. (Egon, God of Death's counted
+/// graveyard exile is a resolution cost, CR 118.12 + CR 118.3, not evidence
+/// about ordinary graveyard-zone moves.)
+fn hand_pick_takes_what_exists(ability: &ResolvedAbility) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            ..
+        }
+    ) || ability.optional
+        || ability.optional_for.is_some()
+    {
+        return false;
+    }
+    let mut rider = ability.sub_ability.as_deref();
+    while let Some(node) = rider {
+        if node.condition.as_ref().is_some_and(reads_preceding_outcome) {
+            return false;
+        }
+        rider = node.sub_ability.as_deref();
+    }
+    true
+}
+
+/// CR 608.2c: "if you do" / "if you can't" riders gate on what the pick
+/// actually performed, so the pick's count cannot be clamped beneath them.
+fn reads_preceding_outcome(condition: &AbilityCondition) -> bool {
+    crate::types::ability::condition_depends_on_effect_performed(condition)
+        || matches!(
+            condition,
+            AbilityCondition::Not { condition }
+                if matches!(condition.as_ref(), AbilityCondition::ZoneChangedThisWay { .. })
+        )
+}
+
 /// CR 608.2c: Resolution-time choices use the resolved legal-cardinality bounds
 /// of the instruction, including a successful zero-card choice.
 fn resolution_choice_cardinality(
@@ -416,8 +499,32 @@ fn resolution_choice_cardinality(
     eligible_count: usize,
     up_to: bool,
 ) -> (usize, usize, bool) {
+    // CR 609.3: a mandatory, rider-free hand pick resolves its count against
+    // the hand's own population, so a short hand takes what exists instead of
+    // erroring out of `resolve_multi_target_bounds`. An unbound quantity (X, a
+    // named choice) keeps the ladder below.
+    if hand_pick_takes_what_exists(ability) {
+        if let Some(spec) = ability.multi_target.as_ref() {
+            if let Ok(bounds) = crate::game::ability_utils::resolve_multi_target_bounds(
+                state,
+                ability,
+                spec,
+                usize::MAX,
+            ) {
+                return (
+                    bounds.max.min(eligible_count),
+                    bounds.min.min(eligible_count),
+                    bounds.min != bounds.max,
+                );
+            }
+        }
+    }
+
     let Some(spec) = ability.multi_target.as_ref() else {
-        return (1, 0, up_to);
+        // CR 608.2d: the singular return from a settled instruction result
+        // requires choosing one card when a legal card is available.
+        let min_count = usize::from(ability.reads_return_result.is_some() && !up_to);
+        return (1, min_count, up_to);
     };
 
     match crate::game::ability_utils::resolve_multi_target_bounds(
@@ -464,6 +571,9 @@ fn resolution_zone_candidates(
         ability,
         filter_controller,
     );
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, target_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
     let terminal_shuffle_move = matches!(
         ability.effect,
         Effect::ChangeZone {
@@ -472,6 +582,19 @@ fn resolution_zone_candidates(
             ..
         }
     );
+    let recorded_arrivals = ability
+        .reads_return_result
+        .as_ref()
+        .map(|(result_id, spec)| {
+            if spec.destination != Zone::Graveyard || spec.recipient != ControllerRef::You {
+                return &[][..];
+            }
+            state
+                .active_return_result_occurrence
+                .and_then(|id| state.return_result_frames.get(&id))
+                .and_then(|frame| frame.get(result_id))
+                .map_or(&[][..], Vec::as_slice)
+        });
     state
         .objects
         .iter()
@@ -487,6 +610,25 @@ fn resolution_zone_candidates(
                 // chosen merged permanent this branch delivers whole; every
                 // other scan keeps the merge-base population (#10759).
                 && !(terminal_shuffle_move && state.is_absorbed_merge_component(**id))
+                // CR 108.2 + CR 400.3 + CR 400.7j + CR 608.2d: a return
+                // referring to this instruction's arrivals chooses a real card
+                // still in the controller's graveyard at its recorded identity.
+                && recorded_arrivals.is_none_or(|records| {
+                    object.is_represented_by_a_card()
+                        && state.object_in_players_zone(object, Zone::Graveyard, ability.controller)
+                        && records.iter().any(|record| {
+                            record.object_id == **id
+                                && (record.from_zone == Some(Zone::Battlefield)
+                                    // CR 730.3c: an absorbed component arrives
+                                    // without a separate battlefield departure.
+                                    || (record.from_zone.is_none()
+                                        && object.split_from_merge_survivor.is_some()))
+                                && record.to_zone == Zone::Graveyard
+                                && record.arrival.owner == ability.controller
+                                && record.recorded_zone_change_successor()
+                                    == Some(ObjectIncarnationRef::from_object(object))
+                        })
+                })
                 && crate::game::filter::matches_target_filter_for_zone(
                     state,
                     **id,
@@ -845,6 +987,9 @@ pub(crate) fn until_event_already_occurred(
         })
 }
 
+/// CR 400.7 + CR 603.2: the zone a move expects its object to be in — the
+/// effect's origin, or for an event referent the zone the trigger event put it
+/// in.
 fn expected_move_origin(
     state: &GameState,
     origin: Option<Zone>,
@@ -897,7 +1042,7 @@ pub(crate) fn bound_move_members(
 /// The single per-member test for "this object can no longer undergo the
 /// move": [`process_one_zone_move_with_terminal`] leaves such a member where it
 /// is, and the optional-move feasibility predicates below read the same test.
-fn zone_move_member_cannot_move(
+pub(crate) fn zone_move_member_cannot_move(
     state: &GameState,
     obj_id: ObjectId,
     expected_origin: Option<Zone>,
@@ -970,20 +1115,37 @@ pub(crate) fn optional_self_move_is_infeasible(
 /// explicit origin), ceased to exist (CR 111.7), or is an emblem (CR 114.5).
 /// Declining keeps an "If you do" rider (Academy Rector's search) from running:
 /// that clause checks whether the player chose the move (CR 118.12), and an
-/// impossible move can't be chosen (CR 608.2d). An empty binding stays feasible:
-/// `resolve` then reaches its untargeted zone-scan path, which this predicate
-/// does not model.
+/// impossible move can't be chosen (CR 608.2d). So is a referent that became a
+/// new object (CR 400.7). Any other empty binding stays feasible: `resolve` then
+/// reaches its untargeted zone-scan path, which this predicate does not model.
 pub(crate) fn optional_triggering_source_move_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     origin: Option<Zone>,
 ) -> bool {
+    if event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource) {
+        return true;
+    }
     let (members, expected_origin) =
         referent_move_members(state, ability, origin, &TargetFilter::TriggeringSource);
     !members.is_empty()
         && members
             .into_iter()
             .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
+}
+
+/// CR 400.7: the event names an object for this event-subject filter, and it has
+/// since become a new object (or phased out).
+fn event_referent_unfindable(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+) -> bool {
+    matches!(
+        filter,
+        TargetFilter::TriggeringSource | TargetFilter::EventTarget
+    ) && crate::game::targeting::resolve_event_referent(state, ability, filter)
+        == crate::game::targeting::EventReferentBinding::Unfindable
 }
 
 /// The zones an untargeted resolution-time move chooses from, and its eligible
@@ -1021,7 +1183,7 @@ fn untargeted_zone_pool(
             extracted
         } else if let Some(zone) = target_filter.extract_in_zone() {
             vec![zone]
-        } else if let Some(zones) = tracked_set_member_zones(state, target_filter) {
+        } else if let Some(zones) = tracked_set_member_zones(state, target_filter, Some(ability)) {
             zones
         } else {
             vec![Zone::Battlefield]
@@ -1184,10 +1346,194 @@ fn member_library_placement(
     }
 }
 
+/// CR 400.1 + CR 110.1: whether a change's population is battlefield-scoped —
+/// the filter carries no explicitly written zone constraint (`TargetFilter::population_zones()`
+/// is empty; "permanent" defaults to the battlefield), or names the battlefield
+/// alone. A population this move does not read from the battlefield cannot join
+/// a battlefield-coordinated joint group.
+fn battlefield_scoped_population(target: &TargetFilter) -> bool {
+    matches!(
+        target.population_zones().as_slice(),
+        [] | [Zone::Battlefield]
+    )
+}
+
+/// CR 603.2c + CR 608.2c: Detect the coordinated same-name mass-exile conjunct —
+/// a `ChangeZone` to Exile whose chained sub_ability is the same sentence's
+/// "and all other permanents with the same name as that permanent" mass exile
+/// (a `ChangeZoneAll` to Exile over `FilterProp::SameNameAsParentTarget`): the
+/// targeted move and the conjunct announce and settle as one logical event.
+///
+/// CR 608.2c: only compatible COORDINATED moves coalesce. Both moves must be
+/// battlefield-scoped ([`battlefield_scoped_population`], and no explicit
+/// non-battlefield origin) — the conjunct reads "all other permanents", a
+/// CR 110.1 battlefield population. A same-name instruction that scans other
+/// zones (Eradicate's "search its controller's graveyard, hand, and library for
+/// all cards with the same name … and exile them") is an independent later
+/// instruction, not the conjunct: it stays on the ordinary `ChangeZoneAll`
+/// path, where every member is read through its own origin zone, so its
+/// zone-exit triggers and its own trailing instruction (Eradicate's shuffle)
+/// keep the written order.
+pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    let sub = ability.sub_ability.as_deref()?;
+    let (parent_origin, parent_target) = match &ability.effect {
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            origin,
+            target,
+            ..
+        } => (*origin, target),
+        _ => return None,
+    };
+    if !battlefield_scoped_population(parent_target)
+        || parent_origin.is_some_and(|zone| zone != Zone::Battlefield)
+    {
+        return None;
+    }
+    let (sub_origin, sub_target) = match &sub.effect {
+        Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            origin,
+            target,
+            ..
+        } => (*origin, target),
+        _ => return None,
+    };
+    if !matches!(
+        sub_target,
+        TargetFilter::Typed(tf) if tf.properties.iter().any(|p| matches!(p, FilterProp::SameNameAsParentTarget))
+    ) {
+        return None;
+    }
+    if !battlefield_scoped_population(sub_target)
+        || sub_origin.is_some_and(|zone| zone != Zone::Battlefield)
+    {
+        return None;
+    }
+    Some(sub)
+}
+
+/// CR 608.2c + CR 609.3: Load migration for a look-and-split continuation
+/// saved before "exile one of them" chose from the looked-at remainder. That
+/// save carries the bottom step followed by `ChangeZone { Exile, ParentTarget }`
+/// and a bare tracked-set play grant; resumed as is, an exhausted remainder
+/// would exile the card put into hand. Rewrite it to the current shape: choose
+/// one card from the remainder still in the library, exile it, and grant play
+/// only to a card that actually reached exile. Every place a saved chain can
+/// wait is covered: a cast still being announced or paid for (each live
+/// pending cast), a stack entry not yet resolving (the spell or ability as
+/// cast), and a parked continuation. A save paused past the bottom step no
+/// longer shows its predecessor and stays on the runtime library redirect in
+/// `resolve`.
+pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
+    for owner in state.live_pending_cast_owners() {
+        if let Some(pending) = state.pending_cast_at_mut(owner) {
+            migrate_look_and_split_exile_chain(&mut pending.ability);
+        }
+    }
+    for entry in state.stack.iter_mut() {
+        if let Some(ability) = entry.ability_mut() {
+            migrate_look_and_split_exile_chain(ability);
+        }
+    }
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        migrate_look_and_split_exile_chain(&mut frame.pending.chain);
+    }
+}
+
+fn migrate_look_and_split_exile_chain(node: &mut ResolvedAbility) {
+    let is_bottom_of_looked_at_pile = matches!(
+        node.effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet { .. },
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    );
+    if is_bottom_of_looked_at_pile {
+        if let Some(exile) = node.sub_ability.as_deref_mut() {
+            if is_legacy_remainder_exile(exile) {
+                let mut exile = node.sub_ability.take().expect("checked above");
+                if let Effect::ChangeZone { origin, .. } = &mut exile.effect {
+                    *origin = Some(Zone::Library);
+                }
+                if let Some(Effect::GrantCastingPermission { target, .. }) = exile
+                    .sub_ability
+                    .as_deref_mut()
+                    .map(|grant| &mut grant.effect)
+                {
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                        filter: Box::new(TargetFilter::Any),
+                        caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                    };
+                }
+                let mut choose = (*exile).clone();
+                choose.effect = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Library,
+                    additional_zones: Vec::new(),
+                    zone_owner: Default::default(),
+                    filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                        vec![FilterProp::InZone {
+                            zone: Zone::Library,
+                        }],
+                    ))),
+                    chooser: Default::default(),
+                    candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Tracked,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: Default::default(),
+                    constraint: None,
+                };
+                choose.sub_ability = Some(exile);
+                node.sub_ability = Some(Box::new(choose));
+                return;
+            }
+        }
+    }
+    if let Some(sub) = node.sub_ability.as_deref_mut() {
+        migrate_look_and_split_exile_chain(sub);
+    }
+}
+
+/// The pre-migration exile step: an origin-less `ParentTarget` exile followed
+/// by a play grant over the bare chain set.
+fn is_legacy_remainder_exile(exile: &ResolvedAbility) -> bool {
+    matches!(
+        exile.effect,
+        Effect::ChangeZone {
+            origin: None,
+            destination: Zone::Exile,
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && exile.sub_ability.as_deref().is_some_and(|grant| {
+        matches!(
+            grant.effect,
+            Effect::GrantCastingPermission {
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    })
+}
+
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_arrivals(state, ability, events, &mut None, &mut None)
+}
+
+pub(super) fn resolve_with_arrivals(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
     let events_before = events.len();
     let (
@@ -1309,6 +1655,9 @@ pub fn resolve(
     // was put onto the stack (activated) or triggered (triggered) but before its
     // initial one-shot zone change, the object does not move.
     if until_event_already_occurred(state, ability, events) {
+        // CR 609.3 + CR 608.2c: nothing moved, so a following "this way"
+        // count reads 0 rather than an earlier chain step's count.
+        state.last_effect_count = Some(0);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -1331,9 +1680,10 @@ pub fn resolve(
     // looks the set up by exact id and would otherwise miss the sentinel.
     let mut effective_target_filter =
         crate::game::targeting::resolve_tracked_set_sentinel(state, parsed_target);
-    // CR 608.2c: After a dig that already routed ParentTarget to hand, a chained
-    // "exile one of them" must pick from the remaining looked-at cards in the
-    // tracked set — not re-exile the card already in hand (Expressive Iteration).
+    // CR 608.2c: Older look-and-split continuations encode their remainder
+    // exile as ParentTarget, which still carries the card put into hand.
+    // Preserve their library redirect. Current RevealHand continuations still
+    // use the hand-origin fallback for an explicitly chosen hand card.
     let mut exile_tracked_set_library_only = false;
     if let Effect::ChangeZone {
         destination: Zone::Exile,
@@ -1362,8 +1712,9 @@ pub fn resolve(
                     // "exile that card" also binds ParentTarget in hand but has
                     // no library members in the tracked set and must exile the
                     // chosen hand card directly.
-                    let has_library_member = tracked_set_member_zones(state, &tracked_filter)
-                        .is_some_and(|zones| zones.contains(&Zone::Library));
+                    let has_library_member =
+                        tracked_set_member_zones(state, &tracked_filter, Some(ability))
+                            .is_some_and(|zones| zones.contains(&Zone::Library));
                     if has_library_member {
                         exile_tracked_set_library_only = true;
                         effective_target_filter = tracked_filter;
@@ -1391,6 +1742,7 @@ pub fn resolve(
     if matches!(target_filter, TargetFilter::ParentTarget)
         && ability.parent_target_missing_reason.is_some()
     {
+        state.last_effect_count = Some(0);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -1453,9 +1805,16 @@ pub fn resolve(
         // Exception: when `target_choice_timing == Resolution` the player has not
         // yet had a chance to choose — targets are empty by design and the zone-scan
         // path must be reached so `EffectZoneChoice` can be issued.
+        //
+        // Every early return in this empty-targets block moved nothing, so each
+        // stamps `last_effect_count = Some(0)` before returning. CR 609.3: the
+        // move did only as much as possible (nothing); CR 608.2c: a following
+        // "this way" step (`QuantityRef::PreviousEffectCount`) must read that 0,
+        // not inherit a count an earlier chain step left behind.
         if ability.targeting_is_optional()
             && !matches!(ability.target_choice_timing, TargetChoiceTiming::Resolution)
         {
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1469,6 +1828,36 @@ pub fn resolve(
         // remains (for example, a Warp delayed exile after a blink), the zone-scan
         // fallback must not rediscover a same-id return by raw equality.
         if matches!(target_filter, TargetFilter::SelfRef) && !ability.self_ref_is_current(state) {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
+        }
+
+        // CR 400.7: an event referent that became a new object names nothing; the
+        // zone scan below must not rediscover it by raw id.
+        if event_referent_unfindable(state, ability, target_filter) {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
+        }
+
+        // CR 400.7: an untargeted "it" whose inferred referent was this ability's own
+        // source names nothing once the source changed zones; return before the zone
+        // scan, exactly as the SelfRef guard above.
+        if crate::game::targeting::inferred_source_referent_is_unbound(
+            state,
+            ability,
+            target_filter,
+        ) {
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1490,6 +1879,7 @@ pub fn resolve(
         // (CR 603.7b) — it simply affected nothing, and the game log / event
         // observers / chain machinery must see that.
         if ability.pinned_object_targets_all_stale(state) {
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1506,6 +1896,7 @@ pub fn resolve(
         // which would otherwise find nothing only through `filter.rs`'s slot
         // arm and would set `cost_payment_failed_flag` on the way out.
         if matches!(target_filter, TargetFilter::ParentTargetSlot { .. }) {
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1545,6 +1936,7 @@ pub fn resolve(
         if (origin == Some(Zone::Library) || origin.is_none())
             && matches!(target_filter, TargetFilter::Any)
         {
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1593,6 +1985,7 @@ pub fn resolve(
             if !up_to {
                 state.cost_payment_failed_flag = true;
             }
+            state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -1610,10 +2003,15 @@ pub fn resolve(
                 .draw(RandomDraw::Outcome)
                 .random_range(0..eligible.len());
             let chosen = eligible[index];
-            // CR 400.3 + CR 608.2c: a zone-union choice moves from the
+            // CR 400.6 + CR 608.2c: a zone-union choice moves from the
             // selected object's zone, not the prompt's default scan zone.
             let chosen_origin = state.objects[&chosen].zone;
             publish_finalized_owner_library_subjects(state, ability, &[chosen]);
+            // CR 508.4 + CR 614.12a: the seat frame's boundary is captured before
+            // this entry's Devour snapshot, so a seat frame parked for it lies
+            // beneath the snapshot and the snapshot stays adjacent to its
+            // PostReplacement frame.
+            let attack_seat = crate::game::zone_pipeline::PausedEntryAttackSeat::seat_frame(state);
             capture_devour_snapshot_before_single_entry(state, chosen, dest_zone);
             // CR 614.12: resolve the chosen object's gated entry counters and
             // tapped/attacking riders before it moves.
@@ -1631,6 +2029,7 @@ pub fn resolve(
                 effect_enter_transformed,
                 member.enter_tapped,
                 member.enters_attacking,
+                attack_seat,
                 enters_under_player,
                 &member.enter_with_counters,
                 face_down_profile.as_ref(),
@@ -1678,7 +2077,7 @@ pub fn resolve(
             // pause arm above returned before reaching here.
             if state
                 .active_change_zone_frame()
-                .is_some_and(|frame| frame.pending.is_none())
+                .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
             {
                 let _ = state
                     .take_active_change_zone_frame()
@@ -1698,10 +2097,15 @@ pub fn resolve(
 
         if eligible.len() == 1 && !choice_up_to && choice_count == 1 {
             let chosen = eligible[0];
-            // CR 400.3 + CR 608.2c: the singleton can occupy any member
+            // CR 400.6 + CR 608.2c: the singleton can occupy any member
             // zone of the selection filter's union.
             let chosen_origin = state.objects[&chosen].zone;
             publish_finalized_owner_library_subjects(state, ability, &[chosen]);
+            // CR 508.4 + CR 614.12a: the seat frame's boundary is captured before
+            // this entry's Devour snapshot, so a seat frame parked for it lies
+            // beneath the snapshot and the snapshot stays adjacent to its
+            // PostReplacement frame.
+            let attack_seat = crate::game::zone_pipeline::PausedEntryAttackSeat::seat_frame(state);
             capture_devour_snapshot_before_single_entry(state, chosen, dest_zone);
             // CR 614.12: resolve the chosen object's gated entry counters and
             // tapped/attacking riders before it moves.
@@ -1719,6 +2123,7 @@ pub fn resolve(
                 effect_enter_transformed,
                 member.enter_tapped,
                 member.enters_attacking,
+                attack_seat,
                 enters_under_player,
                 &member.enter_with_counters,
                 face_down_profile.as_ref(),
@@ -1766,7 +2171,7 @@ pub fn resolve(
             // pause arm above returned before reaching here.
             if state
                 .active_change_zone_frame()
-                .is_some_and(|frame| frame.pending.is_none())
+                .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
             {
                 let _ = state
                     .take_active_change_zone_frame()
@@ -1784,6 +2189,14 @@ pub fn resolve(
             )));
         }
 
+        // CR 402.3: carry the producer's scan scope on the prompt only when it
+        // reaches a private zone. The scope is part of `waiting_for`, so it is
+        // retired atomically when an accepted answer replaces the prompt and
+        // cannot ride into a later prompt that never declared its own scope.
+        let privacy_zones = scan_zones
+            .iter()
+            .any(|zone| !zone.is_public())
+            .then_some(scan_zones.clone());
         state.waiting_for = WaitingFor::EffectZoneChoice {
             player: filter_controller,
             cards: eligible,
@@ -1792,7 +2205,14 @@ pub fn resolve(
             up_to: choice_up_to,
             source_id: ability.source_id,
             effect_kind: EffectKind::ChangeZone,
-            zone: scan_zone,
+            // A mixed scope with a private leg must report the private zone so
+            // visibility redaction can key on the choice's scope, not on which
+            // candidates happen to be eligible right now (CR 402.3).
+            zone: scan_zones
+                .iter()
+                .copied()
+                .find(|zone| !zone.is_public())
+                .unwrap_or(scan_zone),
             destination: Some(dest_zone),
             enter_tapped: effect_enter_tapped,
             enter_transformed: effect_enter_transformed,
@@ -1828,6 +2248,7 @@ pub fn resolve(
             // CR 608.2c: the selection credits the instruction's performer, as
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
+            privacy_zones,
         };
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -1836,6 +2257,19 @@ pub fn resolve(
 
     let ctx = ChangeZoneIterationCtx {
         source_id: ability.source_id,
+        // CR 601.2c + CR 608.2c: announced targets are moved by the controller
+        // who announced them (Froghemoth: "exile up to that many target cards
+        // from their graveyard" is your exile, not theirs). Known limits, both
+        // the same without this change: (1) this path also moves bound
+        // referents that were not announced as targets, and a referent move
+        // with a named subject still records the controller — Ghastlord of
+        // Fugue's "That player exiles that card." and Knowledge Pool's "that
+        // player exiles it" lower to `ChangeZone { target: ParentTarget |
+        // TriggeringSource }`, which carries no actor; (2) under a
+        // `player_scope` fan-out `ability.controller` is the seat
+        // (`bind_scoped_seat`), so Battle at the Helvault's "For each player,
+        // exile up to one target … that player controls" records each seat
+        // rather than the Saga's controller (CR 608.2c).
         controller: ability.controller,
         performed_by: performer,
         origin,
@@ -1853,20 +2287,80 @@ pub fn resolve(
     };
     let _ = owner_library; // routing handled by move_to_zone (CR 400.7)
 
+    // CR 603.2c + CR 608.2c: Detention Sphere pattern — "exile target [X] and all
+    // other permanents with the same name as that permanent". The targeted exile
+    // and the same-name mass exile form a single logical event.
+    // If this ChangeZone to Exile has a sub_ability that is a ChangeZoneAll to
+    // Exile with SameNameAsParentTarget, announce and deliver the target together
+    // with its same-name matches as one population through this logical zone-change
+    // group path.
+    let mut move_objects = targeted_objects.clone();
+    if let Some(sub) = same_name_mass_exile_sub(ability) {
+        if let Effect::ChangeZoneAll {
+            origin: sub_origin,
+            target: sub_target,
+            ..
+        } = &sub.effect
+        {
+            let origin_zones = change_zone_all_origin_zones(state, *sub_origin, sub_target);
+            let filter_ctx = crate::game::filter::FilterContext::from_ability(ability);
+            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+            let pile = crate::game::filter::scan_linked_pile(state, sub_target, &filter_ctx);
+            let filter_ctx = filter_ctx.scoped_to(&pile);
+            let mut matches: Vec<ObjectId> = state
+                .objects
+                .iter()
+                .filter(|(&id, obj)| {
+                    origin_zones.contains(&obj.zone)
+                        && obj.is_card_population_member()
+                        && !targeted_objects.contains(&id)
+                        && crate::game::filter::matches_target_filter_for_zone(
+                            state,
+                            id,
+                            obj.zone,
+                            sub_target,
+                            &filter_ctx,
+                        )
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            matches.sort();
+            move_objects.extend(matches);
+            // CR 608.2c: the absorbed conjunct never runs as a chain step, but its
+            // own printed continuation ("Then that player reveals their hand and
+            // exiles all cards with that name …" — Legion's End; "That player
+            // investigates …" — Declaration in Stone) is a later instruction of this
+            // same resolution. Schedule it through the shared continuation authority:
+            // the head's targets and chain context bind the conjunct's own anaphora
+            // ("that player", "that name"). `drain_pending_continuation` resumes a
+            // pending change-zone iteration (CR 608.2c) BEFORE any parked
+            // continuation, so parking here keeps the written order on both the
+            // synchronous path and a mid-move paused group completion.
+            if let Some(trailing) = sub.sub_ability.as_deref() {
+                let mut tail = trailing.clone();
+                if crate::game::effects::should_propagate_parent_targets(ability, &tail) {
+                    tail.mirror_targets_from(ability);
+                }
+                crate::game::effects::apply_parent_chain_context(&mut tail, ability, None, state);
+                state.park_ability_continuation(PendingContinuation::new(Box::new(tail), state));
+            }
+        }
+    }
+
     // CR 614.12a + CR 614.13a: same pre-loop snapshot as the mass path, for a
     // targeted multi-`ChangeZone` co-entry that brings in one or more devourers.
     // Captured before any member enters so every co-arriver (and the devourers
     // themselves) is excluded regardless of iteration order.
     crate::game::engine_replacement::capture_pre_entry_snapshot_for_entry(
         state,
-        targeted_objects.iter().copied(),
+        move_objects.iter().copied(),
         dest_zone,
     );
 
     // CR 603.6a + CR 614.12: one event — every member's gates read the board
     // before any member moves.
     let members =
-        resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &targeted_objects);
+        resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &move_objects);
 
     // CR 608.2c: "that many" in a later instruction refers back to the number
     // of objects this targeted move actually relocated (e.g. Vengeful Regrowth:
@@ -1874,9 +2368,125 @@ pub fn resolve(
     // Tracked the same way the mass `resolve_all` path counts, so the chained
     // sub-ability's `QuantityRef::EventContextAmount` resolves correctly.
     let mut moved_count: i32 = 0;
-    let mut logical_zone_change_group =
-        crate::game::triggers::allocate_logical_zone_change_group(state, &targeted_objects);
+    let mut logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
+        state,
+        // CR 603.2c + CR 608.2c: the announcement covers the JOINT population —
+        // the chosen target and the absorbed same-name conjunct — so all of
+        // their moves announce together before any member moves.
+        &ZoneChangeAnnouncement::all(&move_objects, dest_zone),
+    );
+    let mut entrants =
+        crate::game::zone_pipeline::SimultaneousEntrants::of(&logical_zone_change_group);
     let logical_group_event_start = events.len();
+    // CR 608.2c: two or more determined members are one announced
+    // simultaneous ChangeZone population. The producer transfers its exact
+    // requests and allocated group to the staged owner; a pause retains the
+    // unresolved member context instead of dropping the suffix.
+    let staged_members: Vec<ChangeZoneMemberEntry> = members
+        .iter()
+        .filter(|member| {
+            if dest_zone != Zone::Exile {
+                return true;
+            }
+            let acting_player = state
+                .objects
+                .get(&member.object_id)
+                .map(|obj| obj.controller)
+                .unwrap_or(ability.controller);
+            !crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
+                state,
+                ability,
+                member.object_id,
+                acting_player,
+            )
+        })
+        .cloned()
+        .collect();
+    if staged_members.len() >= 2
+        && !population_reorders_the_library(
+            state,
+            staged_members.iter().map(|member| member.object_id),
+            dest_zone,
+        )
+    {
+        for muzzled in members.iter().filter(|member| {
+            !staged_members
+                .iter()
+                .any(|m| m.object_id == member.object_id)
+        }) {
+            logical_zone_change_group
+                .record_delivery_completion(
+                    muzzled.object_id,
+                    crate::types::game_state::ZoneMoveCompletion::Remained,
+                )
+                .expect("muzzled ChangeZone member remains in its original zone");
+        }
+        let requests = change_zone_member_requests(&ctx, &staged_members);
+        let selected: Vec<ObjectId> = staged_members
+            .iter()
+            .map(|member| member.object_id)
+            .collect();
+        let tail = crate::types::game_state::ChangeZoneBatchTail {
+            group_id: logical_zone_change_group.logical_group_id,
+            effect_kind: EffectKind::from(&ability.effect),
+            source_id: ctx.source_id,
+            controller: ctx.controller,
+            destination: dest_zone,
+            count: crate::types::game_state::ChangeZoneCountPolicy::TargetedArrivals {
+                selected: selected.clone(),
+            },
+            pending_return_result_producer: None,
+            own_exile_links: crate::types::game_state::OwnExileLinkSettlement::Retain,
+            arrangement: ChangeZoneArrangementPlan::OrdinaryDelivery,
+            // CR 603.10 + CR 611.2e: a later "is/has" instruction of this resolution that applies
+            // with the entry takes the population's entry occurrences to the post-action collector.
+            entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
+        };
+        let group_id = tail.group_id;
+        match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
+            state,
+            requests,
+            logical_zone_change_group,
+            tail,
+            ctx.origin,
+            events,
+        ) {
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                *parked_group = Some(group_id);
+                return Ok(None);
+            }
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
+                let settled = crate::types::game_state::change_zone_settled_facts(
+                    &group,
+                    &members,
+                    &crate::types::game_state::ChangeZoneCountPolicy::TargetedArrivals { selected },
+                    dest_zone,
+                );
+                if let Some(arrivals) = arrivals {
+                    *arrivals = settled
+                        .records
+                        .iter()
+                        .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                        .collect();
+                }
+                state.last_effect_count = Some(settled.policy_count);
+                if state
+                    .active_change_zone_frame()
+                    .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
+                {
+                    let _ = state
+                        .take_active_change_zone_frame()
+                        .expect("completed ChangeZone owns the active frame");
+                }
+                events.push(GameEvent::EffectResolved {
+                    kind: EffectKind::from(&ability.effect),
+                    source_id: ability.source_id,
+                    subject: None,
+                });
+                return Ok(completed_result(settled.arrival_count));
+            }
+        }
+    }
     for (i, member) in members.iter().enumerate() {
         let obj_id = &member.object_id;
         if dest_zone == Zone::Exile {
@@ -1923,10 +2533,16 @@ pub fn resolve(
         );
         let delivery_start = events.len();
         let stack_depth_before_zone_move = state.resolution_stack.capture_child_boundary();
+        let owner = change_zone_member_owner(
+            logical_zone_change_group.logical_group_id,
+            anticipated_pause.as_ref(),
+        );
         match process_one_zone_move_with_terminal(
             state,
+            &mut entrants,
             &ctx,
             member,
+            owner,
             logical_zone_change_group.announced_members(),
             events,
         ) {
@@ -1992,28 +2608,37 @@ pub fn resolve(
                 // the player resolves this replacement. Without the stash, every
                 // target after the first NeedsChoice would be silently dropped
                 // (issue #535).
+                let paused_current = crate::game::zone_pipeline::parked_member_boundary(
+                    state,
+                    logical_zone_change_group.logical_group_id,
+                    anticipated_pause,
+                    &events[delivery_start..],
+                )
+                .expect("zone-change pause must retain its exact boundary");
+                // CR 603.2c + CR 608.2c: when entry has already emitted its
+                // move before a child choice, the paused member retains that
+                // slice for the drain to collect. Retain only the earlier
+                // events here so that entry contributes exactly one occurrence.
+                let prefix_end = if paused_current.delivery_events.is_empty() {
+                    events.len()
+                } else {
+                    delivery_start
+                };
                 crate::game::triggers::append_and_collect_logical_zone_trigger_segment(
                     state,
                     &mut logical_zone_change_group,
-                    &events[logical_group_event_start..],
+                    &events[logical_group_event_start..prefix_end],
                 )
                 .expect("paused ChangeZone retains its explicit delivery prefix");
+                // CR 400.7j: the rider binds to this move's group even when a
+                // child replacement frame is above the parked ChangeZone owner.
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 state.push_change_zone_iteration_after_child(
                     crate::types::game_state::PendingChangeZoneIteration {
                         library_reorder: None,
                         pending_return_result_producer: None,
                         logical_zone_change_group,
-                        paused_current: Some(
-                            state
-                                .pending_zone_change_delivery_from_replacement()
-                                .or_else(|| {
-                                    anticipated_pause.map(|mut boundary| {
-                                        boundary.append_delivery_events(&events[delivery_start..]);
-                                        boundary
-                                    })
-                                })
-                                .expect("zone-change pause must retain its exact boundary"),
-                        ),
+                        paused_current: Some(paused_current),
                         remaining: members[i + 1..].to_vec(),
                         source_id: ctx.source_id,
                         controller: ctx.controller,
@@ -2055,18 +2680,18 @@ pub fn resolve(
     // clear the pre-entry Devour snapshot (its lifetime = this entry event).
     if state
         .active_change_zone_frame()
-        .is_some_and(|frame| frame.pending.is_none())
+        .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
     {
         let _ = state
             .take_active_change_zone_frame()
             .expect("completed ChangeZone owns the active frame");
     }
 
-    // CR 608.2c: record how many objects this targeted move relocated so a
-    // downstream sub-ability's `QuantityRef::EventContextAmount` ("that many")
-    // resolves to the actual count — mirrors the mass `resolve_all` tail and the
-    // single-object branches above. (The paused path defers this stamp to the
-    // drain, which owns the trailing `EffectResolved`.)
+    // CR 608.2c: record how many objects this move relocated so a downstream
+    // sub-ability's `QuantityRef::EventContextAmount` ("that many") resolves to
+    // the actual count — mirrors the mass `resolve_all` tail and the single-object
+    // branches above. (The paused path defers this stamp to the drain, which owns
+    // the trailing `EffectResolved`.)
     state.last_effect_count = Some(moved_count);
 
     // CR 603.10 + CR 611.2e + CR 608.2c: when a later "is/has" instruction of this resolution may
@@ -2092,6 +2717,11 @@ pub fn resolve(
         source_id: ability.source_id,
         subject: None,
     });
+
+    if let Some(arrivals) = arrivals {
+        *arrivals =
+            crate::types::game_state::selected_battlefield_arrivals(&logical_zone_change_group);
+    }
 
     Ok(completed_result(count_selected_zone_arrivals(
         &events[events_before..],
@@ -2134,29 +2764,30 @@ impl EntryGateContext {
     /// The entry descriptor of a `ChangeZone` ability; `None` for any other
     /// effect, which keeps the pre-move read.
     fn from_change_zone(state: &GameState, ability: &ResolvedAbility) -> Option<Self> {
-        let Effect::ChangeZone {
-            destination,
-            enters_under,
-            enter_transformed,
-            ..
-        } = &ability.effect
-        else {
-            return None;
+        let (effect_name, destination, enters_under, enter_transformed) = match &ability.effect {
+            Effect::ChangeZone {
+                destination,
+                enters_under,
+                enter_transformed,
+                ..
+            } => ("ChangeZone", *destination, enters_under, *enter_transformed),
+            Effect::ChangeZoneAll {
+                destination,
+                enters_under,
+                ..
+            } => ("ChangeZoneAll", *destination, enters_under, false),
+            _ => return None,
         };
-        let controller_override = match resolve_enters_under_player(
-            state,
-            ability,
-            "ChangeZone",
-            enters_under.as_ref(),
-        ) {
-            Ok(controller_override) => controller_override,
-            // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
-            Err(_) => return None,
-        };
+        let controller_override =
+            match resolve_enters_under_player(state, ability, effect_name, enters_under.as_ref()) {
+                Ok(controller_override) => controller_override,
+                // CR 110.2a: the resolver already surfaced this error at resolver entry; keep the pre-move read.
+                Err(_) => return None,
+            };
         Some(Self {
-            destination: *destination,
+            destination,
             controller_override,
-            enter_transformed: *enter_transformed,
+            enter_transformed,
         })
     }
 }
@@ -2241,8 +2872,9 @@ pub(crate) fn resolve_change_zone_member_entries(
 /// Each gate consumer (`enter_with_counters_for_object`, `effective_enter_mods`,
 /// and through them `resolve_change_zone_member_entry`) builds its own
 /// projection, and only when its gate is non-empty, so an entrant costs at most
-/// two projections. No printed card carries both gates on one
-/// entrant, so one shared projection is not threaded through the two call paths.
+/// two projections. Multiple independent gates may apply to the same entrant
+/// (as Semester's End's ruling permits), so one shared projection is not
+/// threaded through the two call paths.
 fn entry_gate_projection(
     state: &GameState,
     obj_id: ObjectId,
@@ -2432,14 +3064,67 @@ pub(crate) fn process_one_zone_move(
     member: &ChangeZoneMemberEntry,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveResult {
-    // A single-object move belongs to no multi-member entry event.
-    process_one_zone_move_with_terminal(state, ctx, member, &[], events).into_zone_move_result()
+    // CR 508.4: its one caller, `search_outside_game.rs`, parks no logical owner,
+    // so a paused attacking entry is seated by a seat frame parked at the
+    // boundary captured here, before the move's operation pushes a frame.
+    let attack_seat = crate::game::zone_pipeline::PausedEntryAttackSeat::seat_frame(state);
+    process_one_zone_move_with_attack_seat(state, ctx, member, attack_seat, None, &[], events)
+        .into_zone_move_result()
 }
 
+/// CR 730.3 + CR 603.10a: the announcing owner of one ChangeZone-family
+/// member's move — the iteration's logical group and the member's pre-move
+/// incarnation. A merged member's component batch links to it.
+pub(crate) fn change_zone_member_owner(
+    group: crate::types::identifiers::LogicalZoneChangeGroupId,
+    anticipated_pause: Option<&crate::types::game_state::PendingZoneChangeDelivery>,
+) -> Option<crate::game::zone_pipeline::MemberDeliveryOwner> {
+    anticipated_pause.map(|boundary| crate::game::zone_pipeline::MemberDeliveryOwner {
+        group,
+        member: boundary.member,
+        expected_event: None,
+        population_devour_snapshot: None,
+        approved_post_replacement: None,
+        inherited_arrangements: Vec::new(),
+    })
+}
+
+/// Its callers, the targeted loop, the drain's resume of `remaining` members and
+/// the two `EffectZoneChoice` member loops, each park a
+/// `PendingChangeZoneIteration` on `NeedsChoice`, whose resume takes an owed
+/// attacking seat (CR 508.4). Each owner waits beneath its member's complete
+/// child stack. CR 603.6a: each caller is the
+/// logical owner of a change, and the member is delivered with that change's
+/// prospective `entrants` published, which the caller collected once before its
+/// loop (`zone_pipeline::SimultaneousEntrants`).
 pub(crate) fn process_one_zone_move_with_terminal(
+    state: &mut GameState,
+    entrants: &mut crate::game::zone_pipeline::SimultaneousEntrants,
+    ctx: &ChangeZoneIterationCtx,
+    member: &ChangeZoneMemberEntry,
+    owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
+    event_members: &[ObjectIncarnationRef],
+    events: &mut Vec<GameEvent>,
+) -> crate::game::zone_pipeline::ZoneMoveTerminalResult {
+    entrants.deliver_member(state, member.object_id, |state| {
+        process_one_zone_move_with_attack_seat(
+            state,
+            ctx,
+            member,
+            crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
+            owner,
+            event_members,
+            events,
+        )
+    })
+}
+
+fn process_one_zone_move_with_attack_seat(
     state: &mut GameState,
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
+    attack_seat: crate::game::zone_pipeline::PausedEntryAttackSeat,
+    owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
     // CR 614.4 + CR 614.12: the announced members of the entry event this member belongs to
     // (`LogicalZoneChangeGroup::announced_members`).
     event_members: &[ObjectIncarnationRef],
@@ -2481,6 +3166,7 @@ pub(crate) fn process_one_zone_move_with_terminal(
         ctx.enter_transformed,
         member.enter_tapped,
         member.enters_attacking,
+        attack_seat,
         ctx.enters_under_player,
         &member.enter_with_counters,
         ctx.face_down_profile.as_ref(),
@@ -2501,10 +3187,81 @@ pub(crate) fn process_one_zone_move_with_terminal(
             performed_by: Some(ctx.performed_by),
             ownership_actor: Some(ctx.controller),
         },
+        owner,
         events,
     );
 
     result
+}
+
+/// CR 701.20b + CR 701.20d: a population that puts a card already in the library at another
+/// library position reorders the library; it is not a zone change and consults no replacement.
+/// Such a population keeps the per-member delivery that settles the instruction's whole-library
+/// reorder (`library_reorder`), so it is not staged.
+pub(crate) fn population_reorders_the_library(
+    state: &GameState,
+    members: impl IntoIterator<Item = ObjectId>,
+    destination: Zone,
+) -> bool {
+    destination == Zone::Library
+        && members.into_iter().any(|id| {
+            state
+                .objects
+                .get(&id)
+                .is_some_and(|object| object.zone == Zone::Library)
+        })
+}
+
+/// CR 608.2c + CR 614.12: build the exact per-member requests for one staged
+/// ChangeZone population from the iteration context and the resolved member
+/// entries. The request is the delivery authority; the producer's context is
+/// only its source.
+pub(crate) fn change_zone_member_requests(
+    ctx: &ChangeZoneIterationCtx,
+    members: &[ChangeZoneMemberEntry],
+) -> Vec<crate::game::zone_pipeline::ZoneMoveRequest> {
+    members
+        .iter()
+        .map(|member| {
+            let mut request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
+                member.object_id,
+                ctx.destination,
+                ctx.source_id,
+            );
+            request.mods.enter_tapped = member.enter_tapped;
+            request.mods.enters_attacking = member.enters_attacking;
+            request.mods.enter_with_counters = member.enter_with_counters.clone();
+            request.mods.enter_transformed = ctx.enter_transformed;
+            request.mods.controller_override = ctx.enters_under_player;
+            request.mods.face_down_profile = ctx.face_down_profile.clone();
+            // The legacy mover passes `Silent` for this constructor.
+            request.mods.chain_referent = crate::types::zones::ChainReferentIntent::Silent;
+            request.mods.attach_to = ctx.enter_attached_to;
+            // CR 611.2e + CR 614.12: the resolution's with-entry effect rides each request.
+            request.mods.with_entry_effect = ctx.with_entry_effect.clone();
+            // CR 608.2c: attribution follows the captured instruction performer;
+            // entry ownership (`EntryOwnership::ActorOwns`) keeps reading the
+            // family controller, as the direct, mass and single-member paths do.
+            request = request.actors(crate::game::zone_pipeline::MoveActors {
+                performed_by: Some(ctx.performed_by),
+                ownership_actor: Some(ctx.controller),
+            });
+            request.placement = ctx.library_placement.clone();
+            // CR 701.24a: a terminal-shuffle move keeps its mode on every member.
+            request.library_shuffle = ctx.library_shuffle;
+            request.exile_links = crate::game::zone_pipeline::ExileLinkSpec {
+                duration: ctx.duration.clone(),
+                controller: Some(ctx.controller),
+                tracking: if ctx.track_exiled_by_source {
+                    ZoneDeliveryExileTracking::TrackBySource
+                } else {
+                    ZoneDeliveryExileTracking::None
+                },
+            };
+            request.face_down_in_exile = ctx.face_down_in_exile;
+            request
+        })
+        .collect()
 }
 
 /// CR 401.4: Group object ids by owner in APNAP order for per-owner library
@@ -2572,7 +3329,24 @@ fn mass_library_order_effect_zone_choice(
         is_cost_payment: false,
         enters_modified_if: None,
         duration,
+        privacy_zones: None,
     }
+}
+
+/// CR 730.2: a merged permanent is represented by its nonempty physical pile.
+fn merged_components_of(object: &GameObject) -> Option<&[ObjectId]> {
+    (!object.merged_components.is_empty()).then_some(object.merged_components.as_slice())
+}
+
+/// CR 730.2 + CR 730.3a: all physical components share the permanent's
+/// pre-departure identity, regardless of which card represents it.
+fn merged_departure_of(state: &GameState, id: ObjectId) -> Option<ObjectIncarnationRef> {
+    state.battlefield.iter().find_map(|permanent_id| {
+        let permanent = state.objects.get(permanent_id)?;
+        let components = merged_components_of(permanent)?;
+        (*permanent_id == id || components.contains(&id))
+            .then(|| ObjectIncarnationRef::from_object(permanent))
+    })
 }
 
 /// Freeze the exact object incarnation and origin that a
@@ -2595,6 +3369,7 @@ fn snapshot_mass_library_order_batch(
                 MassLibraryOrderMember {
                     identity: ObjectIncarnationRef::from_object(object),
                     origin: object.zone,
+                    departing_permanent: merged_departure_of(state, object_id),
                 }
             })
             .collect(),
@@ -2672,7 +3447,7 @@ pub(crate) enum OwnerLibraryOrderProgress {
     NextOwner(PlayerId),
     /// Every owner has chosen: the complete arrangement, as APNAP owner
     /// segments each in that owner's order, to be moved as one batch.
-    Complete(Vec<ObjectId>),
+    Complete(Vec<MassLibraryOrderBatch>),
 }
 
 /// CR 101.4 + CR 401.4: record one owner's arrangement. Owners choose in APNAP
@@ -2688,33 +3463,161 @@ pub(crate) fn submit_owner_library_order(
     instruction: &OwnerArrangementInstruction,
     chosen: &[ObjectId],
 ) -> OwnerLibraryOrderProgress {
+    // Keep the answered prompt's frozen identities and departure references;
+    // resnapshotting a logical selection must not manufacture component ranks.
+    let submitted = match &state.waiting_for {
+        WaitingFor::EffectZoneChoice {
+            mass_library_order: Some(batch),
+            source_id,
+            library_position: Some(position),
+            track_exiled_by_source,
+            duration,
+            ..
+        } if batch.owner == owner
+            && batch.arranger == arranger
+            && *source_id == instruction.source_id
+            && position == instruction.library_position
+            && *track_exiled_by_source == instruction.track_exiled_by_source
+            && duration.as_ref() == instruction.duration =>
+        {
+            MassLibraryOrderBatch {
+                owner,
+                arranger,
+                members: chosen
+                    .iter()
+                    .map(|id| {
+                        batch
+                            .members
+                            .iter()
+                            .find(|member| member.identity.object_id == *id)
+                            .expect("validated owner order selects only frozen members")
+                            .clone()
+                    })
+                    .collect(),
+            }
+        }
+        _ => snapshot_mass_library_order_batch(state, owner, arranger, chosen.to_vec()),
+    };
     let carrier = state.pending_mass_library_order_choice.take();
     // CR 608.2c: a carrier of another instruction or resolution is discarded, never merged.
     let Some(mut pending) =
         carrier.filter(|pending| owner_arrangement_carrier_binds(state, pending, instruction))
     else {
-        return OwnerLibraryOrderProgress::Complete(chosen.to_vec());
+        return OwnerLibraryOrderProgress::Complete(vec![submitted]);
     };
     if pending.remaining_batches.is_empty() {
         // CR 400.7: a collected member that changed zones is a new object the instruction no longer finds.
-        let mut arranged: Vec<ObjectId> = pending
+        let mut arranged: Vec<MassLibraryOrderBatch> = pending
             .arranged_batches
             .iter()
-            .flat_map(|batch| live_mass_library_order_batch(state, batch).members)
-            .map(|member| member.identity.object_id)
+            .map(|batch| live_mass_library_order_batch(state, batch))
             .collect();
-        arranged.extend_from_slice(chosen);
+        arranged.push(submitted);
         return OwnerLibraryOrderProgress::Complete(arranged);
     }
-    pending
-        .arranged_batches
-        .push(snapshot_mass_library_order_batch(
-            state,
-            owner,
-            arranger,
-            chosen.to_vec(),
-        ));
+    pending.arranged_batches.push(submitted);
     OwnerLibraryOrderProgress::NextOwner(open_next_owner_library_order(state, pending))
+}
+
+/// CR 730.3a: order departures by the first occurrence of each represented
+/// permanent, before applying the instruction's insertion-direction reversal.
+pub(crate) fn fold_physical_order_to_departures(
+    batches: &[MassLibraryOrderBatch],
+) -> Vec<ObjectId> {
+    let mut departures = Vec::new();
+    for member in batches.iter().flat_map(|batch| &batch.members) {
+        let id = member
+            .departing_permanent
+            .unwrap_or(member.identity)
+            .object_id;
+        if !departures.contains(&id) {
+            departures.push(id);
+        }
+    }
+    departures
+}
+
+/// CR 400.7 + CR 730.3a: only a complete, still-current physical population
+/// supplies component ranks. A logical permanent selection does not rank its
+/// unselected components, and must not be expanded after submission.
+pub(crate) fn submitted_owner_order_is_physical(
+    state: &GameState,
+    batches: &[MassLibraryOrderBatch],
+) -> bool {
+    batches.iter().all(|batch| {
+        batch.members.iter().all(|member| {
+            if !mass_library_order_member_is_current(state, batch.owner, member)
+                || merged_departure_of(state, member.identity.object_id)
+                    != member.departing_permanent
+            {
+                return false;
+            }
+            let Some(departure) = member.departing_permanent else {
+                return true;
+            };
+            let Some(permanent) = state.objects.get(&departure.object_id) else {
+                return false;
+            };
+            ObjectIncarnationRef::from_object(permanent) == departure
+                && permanent.merged_components.iter().all(|component| {
+                    let Some(object) = state.objects.get(component) else {
+                        return false;
+                    };
+                    batches
+                        .iter()
+                        .filter(|submitted| submitted.owner == object.owner)
+                        .flat_map(|submitted| &submitted.members)
+                        .filter(|submitted| {
+                            submitted.identity == ObjectIncarnationRef::from_object(object)
+                                && submitted.origin == object.zone
+                                && submitted.departing_permanent == Some(departure)
+                        })
+                        .count()
+                        == 1
+                })
+        })
+    })
+}
+
+/// CR 401.4 + CR 730.3a: the submitted physical order remains the one order
+/// authority while the folded permanent and its component child are delivered.
+pub(crate) fn submitted_owner_arrangements(
+    batches: Vec<MassLibraryOrderBatch>,
+    position: &LibraryPosition,
+) -> Vec<crate::types::game_state::StagedLibraryArrangement> {
+    match position {
+        LibraryPosition::Top | LibraryPosition::Bottom | LibraryPosition::NthFromTop { .. } => {}
+        LibraryPosition::BeneathTop { .. } | LibraryPosition::RandomWithinTop { .. } => {
+            return Vec::new();
+        }
+    }
+    batches
+        .into_iter()
+        .filter_map(|mut batch| {
+            batch.arranger = None;
+            batch
+                .members
+                .retain(|member| member.origin != Zone::Library);
+            // CR 401.4: ordinary numbered prompts retain their established
+            // repeated-insertion mapping through the derived group. Only a
+            // physical-component order must override that mapping with a seed.
+            if matches!(position, LibraryPosition::NthFromTop { .. })
+                && batch
+                    .members
+                    .iter()
+                    .all(|member| member.departing_permanent.is_none())
+            {
+                return None;
+            }
+            (!batch.members.is_empty()).then(|| {
+                crate::types::game_state::StagedLibraryArrangement {
+                    position: position.clone(),
+                    batch,
+                    status: crate::types::game_state::StagedArrangementStatus::Submitted,
+                }
+            })
+        })
+        .collect()
 }
 
 /// CR 401.4 + CR 101.4: open the owners' arrangement of cards an effect puts
@@ -2737,6 +3640,23 @@ pub(crate) fn open_owner_library_arrangement(
     track_exiled_by_source: bool,
     duration: Option<Duration>,
 ) {
+    // CR 401.4 + CR 730.3a: owners arrange physical cards, not the
+    // permanents that represented them on the battlefield.
+    let owner_batches = if library_position.is_owner_arrangeable() {
+        let physical: Vec<ObjectId> = owner_batches
+            .into_iter()
+            .flat_map(|(_, ids)| ids)
+            .flat_map(|id| {
+                let components = merged_components_of(&state.objects[&id]);
+                std::iter::once(id)
+                    .filter(move |_| components.is_none())
+                    .chain(components.into_iter().flatten().copied())
+            })
+            .collect();
+        group_object_ids_by_owner_apnap(state, &physical)
+    } else {
+        owner_batches
+    };
     let (first_owner, first_cards) = owner_batches
         .first()
         .expect("an owner library arrangement requires at least one owner batch")
@@ -3289,6 +4209,7 @@ pub fn resolve_all(
         enter_tapped,
         enters_attacking,
         enter_with_counters,
+        conditional_enter_with_counters,
         effect_library_position,
         library_shuffle,
         random_order,
@@ -3302,12 +4223,14 @@ pub fn resolve_all(
             enter_tapped,
             enters_attacking,
             enter_with_counters,
+            conditional_enter_with_counters,
             face_down_profile: _,
             library_position,
             library_shuffle,
             random_order,
         } => {
-            let scan_zones = change_zone_all_origin_zones(state, *origin, target);
+            let scan_zones =
+                change_zone_all_origin_zones_for_reader(state, *origin, target, Some(ability));
             // CR 122.1 + CR 122.1h: Resolve each `QuantityExpr` counter count
             // to a concrete u32 once, mirroring the single-object `ChangeZone`
             // arm. Every entering object receives these counters (e.g. a
@@ -3328,6 +4251,7 @@ pub fn resolve_all(
                 *enter_tapped,
                 *enters_attacking,
                 resolved_counters,
+                conditional_enter_with_counters.clone(),
                 library_position.clone(),
                 *library_shuffle,
                 *random_order,
@@ -3401,9 +4325,9 @@ pub fn resolve_all(
     // battlefield before `chain_tracked_set_id` was populated (Zimone's
     // Experiment: kept cards live in the library until routed by type).
     let origin_zones = if matches!(&ability.effect, Effect::ChangeZoneAll { origin: None, .. }) {
-        if let Some(zones) = tracked_set_member_zones(state, &effective_filter) {
+        if let Some(zones) = tracked_set_member_zones(state, &effective_filter, Some(ability)) {
             zones
-        } else if let Some(zones) = tracked_set_member_zones(state, &target_filter) {
+        } else if let Some(zones) = tracked_set_member_zones(state, &target_filter, Some(ability)) {
             zones
         } else {
             origin_zones
@@ -3445,7 +4369,10 @@ pub fn resolve_all(
         ability,
         filter_controller,
     );
-    let matching: Vec<_> = if let Some(objects) = selected_objects {
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile);
+    let mut matching: Vec<_> = if let Some(objects) = selected_objects {
         objects
     } else if let Some(player) = player_scope {
         // Player-scoped mass move: select every card in any of the origin zones
@@ -3513,14 +4440,23 @@ pub fn resolve_all(
             .map(|(id, _)| *id)
             .collect()
     };
-    // CR 607.2a + CR 730.3c: the linked return finds every object an exiled merged permanent became.
+    // CR 730.2: absorbed cards represent one permanent, not additional
+    // permanents that a battlefield-origin mass instruction can select.
+    matching.retain(|id| !state.is_absorbed_merge_component(*id));
+    // CR 607.2a + CR 603.7c + CR 730.3c: a linked return, or a delayed return of
+    // the set an earlier instruction moved ("exile ~ … return it"), finds every
+    // object an exiled merged permanent became.
     let matching = match &target_filter {
-        TargetFilter::ExiledBySource => crate::game::merge::expand_returned_merge_components(
-            state,
-            ability,
-            matching,
-            &target_filter,
-        ),
+        TargetFilter::ExiledBySource
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. } => {
+            crate::game::merge::expand_returned_merge_components(
+                state,
+                ability,
+                matching,
+                &target_filter,
+            )
+        }
         _ => matching,
     };
     let matching: Vec<_> = if dest_zone == Zone::Exile {
@@ -3579,16 +4515,28 @@ pub fn resolve_all(
         dest_zone,
     );
 
-    // CR 401.4: When multiple objects are placed at the same library position
-    // simultaneously and `random_order` is false, the owner arranges their
-    // relative order ("in any order" restates this default). Route through the
-    // shared `EffectZoneChoice` + `PutAtLibraryPosition` production path instead
-    // of silently picking an engine-default batch order.
-    if dest_zone == Zone::Library
+    // CR 401.4 + CR 614.6: mixed merged cohorts need their physical arrivals
+    // approved before ordering. Other mass-order producers keep their existing
+    // EffectZoneChoice path, including in-library reorders.
+    let owner_orders = dest_zone == Zone::Library
         && effect_library_position.is_some()
         && !random_order
-        && matching.len() > 1
+        && matching.len() > 1;
+    let arrangement = if owner_orders
+        && library_shuffle == LibraryShuffleMode::PerObject
+        && effect_library_position
+            .as_ref()
+            .is_some_and(LibraryPosition::is_owner_arrangeable)
+        && matching
+            .iter()
+            .any(|id| merged_components_of(&state.objects[id]).is_some())
+        && !population_reorders_the_library(state, matching.iter().copied(), dest_zone)
     {
+        ChangeZoneArrangementPlan::ArrangePhysicalLibraryArrivals
+    } else {
+        ChangeZoneArrangementPlan::OrdinaryDelivery
+    };
+    if owner_orders && arrangement == ChangeZoneArrangementPlan::OrdinaryDelivery {
         // `matching.len() > 1` guarantees at least one owner batch.
         let owner_batches = group_object_ids_by_owner_apnap(state, &matching);
         // CR 401.4: a mass move names no arranger; each owner orders their own.
@@ -3616,6 +4564,25 @@ pub fn resolve_all(
         use rand::seq::SliceRandom;
         matching.shuffle(state.rng.draw(RandomDraw::Placement));
     }
+    // CR 603.6a + CR 614.12: resolve every member's entry replacement against
+    // the same pre-event board before the first member moves. The concrete
+    // records are then reused by staged delivery, sequential delivery, and all
+    // pause/resume carriers.
+    let entry_spec = ChangeZoneEntrySpec {
+        entry: EntryGateContext {
+            destination: dest_zone,
+            controller_override: enters_under_player,
+            enter_transformed: false,
+        },
+        source_id: ability.source_id,
+        enter_with_counters: &enter_with_counters,
+        conditional_enter_with_counters: &conditional_enter_with_counters,
+        enter_tapped,
+        enters_attacking,
+        enters_modified_if: None,
+    };
+    let member_entries =
+        resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &matching);
     // CR 701.20d: the members are delivered one at a time, but the instruction
     // reorders the library once; settle reveal retirement for the whole set.
     // A CR 616.1 pause inside the loop hands the operation to the resume
@@ -3624,11 +4591,97 @@ pub fn resolve_all(
         .then(|| crate::game::zones::LibraryReorderOperation::begin(state, &matching));
 
     let mut moved_count: i32 = 0;
-    let mut logical_zone_change_group =
-        crate::game::triggers::allocate_logical_zone_change_group(state, &matching);
+    let mut logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
+        state,
+        &ZoneChangeAnnouncement::all(&matching, dest_zone),
+    );
+    let mut entrants =
+        crate::game::zone_pipeline::SimultaneousEntrants::of(&logical_zone_change_group);
     let logical_group_event_start = events.len();
+    // CR 608.2c + CR 730.3a: multiple objects, or the physical components of
+    // one merged permanent, need staged ownership through a component pause.
+    if (matching.len() >= 2
+        || matching.iter().any(|id| {
+            state
+                .objects
+                .get(id)
+                .and_then(merged_components_of)
+                .is_some()
+        }))
+        && !population_reorders_the_library(state, matching.iter().copied(), dest_zone)
+    {
+        let ctx = ChangeZoneIterationCtx {
+            source_id: ability.source_id,
+            controller: ability.controller,
+            performed_by: performer,
+            origin: None,
+            destination: dest_zone,
+            enter_transformed: false,
+            enters_under_player,
+            duration: ability.duration.clone(),
+            track_exiled_by_source,
+            face_down_in_exile: ability.context.face_down_in_exile,
+            face_down_profile: face_down_profile.clone(),
+            library_placement: member_library_placement.clone(),
+            library_shuffle,
+            enter_attached_to: None,
+            with_entry_effect: with_entry_effect.clone(),
+        };
+        let requests = change_zone_member_requests(&ctx, &member_entries);
+        let tail = crate::types::game_state::ChangeZoneBatchTail {
+            group_id: logical_zone_change_group.logical_group_id,
+            effect_kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            controller: ability.controller,
+            destination: dest_zone,
+            count: crate::types::game_state::ChangeZoneCountPolicy::MassAllMembers,
+            arrangement,
+            pending_return_result_producer: None,
+            own_exile_links: if matches!(effective_filter, TargetFilter::ExiledBySource) {
+                crate::types::game_state::OwnExileLinkSettlement::Consume
+            } else {
+                crate::types::game_state::OwnExileLinkSettlement::Retain
+            },
+            // CR 603.10 + CR 611.2e: see the targeted population above.
+            entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
+        };
+        match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
+            state,
+            requests,
+            logical_zone_change_group,
+            tail,
+            ctx.origin,
+            events,
+        ) {
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => return Ok(()),
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
+                let settled = crate::types::game_state::change_zone_settled_facts(
+                    &group,
+                    &members,
+                    &crate::types::game_state::ChangeZoneCountPolicy::MassAllMembers,
+                    dest_zone,
+                );
+                state.last_effect_count = Some(settled.policy_count);
+                if state
+                    .active_change_zone_frame()
+                    .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
+                {
+                    let _ = state
+                        .take_active_change_zone_frame()
+                        .expect("completed ChangeZone owns the active frame");
+                }
+                events.push(GameEvent::EffectResolved {
+                    kind: EffectKind::from(&ability.effect),
+                    source_id: ability.source_id,
+                    subject: None,
+                });
+                return Ok(());
+            }
+        }
+    }
     for (i, obj_id) in matching.iter().enumerate() {
         let obj_id = *obj_id;
+        let member_entry = &member_entries[i];
         // CR 400.3: Each object's actual current zone is the source zone for the
         // move. Single-zone callers pass `origin_zones = [zone]`; multi-zone
         // callers (e.g. "search graveyard, hand, and library") let each object's
@@ -3659,37 +4712,45 @@ pub fn resolve_all(
         };
         let delivery_start = events.len();
         let stack_depth_before_zone_move = state.resolution_stack.capture_child_boundary();
-        match crate::game::zone_pipeline::execute_zone_move_with_terminal_and_controller(
-            state,
-            obj_id,
-            per_object_origin,
-            dest_zone,
-            ability.source_id,
-            ability.duration.as_ref(),
-            false,
-            enter_tapped,
-            enters_attacking,
-            enters_under_player,
-            &enter_with_counters,
-            face_down_profile.as_ref(),
-            ability.context.face_down_in_exile,
-            with_entry_effect.as_deref(),
-            logical_zone_change_group.announced_members(),
-            track_exiled_by_source,
-            member_library_placement.clone(),
-            library_shuffle,
-            None,
-            // CR 610.3: the return duration remains relative to the resolving
-            // controller, independently of the subject performing the exile.
-            Some(ability.controller),
-            // CR 608.2c: the instruction's subject performs the move; entry
-            // ownership keeps reading the controller.
-            crate::game::zone_pipeline::MoveActors {
-                performed_by: Some(performer),
-                ownership_actor: Some(ability.controller),
-            },
-            events,
-        ) {
+        let owner = change_zone_member_owner(
+            logical_zone_change_group.logical_group_id,
+            anticipated_pause.as_ref(),
+        );
+        match entrants.deliver_member(state, obj_id, |state| {
+            crate::game::zone_pipeline::execute_zone_move_with_terminal_and_controller(
+                state,
+                obj_id,
+                per_object_origin,
+                dest_zone,
+                ability.source_id,
+                ability.duration.as_ref(),
+                false,
+                member_entry.enter_tapped,
+                member_entry.enters_attacking,
+                crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
+                enters_under_player,
+                &member_entry.enter_with_counters,
+                face_down_profile.as_ref(),
+                ability.context.face_down_in_exile,
+                with_entry_effect.as_deref(),
+                logical_zone_change_group.announced_members(),
+                track_exiled_by_source,
+                member_library_placement.clone(),
+                library_shuffle,
+                None,
+                // CR 610.3: the return duration remains relative to the resolving
+                // controller, independently of the subject performing the exile.
+                Some(ability.controller),
+                // CR 608.2c: the instruction's subject performs the move; entry
+                // ownership keeps reading the controller.
+                crate::game::zone_pipeline::MoveActors {
+                    performed_by: Some(performer),
+                    ownership_actor: Some(ability.controller),
+                },
+                owner,
+                events,
+            )
+        }) {
             crate::game::zone_pipeline::ZoneMoveTerminalResult::Completed(completion) => {
                 logical_zone_change_group
                     .record_delivery_completion(obj_id, completion)
@@ -3732,6 +4793,15 @@ pub fn resolve_all(
                     &events[logical_group_event_start..],
                 )
                 .expect("paused ChangeZoneAll retains its explicit delivery prefix");
+                let paused_current = (!entry_target_choice).then(|| {
+                    crate::game::zone_pipeline::parked_member_boundary(
+                        state,
+                        logical_zone_change_group.logical_group_id,
+                        anticipated_pause,
+                        &events[delivery_start..],
+                    )
+                    .expect("replacement pause must retain its exact boundary")
+                });
                 state.push_change_zone_iteration_after_child(
                     crate::types::game_state::PendingChangeZoneIteration {
                         // CR 701.20d + CR 616.1: the whole-library reorder this
@@ -3740,30 +4810,12 @@ pub fn resolve_all(
                         library_reorder: library_reorder.take(),
                         pending_return_result_producer: None,
                         logical_zone_change_group,
-                        paused_current: (!entry_target_choice).then(|| {
-                            state
-                                .pending_zone_change_delivery_from_replacement()
-                                .or_else(|| {
-                                    anticipated_pause.map(|mut boundary| {
-                                        boundary.append_delivery_events(&events[delivery_start..]);
-                                        boundary
-                                    })
-                                })
-                                .expect("replacement pause must retain its exact boundary")
-                        }),
+                        paused_current,
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -3822,17 +4874,9 @@ pub fn resolve_all(
                         }),
                         // CR 122.1h: resumed members of a paused mass return still
                         // receive their counters (Shilgengar's finality counter).
-                        // ChangeZoneAll carries no entry gate, so every member's
-                        // entry is the unconditional one.
-                        remaining: matching[i + 1..]
-                            .iter()
-                            .map(|&object_id| ChangeZoneMemberEntry {
-                                object_id,
-                                enter_with_counters: enter_with_counters.clone(),
-                                enter_tapped,
-                                enters_attacking,
-                            })
-                            .collect(),
+                        // Per-member entry gates have already been resolved into concrete records,
+                        // so pause/resume carries each member's full entry plan.
+                        remaining: member_entries[i + 1..].to_vec(),
                         source_id: ability.source_id,
                         controller: ability.controller,
                         performed_by: performer,
@@ -3868,7 +4912,7 @@ pub fn resolve_all(
     // sacrifice + remaining co-entering members still need it).
     if state
         .active_change_zone_frame()
-        .is_some_and(|frame| frame.pending.is_none())
+        .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())
     {
         let _ = state
             .take_active_change_zone_frame()
@@ -4024,6 +5068,7 @@ mod tests {
     use super::*;
     use crate::game::engine::apply_as_current;
     use crate::game::zones::create_object;
+    use crate::types::ability::EffectResolutionResult;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, AttachSelection, ControllerRef, FilterProp,
         LibraryInstructionActor, MultiTargetSpec, ParentTargetMissingReason, PlayerFilter, PtValue,
@@ -4035,11 +5080,16 @@ mod tests {
     use crate::types::card::PrintedLoyalty;
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
+    use crate::types::game_state::{
+        BatchCompletion, ChangeZoneBatchTail, ChangeZoneCountPolicy, ChangeZoneSettled,
+        PendingContinuation, StagedBatchMemberState,
+    };
     use crate::types::game_state::{ExileLinkKind, StackEntry, StackEntryKind, ZoneChangeRecord};
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
+    use crate::types::resolution::AbilityContinuationFrame;
     use crate::types::statics::{ProhibitionScope, StaticMode};
     use std::sync::Arc;
 
@@ -4141,6 +5191,146 @@ mod tests {
         assert_eq!(
             exact_scoped_graveyard_exile_is_infeasible(&state, &ability),
             Some(false)
+        );
+    }
+
+    /// A mandatory resolution-time counted exile from `origin`, shaped like the
+    /// printed class ("exile two cards from their hand/graveyard"): the owner
+    /// chooses from the named zone, `ScopedPlayer` bound to its controller.
+    fn counted_zone_exile_ability(origin: Zone, optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(origin),
+                destination: Zone::Exile,
+                target: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer,
+                    },
+                    FilterProp::InZone { zone: origin },
+                ])),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability.multi_target = Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 3 }));
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        ability.set_scoped_player_recursive(PlayerId(0));
+        ability
+    }
+
+    fn hand_cards(state: &mut GameState, count: usize) -> Vec<ObjectId> {
+        (0..count)
+            .map(|index| {
+                create_object(
+                    state,
+                    CardId(index as u64 + 1),
+                    PlayerId(0),
+                    format!("Hand Card {index}"),
+                    Zone::Hand,
+                )
+            })
+            .collect()
+    }
+
+    /// CR 609.3 + CR 402.3: a mandatory hand pick takes what exists. Three or
+    /// two eligible cards ask for exactly that many; one eligible card takes
+    /// the prompt-free single-eligible shortcut. Reverted, the exact-3 spec
+    /// errors at every population below three and nothing is exiled.
+    #[test]
+    fn counted_mandatory_hand_exile_takes_what_exists() {
+        for (eligible, expected) in [(3, 3), (2, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let cards = hand_cards(&mut state, eligible);
+            let ability = counted_zone_exile_ability(Zone::Hand, false);
+            resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+            let WaitingFor::EffectZoneChoice {
+                player,
+                cards: offered,
+                count,
+                min_count,
+                up_to,
+                zone,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!(
+                    "{eligible} eligible cards must open a hand pick, got {:?}",
+                    state.waiting_for
+                );
+            };
+            assert_eq!(
+                (*player, *count, *min_count, *up_to, *zone),
+                (PlayerId(0), expected, expected, false, Zone::Hand),
+                "{eligible} eligible cards"
+            );
+            let mut offered_now = offered.to_vec();
+            let mut expected_cards = cards.clone();
+            offered_now.sort();
+            expected_cards.sort();
+            assert_eq!(offered_now, expected_cards, "the hand is the whole offer");
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let only = hand_cards(&mut state, 1)[0];
+        let ability = counted_zone_exile_ability(Zone::Hand, false);
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }),
+            "one eligible card takes the single-eligible shortcut, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(state.objects[&only].zone, Zone::Exile);
+        assert!(!state.cost_payment_failed_flag);
+    }
+
+    /// CR 609.3 + CR 402.3: the clamp predicate is scoped to the mandatory,
+    /// rider-free hand-origin exile. A graveyard origin and the optional and
+    /// outcome-reading rider shapes are outside this change's scope, so each
+    /// row asserts only that [`hand_pick_takes_what_exists`] is false for it,
+    /// not what those shapes should do.
+    #[test]
+    fn hand_pick_clamp_predicate_declines_graveyard_optional_and_rider_shapes() {
+        assert!(
+            hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, false)),
+            "the mandatory hand pick is the clamp's subject"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Graveyard, false)),
+            "a graveyard origin is outside the hand class"
+        );
+        assert!(
+            !hand_pick_takes_what_exists(&counted_zone_exile_ability(Zone::Hand, true)),
+            "an optional hand pick keeps its own offer gate"
+        );
+
+        // Hand with an "if you can't" rider: the rider reads the outcome.
+        let mut ridered = counted_zone_exile_ability(Zone::Hand, false);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+        rider.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Exile),
+                arrival_controller: None,
+            }),
+        });
+        ridered.sub_ability = Some(Box::new(rider));
+        assert!(
+            !hand_pick_takes_what_exists(&ridered),
+            "a rider that reads the pick's outcome keeps its own gate"
         );
     }
 
@@ -4498,8 +5688,19 @@ mod tests {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
         };
-        let result =
-            process_one_zone_move_with_terminal(&mut state, &ctx, &member, &[], &mut Vec::new());
+        let group = state.allocate_logical_zone_change_group(&ZoneChangeAnnouncement::all(
+            &[card],
+            Zone::Battlefield,
+        ));
+        let result = process_one_zone_move_with_terminal(
+            &mut state,
+            &mut crate::game::zone_pipeline::SimultaneousEntrants::of(&group),
+            &ctx,
+            &member,
+            None,
+            group.announced_members(),
+            &mut Vec::new(),
+        );
         assert!(matches!(
             result,
             crate::game::zone_pipeline::ZoneMoveTerminalResult::Completed(
@@ -5218,9 +6419,9 @@ mod tests {
             state.waiting_for,
             WaitingFor::ReturnAsAuraTarget { .. }
         ));
-        assert!(state
-            .active_change_zone_frame()
-            .is_some_and(|frame| frame.pending.is_some()));
+        // R4c: the remaining members ride the staged batch owner (marker below
+        // the BatchDelivery) rather than a legacy `pending` carrier.
+        assert!(staged_change_zone(&state).is_some());
         assert_eq!(state.objects[&other_card].zone, Zone::Graveyard);
 
         let result = apply_as_current(
@@ -5261,6 +6462,31 @@ mod tests {
             })
             .count();
         assert_eq!(change_zone_resolutions, 1);
+        // R4c residual R-c13 discriminator: exactly one ChangeZone resolution
+        // event — the `ReturnAsAuraTarget` resume handler's premature copy is
+        // absorbed — and it sits at the canonical completion position, after
+        // the remaining member's delivery (legacy order).
+        let resolved_at = result.events.iter().position(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::ChangeZone,
+                    source_id: ObjectId(100),
+                    ..
+                }
+            )
+        });
+        let last_zone_changed = result
+            .events
+            .iter()
+            .rposition(|event| matches!(event, GameEvent::ZoneChanged { .. }));
+        assert!(
+            matches!(
+                (resolved_at, last_zone_changed),
+                (Some(resolved), Some(changed)) if resolved > changed
+            ),
+            "the single ChangeZone EffectResolved must follow every remaining delivery"
+        );
     }
 
     /// Issue #2858 (Archangel Elspeth −6): "Return all nonland permanent cards …
@@ -5336,6 +6562,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -5356,9 +6583,7 @@ mod tests {
             WaitingFor::ReturnAsAuraTarget { .. }
         ));
         assert!(
-            state
-                .active_change_zone_frame()
-                .is_some_and(|frame| frame.pending.is_some()),
+            staged_change_zone(&state).is_some(),
             "remaining members must be stashed so the mass move can resume"
         );
 
@@ -5633,6 +6858,58 @@ mod tests {
             }
             other => panic!("expected EffectZoneChoice, got {other:?}"),
         }
+        let WaitingFor::EffectZoneChoice {
+            privacy_zones: prompt_scope,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("the mixed choice must be open");
+        };
+        assert_eq!(
+            prompt_scope.as_deref(),
+            Some([Zone::Hand, Zone::Graveyard].as_slice()),
+            "the producer must carry the mixed scan scope on the prompt"
+        );
+        let observer = crate::game::visibility::filter_state_for_viewer(&state, PlayerId(1));
+        let WaitingFor::EffectZoneChoice {
+            cards: observer_cards,
+            count: observer_count,
+            min_count: observer_min_count,
+            up_to: observer_up_to,
+            ..
+        } = &observer.waiting_for
+        else {
+            panic!("observer must retain the mixed-scope prompt");
+        };
+        assert!(
+            observer_cards.is_empty(),
+            "a mixed private/public scope must not expose ids; got {observer_cards:?}"
+        );
+        assert_eq!(
+            (*observer_count, *observer_min_count, *observer_up_to),
+            (0, 0, true),
+            "the full observer envelope must be normalized"
+        );
+
+        // A rejected answer leaves the prompt (and its scope) pending.
+        assert!(
+            apply_as_current(
+                &mut state,
+                GameAction::SelectCards {
+                    cards: vec![opposing_land],
+                },
+            )
+            .is_err(),
+            "an ineligible pick must be rejected"
+        );
+        let WaitingFor::EffectZoneChoice { privacy_zones, .. } = &state.waiting_for else {
+            panic!("a rejected answer must keep the mixed choice open");
+        };
+        assert!(
+            privacy_zones.is_some(),
+            "a rejected answer must preserve the prompt's privacy scope"
+        );
+
         apply_as_current(
             &mut state,
             GameAction::SelectCards {
@@ -5641,11 +6918,113 @@ mod tests {
         )
         .expect("one resolution-time choice must be able to select both source zones");
 
+        assert!(
+            !matches!(
+                &state.waiting_for,
+                WaitingFor::EffectZoneChoice {
+                    privacy_zones: Some(_),
+                    ..
+                }
+            ),
+            "the answered prompt must retire its carried privacy scope"
+        );
+
         for id in [hand_land, graveyard_land] {
             assert_eq!(state.objects[&id].zone, Zone::Battlefield);
             assert!(state.objects[&id].tapped);
         }
         assert_eq!(state.objects[&opposing_land].zone, Zone::Graveyard);
+
+        // CR 402.3: a following public-only producer carries no scope; its
+        // chooser and observer envelopes must stay exact rather than inherit
+        // the answered prompt's private classification.
+        let second_grave = create_object(
+            &mut state,
+            CardId(14),
+            PlayerId(0),
+            "Second Graveyard Forest".to_string(),
+            Zone::Graveyard,
+        );
+        state
+            .objects
+            .get_mut(&second_grave)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        let mut second = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![crate::types::ability::TypeFilter::Land],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![FilterProp::InZone {
+                        zone: Zone::Graveyard,
+                    }],
+                }),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: true,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(101),
+            PlayerId(0),
+        );
+        second.multi_target = Some(crate::types::ability::MultiTargetSpec::up_to(
+            QuantityExpr::Fixed { value: 1 },
+        ));
+        second.target_choice_timing = crate::types::ability::TargetChoiceTiming::Resolution;
+        resolve(&mut state, &second, &mut events).unwrap();
+
+        let WaitingFor::EffectZoneChoice { privacy_zones, .. } = &state.waiting_for else {
+            panic!("the following public choice must be open");
+        };
+        assert!(
+            privacy_zones.is_none(),
+            "a public-only prompt must not carry a privacy scope"
+        );
+        let observer = crate::game::visibility::filter_state_for_viewer(&state, PlayerId(1));
+        let WaitingFor::EffectZoneChoice {
+            cards: observer_cards,
+            count: observer_count,
+            min_count: observer_min_count,
+            up_to: observer_up_to,
+            ..
+        } = &observer.waiting_for
+        else {
+            panic!("observer must retain the following public prompt");
+        };
+        assert_eq!(
+            observer_cards,
+            &vec![second_grave],
+            "public graveyard candidates stay visible to the observer"
+        );
+        assert_eq!(
+            (*observer_count, *observer_min_count, *observer_up_to),
+            (1, 0, true)
+        );
+        apply_as_current(
+            &mut state,
+            GameAction::SelectCards {
+                cards: vec![second_grave],
+            },
+        )
+        .expect("the chooser retains a legal answer for the next prompt");
+        assert_eq!(
+            state.objects[&second_grave].zone,
+            Zone::Hand,
+            "the next prompt's accepted answer must still resolve"
+        );
     }
 
     /// CR 608.2c: supplemental authority coverage for Unification's zone
@@ -5747,6 +7126,26 @@ mod tests {
             }
             other => panic!("expected graveyard EffectZoneChoice, got {other:?}"),
         }
+        let WaitingFor::EffectZoneChoice { privacy_zones, .. } = &choice_state.waiting_for else {
+            panic!("the public graveyard choice must be open");
+        };
+        assert!(
+            privacy_zones.is_none(),
+            "a public-only graveyard scope must not be carried on the prompt"
+        );
+        let observer = crate::game::visibility::filter_state_for_viewer(&choice_state, PlayerId(1));
+        let WaitingFor::EffectZoneChoice {
+            cards: observer_cards,
+            ..
+        } = &observer.waiting_for
+        else {
+            panic!("observer must retain the public graveyard prompt");
+        };
+        assert_eq!(
+            observer_cards,
+            &vec![graveyard_card],
+            "public graveyard candidates stay visible to the observer"
+        );
 
         let mut all_state = GameState::new_two_player(42);
         let all_graveyard_card = create_object(
@@ -5777,6 +7176,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -6314,6 +7714,142 @@ mod tests {
             .contains(&CoreType::Creature)
     }
 
+    /// R4c: the staged ChangeZone family owner wherever it sits on the stack
+    /// (the ChangeZone marker is below the `BatchDelivery`, which may itself
+    /// sit below a live delivery child). The batch is the delivery authority;
+    /// the legacy `pending` carrier is absent from this shape.
+    fn staged_change_zone(
+        state: &GameState,
+    ) -> Option<&crate::types::game_state::PendingBatchDeliveries> {
+        state.resolution_stack.iter().find_map(|frame| match frame {
+            crate::types::resolution::ResolutionFrame::BatchDelivery(batch)
+                if batch.is_change_zone_population() =>
+            {
+                Some(&**batch)
+            }
+            _ => None,
+        })
+    }
+
+    /// CR 101.4c + CR 616.1: the staged population's sweep consulted every
+    /// member, and `player` holds the decisions about `objects` (announcement
+    /// order). Pin that prompt exactly, then make the decision about `first`
+    /// first, which publishes it.
+    fn answer_decision_order(
+        state: &mut GameState,
+        player: PlayerId,
+        objects: &[ObjectId],
+        first: ObjectId,
+    ) {
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::ReplacementDecisionOrder {
+                player,
+                objects: objects.to_vec(),
+            },
+            "the chooser holds one decision per listed member"
+        );
+        apply_as_current(state, GameAction::SelectCards { cards: vec![first] })
+            .expect("the chooser picks which held decision to make first");
+    }
+
+    /// CR 101.4c + CR 616.1: publish the next of `held` (the members whose
+    /// decisions `player` still holds, in announcement order), making them in
+    /// announcement order. With two or more held, `player` first chooses which
+    /// to make (and chooses again after every answer);
+    /// the last one is published without a selection. Either way the
+    /// published choice is about that member.
+    fn publish_next_held_decision(
+        state: &mut GameState,
+        player: PlayerId,
+        held: &mut Vec<ObjectId>,
+    ) {
+        let next = held[0];
+        if held.len() >= 2 {
+            answer_decision_order(state, player, held, next);
+        }
+        held.remove(0);
+        assert_eq!(
+            state
+                .pending_replacement
+                .as_ref()
+                .and_then(|pending| pending.proposed.affected_object_id()),
+            Some(next),
+            "the published choice is about the selected member"
+        );
+    }
+
+    /// R4c: the staged member requests still awaiting consultation, projected
+    /// into the legacy `ChangeZoneMemberEntry` shape for the readers below.
+    /// Each value is the same one the legacy carrier held (the request IS the
+    /// pre-event entry the staged producer resolved).
+    fn staged_unconsulted_member_entries(state: &GameState) -> Option<Vec<ChangeZoneMemberEntry>> {
+        let batch = staged_change_zone(state)?;
+        Some(
+            batch
+                .requests
+                .iter()
+                .map(|request| ChangeZoneMemberEntry {
+                    object_id: request.object_id,
+                    enter_with_counters: request.enter_with_counters.clone(),
+                    enter_tapped: request.enter_tapped,
+                    enters_attacking: request.enters_attacking,
+                })
+                .collect(),
+        )
+    }
+
+    /// CR 616.1 + CR 101.4: the members the staged sweep approved, each
+    /// approved event's pre-event entry projected into the legacy
+    /// `ChangeZoneMemberEntry` shape. Since the live scheduler consults every
+    /// member before any decision is asked, a member needing no choice carries
+    /// its pre-event entry on its approved event, not on an unconsulted request.
+    fn staged_approved_member_entries(state: &GameState) -> Option<Vec<ChangeZoneMemberEntry>> {
+        let staged = staged_change_zone(state)?.staged.as_ref()?;
+        Some(
+            staged
+                .members
+                .iter()
+                .filter(|member| {
+                    member.state == crate::types::game_state::StagedBatchMemberState::Approved
+                })
+                .map(|member| match &member.approved_event {
+                    Some(ProposedEvent::ZoneChange {
+                        object_id,
+                        enter_with_counters,
+                        enter_tapped,
+                        enters_attacking,
+                        ..
+                    }) => ChangeZoneMemberEntry {
+                        object_id: *object_id,
+                        enter_with_counters: enter_with_counters.clone(),
+                        enter_tapped: *enter_tapped,
+                        enters_attacking: *enters_attacking,
+                    },
+                    other => panic!("an approved member carries its zone change, got {other:?}"),
+                })
+                .collect(),
+        )
+    }
+
+    /// R4c: the asking member's request (the member whose delivery authority
+    /// carries the pause context). CR 616.1: since the live scheduler, the
+    /// member being asked is `StagedBatchDelivery::asking`, an identity; the
+    /// cursor is only the sweep position, past every member once the sweep
+    /// has consulted them all.
+    fn staged_current_member_request(
+        state: &GameState,
+    ) -> Option<&crate::types::game_state::PendingBatchZoneMoveRequest> {
+        let batch = staged_change_zone(state)?;
+        let staged = batch.staged.as_ref()?;
+        let asking = staged.asking?;
+        staged
+            .members
+            .iter()
+            .find(|member| member.identity == asking)
+            .map(|member| &member.request)
+    }
+
     /// The parked `ChangeZone` iteration wherever it sits on the resolution
     /// stack (a replacement pause may park it below a child frame).
     fn parked_change_zone_iteration(
@@ -6686,7 +8222,11 @@ mod tests {
     /// move parks on the first member's shock replacement and resumes through
     /// `drain_pending_change_zone_iteration`, under a non-move (`Draw`) root.
     /// Row (a): two other artifacts; the parked carrier holds each remaining
-    /// member's pre-event entry (Relic none, Ornithopter the counter), and after
+    /// member's pre-event entry (Relic none, Ornithopter the counter). Since the
+    /// live scheduler (CR 616.1 + CR 101.4) consults every member before the
+    /// shock's choice is asked, those entries ride the other members' approved
+    /// events instead of unconsulted requests; the property is the same: they
+    /// were fixed before the event, not recomputed by the drain. After
     /// the decline the drain applies them: the shock artifact land, now on the
     /// battlefield, does not count toward the Relic's metalcraft. Row (b): with
     /// March on the battlefield, the remaining noncreature artifact keeps the
@@ -6764,8 +8304,16 @@ mod tests {
             } else {
                 vec![unconditional(rest[0], vec![(CounterType::Plus1Plus1, 1)])]
             };
+            // CR 616.1 + CR 101.4: the sweep consulted every member before the
+            // shock's choice was asked, so no request is left unconsulted and
+            // each remaining member's pre-event entry rides its approved event.
             assert_eq!(
-                parked_change_zone_iteration(state).map(|pending| pending.remaining.clone()),
+                staged_unconsulted_member_entries(state),
+                Some(Vec::new()),
+                "row_a={row_a}: the sweep leaves no member unconsulted"
+            );
+            assert_eq!(
+                staged_approved_member_entries(state),
                 Some(expected_remaining),
                 "row_a={row_a}: the parked carrier holds each member's pre-event entry"
             );
@@ -6888,6 +8436,19 @@ mod tests {
             "premise: the shock member parks the loop, got {:?}",
             commit.state().waiting_for
         );
+        // R4c addendum (c): the legacy wire/migration rows need an EXPLICIT
+        // legacy `PendingChangeZoneIteration.pending` carrier, not the staged
+        // producer's batch shape. Convert the parked staged owner into the
+        // legacy carrier for this fixture only; production never does this.
+        assert!(
+            commit.state().resolution_stack.iter().any(|frame| matches!(
+                frame,
+                crate::types::resolution::ResolutionFrame::BatchDelivery(batch)
+                    if batch.is_change_zone_population()
+            )),
+            "premise: the production producer parks the staged ChangeZone owner"
+        );
+        downgrade_staged_change_zone_to_legacy(commit.state_mut());
         assert_eq!(
             commit
                 .state()
@@ -6899,6 +8460,79 @@ mod tests {
             "premise: the parked ChangeZone owns the only resolution frame"
         );
         (commit.state().clone(), shock, relic, orni)
+    }
+
+    /// R4c addendum (c): test-only conversion of one parked staged ChangeZone
+    /// owner into the legacy `PendingChangeZoneIteration` carrier, so the
+    /// old-save wire/migration rows keep testing the legacy shape.
+    ///
+    /// The legacy carrier paused on one member and left every LATER member
+    /// unprocessed. Since the live scheduler (CR 616.1 + CR 101.4) the staged
+    /// sweep has already consulted those later members, so a member needing no
+    /// choice is `Approved` rather than `Unconsulted`; the legacy `remaining`
+    /// is therefore every undelivered member after the asking one, whatever
+    /// its staged state, carrying its own request exactly as before.
+    fn downgrade_staged_change_zone_to_legacy(state: &mut GameState) {
+        let owner = state
+            .resolution_stack
+            .take_active_batch_delivery()
+            .expect("staged frame")
+            .expect("staged owner");
+        let _ = state
+            .take_active_change_zone_frame()
+            .expect("the ChangeZone marker is exposed below the batch");
+        let staged = owner.staged.as_ref().expect("staged payload");
+        let asking = staged
+            .asking
+            .expect("the legacy pause is the asking member's");
+        let paused = staged
+            .members
+            .iter()
+            .position(|member| member.identity == asking)
+            .expect("the asking member is in the cohort");
+        let remaining = staged.members[paused + 1..]
+            .iter()
+            .filter(|member| {
+                matches!(
+                    member.state,
+                    StagedBatchMemberState::Unconsulted | StagedBatchMemberState::Approved
+                )
+            })
+            .map(|member| ChangeZoneMemberEntry {
+                object_id: member.identity.object_id,
+                enter_with_counters: member.request.enter_with_counters.clone(),
+                enter_tapped: member.request.enter_tapped,
+                enters_attacking: member.request.enters_attacking,
+            })
+            .collect();
+        state.push_change_zone_frame(crate::types::resolution::ChangeZoneFrame {
+            pending: Some(crate::types::game_state::PendingChangeZoneIteration {
+                library_reorder: None,
+                pending_return_result_producer: None,
+                logical_zone_change_group: owner.logical_zone_change_group,
+                paused_current: owner.paused_current,
+                remaining,
+                source_id: owner.source_id.unwrap_or(ObjectId(0)),
+                controller: PlayerId(0),
+                performed_by: PlayerId(0),
+                origin: None,
+                destination: owner.destination,
+                enter_transformed: false,
+                enters_under_player: None,
+                duration: None,
+                track_exiled_by_source: false,
+                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+                moved_count: None,
+                face_down_profile: None,
+                with_entry_effect: None,
+                library_placement: owner.library_placement,
+                library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+                enter_attached_to: None,
+                effect_kind: EffectKind::ChangeZone,
+            }),
+            devour_eligible_snapshot: None,
+            awaiting_batch: None,
+        });
     }
 
     /// Restores `wire` through the public persisted-state reader exactly as a
@@ -6966,6 +8600,10 @@ mod tests {
     /// bool, `enters_attacking` always present, the other entry fields only when
     /// non-default).
     fn legacy_change_zone_carrier(carrier: &mut serde_json::Value, legacy: &serde_json::Value) {
+        carrier
+            .as_object_mut()
+            .expect("legacy carrier is an object")
+            .remove("performed_by");
         let ids = carrier["remaining"]
             .as_array()
             .expect("premise: the carrier lists its members")
@@ -7008,6 +8646,50 @@ mod tests {
             }
         }
         wire
+    }
+
+    /// Typed save-layout fixture, not a printed support claim. The nearest
+    /// printed mass return is Brilliant Restoration: "Return all artifact and
+    /// enchantment cards from your graveyard to the battlefield." This fixture
+    /// adds the existing synthetic replacement pause to expose saved members.
+    #[test]
+    fn legacy_v11_parked_change_zone_restores_its_actor_and_resumes() {
+        let (paused, shock, relic, orni) = paused_mass_return(|_| {}, true);
+        for (label, mut wire) in both_wires(&paused) {
+            let state = wire_state_mut(&mut wire);
+            state["resolution_state_version"] = serde_json::Value::from(11_u64);
+            change_zone_carrier_mut(state, "resolution_frames")
+                .as_object_mut()
+                .expect("the legacy carrier is an object")
+                .remove("performed_by");
+            let mut restored = restore_persisted(wire)
+                .unwrap_or_else(|error| panic!("{label}: v11 actor restore: {error}"));
+            let pending = parked_change_zone_iteration(&restored)
+                .expect("the restored save still owns its interrupted members");
+            assert_eq!(pending.performed_by, PlayerId(0));
+            apply_as_current(&mut restored, GameAction::ChooseReplacement { index: 1 })
+                .expect("the restored game accepts the actual replacement answer");
+            for card in [shock, relic, orni] {
+                assert_eq!(restored.objects[&card].zone, Zone::Battlefield);
+            }
+            assert!(parked_change_zone_iteration(&restored).is_none());
+        }
+    }
+
+    #[test]
+    fn current_parked_change_zone_without_actor_is_not_migrated() {
+        let (paused, ..) = paused_mass_return(|_| {}, true);
+        for (label, mut current) in both_wires(&paused) {
+            restore_persisted(current.clone())
+                .unwrap_or_else(|error| panic!("{label}: current save reach guard: {error}"));
+            change_zone_carrier_mut(wire_state_mut(&mut current), "resolution_frames")
+                .as_object_mut()
+                .expect("the current carrier is an object")
+                .remove("performed_by");
+            let error = restore_persisted(current)
+                .expect_err("a current save must provide its actor, not use historical migration");
+            assert!(error.contains("performed_by"), "{label}: {error}");
+        }
     }
 
     /// CR 603.6a + CR 614.12 (persisted-version boundary): a v1–v6 save paused
@@ -8053,12 +9735,17 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::Token {
+                enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 toughness: PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 types: vec!["Creature".to_string(), "Illusion".to_string()],
                 colors: vec![],
@@ -8073,6 +9760,7 @@ mod tests {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             },
             vec![],
             ObjectId(100),
@@ -8368,6 +10056,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8423,6 +10112,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8517,6 +10207,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8595,6 +10286,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8665,6 +10357,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8743,6 +10436,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8780,6 +10474,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8858,6 +10553,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -8938,6 +10634,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         state.exile_links.push(ExileLink {
             exiled_id: exiled2,
@@ -8945,6 +10642,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
         // Link from a different source — should not be consumed
         state.exile_links.push(ExileLink {
@@ -8953,6 +10651,7 @@ mod tests {
             kind: ExileLinkKind::UntilSourceLeaves {
                 return_zone: Zone::Battlefield,
             },
+            supplier: None,
         });
 
         // CR 607.2a + CR 406.6: ChangeZoneAll with ExiledBySource moves linked cards to graveyard.
@@ -8966,6 +10665,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -9275,6 +10975,62 @@ mod tests {
     }
 
     #[test]
+    fn graveyard_arrival_result_rejects_a_later_incarnation_in_the_same_zone() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{ReturnResultId, ReturnResultReadSpec};
+
+        let mut scenario = GameScenario::new();
+        let original = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let fresh = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let mut events = Vec::new();
+        for id in [original, fresh] {
+            zones::move_to_zone(state, id, Zone::Graveyard, &mut events);
+        }
+        let records = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::ZoneChanged { record, .. } => Some((**record).clone()),
+                _ => None,
+            })
+            .collect();
+        let occurrence = crate::types::game_state::ReturnResultOccurrenceId(0);
+        let result = ReturnResultId(1);
+        state
+            .return_result_frames
+            .insert(occurrence, Default::default());
+        state.active_return_result_occurrence = Some(occurrence);
+        crate::game::effects::publish_return_result(state, occurrence, result, records).unwrap();
+        let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), P0);
+        ability.reads_return_result = Some((
+            result,
+            ReturnResultReadSpec {
+                noun: TargetFilter::Any,
+                destination: Zone::Graveyard,
+                recipient: ControllerRef::You,
+            },
+        ));
+        // CR 117.2e: Starfall offers the return during uninterrupted
+        // resolution, so model the stale-result edge at the candidate reader.
+        zones::move_to_zone(state, original, Zone::Exile, &mut events);
+        zones::move_to_zone(state, original, Zone::Graveyard, &mut events);
+        assert_eq!(state.objects[&original].zone, Zone::Graveyard);
+        // CR 400.7j: the later arrival is a different object even at the same id.
+        assert_eq!(
+            resolution_zone_candidates(
+                state,
+                &ability,
+                &TargetFilter::Any,
+                P0,
+                &[Zone::Graveyard],
+                Zone::Battlefield,
+            ),
+            vec![fresh]
+        );
+    }
+
+    #[test]
     fn exact_zero_graveyard_return_completes_without_effect_zone_choice() {
         let mut state = GameState::new_two_player(42);
         let rage = create_object(
@@ -9409,6 +11165,7 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -9480,7 +11237,7 @@ mod tests {
             ResolvedAbility::new(
                 Effect::Sacrifice {
                     target: TargetFilter::ParentTargetSlot { index: 0 },
-                    count: crate::types::ability::QuantityExpr::Fixed { value: 1 },
+                    count: crate::types::ability::QuantityExpr::Fixed { value: 1 }.into(),
                     min_count: 0,
                 },
                 vec![],
@@ -9827,6 +11584,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
@@ -9889,6 +11647,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: Some(LibraryPosition::Bottom),
                 library_shuffle: Default::default(),
@@ -10226,10 +11985,10 @@ mod tests {
                 ),
                 arranged_batches: vec![MassLibraryOrderBatch {
                     owner: PlayerId(0),
-                    members: vec![MassLibraryOrderMember {
-                        identity: ObjectIncarnationRef::from_object(&state.objects[&p0_card]),
-                        origin: Zone::Library,
-                    }],
+                    members: vec![MassLibraryOrderMember::card(
+                        ObjectIncarnationRef::from_object(&state.objects[&p0_card]),
+                        Zone::Library,
+                    )],
                     arranger: None,
                 }],
                 resolving_entry,
@@ -10986,8 +12745,10 @@ mod tests {
         let hero = creature_in_graveyard(&mut state, 1, PlayerId(0));
         let soldier = creature_in_graveyard(&mut state, 2, PlayerId(0));
 
-        let logical_zone_change_group =
-            crate::game::triggers::allocate_logical_zone_change_group(&mut state, &[hero, soldier]);
+        let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[hero, soldier], Zone::Battlefield),
+        );
         state.push_change_zone_iteration(crate::types::game_state::PendingChangeZoneIteration {
             library_reorder: None,
             pending_return_result_producer: None,
@@ -11162,6 +12923,62 @@ mod tests {
 
         assert!(!state.players[0].graveyard.contains(&obj_id));
         assert_eq!(state.objects[&obj_id].zone, Zone::Exile);
+    }
+
+    /// CR 400.7: Regenerations Restored sacrificed before its own trigger
+    /// resolves — "exile it" infers the source, which is now a new object in the
+    /// graveyard. The move does nothing: no zone scan, no failure flag, and the
+    /// effect still reports that it resolved.
+    #[test]
+    fn unresolved_parent_target_with_departed_source_moves_nothing() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Regenerations Restored".to_string(),
+            Zone::Battlefield,
+        );
+        let mut ability = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                origin: None,
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                owner_library: false,
+                library_shuffle: Default::default(),
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            obj_id,
+            PlayerId(0),
+        );
+        ability.trigger_source = Some(crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&obj_id],
+        ));
+        let mut setup = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, obj_id, Zone::Graveyard, &mut setup);
+
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        assert_eq!(state.objects[&obj_id].zone, Zone::Graveyard);
+        assert!(!state.cost_payment_failed_flag);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EffectResolved { .. })));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })));
     }
 
     /// CR 603.10a / Bronzehide Lion class: LTB self-return triggers where the
@@ -11683,6 +13500,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -11826,6 +13644,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -11882,6 +13701,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -11994,6 +13814,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12097,6 +13918,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12235,6 +14057,7 @@ mod tests {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -12450,6 +14273,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12522,6 +14346,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12608,6 +14433,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12686,6 +14512,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile {
                     power: Some(2),
                     toughness: Some(2),
@@ -12773,6 +14600,7 @@ mod tests {
                 enter_tapped: EtbTapState::Tapped,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12848,6 +14676,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -12891,6 +14720,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: Some(FaceDownProfile::vanilla_2_2()),
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13250,7 +15080,10 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // First NeedsChoice fires for shock_a; the engine must be parked.
+        // CR 101.4c: both targets were consulted and P0 holds both decisions;
+        // P0 makes shock_a's first (announcement order), so the engine is
+        // parked on shock_a's choice as before.
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_a);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "expected first ReplacementChoice, got {:?}",
@@ -13401,6 +15234,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 crate::types::resolution::FrameKind::ChangeZone,
+                crate::types::resolution::FrameKind::BatchDelivery,
                 crate::types::resolution::FrameKind::CounterAdditions,
             ],
             "the complete ChangeZone owner must remain below its ETB-counter child"
@@ -13557,6 +15391,9 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
+        // CR 101.4c: the sweep consulted both targets and P0 holds both
+        // decisions; P0 makes shock_a's first (announcement order).
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_a);
         // First target pauses on its replacement choice; the stash must carry the
         // face-down profile.
         assert!(
@@ -13564,9 +15401,10 @@ mod tests {
             "expected first ReplacementChoice, got {:?}",
             state.waiting_for
         );
-        let pending = state
-            .active_change_zone_frame()
-            .and_then(|frame| frame.pending.as_ref())
+        // R4c: the staged batch's asking member request is the delivery
+        // authority and carries the same face-down profile the legacy carrier
+        // held; the behavior assertions below are unchanged.
+        let pending = staged_current_member_request(&state)
             .expect("a paused targeted ChangeZone must stash the iteration");
         assert_eq!(
             pending.face_down_profile.as_ref(),
@@ -13660,6 +15498,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -13673,16 +15512,18 @@ mod tests {
         let mut events = Vec::new();
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
+        // CR 101.4c: the sweep consulted both matches, so P0 holds both
+        // decisions and chooses the order; announcement order (shock_b is on
+        // top of the library) keeps the original sequence.
+        assert!(
+            staged_change_zone(&state).is_some(),
+            "resolve_all must stash remaining library matches on NeedsChoice"
+        );
+        answer_decision_order(&mut state, PlayerId(0), &[shock_b, shock_a], shock_b);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "expected first ReplacementChoice, got {:?}",
             state.waiting_for
-        );
-        assert!(
-            state
-                .active_change_zone_frame()
-                .is_some_and(|frame| frame.pending.is_some()),
-            "resolve_all must stash remaining library matches on NeedsChoice"
         );
 
         let _ = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
@@ -13773,6 +15614,10 @@ mod tests {
         ability.duration = Some(Duration::UntilOpponentBecomesMonarch);
         resolve_all(&mut state, &ability, &mut Vec::new()).expect("typed mass exile resolves");
         if paused {
+            // CR 101.4c + CR 616.1 (this PR's staged population): the
+            // sweep consulted both P1-owned cards, so P1 holds both decisions and
+            // first chooses which to make.
+            answer_decision_order(&mut state, PlayerId(1), &cards, cards[0]);
             for _ in 0..2 {
                 assert!(matches!(
                     state.waiting_for,
@@ -13851,6 +15696,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -14226,12 +16072,6 @@ mod tests {
     /// retains its terminal-shuffle placement through every resume. The member
     /// moves must not auto-shuffle, leaving exactly the one terminal Shuffle.
     fn paused_terminal_mass_library_shuffle_events(cant_shuffle: bool) -> Vec<GameEvent> {
-        use crate::types::ability::{
-            AbilityDefinition, AbilityKind, LibraryShuffleMode, ReplacementDefinition,
-            ReplacementMode,
-        };
-        use crate::types::replacements::ReplacementEvent;
-
         let mut state = GameState::new_two_player(42);
         state.active_player = PlayerId(0);
         state.priority_player = PlayerId(0);
@@ -14309,6 +16149,7 @@ mod tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -14320,15 +16161,16 @@ mod tests {
         );
         let mut events = Vec::new();
         resolve_all(&mut state, &mass_move, &mut events).expect("first member pauses");
+        // CR 101.4c: the sweep consulted both members and P0 holds both
+        // decisions; P0 makes the first member's first (announcement order).
+        answer_decision_order(&mut state, PlayerId(0), &[first, second], first);
         assert!(matches!(
             state.waiting_for,
             WaitingFor::ReplacementChoice { .. }
         ));
         assert_eq!(
-            state
-                .active_change_zone_frame()
-                .and_then(|frame| frame.pending.as_ref())
-                .and_then(|pending| pending.library_placement.clone()),
+            staged_current_member_request(&state)
+                .and_then(|request| request.library_placement.clone()),
             Some(LibraryPosition::Bottom),
             "the first replacement pause must retain terminal-shuffle suppression"
         );
@@ -14341,10 +16183,8 @@ mod tests {
             WaitingFor::ReplacementChoice { .. }
         ));
         assert_eq!(
-            state
-                .active_change_zone_frame()
-                .and_then(|frame| frame.pending.as_ref())
-                .and_then(|pending| pending.library_placement.clone()),
+            staged_current_member_request(&state)
+                .and_then(|request| request.library_placement.clone()),
             Some(LibraryPosition::Bottom),
             "the second replacement pause must retain terminal-shuffle suppression"
         );
@@ -14720,6 +16560,9 @@ mod tests {
         let mut events = Vec::new();
         super::super::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("owner shuffle reaches its first replacement pause");
+        // CR 101.4c: the sweep consulted both permanents and P0 holds both
+        // decisions; P0 makes the first permanent's first (announcement order).
+        answer_decision_order(&mut state, PlayerId(0), &[first, second], first);
         assert!(matches!(
             state.waiting_for,
             WaitingFor::ReplacementChoice { .. }
@@ -14888,6 +16731,9 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
+        // CR 101.4c: the sweep consulted both shocks and P0 holds both
+        // decisions; P0 makes shock_a's first (announcement order).
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_a);
         // First shock: pay (index 0).
         let _ = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
             .expect("pay first shock");
@@ -14955,20 +16801,28 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        for expected_retained_occurrences in 0..3 {
+        // CR 101.4c: the sweep consulted all three shocks; P0 holds
+        // every decision and orders them (announcement order) before each
+        // answer while two or more remain.
+        let mut held = vec![s1, s2, s3];
+        for _ in 0..3 {
+            publish_next_held_decision(&mut state, PlayerId(0), &mut held);
             assert!(
                 matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
                 "expected ReplacementChoice at each iteration"
             );
-            let group = &state
-                .active_change_zone_frame()
-                .and_then(|frame| frame.pending.as_ref())
+            // R4c: the staged ChangeZone owner IS the logical owner; all three
+            // members are consulted before any delivery, so the group is
+            // retained with its announced members and no delivery occurrence
+            // yet. The retained-owner property (not the legacy delivery-drain
+            // occurrence count) is what this row guards.
+            let group = &staged_change_zone(&state)
                 .expect("each pending replacement choice retains the logical owner")
                 .logical_zone_change_group;
             assert_eq!(
                 group.all_origin_occurrences.len(),
-                expected_retained_occurrences,
-                "each re-pause must retain exactly the completed delivery segments"
+                0,
+                "consultation pauses precede every delivery"
             );
             let _ = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
                 .expect("decline shock");
@@ -15039,7 +16893,11 @@ mod tests {
 
         // Each shock pauses on its `Moved` replacement; decline (index 1) so it
         // still enters the battlefield (tapped) — i.e. it reaches the destination.
+        // CR 101.4c: the sweep consulted all three, and P0 orders
+        // its held decisions (announcement order) while two or more remain.
+        let mut held = vec![s1, s2, s3];
         for _ in 0..3 {
+            publish_next_held_decision(&mut state, PlayerId(0), &mut held);
             assert!(
                 matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
                 "expected a ReplacementChoice pause for each member"
@@ -15087,6 +16945,7 @@ mod tests {
         //     └─ Token{name:"Plant", count: EventContextAmount}
         let create_tokens = ResolvedAbility::new(
             Effect::Token {
+                enters_blocking: None,
                 name: "Plant".to_string(),
                 power: PtValue::Fixed(4),
                 toughness: PtValue::Fixed(2),
@@ -15105,6 +16964,7 @@ mod tests {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             },
             vec![],
             ObjectId(100),
@@ -15138,46 +16998,28 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(create_tokens));
 
-        // Pause the ChangeZone on the first returned card's replacement through
-        // the production chain resolver. It places the chained token instruction
-        // beneath the active ChangeZone frame, so the ChangeZone owns every
-        // replacement resume before its "that many" consumer can run.
+        // Resolve the production chain. The "that many" consumer must wait
+        // until the staged returns finish, including across a save.
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
+        // CR 101.4c: the sweep consulted all three returns and P0
+        // holds every decision; P0 makes them in announcement order, choosing
+        // the order while two or more remain.
+        let mut held = vec![s1, s2, s3];
+        publish_next_held_decision(&mut state, PlayerId(0), &mut held);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "first returned card must pause on its replacement"
         );
-        assert_eq!(
-            state
-                .resolution_stack
-                .iter()
-                .map(crate::types::resolution::ResolutionFrame::kind)
-                .collect::<Vec<_>>(),
-            vec![
-                crate::types::resolution::FrameKind::AbilityContinuation,
-                crate::types::resolution::FrameKind::ChangeZone,
-            ],
-            "the continuation must remain the ChangeZone frame's immediate parent"
-        );
 
         // Persist the real prompt boundary through the v2 frames-only wire.
-        // Both the complete ChangeZone owner and its immediate parent
-        // continuation must survive without reintroducing either legacy runtime
-        // field onto `GameState`.
+        // The wire must carry the paused chain without reintroducing legacy
+        // ChangeZone runtime fields onto `GameState`.
         let wire = crate::types::resolution::ResolutionStateWire::from_game_state(state);
         let v2 = serde_json::to_value(&wire).expect("ChangeZone prompt serializes as v2");
         assert!(v2.get("resolution_stack").is_none());
         assert!(v2.get("pending_change_zone_iteration").is_none());
         assert!(v2.get("devour_eligible_snapshot").is_none());
-        assert_eq!(
-            v2["resolution_frames"]["frames"]
-                .as_array()
-                .expect("v2 resolution stack exposes its frames array")
-                .len(),
-            2,
-            "the real prompt retains exactly its parent continuation and ChangeZone owner"
-        );
         let wire: crate::types::resolution::ResolutionStateWire =
             serde_json::from_value(v2).expect("v2 ChangeZone prompt deserializes");
         state = wire.into_game_state();
@@ -15185,24 +17027,28 @@ mod tests {
             state.waiting_for,
             WaitingFor::ReplacementChoice { .. }
         ));
-        assert_eq!(
+        let plant_count = |state: &GameState| {
             state
-                .resolution_stack
-                .iter()
-                .map(crate::types::resolution::ResolutionFrame::kind)
-                .collect::<Vec<_>>(),
-            vec![
-                crate::types::resolution::FrameKind::AbilityContinuation,
-                crate::types::resolution::FrameKind::ChangeZone,
-            ],
-            "v2 restore preserves the exact continuation/ChangeZone frame nesting"
-        );
+                .objects
+                .values()
+                .filter(|o| o.name == "Plant" && o.zone == Zone::Battlefield)
+                .count()
+        };
 
         // Decline each replacement; each returned card still enters (tapped).
-        for _ in 0..3 {
+        // The first decision was published before the save.
+        for answered in 0..3 {
+            if answered > 0 {
+                publish_next_held_decision(&mut state, PlayerId(0), &mut held);
+            }
             assert!(
                 matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
                 "expected a ReplacementChoice pause per returned member"
+            );
+            assert_eq!(
+                plant_count(&state),
+                0,
+                "the batch still has a pending return"
             );
             let _ = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
                 .expect("decline shock");
@@ -15212,11 +17058,7 @@ mod tests {
         // iteration completed and stamped the count, so it created one token per
         // returned card. Pre-fix (continuation drained before the iteration) it
         // would have read a stale count and created the wrong number.
-        let plant_tokens = state
-            .objects
-            .values()
-            .filter(|o| o.name == "Plant" && o.zone == Zone::Battlefield)
-            .count();
+        let plant_tokens = plant_count(&state);
         assert_eq!(
             plant_tokens, 3,
             "create-that-many must see the full post-resume moved count (3), not the stale pre-pause count"
@@ -15228,6 +17070,13 @@ mod tests {
     /// for untargeted "put X cards from your hand onto the battlefield"
     /// patterns must also resume after a per-permanent replacement choice
     /// pauses the loop.
+    ///
+    /// R4c C6b/C6c: with the producing ability's continuation parked (as a
+    /// real prompt always has one), the selection publishes the tracked set
+    /// before the pause without writing the moved-object ledger, and the
+    /// paused `ChoiceSelected` completion counts arrivals (2 of 3 chosen; the
+    /// third is redirected to exile) and stamps that arrival count onto the
+    /// chained consumer.
     #[test]
     fn effect_zone_choice_multi_card_with_replacement_choice_processes_all_chosen() {
         use crate::game::engine::apply_as_current;
@@ -15319,6 +17168,41 @@ mod tests {
             .card_types
             .core_types
             .push(CoreType::Land);
+        // C6c discriminator: the third chosen card is chosen but never arrives.
+        // A mandatory `Moved` replacement redirects its battlefield entry to
+        // exile, so `ChoiceSelected` must count the two arrivals and NOT
+        // `chosen.len()` (3).
+        state
+            .objects
+            .get_mut(&graveyard_land)
+            .unwrap()
+            .replacement_definitions
+            .push(
+                ReplacementDefinition::new(ReplacementEvent::Moved)
+                    .mode(ReplacementMode::Mandatory)
+                    .valid_card(TargetFilter::SelfRef)
+                    .destination_zone(Zone::Battlefield)
+                    .execute(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::ChangeZone {
+                            actor: crate::types::ability::LibraryInstructionActor::Controller,
+                            library_shuffle: Default::default(),
+                            origin: None,
+                            destination: Zone::Exile,
+                            target: TargetFilter::SelfRef,
+                            owner_library: false,
+                            enter_transformed: false,
+                            enters_under: None,
+                            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                            enters_attacking: false,
+                            up_to: false,
+                            enter_with_counters: vec![],
+                            conditional_enter_with_counters: vec![],
+                            face_down_profile: None,
+                            enters_modified_if: None,
+                        },
+                    )),
+            );
         state.active_player = PlayerId(0);
         state.priority_player = PlayerId(0);
 
@@ -15354,7 +17238,34 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            privacy_zones: None,
         };
+
+        // A real `EffectZoneChoice` prompt is raised while the producing
+        // ability's continuation is parked, and the selection publishes the
+        // tracked set only for an active continuation
+        // (`engine_resolution_choices.rs:9274`). Park the directly constructed
+        // tracked-set consumer from the plan's C6b row so the publication path
+        // runs and the completed choice can stamp its arrival count onto it.
+        state.push_ability_continuation(crate::types::resolution::AbilityContinuationFrame {
+            pending: crate::types::game_state::PendingContinuation::new(
+                Box::new(ResolvedAbility::new(
+                    Effect::CompletePlayerAction {
+                        parent_kind: EffectKind::PutCounter,
+                        action: crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
+                        required_result: crate::types::ability::EffectResolutionResult {
+                            cause: ThisWayCause::Returned,
+                            count: 2,
+                        },
+                    },
+                    Vec::new(),
+                    ObjectId(100),
+                    PlayerId(0),
+                )),
+                &state,
+            ),
+            choose_zone_trigger_context: None,
+        });
 
         let _ = apply_as_current(
             &mut state,
@@ -15364,6 +17275,29 @@ mod tests {
         )
         .expect("select all three cards");
 
+        // C6b: the pre-pause tracked set is published at selection and the
+        // moved-object ledger is NOT written from the selected ids.
+        let tracked = state
+            .chain_tracked_set_id
+            .expect("selection publishes the tracked set before the pause");
+        let published = state
+            .tracked_object_sets
+            .get(&tracked)
+            .expect("the published set is retained");
+        for chosen in [shock_a, shock_b, graveyard_land] {
+            assert!(
+                published.contains(&chosen),
+                "the pre-pause tracked set holds every chosen card"
+            );
+            assert!(
+                !state.last_zone_changed_ids.contains(&chosen),
+                "the moved ledger is not written from the selection"
+            );
+        }
+        // CR 101.4c: the sweep consulted all three chosen cards (the land's
+        // mandatory redirect needs no choice); P0 holds both shocks' decisions
+        // and makes shock_a's first (announcement order).
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_a);
         // First shock prompts; decline it (index 1 → tap).
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
@@ -15380,13 +17314,130 @@ mod tests {
             "second shock must prompt via resume, got {:?}",
             state.waiting_for
         );
-        let _ = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
+        let resumed = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
             .expect("decline second hand shock");
 
         assert_eq!(state.objects[&shock_a].zone, Zone::Battlefield);
         assert_eq!(state.objects[&shock_b].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&graveyard_land].zone, Zone::Battlefield);
+        assert_eq!(
+            state.objects[&graveyard_land].zone,
+            Zone::Exile,
+            "the redirecting replacement keeps the chosen land out of the destination"
+        );
         assert!(state.active_change_zone_frame().is_none());
+        // C6c: the paused `ChoiceSelected` completion counts arrivals among the
+        // chosen cards, so the redirected land is excluded: 2, not
+        // `chosen.len()` (3).
+        assert_eq!(
+            state.last_effect_count,
+            Some(2),
+            "the paused ChoiceSelected policy counts arrivals among the chosen"
+        );
+        // The completion's this-way stamp uses that same arrival count: the
+        // chained consumer requires `{Returned, 2}`, so it publishes exactly
+        // once. A `chosen.len()` stamp (3) would satisfy nothing and drop it.
+        assert_eq!(
+            resumed
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    crate::types::events::GameEvent::PlayerPerformedAction {
+                        action: crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "the chained consumer fires once from the arrival-count stamp"
+        );
+        assert_eq!(
+            resumed
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    crate::types::events::GameEvent::EffectResolved {
+                        kind: EffectKind::ChangeZone,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "the staged choice family emits one ChangeZone resolution"
+        );
+    }
+
+    /// C10 (this-way stamp): the staged `ChangeZonePopulationSettled` completion
+    /// stamps the arrival count onto an active `CompletePlayerAction`
+    /// continuation. This is a bounded structural unit: the Vengeful
+    /// Regrowth/Rise fixtures carry no such continuation, so
+    /// `stamp_active_player_action_completion` is a production no-op there.
+    #[test]
+    fn staged_change_zone_completion_stamps_the_complete_player_action_arrival_count() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(9_900);
+        let required = EffectResolutionResult {
+            cause: ThisWayCause::Returned,
+            count: 3,
+        };
+        let chain = ResolvedAbility::new(
+            Effect::CompletePlayerAction {
+                parent_kind: EffectKind::ChangeZone,
+                action: crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
+                required_result: required,
+            },
+            Vec::new(),
+            source,
+            PlayerId(0),
+        );
+        state.push_ability_continuation(AbilityContinuationFrame {
+            pending: PendingContinuation::new(Box::new(chain), &state),
+            choose_zone_trigger_context: None,
+        });
+
+        let completion = BatchCompletion::ChangeZonePopulationSettled {
+            tail: Box::new(ChangeZoneBatchTail {
+                group_id: crate::types::identifiers::LogicalZoneChangeGroupId(1),
+                effect_kind: EffectKind::ChangeZone,
+                source_id: source,
+                controller: PlayerId(0),
+                destination: Zone::Battlefield,
+                count: ChangeZoneCountPolicy::MassAllMembers,
+                pending_return_result_producer: None,
+                own_exile_links: crate::types::game_state::OwnExileLinkSettlement::Retain,
+                entry_collector: Default::default(),
+                arrangement: ChangeZoneArrangementPlan::OrdinaryDelivery,
+            }),
+            settled: Some(ChangeZoneSettled {
+                policy_count: 3,
+                arrival_count: 3,
+                records: vec![],
+            }),
+        };
+        let mut events = Vec::new();
+        let _ = crate::game::engine_resolution_choices::run_batch_completion(
+            &mut state,
+            completion,
+            &mut events,
+        );
+
+        assert_eq!(
+            state
+                .active_ability_continuation()
+                .expect("the completion leaves the continuation active")
+                .chain
+                .context
+                .prior_effect_result,
+            Some(required),
+            "the settled arrival count is stamped onto the CompletePlayerAction node"
+        );
+        assert!(
+            crate::game::effects::complete_player_action::succeeded(
+                &state.active_ability_continuation().unwrap().chain
+            ),
+            "the stamped result satisfies the continuation's requirement"
+        );
     }
 
     /// CR 110.2a: Only `ControllerRef::You` is supported at runtime today.
@@ -15904,6 +17955,7 @@ mod tests {
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -16253,6 +18305,7 @@ mod exile_card_population_tests {
                 enter_tapped: EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: Default::default(),
@@ -16370,5 +18423,91 @@ mod exile_card_population_tests {
             }
             other => panic!("expected EffectZoneChoice, got {other:?}"),
         }
+    }
+
+    /// CR 730.2: the origin scan selects the merged permanent once, not the
+    /// absorbed rider as another creature.
+    #[test]
+    fn resolve_all_scan_skips_absorbed_merge_components() {
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        let host = scenario.add_creature(P0, "Host", 2, 2).id();
+        let rider = scenario.add_creature_to_hand(P0, "Rider", 3, 3).id();
+        let mut runner = scenario.build();
+        crate::game::merge::merge_object_onto(
+            runner.state_mut(),
+            rider,
+            host,
+            crate::game::merge::MergeSide::Bottom,
+            &mut Vec::new(),
+        );
+        let mut ability = change_zone_all(
+            Zone::Battlefield,
+            Zone::Library,
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        if let Effect::ChangeZoneAll {
+            library_position, ..
+        } = &mut ability.effect
+        {
+            *library_position = Some(LibraryPosition::Bottom);
+        }
+        resolve_all(runner.state_mut(), &ability, &mut Vec::new()).unwrap();
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::DigRestSplitChoice { cards, .. } if cards.len() == 2
+                    && cards.contains(&host) && cards.contains(&rider)
+            ),
+            "a lone merged permanent uses its component prompt, never the mass owner prompt"
+        );
+    }
+
+    /// CR 730.3c + CR 111.8 + CR 704.5d (U3, the B3 routed-zone row): the zone
+    /// projection scans the zones of what the reader's predicate accepts. The
+    /// token-topped survivor was sacrificed and ceased (state-based action), so
+    /// the one member of the set no longer exists; its component sits in the
+    /// graveyard. With the resolution's provenance the reader finds the
+    /// component and routes to `[Graveyard]`; with no reader (E3), or without a
+    /// finding, no member is live and there is nothing to route.
+    ///
+    /// Nearest printed card: Worlds Within Worlds ("Exile all creatures. Each
+    /// player may put any number of creature cards from their hand onto the
+    /// battlefield. Then put all cards exiled this way into their owners' hands.
+    /// Exile Worlds Within Worlds."), whose own cause-bound read cannot show the
+    /// finding. SYNTHETIC: the merge, the sacrifice and the carrier are staged by
+    /// hand.
+    #[test]
+    fn tracked_set_member_zones_routes_to_the_component_of_a_ceased_token_survivor() {
+        use crate::game::merge_tests::finding::{
+            departed_merged, install_chain, reader_effect, sacrifice_effect,
+        };
+        use crate::types::identifiers::TrackedSetId;
+        let mut d = departed_merged(true);
+        let mut events = Vec::new();
+        crate::game::sba::check_state_based_actions(&mut d.state, &mut events);
+        assert!(
+            !d.state.objects.contains_key(&d.host),
+            "reach guard: the token survivor ceased to exist"
+        );
+        assert_eq!(
+            d.state.objects[&d.rider].zone,
+            Zone::Graveyard,
+            "reach guard: the component is in the graveyard"
+        );
+        let reader = install_chain(&mut d.state, vec![sacrifice_effect(), reader_effect()]);
+        let filter = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+
+        assert_eq!(
+            tracked_set_member_zones(&d.state, &filter, None),
+            None,
+            "E3: no reader, no live member, nothing to route"
+        );
+        assert_eq!(
+            tracked_set_member_zones(&d.state, &filter, Some(&reader)),
+            Some(vec![Zone::Graveyard]),
+            "the reader finds the component and routes to its zone"
+        );
     }
 }

@@ -491,7 +491,7 @@ fn torch_legacy_base_resident_rider_is_pruned_on_live_and_replayed_bounce() {
         .expect("the exact Torch rider is live before the simulated legacy write")
         .clone();
     let mut legacy_rider = legacy_rider;
-    legacy_rider.origin = engine::types::ability::ReplacementOrigin::Characteristic;
+    legacy_rider.origin = engine::types::ability::DefinitionOrigin::Characteristic;
     std::sync::Arc::make_mut(
         &mut r
             .state_mut()
@@ -1062,10 +1062,14 @@ fn essence_burn_face_down_keeps_die_exile() {
     priority_for(&mut r, P0);
     let out = r.cast(open).target_object(host).resolve();
     out.assert_zone(&[open], Zone::Graveyard);
-    assert!(out
-        .events()
-        .iter()
-        .any(|event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)));
+    assert!(out.events().iter().any(|event| matches!(
+        event,
+        GameEvent::TurnedFaceUp {
+            object_id,
+            incarnation: event_inc,
+            ..
+        } if *object_id == host && *event_inc == Some(incarnation)
+    )));
     assert_eq!(r.state().objects[&host].incarnation, incarnation);
     assert_eq!(r.state().objects[&host].damage_marked, 0);
     assert_eq!(live_resolution_count(&r, host), 1);
@@ -1142,9 +1146,14 @@ fn essence_burn_face_up_keeps_die_exile() {
         priority_for(&mut r, P1);
         let out = r.cast(open).target_object(host).resolve();
         out.assert_zone(&[open], Zone::Graveyard);
-        assert!(out.events().iter().any(
-            |event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == host)
-        ));
+        assert!(out.events().iter().any(|event| matches!(
+            event,
+            GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation: event_inc,
+                ..
+            } if *object_id == host && *event_inc == Some(incarnation)
+        )));
         let obj = &r.state().objects[&host];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Catacomb Slug");
@@ -1837,7 +1846,7 @@ fn choice_for_destination(r: &GameRunner, host: ObjectId, destination: Zone) -> 
         .expect("actual offered replacement keys");
     pending.candidates.iter().position(|key| {
         assert_eq!(key.source, host);
-        let def = &r.state().objects[&key.source].replacement_definitions[key.index];
+        let def = &r.state().objects[&key.source].replacement_definitions[usize::try_from(key.index).expect("definition index fits usize")];
         def.execute.as_deref().is_some_and(|execute| matches!(execute.effect.as_ref(), Effect::ChangeZone { destination: actual, .. } if *actual == destination))
     }).expect("actual definition with the selected execute destination")
 }

@@ -34,7 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::game::combat::AttackTarget;
+use crate::game::combat::{live_transient_block_restrictions, AttackTarget};
 use crate::game::engine::SimulationProbeGuard;
 use crate::game::functioning_abilities::game_functioning_statics;
 use crate::game::layers::transient_effect_is_live;
@@ -105,6 +105,8 @@ pub trait CandidateFilter {
 /// - CR 601.2: casting/activation announcement steps (mode count, phyrexian
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
+/// - CR 732.2b: a loop-shortcut responder's `Shorten` at a place `shorten_refusal`
+///   refuses.
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
 /// the four named sub-filters originally planned: `ManaAvailabilityFilter`,
@@ -153,10 +155,10 @@ impl CandidateFilter for SimulationFilter {
         if super::structurally_valid_tap_for_convoke_payment(state, &candidate.action) {
             return true;
         }
-        if structurally_valid_priority_activation(state, &candidate.action) {
+        if structurally_valid_priority_activation(state, candidate) {
             return true;
         }
-        if structurally_valid_priority_cast(state, &candidate.action) {
+        if structurally_valid_priority_cast(state, candidate) {
             return true;
         }
         self.fallback_simulation(state, candidate)
@@ -177,10 +179,10 @@ impl CandidateFilter for SimulationFilter {
         if super::structurally_valid_tap_for_convoke_payment(state, &candidate.action) {
             return true;
         }
-        if structurally_valid_priority_activation(state, &candidate.action) {
+        if structurally_valid_priority_activation(state, candidate) {
             return true;
         }
-        if structurally_valid_priority_cast_with_probe(state, &candidate.action, probe) {
+        if structurally_valid_priority_cast_with_probe(state, candidate, probe) {
             return true;
         }
         self.fallback_simulation(state, candidate)
@@ -198,7 +200,7 @@ impl SimulationFilter {
         let mut sim = state.clone();
         // PR-3 Defect-2: mark the entire nested clone-and-apply as a legality probe so
         // the top-level-only loop-shortcut detection (`reconcile_terminal_result` §3)
-        // and ring accumulation (`pass_priority_once_with_pipeline` §2) are suppressed
+        // and play-trace recording are suppressed
         // inside it. The guard restores the previous flag on drop (panic-safe, nesting-
         // correct), terminating the §3→§9→legal_actions→SimulationFilter recursion.
         let _probe = SimulationProbeGuard::enter();
@@ -374,10 +376,11 @@ fn pending_spell_root(state: &GameState) -> Option<(SpellRootProvenance, Pending
 /// `phase-ai` projection fast path calls, so neither can drift.
 ///
 /// Skipping the clone-and-apply here is load-bearing: `PassPriority` is enumerated
-/// at every priority window (`candidates::priority_actions_with_probe`) and is never
-/// memoized (`legality_equivalence_key`'s catch-all), so before this hatch it paid a
-/// full `GameState` clone *per priority window* — plus the nested `boundary_snapshot`
-/// clone inside `apply_action_boundary_core` — to re-derive an O(1) answer.
+/// at every priority window whose pass `pass_priority_legality` admits
+/// (`candidates::priority_actions_with_probe`) and is never memoized
+/// (`legality_equivalence_key`'s catch-all), so before this hatch it paid a full `GameState`
+/// clone *per priority window* — plus the nested `boundary_snapshot` clone inside
+/// `apply_action_boundary_core` — to re-derive an O(1) answer.
 ///
 /// Conservative by design, mirroring `structurally_valid_search_selection`: this
 /// returns `false` — costing one simulation, never a wrong verdict — for every
@@ -396,6 +399,19 @@ fn structurally_valid_pass_priority(state: &GameState, candidate: &CandidateActi
         return false;
     };
 
+    // CR 805.5a: under shared team turns a teammate's pass carries a different
+    // semantic owner than the window holder. Judge the pass under its own owner
+    // (their submitter mapping), while window liveness stays on the holder —
+    // and crucially stay on this fast path: falling through to simulation for a
+    // pass re-enters the stack-resolution session decision, which re-runs the
+    // meaningful-action check that called this filter (unbounded recursion).
+    let owner = candidate.metadata.semantic_owner.unwrap_or(*player);
+    // The owner must own a decision in this window — a teammate's pass is
+    // judged under the teammate, but a stranger's pass (e.g. P1 on a 2-player
+    // P0 window) is rejected exactly as the authorization boundary rejects it.
+    if !turn_control::decision_owners(state).contains(&owner) {
+        return false;
+    }
     // CR 723.5: the simulation submits under `candidate.metadata.actor` when set.
     // `PassPriority` carries no payload, so submitter identity IS half of its
     // legality — accept only the actor the engine's own candidate stamping would
@@ -404,7 +420,7 @@ fn structurally_valid_pass_priority(state: &GameState, candidate: &CandidateActi
     if candidate
         .metadata
         .actor
-        .is_some_and(|actor| actor != turn_control::authorized_submitter_for_player(state, *player))
+        .is_some_and(|actor| actor != turn_control::authorized_submitter_for_player(state, owner))
     {
         return false;
     }
@@ -412,7 +428,7 @@ fn structurally_valid_pass_priority(state: &GameState, candidate: &CandidateActi
     crate::game::priority::pass_priority_structurally_legal(state, *player)
 }
 
-fn structurally_valid_priority_activation(state: &GameState, action: &GameAction) -> bool {
+fn structurally_valid_priority_activation(state: &GameState, candidate: &CandidateAction) -> bool {
     let (
         WaitingFor::Priority { player },
         GameAction::ActivateAbility {
@@ -420,11 +436,21 @@ fn structurally_valid_priority_activation(state: &GameState, action: &GameAction
             ability_index,
             payment_mode,
         },
-    ) = (&state.waiting_for, action)
+    ) = (&state.waiting_for, &candidate.action)
     else {
         return false;
     };
 
+    // CR 805.5a: judge the activation under the candidate's own semantic
+    // owner, not the window holder. A teammate activating their own permanent
+    // must not be judged as the representative activating it (non-controller
+    // permissions could otherwise accept a candidate the owner cannot take).
+    // Strangers to the window (not a decision owner) fall through to the
+    // simulation, which rejects them at the authorization boundary.
+    let owner = candidate.metadata.semantic_owner.unwrap_or(*player);
+    if !turn_control::decision_owners(state).contains(&owner) {
+        return false;
+    }
     // CR 602.2 + CR 602.5: `can_activate_ability_now` is the engine's
     // structural authority for beginning an activation. Avoid re-simulating the
     // same priority activation just to enter target selection and discard the
@@ -433,7 +459,7 @@ fn structurally_valid_priority_activation(state: &GameState, action: &GameAction
     // complete it.
     crate::game::casting::can_activate_ability_now_with_payment_mode(
         state,
-        *player,
+        owner,
         *source_id,
         *ability_index,
         *payment_mode,
@@ -444,13 +470,13 @@ fn structurally_valid_priority_activation(state: &GameState, action: &GameAction
 // `can_cast_object_now` / `effective_spell_cost` below are the engine's
 // structural authorities for the cast — this fast path only avoids
 // re-simulating the full cast to discard the clone.
-fn structurally_valid_priority_cast(state: &GameState, action: &GameAction) -> bool {
-    structurally_valid_priority_cast_with_probe(state, action, None)
+fn structurally_valid_priority_cast(state: &GameState, candidate: &CandidateAction) -> bool {
+    structurally_valid_priority_cast_with_probe(state, candidate, None)
 }
 
 fn structurally_valid_priority_cast_with_probe(
     state: &GameState,
-    action: &GameAction,
+    candidate: &CandidateAction,
     probe: Option<&casting::PriorityCastProbe>,
 ) -> bool {
     let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
@@ -464,10 +490,18 @@ fn structurally_valid_priority_cast_with_probe(
             targets,
             payment_mode: CastPaymentMode::Auto,
         },
-    ) = (&state.waiting_for, action)
+    ) = (&state.waiting_for, &candidate.action)
     else {
         return false;
     };
+
+    // CR 805.5a: a teammate's cast must be judged under its own owner with its
+    // own castability, never under the window holder or the holder's probe.
+    // Skip this fast path and let the simulation validate the teammate cast.
+    let owner = candidate.metadata.semantic_owner.unwrap_or(*player);
+    if owner != *player {
+        return false;
+    }
 
     if !targets.is_empty()
         || state.priority_player != turn_control::authorized_submitter_for_player(state, *player)
@@ -998,6 +1032,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::NotSupertype { .. }
@@ -1035,7 +1070,8 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         // ControllerChoseLabel reads the controller's per-player anchor state.
         // ControllerMatches reads live per-turn history (damage ledger, life
         // tallies) via the controller's inner PlayerFilter predicate.
-        FilterProp::ControllerChoseLabel { .. }
+        FilterProp::CastThisTurn { .. }
+        | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -1114,6 +1150,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         // CR 205.3m + CR 903.3: POISON, and deliberately NOT grouped with
         // `IsCommander` above. `IsCommander` reads `obj.is_commander` — a field ON
         // the candidate. This one reads the CONTROLLER'S COMMANDER (the deck-pool
@@ -1142,6 +1179,7 @@ fn condition_reads_only_memo_safe_state(c: &ParsedCondition) -> bool {
     match c {
         ParsedCondition::QuantityComparison { .. }
         | ParsedCondition::QuantityVsEachOpponent { .. }
+        | ParsedCondition::SourceMatchesFilter { .. }
         | ParsedCondition::SpellTargetsFilter { .. } => false,
 
         // Combinators read the union of their children: SAFE iff all children SAFE.
@@ -1212,6 +1250,9 @@ fn condition_reads_only_memo_safe_state(c: &ParsedCondition) -> bool {
         | ParsedCondition::PlayerCountAtLeast { .. }
         | ParsedCondition::HasCityBlessing
         | ParsedCondition::HasEnduringStory
+        // CR 725.1: reads `state.monarch`, a single apply()-constant game field,
+        // exactly like the two designation predicates above.
+        | ParsedCondition::IsMonarch
         // CR 309.7: reads `state.dungeon_progress` for the scoped player (via
         // `game::dungeon`) — a per-player completion set that only a dungeon
         // card's removal from the game mutates. apply()-constant and
@@ -1385,6 +1426,8 @@ impl LegalityPoisonGates {
             }
             // CR 602.5 / CR 117.1b: activation prohibitions and per-turn limit
             // modifiers (the latter make the folded activation count insufficient).
+            // CR 701.21a: a sacrifice prohibition bars sacrifice costs of activations,
+            // the same effect `CantPayCost` has on them.
             if matches!(
                 def.mode,
                 StaticMode::CantBeActivated { .. }
@@ -1392,6 +1435,7 @@ impl LegalityPoisonGates {
                     | StaticMode::CantTap
                     | StaticMode::CantUntap
                     | StaticMode::CantPayCost { .. }
+                    | StaticMode::CantSacrifice { .. }
                     | StaticMode::ModifyActivationLimit { .. }
             ) {
                 g.has_activation = true;
@@ -1413,6 +1457,12 @@ impl LegalityPoisonGates {
                 && transient_effect_is_live(state, tce)
         }) {
             g.has_declare_attacker = true;
+        }
+
+        // CR 509.1b: A live blocker restriction can distinguish attackers
+        // whose object fingerprints match.
+        if !g.has_declare_blocker {
+            g.has_declare_blocker = live_transient_block_restrictions(state).next().is_some();
         }
 
         // One battlefield scan: goaded creatures (CR 508.1d remote
@@ -1612,7 +1662,7 @@ mod tests {
     use crate::ai_support::{candidate_actions, structurally_valid_named_choice_answer as hatch};
     use crate::analysis::decision_template::IterationCount;
     use crate::analysis::loop_check::{
-        CountedTake, OfferRoad, ShortcutProposal, ShortcutResponse, UnperformableCause,
+        CountedTake, ShortcutProposal, ShortcutResponse, UnperformableCause,
     };
     use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::layers::evaluate_layers;
@@ -1795,8 +1845,8 @@ mod tests {
     /// `SimulationProbeGuard` window, minus the perf counter.
     ///
     /// The guard is load-bearing, not ceremony. It suppresses top-level loop
-    /// reconciliation (`reconcile_terminal_result` §3) and ring accumulation
-    /// (`pass_priority_once_with_pipeline` §2) for the duration of the probe, so
+    /// reconciliation (`reconcile_terminal_result`) and play-trace recording
+    /// for the duration of the probe, so
     /// an oracle that omits it can return a verdict production legality
     /// filtering never produces. Every soundness assertion below is a comparison
     /// against this function; if it stops being `fallback_simulation`, those
@@ -1969,14 +2019,8 @@ mod tests {
         assert!(pass_oracle_accepts(&unblocked, &unblocked_candidate));
     }
 
-    /// T6b. The over-accept direction, at the public `legal_actions` boundary.
-    ///
-    /// This passes on the unfixed tree — today the expensive clone is what
-    /// removes the pass — so it is a no-drift guard, and the most important one
-    /// in the set: it is what goes red if the hatch is written without gate
-    /// (d)'s `blocks_pass` component. That omission is invisible to every
-    /// latch-free fixture, and it would be a live over-accept: `legal_actions`
-    /// would start offering an action the reducer rejects.
+    /// T6b. The over-accept direction, at the public `legal_actions` boundary:
+    /// a pass the CR 732.2c latch blocks is never offered.
     ///
     /// `must_diverge` is `pub(crate)`, so this cannot live in
     /// `tests/integration/` and stays here beside T6.
@@ -2224,13 +2268,6 @@ mod tests {
         }
     }
 
-    fn cand_with_actor(action: GameAction, actor: PlayerId) -> CandidateAction {
-        CandidateAction {
-            action,
-            metadata: ActionMetadata::for_actor(Some(actor), TacticalClass::Spell),
-        }
-    }
-
     fn zero_cost_sorcery_priority_state() -> (GameState, ObjectId, CardId) {
         let mut state = GameState::new_two_player(42);
         state.phase = Phase::PreCombatMain;
@@ -2273,7 +2310,10 @@ mod tests {
             targets: Vec::new(),
             payment_mode: CastPaymentMode::Auto,
         };
-        assert!(structurally_valid_priority_cast(&state, &action));
+        assert!(structurally_valid_priority_cast(
+            &state,
+            &cand(action.clone())
+        ));
 
         let mut oracle = state.clone();
         assert!(
@@ -2282,7 +2322,7 @@ mod tests {
         );
 
         crate::game::perf_counters::reset();
-        assert!(SimulationFilter.accept(&state, &cand_with_actor(action, PlayerId(1))));
+        assert!(SimulationFilter.accept(&state, &cand(action)));
         let clones = crate::game::perf_counters::snapshot().state_clone_for_legality;
         assert_eq!(
             clones, 0,
@@ -2303,7 +2343,7 @@ mod tests {
             payment_mode: CastPaymentMode::Auto,
         };
         assert!(
-            structurally_valid_priority_cast(&state, &action),
+            structurally_valid_priority_cast(&state, &cand(action.clone())),
             "fixture must reach the positive shortcut before split second is added"
         );
 
@@ -2332,7 +2372,10 @@ mod tests {
             },
         });
 
-        assert!(!structurally_valid_priority_cast(&state, &action));
+        assert!(!structurally_valid_priority_cast(
+            &state,
+            &cand(action.clone())
+        ));
         let mut oracle = state.clone();
         assert!(
             apply_as_current_for_simulation(&mut oracle, action.clone()).is_err(),
@@ -2360,7 +2403,10 @@ mod tests {
             payment_mode: CastPaymentMode::Manual,
         };
 
-        assert!(!structurally_valid_priority_cast(&state, &action));
+        assert!(!structurally_valid_priority_cast(
+            &state,
+            &cand(action.clone())
+        ));
         let mut oracle = state.clone();
         assert!(
             apply_as_current_for_simulation(&mut oracle, action.clone()).is_ok(),
@@ -2837,6 +2883,11 @@ mod tests {
     /// #5/#6/#14: FilterProp SAFE/POISON partition and combinator propagation.
     #[test]
     fn filterprop_classifier_partition() {
+        assert!(!filterprop_reads_only_candidate_fp(
+            &FilterProp::CastThisTurn {
+                caster: crate::types::ability::ControllerRef::You,
+            }
+        ));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Named {
             name: "Squirrel".to_string()
@@ -3058,9 +3109,10 @@ mod tests {
     // `structurally_valid_named_choice_answer` — the sixth structural hatch.
     //
     // The hatch decides the submission guard's verdict, not the apply's: an
-    // answer it admits can still fail later in the action (a life gain the
-    // engine cannot represent), so the condition is agreement on the fixtures
-    // below, not a general implication as for the pass-priority hatch above:
+    // answer it admits can still fail later in the action (an energy or
+    // player-counter change the engine cannot represent), so the condition is
+    // agreement on the fixtures below, not a general implication as for the
+    // pass-priority hatch above:
     //
     //   structurally_valid_named_choice_answer(state, action) == true
     //     ⇒ fallback_simulation(state, candidate) == true
@@ -3449,7 +3501,7 @@ mod tests {
     //
     // Agreement on the fixtures below, against both simulation entries (not a
     // general implication: an admitted answer can still fail when applied, e.g.
-    // a life gain the engine cannot represent, which is why phase-ai's chooser
+    // an energy gain the engine cannot represent, which is why phase-ai's chooser
     // simulates the answer it submits):
     //
     //   structurally_valid_prompt_answer(state, action) == true
@@ -3628,9 +3680,9 @@ mod tests {
                     shortened_by: None,
                     published_declaration: None,
                     leading_aims: Vec::new(),
-                    road: OfferRoad::Ring,
                     counted_take: Default::default(),
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state
@@ -3678,10 +3730,13 @@ mod tests {
         }
     }
 
-    /// The refused half of the same authority: a row per `Shorten` shape the reducer rejects,
-    /// paired with the probe. `cheap ⊆ sim` is pinned here in the direction that would otherwise
-    /// OFFER a place the reducer refuses — the failure the hatch would produce by admitting a
-    /// place after skipping the clone that used to reject it.
+    /// The refused half of the same authority: a row per `Shorten` shape the reducer rejects on
+    /// a synthetic board from measured evidence (`NoDifferentChoice` is decided only by the take,
+    /// so the hatch admits it and the committed answer refuses it;
+    /// `loop_shortcut::a_shorten_by_a_seat_with_no_other_choice_at_its_place_is_refused` pins
+    /// both), paired with the probe. `cheap ⊆ sim` is pinned here in the direction that would
+    /// otherwise OFFER a place the reducer refuses — the failure the hatch would produce by
+    /// admitting a place after skipping the clone that used to reject it.
     #[test]
     fn shortcut_response_authority_refuses_every_reducer_refusal() {
         let state_with = |count: IterationCount, counted_take: CountedTake| {
@@ -3702,9 +3757,9 @@ mod tests {
                     shortened_by: None,
                     published_declaration: None,
                     leading_aims: Vec::new(),
-                    road: OfferRoad::Ring,
                     counted_take,
                     period: Default::default(),
+                    deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
                 },
             };
             state

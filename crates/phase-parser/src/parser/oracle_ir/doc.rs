@@ -1115,7 +1115,7 @@ fn stamp_permission_printed_slot(
             enters_with_modifications,
             ..
         } => stamp_retained_mods(&mut enters_with_modifications.modifications, slot, kind),
-        CastingPermission::AdventureCreature | CastingPermission::ExileWithEnergyCost => {}
+        CastingPermission::AdventureCreature => {}
         CastingPermission::PlayFromExile { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }
@@ -1275,7 +1275,7 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::StartYourEngines { .. } => {}
         Effect::ChangeSpeed { .. } => {}
         Effect::DealDamage { .. } => {}
-        Effect::ApplyPostReplacementDamage { .. } => {}
+        Effect::ApplyPostReplacementDamage { .. } | Effect::ResumeDamageBatch { .. } => {}
         Effect::EachDealsDamageEqualToPower { .. } => {}
         Effect::EachSourceDealsDamage { .. } => {}
         Effect::Draw { .. } => {}
@@ -1423,9 +1423,10 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::VentureIntoDungeon => {}
         Effect::VentureInto { .. } => {}
         Effect::TakeTheInitiative => {}
-        Effect::ArrangePlanarDeckTop { .. } => {}
+        Effect::ArrangeLibraryTop { .. } | Effect::ArrangePlanarDeckTop { .. } => {}
         Effect::Planeswalk => {}
         Effect::AbandonScheme => {}
+        Effect::SetSchemeInMotion { .. } => {}
         Effect::ChaosEnsues => {}
         Effect::ReverseTurnOrder => {}
         Effect::RedistributeLifeTotals => {}
@@ -1507,6 +1508,7 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::GiveControl { .. } => {}
         Effect::RemoveFromCombat { .. } => {}
         Effect::BecomeBlocked { .. } => {}
+        Effect::ReselectAttackTarget { .. } => {}
         Effect::Conjure { .. } => {}
         Effect::CreateCardCopyByName { .. } => {}
         Effect::ApplyPerpetual { .. } => {}

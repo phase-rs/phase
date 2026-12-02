@@ -1,40 +1,21 @@
 import { useTranslation } from "react-i18next";
 
 import type { ScryfallCard } from "../../services/scryfall";
+import type { CommanderDeckComposition } from "../../adapter/engine-queries";
 import type { DeckEntry } from "../../services/deckParser";
-import type { DeckSizeRule } from "../../adapter/types";
-import {
-  getCombinedColorIdentity,
-} from "./commanderUtils";
+import type { DeckSizeRule, ManaColor } from "../../adapter/types";
 import { mouseHoverPreview } from "./hoverPreview";
 import type { CardHoverHandler } from "./hoverPreview";
 
-const WUBRG_COLORS = ["W", "U", "B", "R", "G"] as const;
+const WUBRG: readonly ManaColor[] = ["White", "Blue", "Black", "Red", "Green"];
 
-const COLOR_PIP_STYLES: Record<string, string> = {
-  W: "bg-amber-100 text-amber-900",
-  U: "bg-blue-500 text-white",
-  B: "bg-gray-800 text-gray-100 ring-1 ring-gray-600",
-  R: "bg-red-600 text-white",
-  G: "bg-green-600 text-white",
+const IDENTITY_PIPS: Record<ManaColor, { symbol: string; style: string }> = {
+  White: { symbol: "W", style: "bg-amber-100 text-amber-900" },
+  Blue: { symbol: "U", style: "bg-blue-500 text-white" },
+  Black: { symbol: "B", style: "bg-gray-800 text-gray-100 ring-1 ring-gray-600" },
+  Red: { symbol: "R", style: "bg-red-600 text-white" },
+  Green: { symbol: "G", style: "bg-green-600 text-white" },
 };
-
-/**
- * CR 903.5a: does the `deck` this panel was handed already CONTAIN the
- * designated commander cards, or are they held beside it?
- *
- * The two callers genuinely differ and neither is wrong. Constructed Commander
- * is commanders-OUTSIDE — `useDeckBuilder.handleSetCommander` filters the
- * chosen card out of `main`, so the 99 plus the commander make 100. A drafted
- * Commander pool is commanders-INSIDE — `validate_limited_deck` step 5 requires
- * a copy of every designated name IN `main_deck`, so the designation is a LABEL
- * on a deck card, never an extra card beside the deck.
- *
- * Declared rather than inferred: a panel that guesses gets one caller's count
- * wrong by exactly `commanders.length`, which is silent, plausible, and off by
- * a legal-vs-illegal margin.
- */
-export type CommanderDeckComposition = "commanders-inside" | "commanders-outside";
 
 /**
  * How many of `commanders` are NOT already counted by `deck`. Exhaustive with
@@ -50,19 +31,6 @@ function commandersNotInDeck(
       return 0;
     case "commanders-outside":
       return commanders.length;
-  }
-}
-
-function hasCommanderCopyAvailable(
-  composition: CommanderDeckComposition,
-  entry: DeckEntry,
-  selectedCount: number,
-): boolean {
-  switch (composition) {
-    case "commanders-inside":
-      return selectedCount < entry.count;
-    case "commanders-outside":
-      return selectedCount === 0;
   }
 }
 
@@ -93,7 +61,7 @@ interface CommanderPanelProps {
    * 61-card deck as not-yet-valid.
    */
   deckSizeRule: DeckSizeRule;
-  isCommanderEligible: (name: string) => boolean;
+  commanderCandidates: string[] | null;
   onSetCommander: (cardName: string) => void;
   onRemoveCommander: (cardName: string) => void;
   signatureSpell?: string;
@@ -109,6 +77,13 @@ interface CommanderPanelProps {
   onCardHover?: CardHoverHandler;
   /** Engine evaluateDeckCompatibility reasons for the active format. */
   formatValidationReasons?: string[];
+  /**
+   * CR 903.4 + CR 903.4b: the engine's `commander_color_identity` from
+   * evaluateDeckCompatibility, a pre-game chosen color included, or empty
+   * until the engine answers. Rendered as given; printed card data cannot show
+   * a chosen color.
+   */
+  commanderColorIdentity: ManaColor[];
 }
 
 
@@ -118,7 +93,7 @@ export function CommanderPanel({
   deckComposition,
   cardDataCache,
   deckSizeRule,
-  isCommanderEligible,
+  commanderCandidates,
   onSetCommander,
   onRemoveCommander,
   signatureSpell,
@@ -131,9 +106,9 @@ export function CommanderPanel({
   onRemoveCompanion = () => {},
   onCardHover,
   formatValidationReasons = [],
+  commanderColorIdentity,
 }: CommanderPanelProps) {
   const { t } = useTranslation("deck-builder");
-  const identity = getCombinedColorIdentity(commanders, cardDataCache);
   const hoverInfo = (name: string) => ({
     name,
     scryfallId: cardDataCache.get(name)?.id,
@@ -141,18 +116,6 @@ export function CommanderPanel({
   const totalCards = deck.reduce((sum, e) => sum + e.count, 0)
     + commandersNotInDeck(deckComposition, commanders)
     + (signatureSpell ? 1 : 0);
-
-  // Cards in deck that could become a commander. The handler decides whether
-  // clicking adds (free slot or partner pair) or swaps (replaces existing).
-  const eligibleCommanders = deck
-    .filter((entry) => {
-      if (!isCommanderEligible(entry.name)) return false;
-      // CR 903.13f(2): Commander Draft may use any number of same-name cards
-      // from the pool, so inside-deck designations consume copies, not names.
-      const selectedCount = commanders.filter((name) => name === entry.name).length;
-      return hasCommanderCopyAvailable(deckComposition, entry, selectedCount);
-    })
-    .map((e) => e.name);
 
   return (
     <div className="space-y-3">
@@ -194,26 +157,26 @@ export function CommanderPanel({
       {commanders.length > 0 && (
         <div className="flex items-center gap-1">
           <span className="text-[10px] text-gray-500">{t("commanderPanel.identity")}</span>
-          {WUBRG_COLORS.map((c) => (
+          {WUBRG.map((color) => (
             <span
-              key={c}
+              key={color}
               className={`flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-bold ${
-                identity.includes(c)
-                  ? COLOR_PIP_STYLES[c]
+                commanderColorIdentity.includes(color)
+                  ? IDENTITY_PIPS[color].style
                   : "bg-gray-800 text-gray-600"
               }`}
             >
-              {c}
+              {IDENTITY_PIPS[color].symbol}
             </span>
           ))}
         </div>
       )}
 
       {/* Set as commander buttons */}
-      {eligibleCommanders.length > 0 && (
+      {commanderCandidates && commanderCandidates.length > 0 && (
         <div className="space-y-1">
           <span className="text-[10px] text-gray-500">{t("commanderPanel.setAsCommander")}</span>
-          {eligibleCommanders.map((name) => (
+          {commanderCandidates.map((name) => (
             <button
               key={name}
               onClick={() => onSetCommander(name)}

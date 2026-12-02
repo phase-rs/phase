@@ -10,10 +10,11 @@ import {
 } from "./deckCatalog";
 import type { DeckArchetype } from "./engineRuntime";
 import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
-import { submitParsedDeck, type SubmissionArtSnapshot, type SubmittedDeck } from "./deckSubmission";
+import { captureAiDeckSleeve, submitParsedDeck, type SubmissionArtSnapshot, type SubmittedDeck } from "./deckSubmission";
 import type { ComboDeclaration, CommanderBracket } from "../types/bracket";
 import { effectiveBracket, isCommanderFamilyFormat, sameComboDeclaration } from "../types/bracket";
 import { bracketToEngineTier, type CommanderBracketTier } from "../types/bracketEstimate";
+import { formatMetadata } from "../data/formatRegistry";
 import {
   DECKS_CHANGED_EVENT,
   FEED_DECK_ORIGINS_KEY,
@@ -147,12 +148,42 @@ async function resolveBracket(
   }
 }
 
+/**
+ * Whether a deck built for `known` is worth routing through the engine
+ * compatibility check for a `selected` game. The engine is the legality
+ * authority (ban lists included); this pre-filter only skips the WASM call
+ * for decks whose construction rules cannot match — a different size rule,
+ * singleton policy, or commander slot. Composed Commander formats
+ * (Archenemy, Two-Headed Giant, Planechase) share Commander's exact
+ * construction, so Commander-tagged decks must reach the engine instead of
+ * being dropped on the format string — dropping them emptied the AI pool
+ * and aborted Archenemy Commander setup with noLegalAiDecks.
+ */
+function sharesDeckConstruction(known: GameFormat, selected: GameFormat): boolean {
+  if (known === selected) return true;
+  const knownConfig = formatMetadata(known)?.default_config;
+  const selectedConfig = formatMetadata(selected)?.default_config;
+  if (!knownConfig || !selectedConfig) return false;
+  return (
+    knownConfig.singleton === selectedConfig.singleton &&
+    knownConfig.command_zone === selectedConfig.command_zone &&
+    knownConfig.uses_commander === selectedConfig.uses_commander &&
+    knownConfig.deck_size.type === selectedConfig.deck_size.type &&
+    knownConfig.deck_size.data === selectedConfig.deck_size.data
+  );
+}
+
 async function legalCandidate(
   candidate: AiDeckCandidate,
   options: AiDeckCatalogOptions,
 ): Promise<AiDeckCandidate | null> {
   const { knownFormat } = candidate;
-  if (knownFormat && options.selectedFormat && knownFormat !== options.selectedFormat) return null;
+  if (
+    knownFormat &&
+    options.selectedFormat &&
+    !sharesDeckConstruction(knownFormat, options.selectedFormat)
+  )
+    return null;
 
   // Precon decks MUST still pass the legality check (CR 903 + the Commander
   // Rules Committee ban list). WotC ships precons with cards that later get
@@ -214,8 +245,15 @@ export function candidateSeatDeck<T extends object>(
 export async function submitCandidateSeatDeck(
   candidate: AiDeckCandidate,
   snapshot?: SubmissionArtSnapshot,
+  requestedDeckId?: string | null,
+  captureLocalSleeve?: (hashes: string[]) => void,
 ): Promise<SubmittedDeck<ExpandedDeck> & SeatDeclarations> {
-  return candidateSeatDeck(candidate, await submitParsedDeck(candidate.deck, snapshot));
+  const { presentation, localSleeve } = candidate.id === requestedDeckId
+    && candidate.source.type === "saved" && candidate.source.feedId === undefined
+    ? captureAiDeckSleeve(candidate.name)
+    : { presentation: {} };
+  if (localSleeve) captureLocalSleeve?.(localSleeve);
+  return candidateSeatDeck(candidate, await submitParsedDeck(candidate.deck, snapshot, presentation));
 }
 
 export function legacyAiDeckNameToId(name: string): string {
@@ -275,7 +313,11 @@ export async function buildLegalAiDeckCatalog(
 const LIBRARY_RESCAN_DEBOUNCE_MS = 500;
 
 /** Deck-inventory localStorage keys: a cross-tab write to one of these changes the candidate universe. */
-function isInventoryStorageKey(key: string | null): boolean {
+function isInventoryStorageKey(key: string | null | undefined): boolean {
+  // Same-tab writers broadcast a plain `Event("storage")` with no `key` at all
+  // (see activeGameChange.ts): it signals an active-game change, not a storage
+  // mutation, so it must not trigger an inventory rescan.
+  if (key === undefined) return false;
   return (
     // `clear()` reports a null key: re-read everything.
     key === null ||

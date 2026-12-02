@@ -1,14 +1,15 @@
 // CR 604 / CR 613 — shared static parser infrastructure.
 
-use super::anthem::rewrite_self_pronoun_subject;
+use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
-use crate::types::ability::BlockPairDirection;
+use crate::types::ability::AttackRelationReading;
+use crate::types::ability::{BlockPairDirection, PlayerScope};
 use nom::bytes::complete::is_not;
 use nom::character::complete::anychar;
-use nom::combinator::{map_opt, not, success, value};
+use nom::combinator::{map_opt, not, peek, success, value};
 use nom::multi::many1;
 
 use crate::parser::oracle_nom::error::oracle_err;
@@ -452,7 +453,12 @@ pub(crate) fn try_parse_inverted_attached_subject_grant(
     let effect_tp = TextPair::new(&split.effect_text, &effect_lower);
     let predicate = nom_tag_tp(&effect_tp, "it ").or_else(|| nom_tag_tp(&effect_tp, "they "))?;
 
-    parse_continuous_gets_has(predicate.original, affected, description)
+    parse_continuous_gets_has(
+        predicate.original,
+        affected,
+        description,
+        PrintedSubject::Other,
+    )
 }
 
 /// CR 509.1c + CR 604.1 + CR 611.3a: the inverted `"As long as <cond>, <self-ref>
@@ -1074,6 +1080,8 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
+        // Scalar designation payload: no quantity to extract.
+        | ContinuousModification::ChangeControllerToDesignation { .. }
         | ContinuousModification::SetBasicLandType { .. }
         | ContinuousModification::SetChosenBasicLandType
         | ContinuousModification::SetChosenName
@@ -1249,6 +1257,7 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::SourceIsBlocking
             | StaticCondition::SourceIsBlocked
             | StaticCondition::IsMonarch { .. }
+            | StaticCondition::IsDefendingPlayer { .. }
             | StaticCondition::HasBoon { .. }
             | StaticCondition::IsInitiative
             | StaticCondition::NoMonarch
@@ -1258,7 +1267,9 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::WasStartingPlayer { .. }
             | StaticCondition::SpellCastWithVariantThisTurn { .. }
             | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+            | StaticCondition::PlayerAttackedPlayer { .. }
             | StaticCondition::OpponentPoisonAtLeast { .. }
+            | StaticCondition::PlayerIsPoisoned { .. }
             | StaticCondition::UnlessPay { .. }
             | StaticCondition::Unrecognized { .. }
             | StaticCondition::DuringYourTurn
@@ -1266,7 +1277,7 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::DuringOpponentsTurn
             | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
             | StaticCondition::SourceEnteredThisTurn
-            | StaticCondition::SourceHasDealtDamage
+            | StaticCondition::SourceHasDealtDamage { .. }
             | StaticCondition::WasCast { .. }
             | StaticCondition::IsRingBearer
             | StaticCondition::RingLevelAtLeast { .. }
@@ -1373,6 +1384,7 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
@@ -1407,11 +1419,13 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType
@@ -1550,7 +1564,7 @@ fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::ChosenDamageSource { .. }
@@ -4350,16 +4364,72 @@ pub(crate) fn rebind_source_object_quantity_ref_to_recipient(qty: QuantityRef) -
 /// target-anaphoric in spell bodies (Awaken the Sleeper), and a blanket arm would
 /// mis-bind every attached-subject static. See
 /// `parse_contraction_source_state_condition`.
+///
+/// `subject` is the host line's printed subject. It does not widen the SelfRef
+/// gate above; it only narrows which rewrite arms run inside it (the plural
+/// "they haven't dealt … damage yet" arm needs [`PrintedSubject::SourceNamed`]),
+/// because several callers hardcode `affected: SelfRef` for any subject.
 pub(crate) fn parse_affected_scoped_static_condition(
     text: &str,
     affected: Option<&TargetFilter>,
+    subject: PrintedSubject,
 ) -> Option<StaticCondition> {
     let text = text.trim().trim_end_matches('.');
     if matches!(affected, Some(TargetFilter::SelfRef)) {
-        parse_static_condition(&rewrite_self_pronoun_subject(text))
+        parse_static_condition(&rewrite_self_pronoun_subject(text, subject))
     } else {
         parse_static_condition(text)
     }
+}
+
+/// CR 611.3a: classify a static's host line by its printed subject — the ONE
+/// derivation of [`PrintedSubject`]. `SourceNamed` exactly when the line opens
+/// with the source's own self-reference vocabulary (`~` or a
+/// `SELF_REF_TYPE_PHRASES` entry such as "this creature" / "this Aura")
+/// followed by a word boundary that completes the subject; everything else
+/// ("enchanted creature", "creatures you control", "each artifact", a bare
+/// "it", "~'s …") is `Other`. A self-reference followed by any subject
+/// connective is not a complete subject: a coordinator (`subject_list_separator`
+/// or a bare " or ") or a connective (" together with ", " as well as ",
+/// " plus ", " along with ") makes it a compound ("~ and enchanted creature",
+/// "this creature or each other creature"), which is `Other`, so the plural
+/// "they" gate is never bound to the source alone. Coordinators inside the
+/// predicate ("~ can't attack or block", "~ has flying and haste") are not
+/// adjacent to the self-reference and stay `SourceNamed`.
+pub(crate) fn printed_subject(tp: &TextPair<'_>) -> PrintedSubject {
+    let mut source_named = (
+        crate::parser::oracle_nom::duration::parse_self_reference_subject,
+        peek(tag::<_, _, OracleError<'_>>(" ")),
+        not(peek(alt((
+            subject_list_separator,
+            value((), tag(" or ")),
+            value((), tag(" together with ")),
+            value((), tag(" as well as ")),
+            value((), tag(" plus ")),
+            value((), tag(" along with ")),
+        )))),
+    );
+    match source_named.parse(tp.lower.trim_start()) {
+        Ok(_) => PrintedSubject::SourceNamed,
+        Err(_) => PrintedSubject::Other,
+    }
+}
+
+/// Check if a static condition is `PlayerIsPoisoned { DefendingPlayer }`.
+/// Chained Throatseeker's printed "can't attack unless defending player is
+/// poisoned" is a valid attack restriction (CR 508.1c), but the engine does
+/// not yet evaluate a poison condition against each candidate defender during
+/// attack legality, so such a rider stays `Unrecognized` as an honest gap.
+fn is_defending_player_poisoned_for_attack_restriction(cond: &StaticCondition) -> bool {
+    matches!(
+        cond,
+        StaticCondition::PlayerIsPoisoned {
+            player: PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        }
+    ) || matches!(cond, StaticCondition::Not { condition } if is_defending_player_poisoned_for_attack_restriction(condition))
+        || matches!(cond, StaticCondition::And { conditions } | StaticCondition::Or { conditions } if conditions.iter().any(is_defending_player_poisoned_for_attack_restriction))
 }
 
 /// Parse the trailing " unless [condition]" clause of a combat-restriction
@@ -4378,13 +4448,26 @@ pub(crate) fn parse_unless_static_condition(
     let original = unless_text.original.trim().trim_end_matches('.');
     let lower = original.to_lowercase();
     if let Ok((_, condition)) = nom_condition::parse_unless_condition(&lower) {
+        // CR 508.1c + CR 122.1f: "defending player is poisoned" is a valid attack
+        // restriction, but candidate-defender attack-legality evaluation does not
+        // support a poison condition yet. Keep the rider `Unrecognized` so the
+        // restriction remains an honest gap.
+        if is_defending_player_poisoned_for_attack_restriction(&condition) {
+            return Some(StaticCondition::Not {
+                condition: Box::new(StaticCondition::Unrecognized {
+                    text: format!("unless {original}"),
+                }),
+            });
+        }
         return Some(condition);
     }
     // CR 611.3a: "gets +X/+X unless <condition>" applies the grant precisely when
     // <condition> is false — fall back to the shared static-condition parser and
     // negate, so a recognized inner condition (e.g. Heroic Defiance's most-common-
     // color check) gates the grant instead of being swallowed as Unrecognized.
-    if let Some(condition) = parse_affected_scoped_static_condition(original, affected) {
+    if let Some(condition) =
+        parse_affected_scoped_static_condition(original, affected, printed_subject(tp))
+    {
         return Some(StaticCondition::Not {
             condition: Box::new(condition),
         });
@@ -4659,7 +4742,7 @@ pub(crate) fn parse_if_static_condition(
     affected: Option<&TargetFilter>,
 ) -> Option<StaticCondition> {
     let condition_text = split_trailing_if_condition_tp(tp)?;
-    parse_affected_scoped_static_condition(condition_text, affected)
+    parse_affected_scoped_static_condition(condition_text, affected, printed_subject(tp))
 }
 
 /// CR 611.3a: Parse the trailing " as long as [condition]" clause of a
@@ -4688,7 +4771,7 @@ pub(crate) fn parse_as_long_as_static_condition(
         return None;
     }
     let (_, as_long_as_text) = tp.split_around(" as long as ")?;
-    parse_affected_scoped_static_condition(as_long_as_text.original, affected)
+    parse_affected_scoped_static_condition(as_long_as_text.original, affected, printed_subject(tp))
 }
 
 /// Result of the combat-tax nom parse.
@@ -5104,7 +5187,7 @@ pub(crate) fn find_continuous_predicate_start(lower: &str) -> Option<usize> {
 /// creatures you control `) consume the `you control` controller anchor before
 /// the predicate, so a trailing "but don't own" qualifier would otherwise be
 /// silently dropped from the affected filter. Returns the
-/// `FilterProp::Owned { Opponent }` property ("controller doesn't own it") and
+/// negation of `FilterProp::Owned { You }` and
 /// the remaining predicate text when the qualifier is present. The companion
 /// "but don't own" handling in `parse_type_phrase_folding` covers the full-subject path
 /// (Laughing Jasper Flint's "Creatures you control but don't own are
@@ -5119,9 +5202,7 @@ pub(crate) fn strip_negated_ownership_qualifier(after_prefix: &str) -> Option<(F
     ] {
         if let Ok((rest, _)) = tag::<_, _, VE>(qualifier).parse(after_prefix) {
             return Some((
-                FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
-                },
+                crate::parser::oracle_util::not_owned_by(ControllerRef::You),
                 rest,
             ));
         }
@@ -5231,6 +5312,21 @@ fn subject_list_separator(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+fn coordinated_spell_descriptor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            opt(terminated(nom_primitives::parse_color, space1)),
+            separated_list1(
+                alt((subject_list_separator, value((), tag(" or ")))),
+                nom_primitives::parse_core_type,
+            ),
+            preceded(space1, alt((tag("spells"), tag("spell")))),
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Option<TargetFilter> {
     let (descriptor, suffix) = parse_subject_suffix(subject, " you control")
         .map(|descriptor| (descriptor, " you control"))
@@ -5238,6 +5334,21 @@ fn parse_shared_controller_compound_subject_filter(subject: &TextPair<'_>) -> Op
             parse_subject_suffix(subject, " your opponents control")
                 .map(|descriptor| (descriptor, " your opponents control"))
         })?;
+
+    // CR 109.2b + CR 109.5 + CR 205.2b: every coordinated card type shares
+    // the terminal spell noun and controller. Fold the whole phrase so a
+    // leading color also applies across the shared description.
+    let descriptor_lower = descriptor.lower.trim();
+    if list_has_coordinator(descriptor_lower)
+        && coordinated_spell_descriptor(descriptor_lower).is_ok()
+    {
+        let (filter, rest) = parse_type_phrase_folding(subject.original);
+        if rest.trim().is_empty()
+            && matches!(&filter, TargetFilter::Or { filters } if filters.len() > 1)
+        {
+            return Some(scope_target_spell_phrase(filter, subject.lower));
+        }
+    }
 
     // A leading distribution word ("Other <list>", "Each other <list>", "Each
     // <list>") applies across EVERY list item, so strip it here and re-attach
@@ -5965,7 +6076,10 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
         ("tapped creatures you control", FilterProp::Tapped),
         (
             "attacking creatures you control",
-            FilterProp::Attacking { defender: None },
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
         ),
         // CR 700.9: "modified creatures you control" — permanents with
         // counters, equipped, or enchanted by own-controlled Aura.
@@ -5984,9 +6098,12 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
     }
 
     if tp.lower == "attacking creatures" {
-        return Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Attacking { defender: None }]),
-        ));
+        return Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            }],
+        )));
     }
 
     // CR 700.9 + CR 700.4: "modified creature(s)" and "other modified
@@ -6260,10 +6377,11 @@ fn admits_static_subject_controller(
             nom_target::ControllerForm::Plural | nom_target::ControllerForm::Negated => true,
             nom_target::ControllerForm::Singular | nom_target::ControllerForm::Passive => false,
         },
-        // `TargetPlayer` and `DefendingPlayer` are deliberately excluded because
-        // this call site builds a continuous static `TargetFilter` with no
-        // companion target-player authority or combat context.
-        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer => false,
+        // `TargetPlayer` and `DefendingPlayer { .. }` (either reading) are deliberately
+        // excluded because this call site builds a continuous static
+        // `TargetFilter` with no companion target-player authority or combat
+        // context.
+        ControllerRef::TargetPlayer | ControllerRef::DefendingPlayer { .. } => false,
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetOpponent
         | ControllerRef::ParentTargetController
@@ -7107,14 +7225,25 @@ pub(crate) fn parse_cant_attack_defended_scope_nom(
     // CR 508.1c + CR 310.5: " you or permanents you control" defends battles too,
     // so it is a distinct filter from " you or planeswalkers you control". Both
     // longer phrases precede the bare " you" (nom `alt` is leftmost-match).
+    // CR 508.1b + CR 310.5: the singular " you or a permanent you control"
+    // (Immortal Obligation) names the same defended set as " you or permanents
+    // you control".
     opt(alt((
-        value(
-            AttackTargetFilter::PlayerOrPermanents,
-            tag(" you or permanents you control"),
-        ),
-        value(
-            AttackTargetFilter::PlayerOrPlaneswalker,
-            tag(" you or planeswalkers you control"),
+        preceded(
+            tag(" you or "),
+            alt((
+                value(
+                    AttackTargetFilter::PlayerOrPermanents,
+                    (
+                        alt((tag("permanents"), tag("a permanent"))),
+                        tag(" you control"),
+                    ),
+                ),
+                value(
+                    AttackTargetFilter::PlayerOrPlaneswalker,
+                    tag("planeswalkers you control"),
+                ),
+            )),
         ),
         value(
             AttackTargetFilter::Planeswalker { subtype: None },

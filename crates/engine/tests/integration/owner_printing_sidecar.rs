@@ -49,10 +49,7 @@ const MIXED_PRINTINGS: &str = r#"[
 const VALID_ELEMENT: &str = r#"{"section":"main_deck","name":"Forest","count":1,"printing":{"set_code":"lea","collector_number":"294"}}"#;
 
 fn lea_294() -> CardPrinting {
-    CardPrinting {
-        set_code: "lea".to_string(),
-        collector_number: "294".to_string(),
-    }
+    CardPrinting::owner("lea", "294")
 }
 
 fn printing(section: DeckSection, name: &str, count: u32, set: &str, number: &str) -> DeckPrinting {
@@ -60,10 +57,7 @@ fn printing(section: DeckSection, name: &str, count: u32, set: &str, number: &st
         section,
         name: name.to_string(),
         count,
-        printing: CardPrinting {
-            set_code: set.to_string(),
-            collector_number: number.to_string(),
-        },
+        printing: CardPrinting::owner(set, number),
     }
 }
 
@@ -484,6 +478,16 @@ fn deck_section_names_are_exactly_the_card_section_fields_of_deck_data() {
 /// assertions against independent literals.
 #[test]
 fn wire_deck_and_engine_seat_list_convert_with_every_field() {
+    use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+    let slate = Some(SleeveRef::Pattern {
+        pattern: SleevePattern::Panel,
+        color: SleeveColor::from_rgb(0x171e2a),
+    });
+    let coral = Some(SleeveRef::Pattern {
+        pattern: SleevePattern::Slash,
+        color: SleeveColor::from_rgb(0x763137),
+    });
     let two_printings = || {
         vec![
             printing(DeckSection::MainDeck, "Main", 1, "lea", "1"),
@@ -506,6 +510,7 @@ fn wire_deck_and_engine_seat_list_convert_with_every_field() {
             window: Some(ComboWindow::EarlyGame),
         },
         printings: two_printings(),
+        sleeve: slate,
     };
 
     // Forward.
@@ -528,6 +533,7 @@ fn wire_deck_and_engine_seat_list_convert_with_every_field() {
         }
     );
     assert_eq!(list.printings, two_printings());
+    assert_eq!(list.sleeve, slate);
 
     // Reverse, from a second, disjoint set of markers.
     let other_printings = || vec![printing(DeckSection::Companion, "Comp2", 1, "lea", "9")];
@@ -547,6 +553,7 @@ fn wire_deck_and_engine_seat_list_convert_with_every_field() {
             window: Some(ComboWindow::LateGame),
         },
         printings: other_printings(),
+        sleeve: coral,
     };
     let back = DeckData::from(reverse_source);
     assert_eq!(back.main_deck, names(&["Main2"]));
@@ -567,6 +574,7 @@ fn wire_deck_and_engine_seat_list_convert_with_every_field() {
         }
     );
     assert_eq!(back.printings, other_printings());
+    assert_eq!(back.sleeve, coral);
 
     // Invariant.
     assert_eq!(DeckData::from(PlayerDeckList::from(deck.clone())), deck);

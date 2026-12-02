@@ -268,6 +268,23 @@ describe("ArtCropCard", () => {
     expect(screen.queryByRole("img")).toBeNull();
   });
 
+  // #11008: a reload of the same card elsewhere re-resolves this tile too. The
+  // hook hands back the card's last good image while it does, and the tile
+  // keeps showing it instead of flashing the pulse.
+  it("keeps showing the card's art while it re-resolves", () => {
+    mockUseCardImage.mockReturnValue({
+      src: "https://example.invalid/kuruk.png",
+      isLoading: true,
+      isRotated: false,
+      isFlip: false,
+    });
+
+    const { container } = render(<ArtCropCard objectId={101} />);
+
+    expect(document.querySelector("img")).toHaveAttribute("src", "https://example.invalid/kuruk.png");
+    expect(container.querySelector(".animate-pulse")).toBeNull();
+  });
+
   it("renders the card back for face-down permanents", () => {
     const permanent = {
       ...transformedPermanent(),
@@ -590,4 +607,41 @@ describe("ArtCropCard", () => {
 
     expect(screen.getByText("2")).toBeInTheDocument();
   });
+});
+
+it("applies the foil only to the completed owner crop and clears when the back conceals it", () => {
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/art_crop/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const object: GameObject = {
+    ...transformedPermanent(), transformed: false, back_face: null, name: "Eternal Witness",
+    printed_ref: { oracle_id: oracleId, face_name: "Eternal Witness" }, printing,
+  };
+  const project = (card: GameObject) => useGameStore.setState({ gameState: { objects: { [card.id]: card } } as never });
+  project(object);
+  mockUseCardImage.mockImplementation((name, options) => name && options?.ownerPrinting ? {
+    src, isLoading: false, isRotated: false, isFlip: false,
+    ownerFace: { printing, oracleId, printingId, faceIndex: 0, generation: "crop", source: { kind: "remote", src } },
+  } : { src: null, isLoading: false, isRotated: false, isFlip: false });
+  try {
+    const { container } = render(<ArtCropCard objectId={object.id} />);
+    const node = screen.getByAltText("Eternal Witness");
+    expect(node).toHaveAttribute("src", src);
+    expect(node).not.toHaveAttribute("srcset");
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    Object.defineProperties(node, {
+      decode: { value: undefined },
+      currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 360 },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    act(() => project({ ...object, face_down: true, printing: null, printed_ref: null }));
+    expect(node).not.toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    cleanup();
+    mockUseCardImage.mockReset();
+  }
 });

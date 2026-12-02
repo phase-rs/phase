@@ -20,17 +20,20 @@ use super::counter::{
     try_parse_remove_counter,
 };
 use super::lower::{
-    parse_multi_target_count_expr, parse_where_x_quantity_expression,
-    parse_where_x_quantity_expression_with_owner, rebind_cost_paid_object_pt_to_target,
-    strip_leading_quantifier, strip_terminal_where_x, strip_trailing_where_x, WhereXBinding,
+    parse_multi_target_count_expr, parse_where_x_quantity_expression_with_owner,
+    rebind_pt_scope_to_target, strip_leading_quantifier, strip_terminal_where_x,
+    strip_trailing_where_x, WhereXBinding,
 };
 use super::mana::{try_parse_activate_only_condition, try_parse_add_mana_effect_with_context};
+use super::subject::parse_chosen_controller_target;
 use super::token::try_parse_token;
 use super::{
-    attach_controller_if_absent, is_bare_object_pronoun, is_bare_plural_object_pronoun,
-    resolve_it_pronoun, ParseContext, PriorZoneChoicePartition,
+    attach_controller_if_absent, hand_reveal_target_to_controller_ref, is_bare_object_pronoun,
+    is_bare_plural_object_pronoun, resolve_it_pronoun, ParseContext, PriorZoneChoicePartition,
 };
+use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
+use crate::parser::oracle_ir::context::bind_controller_phrase;
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -44,21 +47,25 @@ use crate::parser::oracle_nom::prevention::{
 use crate::parser::oracle_nom::primitives as nom_primitives;
 use crate::parser::oracle_nom::quantity as nom_quantity;
 use crate::parser::oracle_nom::target as nom_target;
-use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
+use crate::parser::oracle_nom::target::{
+    controller_phrase_among, ControllerForm, ControllerPhrase, ControllerSubject, ControllerTense,
+    PlayerAnaphor,
+};
 use crate::parser::oracle_static::{parse_activated_ability_cost_head, ActivatedAbilityCostHead};
 use crate::parser::oracle_static::{
     parse_continuous_modifications, parse_may_look_at_face_down_filter,
     parse_quoted_ability_modifications,
 };
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipRun,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
     ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
     ExtraPhaseRecipient, FaceDownProfile, FilterProp, ForceBlockAttackerRef, GrantedAbilityScope,
-    LibraryPosition, LibraryShuffleMode, MultiTargetSpec, ObjectSelectionCardinality,
+    LibraryPosition, LibraryShuffleMode, MultiTargetSpec, ObjectScope, ObjectSelectionCardinality,
     ObjectSelectionEligibility, OutsideGameSourcePool, PerPlayerScope, PlayerFilter,
     PlayerRelation, PlayerScope, PossessionAxis, PreventionAmount, PreventionScope, PtStat,
     PtValue, QuantityExpr, QuantityRef, ReassembleControlMode, ReturnResultReadSpec,
@@ -73,8 +80,9 @@ use crate::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use crate::types::zones::Zone;
 
 use super::super::oracle_target::{
-    fold_article_led_type_union, match_mass_union_separator, parse_anaphoric_target_ref,
-    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
+    fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
+    match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
     parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
     parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     parse_word_bounded, resolve_pronoun_target, resolve_singular_exiled_card_target,
@@ -266,6 +274,15 @@ fn parse_library_owner_phrase<'a>(
         // CR 401.1: each player's deck becomes their library, so "each player's
         // library" names ONE library per player — the per-player scope sentinel.
         ("each player's library", TargetFilter::ScopedPlayer),
+        (
+            "each other player's library",
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: crate::types::ability::PlayerRelation::All,
+                }),
+            },
+        ),
     ] {
         if let Ok((tail, _)) = tag::<_, _, OracleError<'_>>(pattern).parse(input) {
             return Some((tail, player));
@@ -286,7 +303,11 @@ fn parse_library_owner_or_opponent_scope<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> Option<(&'a str, TargetFilter)> {
-    if let Some(found) = parse_library_owner_phrase(input, ctx) {
+    // These legacy per-player consumers lower their own scope sentinels.
+    // A joint library population belongs to the arrangement composition.
+    if let Some(found) = parse_library_owner_phrase(input, ctx)
+        .filter(|(_, player)| !matches!(player, TargetFilter::PlayerMatching { .. }))
+    {
         return Some(found);
     }
     tag::<_, _, OracleError<'_>>("each opponent's library")
@@ -633,17 +654,6 @@ fn parse_direct_manifest_clause<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> OracleResult<'a, (TargetFilter, QuantityExpr, Option<ControllerRef>)> {
-    let attach_to_it_continuation = value(
-        (),
-        preceded(
-            space1::<_, OracleError<'_>>,
-            (
-                tag::<_, _, OracleError<'_>>("and attach "),
-                take_until::<_, _, OracleError<'_>>(" to it"),
-                tag(" to it"),
-            ),
-        ),
-    );
     all_consuming((
         tag::<_, _, OracleError<'_>>("manifest the top "),
         parse_manifest_count_card_words,
@@ -659,11 +669,10 @@ fn parse_direct_manifest_clause<'a>(
             space1::<_, OracleError<'_>>,
             tag("under your control"),
         )),
-        opt(attach_to_it_continuation),
         opt(tag(".")),
     ))
     .parse(input)
-    .map(|(rest, (_, count, _, target, _, _, _))| (rest, (target, count, Some(ControllerRef::You))))
+    .map(|(rest, (_, count, _, target, _, _))| (rest, (target, count, Some(ControllerRef::You))))
 }
 
 fn parse_put_sticker_target_tail(
@@ -794,6 +803,7 @@ pub(super) fn parse_earthbend_params(text: &str, lower_rest: &str) -> (TargetFil
 pub(super) fn parse_earthbend_count_expr(
     text: &str,
     lower_rest: &str,
+    ctx: &ParseContext,
 ) -> Option<(TargetFilter, QuantityExpr)> {
     if let Ok((rem, n)) = nom_primitives::parse_number.parse(lower_rest) {
         let target_text = rem.trim_start();
@@ -833,8 +843,13 @@ pub(super) fn parse_earthbend_count_expr(
         // `Effect::unimplemented` gap so coverage counts the card as unsupported.
         // (matthewevans review, PR #5881.)
         if let Ok((where_body, _)) = tag::<_, _, OracleError<'_>>(", where x is ").parse(rem) {
-            let count = crate::parser::oracle_quantity::parse_quantity_ref(where_body)
-                .map(|qty| QuantityExpr::Ref { qty })
+            let antecedents = ctx.player_antecedents();
+            let count = WhereXBinding::new(Some(where_body), &antecedents)
+                .resolve_trigger_event_stat()
+                .or_else(|| {
+                    crate::parser::oracle_quantity::parse_quantity_ref(where_body)
+                        .map(|qty| QuantityExpr::Ref { qty })
+                })
                 .or_else(|| {
                     crate::parser::oracle_quantity::parse_event_context_quantity(where_body)
                 })?;
@@ -885,39 +900,76 @@ fn resolve_earthbend_target(
     }
 }
 
+fn parse_anchored_life_verb<'a>(
+    input: &'a str,
+    verb: &str,
+    third_person: &str,
+) -> OracleResult<'a, ()> {
+    value(
+        (),
+        alt((
+            terminated(preceded(tag("you "), tag(verb)), tag(" ")),
+            terminated(tag(verb), tag(" ")),
+            terminated(tag(third_person), tag(" ")),
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_life_verb_remainder<'a>(
     text: &'a str,
     lower: &str,
     verb: &str,
     third_person: &str,
 ) -> Option<&'a str> {
-    let you_verb = format!("you {verb} ");
-    let bare_verb = format!("{verb} ");
-    let direct_third_person = format!("{third_person} ");
-    if let Some((_, rest)) = nom_on_lower(text, lower, |input| {
-        value(
-            (),
-            alt((
-                tag(you_verb.as_str()),
-                tag(bare_verb.as_str()),
-                tag(direct_third_person.as_str()),
-            )),
-        )
-        .parse(input)
+    if let Some(((), rest)) = nom_on_lower(text, lower, |input| {
+        parse_anchored_life_verb(input, verb, third_person)
     }) {
         return Some(rest);
     }
 
     let subject_predicate = format!(" {third_person} ");
     nom_on_lower(text, lower, |input| {
-        let (rest, _) = (
+        let (rest, (skipped, _)) = (
             take_until::<_, _, OracleError<'_>>(subject_predicate.as_str()),
             tag(subject_predicate.as_str()),
         )
             .parse(input)?;
+        // CR 608.2c fail-closed: a subject span containing its own complete
+        // life instruction ("you lose 1 life and that opponent gains 1 life" —
+        // Game of Chaos's loss body) is a swallowed sibling leg, not a
+        // subject. Yielding here would resolve the survivor against a
+        // defaulted subject while silently dropping the other half, so
+        // decline and let the clause report unsupported instead.
+        // `skipped` borrows the already-lowercase `nom_on_lower` input.
+        if life_verb_in_subject_span(skipped) {
+            return Err(oracle_err(input));
+        }
         Ok((rest, ()))
     })
     .map(|(_, rest)| rest)
+}
+
+/// True when a would-be life-clause subject span contains a fixed-amount life
+/// instruction of its own. Legitimate
+/// subjects ("you", "each opponent", "that opponent", "target player") never
+/// carry verbs. Composes the shared life-verb grammar
+/// ([`parse_anchored_life_verb`]) with the shared life-amount grammar
+/// ([`parse_fixed_life_amount`]), scanned at word boundaries, so only a
+/// genuine verb-plus-amount instruction fences — never a bare verb word in
+/// another sense ("loses all abilities"). `skipped_lower` is already
+/// lowercase (it borrows the `nom_on_lower` input).
+fn life_verb_in_subject_span(skipped_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(skipped_lower, |input| {
+        let (rest, _) = alt((
+            |input| parse_anchored_life_verb(input, "lose", "loses"),
+            |input| parse_anchored_life_verb(input, "gain", "gains"),
+        ))
+        .parse(input)?;
+        let (rest, _) = parse_fixed_life_amount(rest)?;
+        Ok((rest, ()))
+    })
+    .is_some()
 }
 
 /// CR 119.3 + CR 102.1: "gain 1 life for each player" (a/an/1) → the count of
@@ -979,6 +1031,444 @@ pub(super) fn is_life_noun(noun: &str) -> bool {
     is_noun
 }
 
+/// The literal life operand shared by ordinary imperatives and clause boundaries.
+pub(super) fn parse_fixed_life_amount(input: &str) -> OracleResult<'_, QuantityExpr> {
+    let (head, remainder) = crate::parser::oracle_util::parse_count_head(input.trim_start());
+    let crate::parser::oracle_util::CountHead::Counted(amount @ QuantityExpr::Fixed { .. }) = head
+    else {
+        return Err(oracle_err(input));
+    };
+    let (remainder, _) =
+        preceded(space0, nom::bytes::complete::tag_no_case("life")).parse(remainder)?;
+    Ok((remainder, amount))
+}
+
+fn parse_life_amount(
+    input: &str,
+    ctx: &mut ParseContext,
+    parse_count: for<'a> fn(
+        &'a str,
+        &mut ParseContext,
+    ) -> Option<crate::parser::oracle_util::CountSlot<'a>>,
+) -> Option<QuantityExpr> {
+    let body = crate::parser::oracle_util::normalize_count_slot_text(input);
+    if let Ok((_, amount)) = all_consuming(parse_fixed_life_amount).parse(body) {
+        return Some(amount);
+    }
+    let slot = parse_count(input, ctx).filter(|slot| is_life_noun(slot.noun))?;
+    Some(slot.count)
+}
+
+type CountedInstruction<T> = (T, Option<QuantityExpr>);
+
+fn counted_card_instruction<'a>(
+    input: &'a str,
+    ctx: &mut ParseContext,
+) -> OracleResult<'a, crate::parser::oracle_util::CountSlot<'a>> {
+    let input = input.trim_start();
+    let body = crate::parser::oracle_util::normalize_count_slot_text(input);
+    let slot = super::parse_verb_count_slot(input, ctx).ok_or_else(|| oracle_err(input))?;
+    // The shared count parser ignores replacement markers and punctuation.
+    // Leave that suffix for the instruction's caller to consume.
+    Ok((&input[body.len()..], slot))
+}
+
+pub(super) fn parse_draw_instruction<'a>(
+    rest: &'a str,
+    ctx: &mut ParseContext,
+) -> OracleResult<'a, CountedInstruction<NumericImperativeAst>> {
+    // CR 608.2d + CR 121.1: "draw up to N cards" — opt-choice draw,
+    // mirrors the up_to pattern on Discard / Sacrifice. Strip the prefix
+    // before count parsing so "up to two cards" → count=Fixed{2}, up_to=true.
+    let (rest, up_to) = match nom_on_lower(rest, &rest.to_ascii_lowercase(), |i| {
+        value((), tag("up to ")).parse(i)
+    }) {
+        Some((_, after)) => (after, true),
+        None => (rest, false),
+    };
+    // CR 121.1 + CR 121.2: the draw count is the shared count position; an
+    // unparsed count or an unconsumed tail fails closed (`None` →
+    // `Effect::Unimplemented` upstream), never a literal.
+    let (remainder, slot) = counted_card_instruction(rest, ctx)?;
+    if !is_draw_noun(slot.noun) {
+        return Err(oracle_err(slot.noun));
+    }
+    Ok((
+        remainder,
+        (
+            NumericImperativeAst::Draw {
+                count: slot.count,
+                up_to,
+            },
+            slot.where_x,
+        ),
+    ))
+}
+
+/// The delayed body admits only productions that prove how much text they consumed.
+pub(super) fn parse_delayed_player_instruction<'a>(
+    input: &'a str,
+    ctx: &mut ParseContext,
+) -> OracleResult<'a, (ImperativeFamilyAst, Option<TargetFilter>)> {
+    let (predicate, subject) =
+        opt(terminated(alt((tag("you"), tag("that player"))), space1)).parse(input)?;
+    let actor = match subject {
+        Some(text) => {
+            let target = super::subject::parse_subject_application(text, ctx)
+                .map(|application| application.affected)
+                .ok_or_else(|| oracle_err(input))?;
+            if target != TargetFilter::Controller
+                && !(target == TargetFilter::TriggeringPlayer
+                    && ctx.relative_player_scope == Some(ControllerRef::TriggeringPlayer))
+            {
+                return Err(oracle_err(input));
+            }
+            Some(target)
+        }
+        None => None,
+    };
+    // A conjugated continuation without an explicit subject would need
+    // subject carry. Keep it outside this table instead of defaulting it to you.
+    let event_actor = actor == Some(TargetFilter::TriggeringPlayer);
+    let verb =
+        |base, third_person| terminated(tag(if event_actor { third_person } else { base }), space1);
+    let numeric = |ast| ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast));
+    let (remainder, ast) = alt((
+        |input| {
+            let (rest, _) = verb("draw", "draws").parse(input)?;
+            let (rest, (ast, where_x)) = parse_draw_instruction(rest, &mut ctx.clone())?;
+            if where_x.is_some()
+                || !matches!(
+                    ast,
+                    NumericImperativeAst::Draw {
+                        count: QuantityExpr::Fixed { .. },
+                        up_to: false,
+                    }
+                )
+            {
+                return Err(oracle_err(input));
+            }
+            Ok((rest, numeric(ast)))
+        },
+        |input| {
+            let (rest, _) = verb("discard", "discards").parse(input)?;
+            let (rest, (ast, where_x)) = parse_counted_discard(
+                rest,
+                rest,
+                discard_is_random(rest),
+                false,
+                &mut ctx.clone(),
+            )?;
+            if where_x.is_some()
+                || !matches!(
+                    ast,
+                    TargetedImperativeAst::Discard {
+                        count: QuantityExpr::Fixed { .. },
+                        random: false,
+                        up_to: false,
+                        unless_filter: None,
+                        filter: None,
+                    }
+                )
+            {
+                return Err(oracle_err(input));
+            }
+            Ok((
+                rest,
+                ImperativeFamilyAst::Structured(ImperativeAst::Targeted(ast)),
+            ))
+        },
+        |input| {
+            let (rest, (target, count, random)) = parse_possessive_hand_look(input)?;
+            if count.is_some()
+                || random
+                || event_actor
+                || !(target == TargetFilter::Controller
+                    || (target == TargetFilter::TriggeringPlayer
+                        && ctx.relative_player_scope == Some(ControllerRef::TriggeringPlayer)))
+            {
+                return Err(oracle_err(input));
+            }
+            Ok((
+                rest,
+                ImperativeFamilyAst::Structured(ImperativeAst::HandReveal(
+                    HandRevealImperativeAst::LookAt {
+                        target,
+                        count,
+                        random,
+                    },
+                )),
+            ))
+        },
+        preceded(peek(verb("become", "becomes")), parse_become_monarch),
+        map(
+            preceded(verb("gain", "gains"), parse_fixed_life_amount),
+            |amount| numeric(NumericImperativeAst::GainLife { amount }),
+        ),
+        map(
+            preceded(verb("lose", "loses"), parse_fixed_life_amount),
+            |amount| numeric(NumericImperativeAst::LoseLife { amount }),
+        ),
+    ))
+    .parse(predicate)?;
+    Ok((remainder, (ast, actor)))
+}
+
+pub(super) fn lower_delayed_player_instruction(
+    (ast, actor): (ImperativeFamilyAst, Option<TargetFilter>),
+) -> Effect {
+    let mut effect = lower_imperative_family_effect(ast);
+    if let Some(actor @ TargetFilter::TriggeringPlayer) = actor {
+        match &mut effect {
+            Effect::Draw { target, .. }
+            | Effect::Discard { target, .. }
+            | Effect::BecomeMonarch { target }
+            | Effect::GainLife { player: target, .. } => *target = actor,
+            Effect::LoseLife { target, .. } => *target = Some(actor),
+            Effect::StartYourEngines { .. }
+            | Effect::ChangeSpeed { .. }
+            | Effect::DealDamage { .. }
+            | Effect::ApplyPostReplacementDamage { .. }
+            | Effect::ResumeDamageBatch { .. }
+            | Effect::EachDealsDamageEqualToPower { .. }
+            | Effect::EachSourceDealsDamage { .. }
+            | Effect::Pump { .. }
+            | Effect::PairWith { .. }
+            | Effect::Destroy { .. }
+            | Effect::Regenerate { .. }
+            | Effect::RemoveAllDamage { .. }
+            | Effect::Counter { .. }
+            | Effect::CounterAll { .. }
+            | Effect::Token { .. }
+            | Effect::SetTapState { .. }
+            | Effect::RemoveCounter { .. }
+            | Effect::Sacrifice { .. }
+            | Effect::DiscardCard { .. }
+            | Effect::Mill { .. }
+            | Effect::Scry { .. }
+            | Effect::PumpAll { .. }
+            | Effect::DamageAll { .. }
+            | Effect::DamageEachPlayer { .. }
+            | Effect::DestroyAll { .. }
+            | Effect::ChangeZone { .. }
+            | Effect::ChangeZoneAll { .. }
+            | Effect::Dig { .. }
+            | Effect::GainControl { .. }
+            | Effect::GainControlAll { .. }
+            | Effect::ControlNextTurn { .. }
+            | Effect::Attach { .. }
+            | Effect::UnattachAll { .. }
+            | Effect::Surveil { .. }
+            | Effect::Fight { .. }
+            | Effect::Bounce { .. }
+            | Effect::BounceAll { .. }
+            | Effect::Explore
+            | Effect::ExploreAll { .. }
+            | Effect::Investigate
+            | Effect::Tribute { .. }
+            | Effect::TimeTravel
+            | Effect::NoOp
+            | Effect::Proliferate
+            | Effect::ProliferateTarget { .. }
+            | Effect::Populate
+            | Effect::Clash
+            | Effect::ExileTopCardContest { .. }
+            | Effect::Behold { .. }
+            | Effect::EndTheTurn
+            | Effect::EndCombatPhase
+            | Effect::Vote { .. }
+            | Effect::SeparateIntoPiles { .. }
+            | Effect::SwitchPT { .. }
+            | Effect::CopySpell { .. }
+            | Effect::EpicCopy { .. }
+            | Effect::CastCopyOfCard { .. }
+            | Effect::CopyTokenOf { .. }
+            | Effect::CreateTokenCopyFromPool { .. }
+            | Effect::Myriad
+            | Effect::Encore
+            | Effect::CombineHost { .. }
+            | Effect::ChooseAugmentAndCombineWithHost { .. }
+            | Effect::Meld { .. }
+            | Effect::ExileHaunting { .. }
+            | Effect::HideawayConceal { .. }
+            | Effect::CopyTokenBlockingAttacker { .. }
+            | Effect::BecomeCopy { .. }
+            | Effect::ChoosePermanent { .. }
+            | Effect::GainActivatedAbilitiesOfTarget { .. }
+            | Effect::ChooseCard { .. }
+            | Effect::PutCounter { .. }
+            | Effect::ChooseCounterKind { .. }
+            | Effect::PutChosenCounter { .. }
+            | Effect::PutCounterAll { .. }
+            | Effect::MultiplyCounter { .. }
+            | Effect::ChooseCounterAdjustment { .. }
+            | Effect::DoublePT { .. }
+            | Effect::DoublePTAll { .. }
+            | Effect::MoveCounters { .. }
+            | Effect::ReproduceEventCounters { .. }
+            | Effect::Animate { .. }
+            | Effect::ReturnAsAura { .. }
+            | Effect::RegisterBending { .. }
+            | Effect::GenericEffect { .. }
+            | Effect::Cleanup { .. }
+            | Effect::Mana { .. }
+            | Effect::Shuffle { .. }
+            | Effect::Transform { .. }
+            | Effect::FlipPermanent { .. }
+            | Effect::SearchLibrary { .. }
+            | Effect::SearchOutsideGame { .. }
+            | Effect::OpenBoosterPack { .. }
+            | Effect::RevealHand { .. }
+            | Effect::RevealFromHand { .. }
+            | Effect::Reveal { .. }
+            | Effect::RevealChosenNumbers { .. }
+            | Effect::RevealTop { .. }
+            | Effect::ExileTop { .. }
+            | Effect::ExileFaceDownPile { .. }
+            | Effect::TargetOnly { .. }
+            | Effect::Choose { .. }
+            | Effect::OpponentGuess { .. }
+            | Effect::SwapChosenLabels { .. }
+            | Effect::ChooseDamageSource { .. }
+            | Effect::Suspect { .. }
+            | Effect::Unsuspect { .. }
+            | Effect::Connive { .. }
+            | Effect::PhaseOut { .. }
+            | Effect::PhaseIn { .. }
+            | Effect::ForceBlock { .. }
+            | Effect::ForceAttack { .. }
+            | Effect::SolveCase
+            | Effect::BecomePrepared { .. }
+            | Effect::BecomeUnprepared { .. }
+            | Effect::BecomeSaddled { .. }
+            | Effect::SetClassLevel { .. }
+            | Effect::CreateDelayedTrigger { .. }
+            | Effect::AddTargetReplacement { .. }
+            | Effect::AddRestriction { .. }
+            | Effect::ReduceNextSpellCost { .. }
+            | Effect::GrantNextSpellAbility { .. }
+            | Effect::AddPendingETBCounters { .. }
+            | Effect::AddPendingEntersModifications { .. }
+            | Effect::CreateEmblem { .. }
+            | Effect::CreateBoon { .. }
+            | Effect::NoteNumber { .. }
+            | Effect::PayCost { .. }
+            | Effect::CastFromZone { .. }
+            | Effect::FreeCastFromZones { .. }
+            | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
+            | Effect::PreventDamage { .. }
+            | Effect::CreateDamageReplacement { .. }
+            | Effect::CreateDrawReplacement { .. }
+            | Effect::CreatePlaneswalkReplacement { .. }
+            | Effect::LoseTheGame { .. }
+            | Effect::WinTheGame { .. }
+            | Effect::RollDie { .. }
+            | Effect::FlipCoins { .. }
+            | Effect::RingTemptsYou
+            | Effect::VentureIntoDungeon
+            | Effect::VentureInto { .. }
+            | Effect::TakeTheInitiative
+            | Effect::ArrangeLibraryTop { .. }
+            | Effect::ArrangePlanarDeckTop { .. }
+            | Effect::Planeswalk
+            | Effect::AbandonScheme
+            | Effect::ChaosEnsues
+            | Effect::ReverseTurnOrder
+            | Effect::RedistributeLifeTotals
+            | Effect::OpenAttractions { .. }
+            | Effect::RollToVisitAttractions
+            | Effect::AssembleContraptions { .. }
+            | Effect::AssembleContraptionsFromRollDifference
+            | Effect::CrankContraptions { .. }
+            | Effect::ReassembleContraption { .. }
+            | Effect::AssembleContraptionOnSprocket { .. }
+            | Effect::ReassembleContraptionOnSprocket { .. }
+            | Effect::PutSticker { .. }
+            | Effect::ApplySticker { .. }
+            | Effect::ProcessRadCounters
+            | Effect::GrantCastingPermission { .. }
+            | Effect::ChooseFromZone { .. }
+            | Effect::RememberCard { .. }
+            | Effect::NoteManaSpent
+            | Effect::ForEachCategory { .. }
+            | Effect::ChooseObjectsIntoTrackedSet { .. }
+            | Effect::ChooseAndSacrificeRest { .. }
+            | Effect::EachPlayerCopyChosen { .. }
+            | Effect::Exploit { .. }
+            | Effect::GainEnergy { .. }
+            | Effect::GivePlayerCounter { .. }
+            | Effect::LoseAllPlayerCounters { .. }
+            | Effect::ExileFromTopUntil { .. }
+            | Effect::RevealUntil { .. }
+            | Effect::Discover { .. }
+            | Effect::PhysicalContest { .. }
+            | Effect::Heist { .. }
+            | Effect::HeistExile
+            | Effect::Cascade
+            | Effect::Ripple { .. }
+            | Effect::MiracleCast { .. }
+            | Effect::MadnessCast { .. }
+            | Effect::PutAtLibraryPosition { .. }
+            | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
+            | Effect::PutOnTopOrBottom { .. }
+            | Effect::GiftDelivery { .. }
+            | Effect::Goad { .. }
+            | Effect::GoadAll { .. }
+            | Effect::Detain { .. }
+            | Effect::SetRoomDoorLock { .. }
+            | Effect::ExchangeControl { .. }
+            | Effect::ChangeTargets { .. }
+            | Effect::Manifest { .. }
+            | Effect::ManifestDread
+            | Effect::Cloak { .. }
+            | Effect::TurnFaceUp { .. }
+            | Effect::TurnFaceDown { .. }
+            | Effect::ExtraTurn { .. }
+            | Effect::GrantExtraLoyaltyActivations { .. }
+            | Effect::SkipNextTurn { .. }
+            | Effect::SkipNextStep { .. }
+            | Effect::AdditionalPhase { .. }
+            | Effect::ModifyAnnouncedX { .. }
+            | Effect::Double { .. }
+            | Effect::RuntimeHandled { .. }
+            | Effect::Incubate { .. }
+            | Effect::Amass { .. }
+            | Effect::EmpowerJace { .. }
+            | Effect::Monstrosity { .. }
+            | Effect::HordePlayCard { .. }
+            | Effect::Specialize
+            | Effect::Renown { .. }
+            | Effect::Bolster { .. }
+            | Effect::Adapt { .. }
+            | Effect::Learn
+            | Effect::Forage
+            | Effect::CompletePlayerAction { .. }
+            | Effect::Harness
+            | Effect::CollectEvidence { .. }
+            | Effect::Endure { .. }
+            | Effect::BlightEffect { .. }
+            | Effect::Seek { .. }
+            | Effect::SetLifeTotal { .. }
+            | Effect::ExchangeLifeWithStat { .. }
+            | Effect::ExchangeLifeTotals { .. }
+            | Effect::SetDayNight { .. }
+            | Effect::GiveControl { .. }
+            | Effect::RemoveFromCombat { .. }
+            | Effect::BecomeBlocked { .. }
+            | Effect::Conjure { .. }
+            | Effect::CreateCardCopyByName { .. }
+            | Effect::ApplyPerpetual { .. }
+            | Effect::Intensify { .. }
+            | Effect::DraftFromSpellbook { .. }
+            | Effect::ChooseOneOf { .. }
+            | Effect::SetSchemeInMotion { .. }
+            | Effect::ReselectAttackTarget { .. }
+            | Effect::Unimplemented { .. } => {}
+        }
+    }
+    effect
+}
+
 fn parse_numeric_imperative_ast_with_context(
     text: &str,
     lower: &str,
@@ -1011,24 +1501,9 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
             })
         })
     {
-        // CR 608.2d + CR 121.1: "draw up to N cards" — opt-choice draw,
-        // mirrors the up_to pattern on Discard / Sacrifice. Strip the prefix
-        // before count parsing so "up to two cards" → count=Fixed{2}, up_to=true.
-        let (rest, up_to) = match nom_on_lower(rest, &rest.to_ascii_lowercase(), |i| {
-            value((), tag("up to ")).parse(i)
-        }) {
-            Some((_, after)) => (after, true),
-            None => (rest, false),
-        };
-        // CR 121.1 + CR 121.2: the draw count is the shared count position; an
-        // unparsed count or an unconsumed tail fails closed (`None` →
-        // `Effect::Unimplemented` upstream), never a literal.
-        let slot =
-            super::parse_verb_count_slot(rest, ctx).filter(|slot| is_draw_noun(slot.noun))?;
-        return Some(NumericImperativeAst::Draw {
-            count: slot.count,
-            up_to,
-        });
+        return parse_draw_instruction(rest, ctx)
+            .ok()
+            .map(|(_, (ast, _))| ast);
     }
 
     if let Some(after_gain) = parse_life_verb_remainder(text, lower, "gain", "gains") {
@@ -1039,20 +1514,16 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
         if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
             return Some(NumericImperativeAst::GainLife { amount });
         }
-        // CR 119.3: the life amount is the shared count position.
-        let slot =
-            super::parse_verb_count_slot(after_gain, ctx).filter(|slot| is_life_noun(slot.noun))?;
-        return Some(NumericImperativeAst::GainLife { amount: slot.count });
+        let amount = parse_life_amount(after_gain, ctx, super::parse_verb_count_slot)?;
+        return Some(NumericImperativeAst::GainLife { amount });
     }
 
     if let Some(after_lose) = parse_life_verb_remainder(text, lower, "lose", "loses") {
         if let Some(expr) = try_parse_half_life_amount(&after_lose.to_ascii_lowercase()) {
             return Some(NumericImperativeAst::LoseLife { amount: expr });
         }
-        // CR 119.3: the life amount is the shared count position.
-        let slot =
-            super::parse_verb_count_slot(after_lose, ctx).filter(|slot| is_life_noun(slot.noun))?;
-        return Some(NumericImperativeAst::LoseLife { amount: slot.count });
+        let amount = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
+        return Some(NumericImperativeAst::LoseLife { amount });
     }
 
     if nom_primitives::scan_contains(lower, "gets +")
@@ -1409,6 +1880,77 @@ fn parse_discard_unless_filter<'a>(
     }
     (before, Some(filter))
 }
+
+/// CR 701.9a + CR 608.2c + CR 201.2a: the card filter of a discard
+/// instruction's noun phrase ("cards", "a creature card", "cards with that
+/// name", "nonland cards with that name"). The outer `None` means the noun is
+/// not recognized, so the instruction fails closed; the inner `None` means a
+/// plain "card(s)", which any card in the hand satisfies.
+pub(super) fn parse_discard_noun_filter(noun: &str) -> Option<Option<TargetFilter>> {
+    // CR 201.2a + CR 608.2c: a trailing "with that name" binds the discard to the
+    // card name chosen earlier in this resolution (Brain Pry). It composes onto
+    // whatever type qualifier precedes it.
+    let (noun, has_chosen_name) = match terminated(
+        take_until::<_, _, OracleError<'_>>(" with that name"),
+        all_consuming(tag(" with that name")),
+    )
+    .parse(noun)
+    {
+        Ok((_, base)) => (base, true),
+        Err(_) => (noun, false),
+    };
+    let plain_noun = noun.to_lowercase();
+    let type_filter = if all_consuming((
+        opt(tag::<_, _, OracleError<'_>>("additional ")),
+        alt((tag("cards"), tag("card"))),
+    ))
+    .parse(plain_noun.as_str())
+    .is_ok()
+    {
+        None
+    } else {
+        Some(parse_discard_card_filter(noun)?)
+    };
+    Some(match (type_filter, has_chosen_name) {
+        (filter, false) => filter,
+        (None, true) => Some(TargetFilter::HasChosenName),
+        (Some(filter), true) => Some(TargetFilter::And {
+            filters: vec![filter, TargetFilter::HasChosenName],
+        }),
+    })
+}
+
+/// CR 701.9a + CR 608.2c: whether an "all <noun>" discard can carry this parsed
+/// noun filter. Two parsed shapes are refused (fail closed):
+/// - a noun that names a zone ("all cards from their hand", Khorvath's Fury): a
+///   discard's pool is always the discarding player's hand (CR 701.9a), so the
+///   zone restates the whole-hand instruction rather than filtering the hand.
+///   Accepting it here would be wrong, not merely misplaced: the printed
+///   instruction sits under a per-player friend-or-foe fan-out, and this arm
+///   establishes neither which player discards under that fan-out nor how the
+///   following "draws that many cards" reads the discarded count, so a lowered
+///   discard would claim semantics nothing here backs;
+/// - a mana-value comparison over an `Anaphoric` / `Demonstrative` object
+///   referent ("cards with that spell's mana value"): after a reveal of a
+///   one-card hand the earlier-instruction referent (CR 608.2c) is the revealed
+///   card, so the read would not name the spell (CR 202.3).
+fn discard_all_filter_is_representable(filter: &TargetFilter) -> bool {
+    !crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+        matches!(prop, FilterProp::InZone { .. })
+            || matches!(prop, FilterProp::Cmc { value, .. }
+            if crate::types::ability::quantity_expr_contains_scope(value, ObjectScope::Anaphoric)
+                || crate::types::ability::quantity_expr_contains_scope(
+                    value,
+                    ObjectScope::Demonstrative,
+                ))
+    })
+}
+
+/// CR 201.4a: the gap an "all … with that name" discard lowers to when the
+/// preceding card-name choice prints a characteristic `ChoiceType::CardName`
+/// cannot carry ("choose a nonland card name").
+pub(crate) const DISCARD_CHOSEN_NAME_CHARACTERISTIC_GAP: &str =
+    "discard_chosen_name_characteristic";
 
 /// CR 701.9a + CR 608.2c: Parse the card-type filter portion of a discard phrase.
 ///
@@ -1799,6 +2341,100 @@ fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
         .is_ok()
 }
 
+/// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
+/// before their target filters lose that grammatical distinction.
+pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
+    (
+        tag::<_, _, OracleError<'_>>("sacrifice "),
+        alt((
+            tag("them"),
+            preceded(
+                tag("those "),
+                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
+            ),
+        )),
+        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+    )
+        .parse(lower.trim_start())
+        .is_ok()
+}
+
+pub(super) fn discard_is_random(after_discard: &str) -> bool {
+    // CR 701.9b: a trailing "at random" makes the discard random. Read on the
+    // count position's normalized text, so a trailing period or " instead"
+    // does not hide it.
+    all_consuming(terminated(
+        take_until::<_, _, OracleError<'_>>(" at random"),
+        tag(" at random"),
+    ))
+    .parse(crate::parser::oracle_util::normalize_count_slot_text(
+        after_discard,
+    ))
+    .is_ok()
+}
+
+pub(super) fn parse_counted_discard<'a>(
+    input: &'a str,
+    lower: &str,
+    random: bool,
+    up_to: bool,
+    ctx: &mut ParseContext,
+) -> OracleResult<'a, CountedInstruction<TargetedImperativeAst>> {
+    // CR 608.2c: Strip "unless you discard a [type] card" suffix before count parsing.
+    let (after_discard, unless_filter) = parse_discard_unless_filter(lower, input);
+    // Re-derive original_after for the narrowed (unless-stripped) text.
+    let original_after = &input[..after_discard.len()];
+    // CR 701.9a: the discard count is the shared count position ("two cards",
+    // "a number of cards equal to …", "a card for each …"). An unparsed count
+    // or noun fails closed (`None` → Unimplemented upstream).
+    let (remainder, slot) = counted_card_instruction(original_after, ctx)?;
+    let remainder = if remainder.is_empty() && unless_filter.is_some() {
+        &input[input.len()..]
+    } else {
+        &input[original_after.len() - remainder.len()..]
+    };
+    let count = match slot.count {
+        // CR 608.2c + CR 608.2h: "If you do, discard that many cards"
+        // anaphorizes the count from the preceding draw (Hordewing Skaab).
+        // EventContextAmount incorrectly prefers the combat-damage
+        // trigger's match count and can discard the entire hand (issue #3296).
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        } => QuantityExpr::Ref {
+            qty: QuantityRef::PreviousEffectAmount {
+                channel: crate::types::ability::DamageChannel::Total,
+                aggregate: crate::types::ability::AggregateFunction::Sum,
+            },
+        },
+        count => count,
+    };
+    // CR 701.9a + CR 608.2c: the noun is "card(s)" or a typed card phrase
+    // ("a creature card"), optionally followed by "at random". A typed phrase
+    // carries the same filter data as `AbilityCost::Discard.filter` (Dokuchi
+    // Silencer's "you may discard a creature card").
+    let noun_lower = slot.noun.to_lowercase();
+    let noun = all_consuming(terminated(
+        take_until::<_, _, OracleError<'_>>(" at random"),
+        tag(" at random"),
+    ))
+    .parse(noun_lower.as_str())
+    .map_or(slot.noun, |(_, body)| &slot.noun[..body.len()]);
+    let filter = parse_discard_noun_filter(noun).ok_or_else(|| oracle_err(noun))?;
+    Ok((
+        remainder,
+        (
+            TargetedImperativeAst::Discard {
+                count,
+                random,
+                up_to,
+                unless_filter,
+                filter,
+            },
+            slot.where_x,
+        ),
+    ))
+}
+
 pub(super) fn parse_targeted_action_ast(
     text: &str,
     lower: &str,
@@ -1923,6 +2559,9 @@ pub(super) fn parse_targeted_action_ast(
         if matches!(count_word, CountWord::SourceExclusion) {
             add_another_to_filter_recursive(&mut target);
         }
+        // CR 301.5a + CR 701.21a: "sacrifice an Equipment attached to ~" names a population,
+        // not every Equipment you control (Outfitted Jouster; Three Dog, Galaxy News DJ).
+        let (target, rem) = crate::parser::oracle_cost::fold_attached_to_source_rider(target, rem);
         let base_was_typed = matches!(target, TargetFilter::Typed(_));
         let (target, folded_rest) = fold_article_led_type_union(target, rem);
         // CR 608.2c: A union can leave a third leg whether the base is already
@@ -2013,7 +2652,11 @@ pub(super) fn parse_targeted_action_ast(
         // Vigor) bind to `TriggeringSource` (the entering permanent). Without a
         // subject (a true parent-target chain, "tap target creature. untap it")
         // the guard falls through to `parse_target_with_ctx` → `ParentTarget`.
-        let target = if ctx.subject.is_some() && is_bare_object_pronoun(target_text.trim()) {
+        let target = if let Some(target) =
+            parse_chosen_controller_target(&target_text.to_ascii_lowercase())
+        {
+            target
+        } else if ctx.subject.is_some() && is_bare_object_pronoun(target_text.trim()) {
             resolve_it_pronoun(ctx)
         } else {
             let (target, rem) = parse_target_with_ctx(target_text, ctx);
@@ -2113,17 +2756,7 @@ pub(super) fn parse_targeted_action_ast(
                 target: TargetFilter::ParentTarget,
             });
         }
-        // CR 701.9b: a trailing "at random" makes the discard random. Read on the
-        // count position's normalized text, so a trailing period or " instead"
-        // does not hide it.
-        let random = all_consuming(terminated(
-            take_until::<_, _, OracleError<'_>>(" at random"),
-            tag(" at random"),
-        ))
-        .parse(crate::parser::oracle_util::normalize_count_slot_text(
-            after_discard,
-        ))
-        .is_ok();
+        let random = discard_is_random(after_discard);
         // CR 701.9b: Detect "up to" prefix for optional partial discard.
         let (after_discard, up_to) =
             match tag::<_, _, OracleError<'_>>("up to ").parse(after_discard) {
@@ -2169,6 +2802,61 @@ pub(super) fn parse_targeted_action_ast(
                 filter: None,
             });
         }
+        // CR 701.9a + CR 608.2c: "discards all <filter> cards" discards every card in the
+        // discarding player's hand that matches the filter. The count is the census of
+        // those cards in that player's hand (`ZoneCardCount`, scoped to the discarding
+        // player by the resolver and read once when the discard is applied, CR 608.2h),
+        // so the forced branch moves exactly the matching cards
+        // and a hand with none requires zero. "all other …" is relative to cards chosen
+        // earlier in the resolution, not to the source, so it fails closed.
+        if let Ok((rest, _)) =
+            (tag::<_, _, OracleError<'_>>("all "), not(tag("other "))).parse(after_discard)
+        {
+            if random || up_to {
+                return None;
+            }
+            let original_rest = &text[text.len() - rest.len()..];
+            let filter = parse_discard_noun_filter(
+                crate::parser::oracle_util::normalize_count_slot_text(original_rest),
+            )??;
+            if !discard_all_filter_is_representable(&filter) {
+                return None;
+            }
+            // CR 201.4a + CR 608.2c: "with that name" reads the name an earlier "choose a
+            // <characteristic> card name" instruction chose, and `ChoiceType::CardName`
+            // cannot carry that characteristic, so an out-of-characteristic name (a land,
+            // for "nonland") would discard every copy. Fail closed with an explicit gap
+            // until the choice enforces it.
+            if ctx.pending_card_name_characteristic.is_some()
+                && crate::types::ability::filter_grammar_any(&filter, &|node| {
+                    matches!(
+                        node,
+                        crate::types::ability::FilterGrammarNode::Filter(
+                            TargetFilter::HasChosenName
+                        )
+                    )
+                })
+            {
+                return Some(TargetedImperativeAst::Unimplemented {
+                    gap: DISCARD_CHOSEN_NAME_CHARACTERISTIC_GAP,
+                    fragment: text.to_string(),
+                });
+            }
+            return Some(TargetedImperativeAst::Discard {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::ZoneCardCount {
+                        zone: ZoneRef::Hand,
+                        card_types: vec![],
+                        filter: Some(filter.clone()),
+                        scope: CountScope::ScopedPlayer,
+                    },
+                },
+                random: false,
+                up_to: false,
+                unless_filter: None,
+                filter: Some(filter),
+            });
+        }
         // CR 701.9a: "discard any number of [filter] cards" — opt-choice
         // discard where the player picks any 0..hand-size. Encoded as
         // count = HandSize with up_to = true so the controller chooses how
@@ -2188,81 +2876,10 @@ pub(super) fn parse_targeted_action_ast(
                 filter,
             });
         }
-        // CR 608.2c: Strip "unless you discard a [type] card" suffix before count parsing.
-        // Compute original-case offset before the unless strip narrows the slice.
         let original_after = &text[text.len() - after_discard.len()..];
-        let (after_discard, unless_filter) =
-            parse_discard_unless_filter(after_discard, original_after);
-        // Re-derive original_after for the narrowed (unless-stripped) text.
-        let original_after = &original_after[..after_discard.len()];
-        // CR 701.9a: the discard count is the shared count position ("two cards",
-        // "a number of cards equal to …", "a card for each …"). An unparsed count
-        // or noun fails closed (`None` → Unimplemented upstream).
-        let slot = super::parse_verb_count_slot(original_after, ctx)?;
-        let count = match slot.count {
-            // CR 608.2c + CR 608.2h: "If you do, discard that many cards"
-            // anaphorizes the count from the preceding draw (Hordewing Skaab).
-            // EventContextAmount incorrectly prefers the combat-damage
-            // trigger's match count and can discard the entire hand (issue #3296).
-            QuantityExpr::Ref {
-                qty: QuantityRef::EventContextAmount,
-            } => QuantityExpr::Ref {
-                qty: QuantityRef::PreviousEffectAmount {
-                    channel: crate::types::ability::DamageChannel::Total,
-                    aggregate: crate::types::ability::AggregateFunction::Sum,
-                },
-            },
-            count => count,
-        };
-        // CR 701.9a + CR 608.2c: the noun is "card(s)" or a typed card phrase
-        // ("a creature card"), optionally followed by "at random". A typed phrase
-        // carries the same filter data as `AbilityCost::Discard.filter` (Dokuchi
-        // Silencer's "you may discard a creature card").
-        let noun_lower = slot.noun.to_lowercase();
-        let noun = all_consuming(terminated(
-            take_until::<_, _, OracleError<'_>>(" at random"),
-            tag(" at random"),
-        ))
-        .parse(noun_lower.as_str())
-        .map_or(slot.noun, |(_, body)| &slot.noun[..body.len()]);
-        // CR 201.2a + CR 608.2c: a trailing "with that name" binds the discard to the
-        // card name chosen earlier in this resolution (Brain Pry). It composes onto
-        // whatever type qualifier precedes it.
-        let (noun, has_chosen_name) = match terminated(
-            take_until::<_, _, OracleError<'_>>(" with that name"),
-            all_consuming(tag(" with that name")),
-        )
-        .parse(noun)
-        {
-            Ok((_, base)) => (base, true),
-            Err(_) => (noun, false),
-        };
-        let plain_noun = noun.to_lowercase();
-        let type_filter = if all_consuming((
-            opt(tag::<_, _, OracleError<'_>>("additional ")),
-            alt((tag("cards"), tag("card"))),
-        ))
-        .parse(plain_noun.as_str())
-        .is_ok()
-        {
-            None
-        } else {
-            Some(parse_discard_card_filter(noun)?)
-        };
-        let filter = match (type_filter, has_chosen_name) {
-            (filter, false) => filter,
-            (None, true) => Some(TargetFilter::HasChosenName),
-            (Some(filter), true) => Some(TargetFilter::And {
-                filters: vec![filter, TargetFilter::HasChosenName],
-            }),
-        };
-        return Some(TargetedImperativeAst::Discard {
-            count,
-            random,
-            up_to,
-            unless_filter,
-            filter,
-        });
+        return parse_counted_discard(original_after, after_discard, random, up_to, ctx)
+            .ok()
+            .map(|(_, (ast, _))| ast);
     }
     // CR 601.2c + CR 608.2c: A chosen group is a named target antecedent,
     // not the battlefield population handled by the mass-return arm below.
@@ -2475,16 +3092,15 @@ pub(super) fn parse_targeted_action_ast(
         // non-battlefield returns (for example a granted delayed return to a
         // graveyard) retain their normal antecedent and zone semantics.
         let target_text_lower = target_text.trim().to_ascii_lowercase();
-        let names_linked_exiled_card =
-            all_consuming((tag::<_, _, OracleError<'_>>("the exiled card"), space0, eof))
-                .parse(target_text_lower.as_str())
-                .is_ok();
+        let exiled_anaphor = parse_exiled_card_anaphor(target_text_lower.trim())
+            .ok()
+            .map(|(_, number)| number);
         let returns_to_hand = matches!(dest, Some(ref d) if d.zone == Zone::Hand);
         let target = if returns_to_hand
             && ctx.current_ability_exile_cost_zone.is_none()
-            && names_linked_exiled_card
+            && exiled_anaphor == Some(AnaphorNumber::Singular)
         {
-            resolve_singular_exiled_card_target(ctx.chain_has_prior_exile_producer, target)
+            resolve_singular_exiled_card_target(ctx.chain_prior_publishers, target)
         } else {
             target
         };
@@ -2532,9 +3148,24 @@ pub(super) fn parse_targeted_action_ast(
         // the single authority in `mod.rs` (`target_span_dropped_this_way_anaphor`)
         // owns the bound-anaphor exemptions (payment amounts, reveal choices),
         // so this call site never duplicates the predicate.
-        if super::target_span_dropped_this_way_anaphor(target_text, &target) {
-            return None;
-        }
+        let (target, origin) = if let Ok((_, reader)) = super::graveyard_arrival_return_spec(lower)
+        {
+            (reader.noun, Some(reader.destination))
+        } else {
+            if super::target_span_dropped_this_way_anaphor(target_text, &target) {
+                return None;
+            }
+            (target, origin)
+        };
+        // CR 607.2a: "the exiled card(s)" bound to the bare chain sentinel. Whether
+        // it names only the cards the linked exile instruction exiled depends on the
+        // return's own resolution chain (CR 608.2c), and that chain is fixed only on
+        // the finished tree, after assembly and the Phase 2 passes have placed this
+        // clause on one side or the other of a delayed-trigger edge (CR 603.7c). The
+        // clause keeps this binding and carries the mark;
+        // `parser::oracle::bind_linked_exile_returns` decides it there.
+        let linked_exile_return =
+            exiled_anaphor.and_then(|number| linked_exile_return_mark(number, &target));
 
         // CR 400.7: Single-object battlefield destinations use ChangeZone;
         // mass destinations use ChangeZoneAll. Only pure mass-bounce
@@ -2572,6 +3203,7 @@ pub(super) fn parse_targeted_action_ast(
                         enters_under,
                         enter_tapped: d.enter_tapped,
                         enter_with_counters: d.enter_with_counters,
+                        linked_exile_return,
                     })
                 } else {
                     // CR 701.3a + CR 303.4f: "return … to the battlefield attached
@@ -2592,6 +3224,7 @@ pub(super) fn parse_targeted_action_ast(
                         enter_with_counters: d.enter_with_counters,
                         face_down: d.face_down,
                         attach_host,
+                        linked_exile_return,
                     })
                 }
             }
@@ -2652,6 +3285,7 @@ pub(super) fn parse_targeted_action_ast(
                         enters_under: EntersUnderSpec::Default,
                         enter_tapped: false,
                         enter_with_counters: vec![],
+                        linked_exile_return,
                     })
                 } else if origin.is_some() {
                     Some(TargetedImperativeAst::ReturnToZone {
@@ -2660,12 +3294,14 @@ pub(super) fn parse_targeted_action_ast(
                         destination: Zone::Hand,
                         up_to: return_up_to,
                         multi_target: return_multi_target,
+                        linked_exile_return,
                     })
                 } else {
                     Some(TargetedImperativeAst::Return {
                         target,
                         selection,
                         multi_target: return_multi_target,
+                        linked_exile_return,
                     })
                 }
             }
@@ -2693,6 +3329,7 @@ pub(super) fn parse_targeted_action_ast(
                         enters_under: EntersUnderSpec::Default,
                         enter_tapped: false,
                         enter_with_counters: vec![],
+                        linked_exile_return,
                     })
                 } else {
                     Some(TargetedImperativeAst::ReturnToZone {
@@ -2701,6 +3338,7 @@ pub(super) fn parse_targeted_action_ast(
                         destination: d.zone,
                         up_to: return_up_to,
                         multi_target: return_multi_target,
+                        linked_exile_return,
                     })
                 }
             }
@@ -2716,6 +3354,7 @@ pub(super) fn parse_targeted_action_ast(
                         target,
                         selection,
                         multi_target: return_multi_target,
+                        linked_exile_return,
                     })
                 }
             }
@@ -2845,6 +3484,113 @@ pub(super) fn parse_targeted_action_ast(
     None
 }
 
+/// CR 400.7 + CR 608.2c: a set-wide return — every object of `target` moves to
+/// `destination` together. Single authority for the `ChangeZoneAll` a mass return
+/// lowers to: the `ReturnAllToZone` lowering and the finished-tree linked-exile pass
+/// (`parser::oracle::bind_linked_exile_returns`) both build it here.
+///
+/// CR 406.6 + CR 607.2a: a linked-exile population (`ExiledBySource`, or the
+/// chain set narrowed to its `Exiled`-caused members) is in exile, so it moves out
+/// of exile whatever origin the text implied.
+pub(crate) fn return_all_to_zone_effect(
+    origin: Option<Zone>,
+    destination: Zone,
+    target: TargetFilter,
+    enters_under: Option<ControllerRef>,
+    enter_tapped: crate::types::zones::EtbTapState,
+    enter_with_counters: Vec<(crate::types::counter::CounterType, QuantityExpr)>,
+) -> Effect {
+    let origin = match &target {
+        TargetFilter::ExiledBySource => Some(Zone::Exile),
+        TargetFilter::TrackedSetFiltered {
+            caused_by: Some(ThisWayCause::Exiled),
+            ..
+        } => Some(Zone::Exile),
+        TargetFilter::TrackedSetFiltered {
+            caused_by: None | Some(ThisWayCause::OwnerLibraryShuffleSubject | ThisWayCause::Sacrificed | ThisWayCause::Destroyed | ThisWayCause::Milled | ThisWayCause::Discarded | ThisWayCause::Tapped | ThisWayCause::Returned | ThisWayCause::Bounced | ThisWayCause::PutIntoGraveyard | ThisWayCause::ControlGained | ThisWayCause::Chosen),
+            ..
+        }
+        // Every other shape names a population the text's own origin governs.
+        | TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(..)
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => origin,
+    };
+    Effect::ChangeZoneAll {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
+        origin,
+        destination,
+        target,
+        enters_under,
+        enter_tapped,
+        enters_attacking: false,
+        // CR 122.1 + CR 122.1h: each returned object enters with these
+        // counters (e.g. a finality counter on Shilgengar's mass return).
+        enter_with_counters,
+        conditional_enter_with_counters: vec![],
+        face_down_profile: None,
+        library_position: None,
+        library_shuffle: Default::default(),
+        random_order: false,
+    }
+}
+
 pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
     match ast {
         // CR 701.26a/b: map the parser AST tap/untap variants onto the
@@ -2898,7 +3644,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             min_count,
         } => Effect::Sacrifice {
             target,
-            count,
+            count: count.into(),
             min_count,
         },
         // CR 701.9b + CR 608.2d: Lower the AST `up_to: bool` into the typed
@@ -2940,6 +3686,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             target,
             selection,
             multi_target: _,
+            linked_exile_return: _,
         } => Effect::Bounce {
             target,
             destination: None,
@@ -2970,6 +3717,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             enter_with_counters,
             face_down,
             attach_host: _,
+            linked_exile_return: _,
         } => {
             // CR 110.2a: fail closed. A printed control clause whose
             // antecedent could not be named must NOT collapse into the
@@ -3027,6 +3775,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             destination,
             up_to,
             multi_target: _,
+            linked_exile_return: _,
         } => Effect::ChangeZone {
             actor: crate::types::ability::LibraryInstructionActor::Controller,
             library_shuffle: Default::default(),
@@ -3051,6 +3800,7 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
             enters_under,
             enter_tapped,
             enter_with_counters,
+            linked_exile_return: _,
         } => {
             // CR 110.2a: fail closed on an unbindable control clause rather
             // than silently defaulting the controller for the whole moved
@@ -3061,30 +3811,14 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
                     p.printed_clause(),
                 );
             }
-            let origin = match &target {
-                TargetFilter::ExiledBySource => Some(Zone::Exile),
-                TargetFilter::TrackedSetFiltered {
-                    caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
-                    ..
-                } => Some(Zone::Exile),
-                _ => origin,
-            };
-            Effect::ChangeZoneAll {
-                actor: crate::types::ability::LibraryInstructionActor::Controller,
+            return_all_to_zone_effect(
                 origin,
                 destination,
                 target,
-                enters_under: enters_under.as_controller_ref(),
-                enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
-                enters_attacking: false,
-                // CR 122.1 + CR 122.1h: each returned object enters with these
-                // counters (e.g. a finality counter on Shilgengar's mass return).
+                enters_under.as_controller_ref(),
+                crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enter_with_counters,
-                face_down_profile: None,
-                library_position: None,
-                library_shuffle: Default::default(),
-                random_order: false,
-            }
+            )
         }
         // CR 115.6: the "up to N" target cardinality is an ability-level field
         // (`ParsedEffectClause.multi_target`), not an `Effect::Fight` field. It is
@@ -3144,11 +3878,16 @@ pub(super) fn lower_targeted_action_ast(ast: TargetedImperativeAst) -> Effect {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             },
             target,
             grantee: crate::types::ability::PermissionGrantee::ObjectOwner,
         },
         TargetedImperativeAst::ZoneCounterProxy(ast) => lower_zone_counter_ast(*ast),
+        TargetedImperativeAst::Unimplemented { gap, fragment } => {
+            Effect::unimplemented(gap, fragment)
+        }
     }
 }
 
@@ -3190,23 +3929,7 @@ pub(super) fn try_parse_multi_zone_same_name_exile(
     ) -> Result<(&str, (ControllerRef, MultiZoneExileQuantifier)), nom::Err<OracleError<'_>>> {
         // search <possessive> graveyard, hand, and library
         let (input, _) = tag::<_, _, OracleError<'_>>("search ").parse(input)?;
-        let (input, owner) = alt((
-            value(
-                ControllerRef::ParentTargetOwner,
-                tag::<_, _, OracleError<'_>>("its owner's "),
-            ),
-            value(
-                ControllerRef::ParentTargetController,
-                tag("its controller's "),
-            ),
-            value(ControllerRef::TargetPlayer, tag("their ")),
-            value(ControllerRef::TargetPlayer, tag("that player's ")),
-            value(ControllerRef::TargetPlayer, tag("target player's ")),
-            value(ControllerRef::Opponent, tag("target opponent's ")),
-            value(ControllerRef::Opponent, tag("an opponent's ")),
-            value(ControllerRef::You, tag("your ")),
-        ))
-        .parse(input)?;
+        let (input, owner) = parse_zone_owner_possessive(input)?;
         let (input, _) = alt((
             tag::<_, _, OracleError<'_>>("graveyard, hand, and library"),
             tag("graveyard, hand and library"),
@@ -3250,40 +3973,102 @@ pub(super) fn try_parse_multi_zone_same_name_exile(
                 )))
             }
         }
-        // Match the trailing same-name suffix. The name source is either a
-        // previously-named card ("with that name", Lost Legacy / Deadly Cover-Up)
-        // or the spell's exiled/countered target referenced by its card type
-        // ("with the same name as that card/creature/land/spell/…", Surgical
-        // Extraction / Eradicate / Crumble to Dust / Counterbore / Deicide). The
-        // card-type is composed as one `alt` axis rather than enumerated as full
-        // strings; all forms lower to the same `SameNameAsParentTarget` effect.
-        let (input, _) = alt((
-            value(
-                (),
-                tag::<_, _, OracleError<'_>>(" with that name and exile them"),
-            ),
-            value(
-                (),
-                (
-                    tag::<_, _, OracleError<'_>>(" with the same name as that "),
-                    alt((
-                        tag("creature"),
-                        tag("permanent"),
-                        tag("planeswalker"),
-                        tag("artifact"),
-                        tag("enchantment"),
-                        tag("land"),
-                        tag("spell"),
-                        tag("card"),
-                    )),
-                    tag(" and exile them"),
-                ),
-            ),
-        ))
-        .parse(input)?;
+        // Match the trailing same-name suffix; all forms lower to the same
+        // `SameNameAsParentTarget` effect.
+        let (input, _) = (
+            tag::<_, _, OracleError<'_>>(" "),
+            parse_same_name_reference,
+            tag(" and exile them"),
+        )
+            .parse(input)?;
         Ok((input, (owner, quantifier)))
     }
     run(lower).ok().map(|(_, result)| result)
+}
+
+/// CR 201.2a: the same-name reference that closes a same-name card population.
+/// The name source is either a previously named card ("with that name", Lost
+/// Legacy / Deadly Cover-Up / Legion's End) or the spell's exiled/countered target
+/// referenced by its card type ("with the same name as that
+/// card/creature/land/spell/…", Surgical Extraction / Eradicate / Crumble to Dust /
+/// Counterbore / Deicide / Hour of Glory). The card type is composed as one `alt`
+/// axis rather than enumerated as full strings.
+pub(super) fn parse_same_name_reference(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        value((), tag::<_, _, OracleError<'_>>("with that name")),
+        value(
+            (),
+            (
+                tag::<_, _, OracleError<'_>>("with the same name as that "),
+                alt((
+                    tag("creature"),
+                    tag("permanent"),
+                    tag("planeswalker"),
+                    tag("artifact"),
+                    tag("enchantment"),
+                    tag("land"),
+                    tag("spell"),
+                    tag("card"),
+                )),
+            ),
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 400.1 + CR 108.3: the possessive naming whose zones a mass exile reaches,
+/// as the owner axis its filter carries. Shared by the multi-zone recognizers.
+fn parse_zone_owner_possessive(input: &str) -> OracleResult<'_, ControllerRef> {
+    alt((
+        value(
+            ControllerRef::ParentTargetOwner,
+            tag::<_, _, OracleError<'_>>("its owner's "),
+        ),
+        value(
+            ControllerRef::ParentTargetController,
+            tag("its controller's "),
+        ),
+        value(ControllerRef::TargetPlayer, tag("their ")),
+        value(ControllerRef::TargetPlayer, tag("that player's ")),
+        value(ControllerRef::TargetPlayer, tag("target player's ")),
+        value(ControllerRef::Opponent, tag("target opponent's ")),
+        value(ControllerRef::Opponent, tag("an opponent's ")),
+        value(ControllerRef::You, tag("your ")),
+    ))
+    .parse(input)
+}
+
+/// CR 400.1 + CR 402.1 + CR 404.1: "<possessive> <zone>[ and <zone>…]" — one
+/// player's zones, deduped, in written order. Additional zones join by " and " /
+/// ", and " / ", " (oxford comma). The caller decides how many zones it accepts
+/// and what may follow.
+fn parse_possessive_zone_union(input: &str) -> OracleResult<'_, (ControllerRef, Vec<Zone>)> {
+    let (input, owner) = parse_zone_owner_possessive(input)?;
+    let (input, zones) = parse_zone_word_union(input)?;
+    Ok((input, (owner, zones)))
+}
+
+fn parse_zone_word_union(input: &str) -> OracleResult<'_, Vec<Zone>> {
+    let (mut input, first) = parse_zone_word(input)?;
+    let mut zones = vec![first];
+    loop {
+        let Ok((after_sep, _)) = alt((
+            tag::<_, _, OracleError<'_>>(" and "),
+            tag(", and "),
+            tag(", "),
+        ))
+        .parse(input) else {
+            break;
+        };
+        let Ok((after_zone, zone)) = parse_zone_word(after_sep) else {
+            break;
+        };
+        if !zones.contains(&zone) {
+            zones.push(zone);
+        }
+        input = after_zone;
+    }
+    Ok((input, zones))
 }
 
 /// CR 400.1 + CR 401.1 + CR 402.1 + CR 404.1 + CR 406.2: map a single zone word to
@@ -3367,6 +4152,63 @@ fn operand_dropped_player_possessive_source(rest_lower: &str, target: &TargetFil
     names_anaphoric_zone && !binds_a_player(target)
 }
 
+/// CR 400.12 + CR 115.1 + CR 115.6: strip the "up to <N> " infix between
+/// "from " and a targeted owner possessive — "all cards from up to one
+/// target opponent's graveyard" (Into the Earthen Maw leg 3; the only corpus
+/// member). The "up to <N>" is the TARGETED PLAYER's cardinality (choose up
+/// to N opponents), not the cards': the rewritten operand ("cards from
+/// target opponent's graveyard") re-enters the shared zone-suffix reading
+/// (`Owned{TargetOpponent}` + `InZone`) while the caller attaches the
+/// returned `MultiTargetSpec::up_to(N)` to the sweep. Returns the rewritten
+/// operand pair plus the spec; declines (untouched) unless the infix is
+/// followed by a targeted possessive, so every un-prefixed form keeps
+/// byte-identical behavior. The cut is ASCII-span-verified fail-closed:
+/// `to_lowercase` can shift byte offsets on non-ASCII text, so a non-ASCII
+/// head or infix declines rather than slicing mid-char.
+fn strip_from_up_to_targeted_owner(
+    rest: &str,
+    rest_lower: &str,
+) -> Option<(String, String, MultiTargetSpec)> {
+    let (after_head, head) = take_until::<_, _, OracleError<'_>>("from up to ")
+        .parse(rest_lower)
+        .ok()?;
+    let head_len = head.len();
+    let (after_infix, _) = tag::<_, _, OracleError<'_>>("from up to ")
+        .parse(after_head)
+        .ok()?;
+    let (after_num, n) = nom_primitives::parse_number(after_infix).ok()?;
+    let (after_space, _) = tag::<_, _, OracleError<'_>>(" ").parse(after_num).ok()?;
+    alt((
+        tag::<_, _, OracleError<'_>>("target player's "),
+        tag("target opponent's "),
+    ))
+    .parse(after_space)
+    .ok()?;
+    let consumed_len = rest_lower.len() - after_space.len();
+    // Byte-safety: the cut spans must be ASCII in the ORIGINAL (ASCII-ness is
+    // case-invariant, so the lowered match guarantees the shape but not the
+    // offsets — verify before slicing).
+    let head_orig = rest.get(..head_len)?;
+    if !head_orig.is_ascii() {
+        return None;
+    }
+    let infix_orig = rest.get(head_len..consumed_len)?;
+    if !infix_orig.is_ascii() {
+        return None;
+    }
+    let tail = rest.get(consumed_len..)?;
+    let tail_lower = rest_lower.get(consumed_len..)?;
+    // Keep "from ", drop "up to <N> ".
+    let keep_len = head_len + "from ".len();
+    let prefix = rest.get(..keep_len)?;
+    let prefix_lower = rest_lower.get(..keep_len)?;
+    Some((
+        format!("{prefix}{tail}"),
+        format!("{prefix_lower}{tail_lower}"),
+        MultiTargetSpec::up_to(QuantityExpr::Fixed { value: n as i32 }),
+    ))
+}
+
 /// CR 400.3 + CR 404.1 + CR 406.2 + CR 108.2 + CR 205.2a: "exile all `[<types>]`
 /// cards from `<possessive>` `<zone>` and `<zone>`" — mass exile of the cards a
 /// player owns across a *union* of zones. Two forms:
@@ -3422,43 +4264,7 @@ pub(super) fn try_parse_multi_zone_player_exile(
             let (input, _) = tag::<_, _, OracleError<'_>>(" from ").parse(after_head)?;
             (input, tf.type_filters)
         };
-        let (input, owner) = alt((
-            value(
-                ControllerRef::ParentTargetOwner,
-                tag::<_, _, OracleError<'_>>("its owner's "),
-            ),
-            value(
-                ControllerRef::ParentTargetController,
-                tag("its controller's "),
-            ),
-            value(ControllerRef::TargetPlayer, tag("their ")),
-            value(ControllerRef::TargetPlayer, tag("that player's ")),
-            value(ControllerRef::TargetPlayer, tag("target player's ")),
-            value(ControllerRef::Opponent, tag("target opponent's ")),
-            value(ControllerRef::Opponent, tag("an opponent's ")),
-            value(ControllerRef::You, tag("your ")),
-        ))
-        .parse(input)?;
-        let (mut input, first) = parse_zone_word(input)?;
-        let mut zones = vec![first];
-        // Additional zones joined by " and " / ", and " / ", " (oxford comma).
-        loop {
-            let Ok((after_sep, _)) = alt((
-                tag::<_, _, OracleError<'_>>(" and "),
-                tag(", and "),
-                tag(", "),
-            ))
-            .parse(input) else {
-                break;
-            };
-            let Ok((after_zone, zone)) = parse_zone_word(after_sep) else {
-                break;
-            };
-            if !zones.contains(&zone) {
-                zones.push(zone);
-            }
-            input = after_zone;
-        }
+        let (input, (owner, zones)) = parse_possessive_zone_union(input)?;
         Ok((input, (type_filters, owner, zones)))
     }
     let (rem, (type_filters, owner, zones)) = run(rest_lower).ok()?;
@@ -3474,27 +4280,189 @@ pub(super) fn try_parse_multi_zone_player_exile(
     Some((type_filters, owner, zones))
 }
 
-/// CR 406.2 + CR 404.1 + CR 108.2 + CR 608.2f: "exile all `<permanent types>` and
-/// `<zone(s)>`" — a heterogeneous mass exile whose operand unions a battlefield
-/// permanent population with one or more whole-zone populations (every card in
-/// every player's graveyard / hand / library, keyed by owner per CR 400.3).
-/// Ultimate Nullification ("Exile all creatures and graveyards") is the
-/// exemplar. Generalizes to any permutation ("… creatures and artifacts and
-/// graveyards", "… creatures and graveyards and hands").
+/// CR 201.2a + CR 400.1 + CR 701.13a + CR 608.2c: "exile all cards `<same-name
+/// reference>` from `<zone source>`", in either word order — the cards a player
+/// owns in the named zones that share a name with the instruction's target. Legion's
+/// End writes "cards with that name from their hand and graveyard"; Hour of Glory
+/// writes "cards from it with the same name as that creature".
 ///
-/// The permanent legs are parsed by [`parse_mass_type_union`] (CR 205.2a +
-/// CR 205.3a — a card-type/subtype union) and scoped to the battlefield via
-/// `InZone`; the trailing zone legs become an all-cards (`TypeFilter::Card`),
-/// all-owners (`controller: None`) leg carrying the zone union on `InAnyZone`.
-/// The two are merged into one `Or`, so the resolving `ChangeZoneAll` scans
-/// `extract_zones()` = Battlefield ∪ zone-union and moves every match to exile
-/// simultaneously (CR 608.2f) — one instruction, never a battlefield wipe plus
-/// an orphaned zone conjunct.
+/// A bare "it" names the hand revealed earlier in the same chain (CR 608.2c), so it
+/// declines without that antecedent. Unlike [`try_parse_multi_zone_player_exile`]
+/// this accepts a single zone, because the same-name axis (not a zone union)
+/// distinguishes it from the generic single-origin path.
 ///
-/// Declines (`None`) unless a permanent leg is followed by at least one zone leg
-/// AND the operand is fully consumed (only trailing punctuation may remain), so
-/// pure type unions ("all creatures and artifacts") keep the existing type-union
-/// path and no trailing fragment is ever silently dropped.
+/// The outer `None` means "not this shape". Once a head is recognized — "cards
+/// `<same-name reference>` from " (order A), or "cards from " followed somewhere by
+/// the same-name reference (order B) — the shape is claimed: every later failure
+/// (an unrepresentable owner, an unknown zone word, a trailing fragment, or a
+/// same-name antecedent that is not the parent target) is the inner `None`, an
+/// honest decline the caller must not let fall through to the generic mass path.
+pub(super) fn try_parse_same_name_zone_exile(
+    rest_lower: &str,
+    ctx: &ParseContext,
+) -> Option<Option<(ControllerRef, Vec<Zone>)>> {
+    // Order A: "cards <same-name reference> from <source><tail>".
+    if let Ok((source_input, _)) = (
+        tag::<_, _, OracleError<'_>>("cards "),
+        parse_same_name_reference,
+        tag(" from "),
+    )
+        .parse(rest_lower)
+    {
+        let claimed = parse_same_name_exile_source(source_input, ctx)
+            .ok()
+            .filter(|(tail, _)| same_name_tail_is_terminal(tail))
+            .and_then(|(_, owner_zones)| same_name_owner_zones(owner_zones, ctx));
+        return Some(claimed);
+    }
+    // Order B: "cards from <source> <same-name reference><tail>".
+    let (after_from, _) = tag::<_, _, OracleError<'_>>("cards from ")
+        .parse(rest_lower)
+        .ok()?;
+    let (source_text, (), tail) =
+        nom_primitives::scan_preceded(after_from, parse_same_name_reference)?;
+    let claimed = all_consuming(terminated(
+        |input| parse_same_name_exile_source(input, ctx),
+        tag::<_, _, OracleError<'_>>(" "),
+    ))
+    .parse(source_text)
+    .ok()
+    .filter(|_| same_name_tail_is_terminal(tail))
+    .and_then(|(_, owner_zones)| same_name_owner_zones(owner_zones, ctx));
+    Some(claimed)
+}
+
+/// The clause must be fully consumed: only sentence punctuation may follow, so no
+/// trailing fragment is silently dropped.
+fn same_name_tail_is_terminal(tail: &str) -> bool {
+    all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+        .parse(tail.trim())
+        .is_ok()
+}
+
+/// CR 608.2c + CR 608.2k: `SameNameAsParentTarget` reads the instruction's parent
+/// target, so the same-name antecedent ("that creature", "that name") must be it.
+/// Under a typed trigger subject it is the trigger's object instead, which the
+/// shared binder reports by resolving "its controller" to `TriggeringPlayer`; the
+/// shape then declines, as "with the same controller" does in `oracle_target`.
+/// An owner the recognizer read but cannot represent also declines.
+fn same_name_owner_zones(
+    (owner, zones): (Option<ControllerRef>, Vec<Zone>),
+    ctx: &ParseContext,
+) -> Option<(ControllerRef, Vec<Zone>)> {
+    let names_parent_target = bind_controller_phrase(
+        &ControllerPhrase {
+            subject: ControllerSubject::Anaphoric(PlayerAnaphor::ItsController),
+            form: ControllerForm::Singular,
+            tense: ControllerTense::Present,
+        },
+        &ctx.player_antecedents(),
+    ) == Some(ControllerRef::ParentTargetController);
+    if !names_parent_target {
+        return None;
+    }
+    owner.map(|owner| (owner, zones))
+}
+
+/// The owner axis of a same-name zone exile. `Some` is a representable owner;
+/// `None` is a possessive this shape recognizes only to decline it.
+///
+/// - "their" → `ScopedPlayer` (CR 608.2c): the clause's subject, bound later by
+///   `inject_subject_target`, or with no subject by the chain's player antecedent.
+/// - "its owner's" → `ParentTargetOwner` (CR 108.3) and "its controller's" →
+///   `ParentTargetController` (CR 109.4): object anaphors bound to the parent
+///   target, the antecedent `SameNameAsParentTarget` assumes (CR 608.2c).
+/// - "target player's" → `TargetPlayer` (CR 115.1a): an announced player target.
+/// - "your" → `You` (CR 109.5): the caster.
+/// - "that player's" declines: it names whichever player the chain last named
+///   (CR 608.2c), and no printed card in this class uses it.
+/// - "target opponent's" declines: no printed card in this class uses it (it would
+///   be `TargetOpponent`). "an opponent's" declines: one unspecified opponent is
+///   not the population `Opponent`.
+///
+/// Unlike [`parse_zone_owner_possessive`], explicit and subject-relative owners
+/// stay distinct here, so neither late binder can overwrite an explicit owner.
+fn parse_same_name_zone_owner(input: &str) -> OracleResult<'_, Option<ControllerRef>> {
+    alt((
+        value(
+            Some(ControllerRef::ParentTargetOwner),
+            tag::<_, _, OracleError<'_>>("its owner's "),
+        ),
+        value(
+            Some(ControllerRef::ParentTargetController),
+            tag("its controller's "),
+        ),
+        value(Some(ControllerRef::ScopedPlayer), tag("their ")),
+        value(Some(ControllerRef::TargetPlayer), tag("target player's ")),
+        value(Some(ControllerRef::You), tag("your ")),
+        value(None, tag("that player's ")),
+        value(None, tag("target opponent's ")),
+        value(None, tag("an opponent's ")),
+    ))
+    .parse(input)
+}
+
+/// The zones a same-name mass exile reaches: an owner possessive and a zone
+/// union, or "it" for the hand an earlier clause of this chain revealed. "it"
+/// resolves through the recorded reveal (CR 608.2c), as the "from among them"
+/// hand branch does; no reveal, an unmapped one, or the population `Opponent`
+/// (not one revealed player) gives no owner. The union is tried first so "its
+/// owner's hand" never stops at "it".
+fn parse_same_name_exile_source<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, (Option<ControllerRef>, Vec<Zone>)> {
+    alt((
+        (parse_same_name_zone_owner, parse_zone_word_union),
+        map(tag("it"), |_| {
+            let owner = ctx
+                .chain_prior_hand_reveal_target
+                .as_ref()
+                .and_then(hand_reveal_target_to_controller_ref)
+                .filter(|owner| *owner != ControllerRef::Opponent);
+            (owner, vec![Zone::Hand])
+        }),
+    ))
+    .parse(input)
+}
+
+/// CR 406.2 + CR 404.1 + CR 108.2 + CR 608.2f: "exile all `<population>` and
+/// `<population>`, …" — a heterogeneous mass exile whose operand is ONE union
+/// of populations, so the resolving `ChangeZoneAll` (built with `origin: None`
+/// and scanning `extract_zones()`) moves every match simultaneously
+/// (CR 608.2f). One shared [`parse_mass_type_union`] read feeds two ways in:
+///
+/// * Way 1 — bare battlefield permanent legs followed by trailing whole-zone
+///   words ("Exile all creatures and graveyards", Ultimate Nullification). The
+///   permanent legs are a CR 205.2a + CR 205.3a type union scoped to the
+///   battlefield via `InZone`; the trailing zone legs become an all-cards
+///   (`TypeFilter::Card`, CR 108.2), all-owners (`controller: None`,
+///   CR 400.3) leg carrying the zone union on `InAnyZone` (CR 404.1).
+/// * Way 2 — every leg carries its OWN zone ("Exile all creatures and
+///   planeswalkers with mana value 3 or less from the battlefield and all
+///   creature and planeswalker cards with mana value 3 or less from all
+///   graveyards", Shadows' Verdict; "Exile all permanents and all cards from
+///   all graveyards", Once More with Feeling). Each leg keeps its own filter,
+///   controller, and zone. One `ChangeZoneAll` announces a single population
+///   latched before any object moves, so a leaves-the-graveyard trigger's
+///   look-back (CR 603.10a) still sees the graveyard leg's cards leave even
+///   when an earlier leg exiled the watching permanent — a chained second
+///   effect would move the groups as two separate zone-change events and lose
+///   the trigger (Stonebound Mentor watching Shadows' Verdict).
+///
+/// CR 109.2: a leg with no zone property is a battlefield permanent, so when
+/// any other leg names a zone the bare legs gain `InZone(Battlefield)` —
+/// without it `extract_zones()` would report only the written zones and the
+/// battlefield would never be scanned. A union of purely bare legs is
+/// returned unchanged (one battlefield population; the resolver defaults an
+/// empty `extract_zones()` to the battlefield).
+///
+/// Declines (`None`) on every other shape — a single leg, fewer than two
+/// `Typed` legs, a stack-object or non-Typed leg, legs that all name one zone,
+/// an operand whose "this way" anaphor or anaphoric player's zone the filter
+/// dropped, or a remainder beyond trailing punctuation — so owner-scoped zone
+/// forms keep their own paths and no trailing fragment is ever silently
+/// dropped.
 pub(super) fn try_parse_mass_exile_permanents_and_zones(
     rest: &str,
     rest_lower: &str,
@@ -3506,40 +4474,139 @@ pub(super) fn try_parse_mass_exile_permanents_and_zones(
     if !starts_with_type_word(rest_lower) {
         return None;
     }
-    // CR 205.2a + CR 205.3a: consume the leading permanent-type union
-    // ("creatures", "creatures and artifacts", …); `rem` is the untyped tail
-    // (e.g. " and graveyards").
-    let (perm_filter, rem) = parse_mass_type_union(rest, ctx);
-    // The leading leg MUST be a bare battlefield permanent-type description. If
-    // `parse_mass_type_union` already consumed an explicit source zone or owner
-    // scope ("… cards from that player's hand", "… cards from all hands"), this
-    // form belongs to the owner-scoped multi-zone parser, not here — injecting
-    // `InZone(Battlefield)` below would make that zone leg unsatisfiable and the
-    // rebuilt zone leg would drop the parsed owner (CR 400.3) and type
-    // restriction (CR 205). Decline so Thought Distortion / Worldfire keep their
-    // existing owner-scoped parse.
-    if !is_bare_battlefield_permanent_leg(&perm_filter) {
+    // CR 205.2a + CR 205.3a: consume the whole population list ("creatures",
+    // "creatures and artifacts", "creatures … from the battlefield and all
+    // creature cards … from all graveyards"); `rem` is whatever follows the
+    // last leg — trailing zone words, sentence punctuation, or an orphan
+    // fragment the guards below must reject.
+    let (union, rem) = parse_mass_type_union(rest, ctx);
+    // ---- Way 1: bare permanent legs + trailing whole-zone words ----
+    // The legs MUST be bare battlefield permanent-type descriptions. If
+    // `parse_mass_type_union` already consumed an explicit source zone or
+    // owner scope ("… cards from that player's hand", "… cards from all
+    // hands"), this form belongs to the owner-scoped multi-zone parser, not
+    // here — injecting `InZone(Battlefield)` below would make that zone leg
+    // unsatisfiable and the rebuilt zone leg would drop the parsed owner
+    // (CR 400.3) and type restriction (CR 205). Declining keeps Thought
+    // Distortion / Worldfire on their existing owner-scoped parse; a bare
+    // union whose tail is not bare zone words falls through to Way 2.
+    if is_bare_battlefield_permanent_leg(&union) {
+        // CR 404.1 + CR 108.2: the trailing whole-zone union — `None` when the
+        // tail is not bare zone words.
+        if let Some(zones) = parse_trailing_zone_union(&rem.to_lowercase()) {
+            // CR 109.2: a bare card-type description ("creatures", no zone
+            // word / "card") means permanents of that type on the
+            // battlefield — so scope the permanent legs to the battlefield.
+            // This also makes `ChangeZoneAll::extract_zones` yield
+            // Battlefield ∪ zone-union; without it the zone leg would shadow
+            // the scan and battlefield permanents would never be collected.
+            let perm_scoped = super::add_filter_props(
+                union,
+                &[FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }],
+            );
+            // CR 108.2 + CR 404.1: "all cards in `<zone(s)>`" — a bare zone
+            // word (no possessive) is every player's such zone, so the leg is
+            // `TypeFilter::Card` (CR 108.2) with `controller` left `None`
+            // (every owner).
+            let zone_leg = TargetFilter::Typed(
+                TypedFilter::card().properties(vec![FilterProp::InAnyZone { zones }]),
+            );
+            return Some(merge_or_filters(perm_scoped, zone_leg));
+        }
+    }
+    // ---- Way 2: every leg carries its own zone (or is bare = battlefield) ----
+    // CR 608.2f: at least two population legs — a single leg, however scoped,
+    // is not a union and keeps the generic single-population path.
+    let TargetFilter::Or {
+        filters: leg_filters,
+    } = &union
+    else {
+        return None;
+    };
+    if leg_filters.len() < 2 {
         return None;
     }
-    // CR 404.1 + CR 108.2: the trailing whole-zone union — declines if absent.
-    let zones = parse_trailing_zone_union(&rem.to_lowercase())?;
-    // CR 109.2: a bare card-type description ("creatures", no zone word / "card")
-    // means permanents of that type on the battlefield — so scope the permanent
-    // legs to the battlefield. This also makes `ChangeZoneAll::extract_zones`
-    // yield Battlefield ∪ zone-union; without it the zone leg would shadow the
-    // scan and battlefield permanents would never be collected.
-    let perm_scoped = super::add_filter_props(
-        perm_filter,
-        &[FilterProp::InZone {
-            zone: Zone::Battlefield,
-        }],
-    );
-    // CR 108.2 + CR 404.1: "all cards in `<zone(s)>`" — a bare zone word (no
-    // possessive) is every player's such zone, so the leg is `TypeFilter::Card`
-    // (CR 108.2) with `controller` left `None` (every owner).
-    let zone_leg =
-        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::InAnyZone { zones }]));
-    Some(merge_or_filters(perm_scoped, zone_leg))
+    // Every leg must be a plain `Typed` population. Any other shape — a
+    // `StackSpell`/`TrackedSet` referent or an `And`/`Not`-wrapped exclusion —
+    // has its own mass-exile path and must not be silently re-scoped here.
+    if !leg_filters
+        .iter()
+        .all(|leg| matches!(leg, TargetFilter::Typed(_)))
+    {
+        return None;
+    }
+    // CR 112.1: a stack-object leg ("exile all creatures and all spells") is
+    // dispatched by the stack-scoped mass-exile paths, never a zone union.
+    if filter_targets_stack(&union) {
+        return None;
+    }
+    // Full consumption: nothing but sentence punctuation may remain, so no
+    // trailing fragment is orphaned into an unsupported child clause.
+    if !terminal_punctuation_only(rem) {
+        return None;
+    }
+    // CR 109.2: a leg with no zone property is a battlefield permanent. A
+    // purely bare union is one battlefield population, returned unchanged (the
+    // resolver defaults an empty `extract_zones()` to the battlefield).
+    let leg_zones: Vec<Vec<Zone>> = leg_filters
+        .iter()
+        .map(TargetFilter::extract_zones)
+        .collect();
+    let population = if leg_zones.iter().all(Vec::is_empty) {
+        union
+    } else {
+        // CR 608.2f: the union is a CROSS-zone operation only when the legs, bare
+        // ones counted as battlefield, name at least two distinct zones. Legs that
+        // all name the same zone ("artifact and enchantment cards from all
+        // graveyards") are one population the generic single-origin path already
+        // reads; leave that parse untouched.
+        let mut zones = vec![];
+        for leg in &leg_zones {
+            for zone in if leg.is_empty() {
+                &[Zone::Battlefield][..]
+            } else {
+                leg.as_slice()
+            } {
+                if !zones.contains(zone) {
+                    zones.push(*zone);
+                }
+            }
+        }
+        if zones.len() < 2 {
+            return None;
+        }
+        // A bare leg beside a zoned one must name its battlefield, or
+        // `extract_zones()` would report only the written zones.
+        let filters = leg_filters
+            .iter()
+            .zip(&leg_zones)
+            .map(|(leg, zones)| {
+                if zones.is_empty() {
+                    super::add_filter_props(
+                        leg.clone(),
+                        &[FilterProp::InZone {
+                            zone: Zone::Battlefield,
+                        }],
+                    )
+                } else {
+                    leg.clone()
+                }
+            })
+            .collect();
+        TargetFilter::Or { filters }
+    };
+    // The generic exile path refuses an operand whose "this way" anaphor or
+    // anaphoric player's zone the filter dropped (Elder Brain: "exile all cards
+    // from that player's hand"); the union must refuse the same operands rather
+    // than sweep every player's zone.
+    if super::target_span_dropped_this_way_anaphor(rest, &population)
+        || operand_dropped_player_possessive_source(rest_lower, &population)
+    {
+        return None;
+    }
+    Some(population)
 }
 
 /// Whether every leg of `filter` is a BARE battlefield permanent-type
@@ -3944,6 +5011,7 @@ pub(super) fn parse_search_and_creation_ast(
                 static_abilities,
                 enters_attacking,
                 attack_destination,
+                enters_blocking,
                 ..
             }) => Some(SearchCreationImperativeAst::Token {
                 token: Box::new(TokenDescription {
@@ -3960,6 +5028,7 @@ pub(super) fn parse_search_and_creation_ast(
                     static_abilities,
                     enters_attacking,
                     attack_destination,
+                    enters_blocking: enters_blocking.clone(),
                 }),
             }),
             _ => None,
@@ -4217,10 +5286,12 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             attach_to: token.attach_to,
             enters_attacking: token.enters_attacking,
             attack_destination: token.attack_destination,
+            enters_blocking: token.enters_blocking,
             // CR 205.4a: Preserve parsed token supertypes (legendary/snow).
             supertypes: token.supertypes,
             static_abilities: token.static_abilities,
             enter_with_counters: vec![],
+            additional_members: Vec::new(),
         },
         SearchCreationImperativeAst::Seek {
             filter,
@@ -4262,6 +5333,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: None,
             library_shuffle: Default::default(),
@@ -4303,6 +5375,22 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
     }
 }
 
+pub(super) fn parse_possessive_hand_look(
+    input: &str,
+) -> OracleResult<'_, (TargetFilter, Option<QuantityExpr>, bool)> {
+    let (rest, _) = tag("look at ").parse(input)?;
+    let (rest, random_count) = opt(value(
+        QuantityExpr::Fixed { value: 1 },
+        alt((
+            tag::<_, _, OracleError<'_>>("a card at random in "),
+            tag("one card at random in "),
+        )),
+    ))
+    .parse(rest)?;
+    let (rest, target) = parse_hand_possessive_target(rest)?;
+    Ok((rest, (target, random_count.clone(), random_count.is_some())))
+}
+
 pub(super) fn parse_hand_reveal_ast(
     text: &str,
     lower: &str,
@@ -4336,19 +5424,9 @@ pub(super) fn parse_hand_reveal_ast(
         // explicitly so combat-trigger forms like "defending player's hand" and
         // random-card forms like "a card at random in target player's hand" do
         // not fall back to parsing "card" as the effect target.
-        if let Some(((target, count, random), _)) = nom_on_lower(text, lower, |input| {
-            let (rest, _) = tag("look at ").parse(input)?;
-            let (rest, random_count) = opt(value(
-                QuantityExpr::Fixed { value: 1 },
-                alt((
-                    tag::<_, _, OracleError<'_>>("a card at random in "),
-                    tag("one card at random in "),
-                )),
-            ))
-            .parse(rest)?;
-            let (rest, target) = parse_hand_possessive_target(rest)?;
-            Ok((rest, (target, random_count.clone(), random_count.is_some())))
-        }) {
+        if let Some(((target, count, random), _)) =
+            nom_on_lower(text, lower, parse_possessive_hand_look)
+        {
             return Some(HandRevealImperativeAst::LookAt {
                 target,
                 count,
@@ -4506,7 +5584,7 @@ fn parse_counted_hand_reveal(
 /// with no subject of its own that is the acting player (Controller), which a
 /// per-player scope rebinds to the iterating player and `inject_subject_target`
 /// rebinds to a declared subject.
-fn parse_subject_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
+pub(super) fn parse_subject_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
     value(
         TargetFilter::Controller,
         alt((tag("their hand"), tag("his or her hand"))),
@@ -4564,28 +5642,47 @@ fn parse_hand_reveal_target_and_card_filter(
 
     // CR 107.1c + CR 701.20a: "any number of [type] cards in your hand" lets the
     // player choose which matching cards (zero or more) to reveal; "all [type]
-    // cards" keeps the historical single post-reveal choice.
-    if let Ok((after_quantifier, cardinality)) = alt((
+    // cards" / "each [type] card" keep the historical single post-reveal choice.
+    if let Ok((after_quantifier, (cardinality, noun_marker, noun_in, noun_from))) = alt((
         value(
-            ObjectSelectionCardinality::AnyNumber,
+            (
+                ObjectSelectionCardinality::AnyNumber,
+                " cards",
+                " cards in ",
+                " cards from ",
+            ),
             tag::<_, _, OracleError<'_>>("any number of "),
         ),
-        value(ObjectSelectionCardinality::SINGLE, tag("all ")),
+        value(
+            (
+                ObjectSelectionCardinality::SINGLE,
+                " cards",
+                " cards in ",
+                " cards from ",
+            ),
+            tag("all "),
+        ),
+        value(
+            (
+                ObjectSelectionCardinality::SINGLE,
+                " card",
+                " card in ",
+                " card from ",
+            ),
+            tag("each "),
+        ),
     ))
     .parse(after_reveal_lower)
     {
         let Ok((hand_phrase, descriptor)) = terminated(
-            take_until::<_, _, OracleError<'_>>(" cards"),
-            alt((
-                tag::<_, _, OracleError<'_>>(" cards in "),
-                tag(" cards from "),
-            )),
+            take_until::<_, _, OracleError<'_>>(noun_marker),
+            alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
             return (TargetFilter::Any, TargetFilter::None, cardinality);
         };
         let target = parse_hand_possessive_target(hand_phrase)
-            .map(|(_, target)| target)
+            .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
             return (target, TargetFilter::Any, cardinality);
@@ -4593,7 +5690,9 @@ fn parse_hand_reveal_target_and_card_filter(
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
             parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
-        if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
+        if rem.trim().is_empty()
+            && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
+        {
             return (target, filter, cardinality);
         }
         return (target, TargetFilter::None, cardinality);
@@ -4611,7 +5710,7 @@ fn parse_hand_reveal_target_and_card_filter(
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
         let target = parse_hand_possessive_target(hand_phrase)
-            .map(|(_, target)| target)
+            .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         return (
             target,
@@ -4631,7 +5730,7 @@ fn parse_hand_reveal_target_and_card_filter(
         );
     };
     let target = parse_hand_possessive_target(hand_phrase)
-        .map(|(_, target)| target)
+        .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
         .unwrap_or(TargetFilter::Any);
     let singular = format!("{} card", descriptor.trim());
     let (filter, rem) =
@@ -4726,18 +5825,40 @@ fn parse_hand_possessive_target(input: &str) -> nom::IResult<&str, TargetFilter,
         value(TargetFilter::TriggeringPlayer, tag("that player's hand")),
         value(TargetFilter::TriggeringPlayer, tag("their hand")),
         value(
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
             tag("defending player's hand"),
         ),
     ))
     .parse(input)
 }
 
+/// CR 608.2c + CR 109.5: inside a player-scope iteration, the relative
+/// possessive "their hand" names the iterating player's hand. The generic
+/// hand-owner parser uses `TriggeringPlayer` for that anaphor because it also
+/// serves event-triggered clauses; a scoped clause has a nearer, explicit
+/// player binding and must resolve it as the scoped controller instead.
+fn resolve_scoped_hand_owner(target: TargetFilter, ctx: &ParseContext) -> TargetFilter {
+    if matches!(
+        (&target, &ctx.relative_player_scope),
+        (
+            TargetFilter::TriggeringPlayer,
+            Some(ControllerRef::ScopedPlayer)
+        )
+    ) {
+        TargetFilter::Controller
+    } else {
+        target
+    }
+}
+
 /// CR 122.1 + CR 115.1: "[a|one|any] counter on <target>" — designate the object
 /// whose counters a later clause adjusts (Clockspinning sentence 1: "Choose a
 /// counter on target permanent or suspended card"). The chosen counter KIND is
-/// decided at resolution by sentence 2 (`Effect::ChooseCounterAdjustment`), so
-/// this clause only fixes the TARGET and lowers to `Effect::TargetOnly`.
+/// decided at resolution; the clause lowers to `Effect::TargetOnly` (the declared
+/// target) with the resolution-time `ChooseCounterKind` over it chained beneath
+/// (`ChooseImperativeAst::CounterKindOnTarget`).
 ///
 /// `parse_target` does not forward-scan past the "counter on " lead-in (the lead
 /// is an effect noun, not a target descriptor), so it is stripped with a nom
@@ -4771,7 +5892,7 @@ fn try_parse_choose_counter_on_target(rest: &str) -> Option<ChooseImperativeAst>
     {
         return None;
     }
-    Some(ChooseImperativeAst::TargetOnly { target })
+    Some(ChooseImperativeAst::CounterKindOnTarget { target })
 }
 
 /// CR 701.9a + CR 107.1b: "[Target player] chooses a card in their hand and
@@ -5095,6 +6216,12 @@ pub(super) fn parse_choose_ast(
     // zone choice nor targeting; decline before those parsers so the clause
     // stays unsupported instead of lowering to a five-color choice, a card pick,
     // or `TargetOnly { Any }`.
+    // The mana form ("Choose a color of a permanent you control. Add one mana
+    // of that color.") is recognized on the whole body by
+    // `mana::try_parse_color_of_objects_mana`, which lowers it to
+    // `ManaProduction::AnyOneColorAmongPermanents` because that choice is made
+    // while the production resolves (CR 608.2d); this decline covers every form
+    // that recognizer declines.
     if preceded(tag::<_, _, OracleError<'_>>("choose a color"), tag(" of "))
         .parse(lower)
         .is_ok()
@@ -5131,6 +6258,15 @@ pub(super) fn parse_choose_ast(
     // Exile by `TargetFilter::ExiledBySource` (Omenpath Journey). Checked before
     // the bare "choose " strip so it never misroutes to the targeting fallback.
     if let Some(ast) = try_parse_choose_exiled_anaphor(lower, ctx) {
+        return Some(ast);
+    }
+
+    // CR 701.20a + CR 608.2c: "choose one of the revealed [<type>] cards" —
+    // the reveal-pool choose anaphor (Dance, Pathetic Marionette). The pool is
+    // the chain's tracked set (the cards a preceding reveal revealed this
+    // resolution), narrowed by the optional type qualifier. Checked before the
+    // bare "choose " strip for the same reason as the exiled anaphor above.
+    if let Some(ast) = try_parse_choose_revealed_anaphor(lower) {
         return Some(ast);
     }
 
@@ -5218,6 +6354,20 @@ pub(super) fn parse_choose_ast(
         }
 
         if super::is_choose_as_targeting(rest_lower) {
+            // CR 115.1 + CR 115.9b/c: a choose-target instruction can qualify
+            // the stack object by both kind and the objects/players it targets.
+            // Consume the complete target phrase before the generic effect
+            // parser, whose ordinary target reader only sees the first spell
+            // leg of "spell or ability" and drops the qualifier.
+            if let Some((target, remainder)) = nom_on_lower(rest, rest_lower, |input| {
+                let (input, _) = tag("target ").parse(input)?;
+                nom_target::parse_stack_object_target(input)
+            }) {
+                if terminal_punctuation_only(remainder) {
+                    return Some(ChooseImperativeAst::TargetOnly { target });
+                }
+            }
+
             // CR 115.1c + CR 601.2c: "Choose target X and target Y" declares
             // two independent target slots on the same activated/triggered
             // ability. Detect the compound "target ... and target ..." shape
@@ -5316,6 +6466,12 @@ pub(super) fn parse_choose_ast(
         // it in `GuessSubject::CommittedChoice` (in-order instructions within one
         // ability — not a CR 607.2d link between two distinct printed abilities).
         ctx.pending_choice_type = Some(choice_type.clone());
+        // CR 201.4a: record the characteristic the CardName choice drops, for the
+        // "with that name" discard fence in `parse_targeted_action_ast`.
+        if matches!(choice_type, ChoiceType::CardName { .. }) {
+            ctx.pending_card_name_characteristic =
+                super::parse_card_name_choice_characteristic(lower);
+        }
         return Some(ChooseImperativeAst::NamedChoice {
             choice_type,
             selection,
@@ -5637,6 +6793,106 @@ fn try_parse_choose_owned_by_voter(
 /// opponent chooses") is not accepted — it must bind the chooser to the
 /// chosen target slot, so it falls through honestly.
 ///
+/// CR 701.20a + CR 608.2c + CR 608.2d: "choose one of the revealed
+/// [<type>] cards" (Dance, Pathetic Marionette) — pick one card from the
+/// chain's revealed set, narrowed by the optional type qualifier ("creature"
+/// here; "those revealed cards" is the same anaphor with a distal
+/// demonstrative). Mirrors `try_parse_choose_exiled_anaphor`'s typed form:
+/// the pool is the chain tracked set (`Legacy` provenance — the runtime
+/// ignores the zone fields whenever that set exists), the qualifier becomes
+/// the narrowing filter, and the zone fields name the honest fallback (the
+/// revealed cards sit in libraries owned by anyone).
+///
+/// The chooser prefix follows `parse_choose_anaphoric`'s CR 608.2d
+/// convention ("an opponent chooses" → `Chooser::Opponent`); the targeted
+/// form ("target opponent chooses") is not accepted, for the same
+/// chooser-binding reason the exiled arm documents. Count is fixed at one —
+/// no printed card pairs this anaphor with another count. An " at random"
+/// tail maps to `Random` selection, mirroring the from-zone arm.
+fn try_parse_choose_revealed_anaphor(lower: &str) -> Option<ChooseImperativeAst> {
+    type E<'a> = OracleError<'a>;
+
+    let (rest, chooser) = alt((
+        value(Chooser::Opponent, tag::<_, _, E>("an opponent chooses ")),
+        value(
+            Chooser::Controller,
+            alt((tag::<_, _, E>("you choose "), tag("choose "))),
+        ),
+    ))
+    .parse(lower)
+    .ok()?;
+    revealed_pool_choice(rest, chooser)
+}
+
+/// CR 701.20a + CR 608.2c + CR 608.2d: the reveal-pool operand "one of the
+/// revealed [<type>] cards" / "one of the [<type>] cards revealed this way"
+/// (Dance, Pathetic Marionette; Gift of Perfection), lowered to a one-card
+/// choice from the chain's tracked set (the cards a preceding reveal revealed
+/// this resolution) narrowed by the optional type qualifier. Shared by the
+/// "choose …" production and the `assimilate` operand. All-consuming.
+fn revealed_pool_choice(input: &str, chooser: Chooser) -> Option<ChooseImperativeAst> {
+    type E<'a> = OracleError<'a>;
+
+    // The optional type qualifier: "creature cards", "nonland cards", or bare
+    // "cards". Negation is caller-owned (`parse_type_filter_word` has none),
+    // mirroring the reveal-top count gate's prefix strip.
+    fn pool_noun(input: &str) -> OracleResult<'_, TargetFilter> {
+        alt((
+            value(TargetFilter::Any, tag::<_, _, E>("cards")),
+            map(
+                (
+                    opt(alt((tag::<_, _, E>("non-"), tag("non")))),
+                    crate::parser::oracle_nom::target::parse_type_filter_word,
+                    alt((tag(" cards"), tag(" card"))),
+                ),
+                |(negated, word, _)| {
+                    let type_filter = if negated.is_some() {
+                        TypeFilter::Non(Box::new(word))
+                    } else {
+                        word
+                    };
+                    TargetFilter::Typed(TypedFilter::new(type_filter))
+                },
+            ),
+        ))
+        .parse(input)
+    }
+
+    let (_, (filter, selection)) = all_consuming(preceded(
+        tag::<_, _, E>("one of "),
+        pair(
+            alt((
+                // "the revealed creature cards" / "those revealed cards"
+                preceded(
+                    alt((tag("the revealed "), tag("those revealed "))),
+                    pool_noun,
+                ),
+                // "the creature cards revealed this way"
+                terminated(preceded(tag("the "), pool_noun), tag(" revealed this way")),
+            )),
+            alt((
+                value(
+                    crate::types::ability::CardSelectionMode::Random,
+                    tag::<_, _, E>(" at random"),
+                ),
+                value(crate::types::ability::CardSelectionMode::Chosen, eof),
+            )),
+        ),
+    ))
+    .parse(input)
+    .ok()?;
+    Some(ChooseImperativeAst::FromZone {
+        count: 1,
+        zones: vec![Zone::Library],
+        zone_owner: crate::types::ability::ZoneOwner::AllOwners,
+        filter,
+        chooser,
+        up_to: false,
+        selection,
+        candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
+    })
+}
+
 /// The typed forms ("a creature card exiled with ~" / "a nonland card exiled
 /// this way") accept an optional trailing mana-value suffix ("… with mana value
 /// X" — Valki, God of Lies), parsed by the shared `parse_mana_value_suffix`
@@ -6311,6 +7567,7 @@ pub(super) fn parse_for_each_player_exile_controlled(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -6449,6 +7706,7 @@ pub(super) fn parse_exile_one_card_from_each_graveyard(
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: Default::default(),
@@ -6883,6 +8141,14 @@ fn try_parse_two_targets(rest: &str, ctx: &mut ParseContext) -> Option<ChooseImp
     })
 }
 
+pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
+    terminated(
+        nom_primitives::parse_number,
+        alt((tag(" of them"), tag(" of those"))),
+    )
+    .parse(input)
+}
+
 /// Parse anaphoric "choose N of them/those [cards]" patterns using nom combinators.
 /// Returns (count, chooser) if the pattern matches.
 fn parse_choose_anaphoric(lower: &str) -> Option<(u32, Chooser, CardSelectionMode)> {
@@ -6912,16 +8178,7 @@ fn parse_choose_anaphoric(lower: &str) -> Option<(u32, Chooser, CardSelectionMod
         .map(|(r, _)| r)
         .unwrap_or(rest);
 
-    // Parse count (one/two/three/N).
-    let (rest, count) = nom_primitives::parse_number.parse(rest).ok()?;
-
-    // Must be followed by " of them" or " of those" (optionally with trailing type noun).
-    let (after_anaphor, ()) = alt((
-        value((), tag::<_, _, E>(" of them")),
-        value((), tag(" of those")),
-    ))
-    .parse(rest)
-    .ok()?;
+    let (after_anaphor, count) = parse_counted_group_anaphor(rest).ok()?;
 
     // CR 608.2d (override) + CR 701.9b (analogous): "choose one of them at
     // random" (River Song's Diary) — the game picks, not the chooser. Scan the
@@ -7353,6 +8610,13 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
         // `lower_choose_ast` are restricted to single-effect contexts and do
         // not exercise this variant.
         ChooseImperativeAst::TwoTargets { target_a, .. } => Effect::TargetOnly { target: target_a },
+        // A bare `Effect` cannot hold both the declared target and the
+        // counter-kind choice over it, so this entry point fails closed; the
+        // chain lowering emits both.
+        ChooseImperativeAst::CounterKindOnTarget { target: _ } => Effect::unimplemented(
+            "counter_kind_on_declared_target",
+            "choose a counter on target",
+        ),
         // CR 608.2d + CR 122.1: "choose a counter on it" → interactive
         // counter-kind selection on the anaphoric object.
         ChooseImperativeAst::CounterKind {
@@ -7519,6 +8783,7 @@ pub(super) fn parse_utility_imperative_ast(
                     };
                     return Some(UtilityImperativeAst::Copy {
                         target: TargetFilter::TriggeringSource,
+                        multi_target: None,
                         retarget,
                         additional_modifications,
                     });
@@ -7557,14 +8822,17 @@ pub(super) fn parse_utility_imperative_ast(
                         // sites keep their own same-chain bindings.
                         return Some(UtilityImperativeAst::Copy {
                             target: resolve_singular_exiled_card_target(
-                                ctx.chain_has_prior_exile_producer,
+                                ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
                             retarget,
                             additional_modifications,
                         });
                     }
                 }
+                let (rest, multi_target) = super::strip_optional_target_prefix(rest);
+                let rest_lower = &rest_lower[rest_lower.len() - rest.len()..];
                 let (target, _rem) = if let Some((target, rem_lower)) =
                     parse_copy_stack_ability_target(rest_lower)
                 {
@@ -7611,6 +8879,7 @@ pub(super) fn parse_utility_imperative_ast(
                 };
                 Some(UtilityImperativeAst::Copy {
                     target,
+                    multi_target,
                     retarget,
                     additional_modifications,
                 })
@@ -7904,7 +9173,7 @@ pub(super) fn parse_utility_imperative_ast(
             {
                 (TargetFilter::ParentTarget, "")
             } else {
-                parse_attach_recipient(recipient_text, ctx, None)
+                parse_attach_recipient(recipient_text, ctx)
             }
         };
         #[cfg(debug_assertions)]
@@ -7995,8 +9264,16 @@ pub(super) fn parse_utility_imperative_ast(
                 AttachSelection::AtResolution { count: cardinality }
             };
             let (attachment, _attachment_rem) = parse_attachment_anaphor(&attachment_text, ctx);
-            let (target, _target_rem) =
-                parse_attach_recipient(&target_text, ctx, Some(&attachment));
+            let (target, _target_rem) = parse_attach_recipient(&target_text, ctx);
+            // CR 400.7j + CR 701.3a: after a battlefield move, "attach ~ to it" makes the moved card the host; `OriginalSource` keeps the source as the attachment through the forward_result rebind.
+            let attachment = match (attachment, &target) {
+                (TargetFilter::SelfRef, TargetFilter::ParentTarget)
+                    if ctx.prior_clause_moves_to_battlefield =>
+                {
+                    TargetFilter::OriginalSource
+                }
+                (attachment, _) => attachment,
+            };
             // CR 115.6 + CR 601.2c: the HOST operand's zero-target authority is
             // its own printed quantifier, independent of whether the ATTACHMENT
             // operand claimed an announced slot. "attach target Equipment you
@@ -8099,8 +9376,9 @@ fn parse_copy_stack_ability_target(input: &str) -> Option<(TargetFilter, &str)> 
 ///
 /// CR 113.3b / CR 113.3c: `kind: None` (both kinds legal) is CORRECT here and
 /// is not a dropped axis. Every call site is gated to a phrase that names both
-/// kinds or none: `parse_counter_ast` (this file) requires
-/// "activated or triggered ability" or mass-mode bare "abilities", and both
+/// kinds or none: `parse_counter_ast` (this file) reaches it in mass mode, and
+/// in single-target mode only for an "activated or triggered ability" phrase
+/// `parse_stack_object_target` refuses; both
 /// `oracle_effect::mod` sites require the same phrase. A kind-narrowing counter
 /// phrase ("counter target triggered ability …", Consign to Memory) never
 /// reaches here — it is routed to
@@ -8210,16 +9488,20 @@ fn parse_attach_target_quantifier(
     }
 }
 
-fn parse_attach_recipient<'a>(
-    text: &'a str,
-    ctx: &mut ParseContext,
-    attachment: Option<&TargetFilter>,
-) -> (TargetFilter, &'a str) {
+fn parse_attach_recipient<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetFilter, &'a str) {
     // CR 608.2k: thread `ctx` so "attach this Equipment to it" in trigger
     // bodies binds "it" to the triggering subject (Ancestral Katana —
     // "Whenever a Samurai or Warrior you control attacks alone … attach this
     // Equipment to it"). Pre-existing "her" / "him" → SelfRef carve-out is
     // preserved for legacy attach-to-self phrasings (e.g. "attach to her").
+    // CR 400.7j: after a battlefield move, a bare "it" host is the card that move
+    // put there (the forwarded `ParentTarget`), not the trigger subject.
+    if ctx.prior_clause_moves_to_battlefield {
+        let trimmed = text.trim_start();
+        if parse_neuter_attach_self_recipient(trimmed.to_ascii_lowercase().trim()).is_ok() {
+            return (TargetFilter::ParentTarget, &trimmed[trimmed.len()..]);
+        }
+    }
     let (target, rest) = parse_target_with_ctx(text, ctx);
     if matches!(target, TargetFilter::ParentTarget) {
         let trimmed = text.trim_start();
@@ -8227,17 +9509,9 @@ fn parse_attach_recipient<'a>(
         if parse_gendered_attach_self_recipient(lower.trim()).is_ok() {
             return (TargetFilter::SelfRef, &trimmed[lower.len()..]);
         }
-        // CR 608.2c: a selected attachment and a newly created permanent are
-        // distinct referents in "attach that Equipment to it." Bind the bare
-        // recipient only after parsing the attachment role, so source-owned
-        // Equipment and face-down card attachment semantics remain unchanged.
-        if parse_neuter_attach_self_recipient(lower.trim()).is_ok()
-            && ctx.token_created_in_chain
-            && matches!(
-                attachment,
-                Some(TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. })
-            )
-        {
+        // CR 608.2c: a bare "it" host names what the chain's most recent
+        // producer made, whatever the attachment operand is.
+        if parse_neuter_attach_self_recipient(lower.trim()).is_ok() && ctx.token_created_in_chain {
             return (TargetFilter::LastCreated, &trimmed[lower.len()..]);
         }
         if parse_neuter_attach_self_recipient(lower.trim()).is_ok()
@@ -8253,8 +9527,8 @@ fn parse_attach_recipient<'a>(
         // two consumers cannot disagree about what "that creature" means.
         //
         // The DEMONSTRATIVE-only entry point is deliberate: bare "it" is already
-        // resolved by the branch above through
-        // `attach_neuter_recipient_resolves_via_subject`, a wider gate, and
+        // resolved by the two branches above (the chain-created referent, then
+        // `attach_neuter_recipient_resolves_via_subject`, a wider gate), and
         // letting it fall through to here would change bare-pronoun attachment
         // for chains that have nothing to do with a chain-created referent.
         if let Some(bound) = super::counter::chain_created_demonstrative_binding(lower.trim(), ctx)
@@ -8459,6 +9733,7 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
         }
         UtilityImperativeAst::Copy {
             target,
+            multi_target: _,
             retarget,
             additional_modifications,
         } => Effect::CopySpell {
@@ -9465,6 +10740,23 @@ fn parse_battlefield_combined_creature_qualifier(input: &str) -> OracleResult<'_
     Ok((rest, ()))
 }
 
+/// CR 401.4: the abbreviated bottom placement that ends a put clause — "on the
+/// bottom", optionally followed by the order the placed cards take ("in a
+/// random order" / "in any order"). Anchored at end of input so a longer
+/// destination ("on the bottom of …") never matches here.
+fn abbreviated_bottom_placement_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("on the bottom"),
+            opt(alt((tag(" in a random order"), tag(" in any order")))),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(input)
+}
+
 pub(super) fn parse_put_ast(
     text: &str,
     lower: &str,
@@ -9669,7 +10961,11 @@ pub(super) fn parse_put_ast(
     // classification is delegated to `try_parse_put_zone_change_parts` (which
     // recognizes the reveal tracked anaphor via `tracked_anaphor_cause`),
     // mirroring the `has_mass_zone_origin` idiom above.
-    let is_this_way_partition = nom_primitives::scan_contains(lower, "the rest")
+    // CR 608.2c: "the other cards [they] revealed this way" (Gift of
+    // Perfection) is the same plural complement of the revealed set as "the
+    // rest", so it is a mass move over that set, never a one-card reposition.
+    let is_this_way_partition = (nom_primitives::scan_contains(lower, "the rest")
+        || nom_primitives::scan_contains(lower, "the other cards"))
         && nom_primitives::scan_contains(lower, "revealed this way");
 
     // CR 400.3: a positional put names its destination library. The singular
@@ -9715,8 +11011,11 @@ pub(super) fn parse_put_ast(
     }
 
     // "put that card on the bottom" / "put it on the bottom" —
-    // abbreviated form without "of Y's library".
-    if lower.ends_with("on the bottom") {
+    // abbreviated form without "of Y's library". CR 401.4: an ordering
+    // instruction may follow ("They put the rest on the bottom in a random
+    // order" — The Borg Queen); it orders the placed cards and names no other
+    // destination.
+    if nom_primitives::scan_at_word_boundaries(lower, abbreviated_bottom_placement_tail).is_some() {
         return Some(PutImperativeAst::BottomOfLibrary);
     }
 
@@ -9775,11 +11074,18 @@ pub(super) fn parse_put_ast(
                 // the rest zone so the lowering emits the complement move for
                 // the cards the producer left behind (Winding Way). Only the
                 // tracked-set partition form carries a rest clause — a non-
-                // tracked mass move keeps `rest_destination: None`.
-                let rest_destination = matches!(
-                    target,
-                    TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
-                )
+                // tracked mass move keeps `rest_destination: None`. When "the
+                // rest" is the clause's own subject ("put the rest of the cards
+                // revealed this way on the bottom …" — Aethermage's Touch) there
+                // is no second half: the clause IS the rest move.
+                let subject_is_rest = (tag::<_, _, OracleError<'_>>("put "), tag("the rest"))
+                    .parse(lower.trim_start())
+                    .is_ok();
+                let rest_destination = (!subject_is_rest
+                    && matches!(
+                        target,
+                        TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+                    ))
                 .then(|| super::parse_put_rest_destination(lower))
                 .flatten();
                 // CR 401.4: only meaningful when the rest returns to the
@@ -9934,6 +11240,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                 enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 library_position,
                 library_shuffle: Default::default(),
@@ -9982,7 +11289,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             {
                 let origin = match target {
                     TargetFilter::TrackedSetFiltered {
-                        caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+                        caused_by: Some(ThisWayCause::Exiled),
                         ..
                     } => origin.or(Some(Zone::Exile)),
                     TargetFilter::TrackedSetFiltered { .. } => origin,
@@ -10009,6 +11316,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                     enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -10067,7 +11375,9 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
         },
         PutImperativeAst::PutTopCardsIntoHandMatchingExileCount => Effect::Mill {
             count: QuantityExpr::Ref {
-                qty: QuantityRef::CardsExiledBySource,
+                qty: QuantityRef::CardsExiledBySource {
+                    card_types: Vec::new(),
+                },
             },
             target: TargetFilter::Controller,
             destination: Zone::Hand,
@@ -10107,67 +11417,13 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
             enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
             face_down_profile: None,
             library_position: Some(position),
             library_shuffle: Default::default(),
             random_order: false,
         },
     }
-}
-
-/// Parse "put that many {type} counter(s) on {target}" — dynamic counter count from event context.
-/// CR 120.1: "that many" references the amount from the triggering event (e.g., damage dealt).
-/// Produces PutCounter with count=0 as a sentinel for event-context resolution.
-fn try_parse_that_many_counters(lower: &str, ctx: &mut ParseContext) -> Option<Effect> {
-    let (rest, _) = tag::<_, _, OracleError<'_>>("put that many ")
-        .parse(lower)
-        .ok()?;
-    // Counter type (e.g. "+1/+1", "charge", "loyalty", "double strike").
-    // CR 122.1 + CR 122.1b: route through the shared `parse_counter_type_typed`
-    // combinator so multi-word keyword counter names ("first strike", "double
-    // strike") canonicalize to `CounterType::Keyword(...)` instead of being
-    // truncated at the first whitespace.
-    let (after_type, counter_type) = nom_primitives::parse_counter_type_typed(rest).ok()?;
-
-    // Skip "counter" or "counters" keyword
-    let after_type = after_type.trim_start();
-    let after_counter = alt((tag::<_, _, OracleError<'_>>("counters"), tag("counter")))
-        .parse(after_type)
-        .map(|(r, _)| r)
-        .unwrap_or(after_type)
-        .trim_start();
-
-    // Parse target after "on"
-    let target = if let Ok((on_rest, _)) = tag::<_, _, OracleError<'_>>("on ").parse(after_counter)
-    {
-        if alt((tag::<_, _, OracleError<'_>>("~"), tag("this ")))
-            .parse(on_rest)
-            .is_ok()
-        {
-            TargetFilter::SelfRef
-        } else if alt((tag::<_, _, OracleError<'_>>("it"), tag("itself")))
-            .parse(on_rest)
-            .is_ok()
-        {
-            // CR 608.2k: Bare pronoun — context-dependent
-            resolve_it_pronoun(ctx)
-        } else {
-            let (t, _) =
-                ctx.with_player_antecedents(|scoped| parse_target_with_ctx(on_rest, scoped));
-            t
-        }
-    } else {
-        TargetFilter::SelfRef
-    };
-
-    // "That many" resolves from trigger event context at runtime.
-    Some(Effect::PutCounter {
-        counter_type,
-        count: QuantityExpr::Ref {
-            qty: QuantityRef::EventContextAmount,
-        },
-        target,
-    })
 }
 
 /// CR 701.60a: Parse the "no longer suspected" un-designation transition into an
@@ -10996,6 +12252,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -11093,6 +12350,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -11162,6 +12420,9 @@ pub(super) fn lower_put_counter_list(
                 target: later_target.clone(),
             },
         );
+        // CR 608.2c: each later kind is part of the one instruction the list's
+        // verb names, not an instruction of its own.
+        def.instruction_join = crate::types::ability::InstructionJoin::ListSlot;
         def.sub_ability = sub_ability;
         sub_ability = Some(Box::new(def));
     }
@@ -11421,9 +12682,9 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
     };
     let tracks_owner_population = matches!(&effect, Effect::ChangeZoneAll { .. });
     // A selected graveyard population explicitly owned by the caster or the
-    // declared player has one library subject (Dwell on the Past). ParentTarget/
-    // SelfRef moves do not establish that guarantee: their receiving owner may
-    // differ from the terminal actor.
+    // declared player has one library subject (Dwell on the Past).
+    // This check covers typed populations. The match below handles scalar self
+    // moves explicitly.
     let single_library_population = matches!(
         &effect,
         Effect::ChangeZone {
@@ -11476,6 +12737,15 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
             library_shuffle,
             ..
         } => *library_shuffle = LibraryShuffleMode::TerminalShuffle,
+        // CR 701.24a + CR 701.24c: the separate controller shuffle also
+        // applies when this specific source cannot be moved.
+        Effect::ChangeZone {
+            destination: Zone::Library,
+            target: TargetFilter::SelfRef,
+            owner_library: false,
+            library_shuffle,
+            ..
+        } => *library_shuffle = LibraryShuffleMode::TerminalShuffle,
         Effect::ChangeZone {
             library_shuffle, ..
         } if single_library_population => *library_shuffle = LibraryShuffleMode::TerminalShuffle,
@@ -11508,6 +12778,7 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
+        linked_exile_return: None,
         effect,
         duration: None,
         sub_ability: Some(Box::new(shuffle)),
@@ -11543,6 +12814,7 @@ fn change_zone_all_to_library_effect(origin: Zone, target: TargetFilter) -> Effe
         enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         enters_attacking: false,
         enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
         face_down_profile: None,
         library_position: None,
         library_shuffle: LibraryShuffleMode::TerminalShuffle,
@@ -12129,6 +13401,47 @@ fn parse_dynamic_exile_from_top<'a>(
     None
 }
 
+/// CR 701.20e + CR 401.4: Claim the look and its two ordered placements together.
+pub(super) fn parse_arrange_library_top<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, Effect> {
+    fn library(input: &str) -> OracleResult<'_, &str> {
+        preceded(alt((tag("that "), tag("the "))), tag("library")).parse(input)
+    }
+    let (input, _) = tag::<_, _, OracleError<'_>>("look at the top ").parse(input)?;
+    let (input, count) = parse_exile_top_count(input)?;
+    let (input, _) = (
+        tag::<_, _, OracleError<'_>>("card"),
+        opt(tag("s")),
+        tag(" of "),
+    )
+        .parse(input)?;
+    let (input, holder) =
+        parse_library_owner_phrase(input, ctx).ok_or_else(|| oracle_err(input))?;
+    // The legacy each-player sentinel requires a per-player lowering owned by
+    // its original callers. This joint look accepts only concrete populations.
+    if holder == TargetFilter::ScopedPlayer {
+        return Err(oracle_err(input));
+    }
+    let (input, _) = (
+        alt((tag(","), tag("."))),
+        space1,
+        opt(tag("then ")),
+        tag("put any number of "),
+        alt((tag("them"), tag("those cards"))),
+        tag(" on the bottom of "),
+        library,
+        opt(tag(" in any order")),
+        tag(" and the rest on top"),
+        opt(preceded(tag(" of "), library)),
+        tag(" in any order"),
+        alt((tag("."), nom::combinator::eof)),
+    )
+        .parse(input)?;
+    Ok((input, Effect::ArrangeLibraryTop { count, holder }))
+}
+
 /// CR 107.3 + CR 701.13a: the count head of "the top N|X card(s) of …" — a
 /// number or an X placeholder, read by the shared
 /// `nom_quantity::parse_quantity_expr_number` (`Fixed` / `Variable("X")`, bound
@@ -12430,6 +13743,41 @@ pub(super) fn parse_exile_ast(
         value((), alt((tag("exile all "), tag("exile each ")))).parse(input)
     }) {
         let rest_lower = &lower[lower.len() - rest.len()..];
+        // CR 201.2a + CR 400.1 + CR 701.13a + CR 608.2c: "exile all cards with that
+        // name from <possessive> <zone>[ and <zone>]" (Legion's End) or "exile all
+        // cards from it with the same name as that creature" (Hour of Glory). Lowers
+        // like the `MultiZoneSameNameExile` mass arm: the zones ride on the filter via
+        // `InAnyZone` and `origin: None` defers to it.
+        if let Some(same_name) = try_parse_same_name_zone_exile(rest_lower, ctx) {
+            // A recognized same-name exile whose owner cannot be represented declines
+            // here rather than reaching the generic mass path below, which would drop
+            // both the owner and the name (CR 201.2a).
+            let (owner, zones) = same_name?;
+            return Some(ZoneCounterImperativeAst::Exile {
+                origin: None,
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![],
+                    controller: Some(owner),
+                    properties: vec![
+                        FilterProp::InAnyZone { zones },
+                        FilterProp::SameNameAsParentTarget,
+                    ],
+                }),
+                all: true,
+                enter_with_counters: vec![],
+                multi_target: None,
+            });
+        }
+        // CR 115.6: "from up to <N> target <player's|opponent's> <zone>"
+        // (Into the Earthen Maw leg 3) — strip the player-cardinality infix
+        // and run the rewritten operand through the shared arms below,
+        // attaching the spec to whichever sweep matches.
+        let up_to_stripped = strip_from_up_to_targeted_owner(rest, rest_lower);
+        let up_to_spec = up_to_stripped.as_ref().map(|(_, _, spec)| spec.clone());
+        let (rest, rest_lower): (&str, &str) = up_to_stripped
+            .as_ref()
+            .map(|(rewritten, rewritten_lower, _)| (rewritten.as_str(), rewritten_lower.as_str()))
+            .unwrap_or((rest, rest_lower));
         // CR 400.3 + CR 404.1 + CR 406.2 + CR 108.2: "exile all cards from <possessive> <zone>
         // and <zone>" (Identity Crisis) — a *union* of origin zones. Recognized
         // before the generic single-origin path below, whose `infer_origin_zone`
@@ -12447,24 +13795,26 @@ pub(super) fn parse_exile_ast(
                 }),
                 all: true,
                 enter_with_counters: vec![],
-                multi_target: None,
+                multi_target: up_to_spec.clone(),
             });
         }
         // CR 406.2 + CR 404.1 + CR 108.2 + CR 608.2f: "exile all <permanent
         // types> and <zone(s)>" — a heterogeneous union of a battlefield
         // permanent population and whole-zone (graveyard/hand/library)
         // populations (Ultimate Nullification: "Exile all creatures and
-        // graveyards"). Recognized before the type-only union path below, which
-        // parses only the permanent leg and orphans the trailing zone leg as an
-        // unsupported child clause. `origin: None` defers the multi-zone scan to
-        // `extract_zones()` (Battlefield ∪ zone-union) carried on the filter.
+        // graveyards"), or of legs each carrying their own zone (Shadows'
+        // Verdict: "… from the battlefield and … from all graveyards").
+        // Recognized before the type-only union path below, which parses only
+        // the first leg and orphans the rest as unsupported child clauses.
+        // `origin: None` defers the multi-zone scan to `extract_zones()`
+        // (Battlefield ∪ zone-union) carried on the filter.
         if let Some(target) = try_parse_mass_exile_permanents_and_zones(rest, rest_lower, ctx) {
             return Some(ZoneCounterImperativeAst::Exile {
                 origin: None,
                 target,
                 all: true,
                 enter_with_counters: vec![],
-                multi_target: None,
+                multi_target: up_to_spec.clone(),
             });
         }
         // CR 205.2a + CR 205.3a + CR 608.2c: parse the full target as a
@@ -12512,12 +13862,35 @@ pub(super) fn parse_exile_ast(
             target,
             all: true,
             enter_with_counters: vec![],
-            multi_target: None,
+            multi_target: up_to_spec.clone(),
         });
     }
 
     let (_, rest_text) = nom_on_lower(text, lower, |input| value((), tag("exile ")).parse(input))?;
     let rest_lower = &lower[lower.len() - rest_text.len()..];
+
+    // CR 608.2c + CR 701.13a: "exile the rest" names every card of the chain's
+    // revealed/looked-at set that is still in the library once the earlier
+    // instructions have moved their share (Sword-Point Diplomacy, Eye of
+    // Yawgmoth). It is a mass move over that set — never a one-card choice — and
+    // cards already routed elsewhere (to hand) are not "the rest".
+    if all_consuming(terminated(
+        tag::<_, _, OracleError<'_>>("the rest"),
+        opt(one_of(".;")),
+    ))
+    .parse(rest_lower)
+    .is_ok()
+    {
+        return Some(ZoneCounterImperativeAst::Exile {
+            origin: Some(Zone::Library),
+            target: TargetFilter::TrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0),
+            },
+            all: true,
+            enter_with_counters: vec![],
+            multi_target: None,
+        });
+    }
 
     if let Some(target) = try_parse_heterogeneous_chosen_exile(rest_lower, ctx) {
         return Some(ZoneCounterImperativeAst::Exile {
@@ -12697,32 +14070,34 @@ pub(super) fn parse_exile_ast(
         }
     }
 
-    // CR 107.1 + CR 608.2c + CR 608.2d + CR 701.13a: a counted graveyard
-    // exile preserves the exact quantity while the shared target grammar owns
-    // the possessive player and graveyard semantics. Full consumption keeps
-    // this branch from swallowing adjacent exile classes.
+    // CR 107.1 + CR 402.3 + CR 608.2c + CR 609.3 + CR 701.13a: a counted
+    // graveyard-or-hand exile preserves the exact quantity while the shared
+    // target grammar owns the possessive player and zone semantics. A hand
+    // pick is made by that hand's owner (CR 402.3: only they look at it), and
+    // an effect that can't take the full count takes what exists (CR 609.3).
+    // Full consumption keeps this branch from swallowing adjacent exile
+    // classes.
     if let Some((count, target_text)) = parse_exile_count_prefix(rest_text, rest_lower) {
         let (target, remainder) = parse_target_with_ctx(target_text, ctx);
         let is_card_filter = matches!(
             &target,
             TargetFilter::Typed(filter) if filter.type_filters == vec![TypeFilter::Card]
         );
-        if is_card_filter
-            && target.extract_in_zone() == Some(Zone::Graveyard)
-            && terminal_punctuation_only(remainder)
-        {
-            // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
-            // way" the filter doesn't bind must refuse, not sweep.
-            if super::target_span_dropped_this_way_anaphor(target_text, &target) {
-                return None;
+        if is_card_filter && terminal_punctuation_only(remainder) {
+            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = target.extract_in_zone() {
+                // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
+                // way" the filter doesn't bind must refuse, not sweep.
+                if super::target_span_dropped_this_way_anaphor(target_text, &target) {
+                    return None;
+                }
+                return Some(ZoneCounterImperativeAst::Exile {
+                    origin: Some(origin),
+                    target,
+                    all: false,
+                    enter_with_counters: vec![],
+                    multi_target: Some(MultiTargetSpec::exact(count)),
+                });
             }
-            return Some(ZoneCounterImperativeAst::Exile {
-                origin: Some(Zone::Graveyard),
-                target,
-                all: false,
-                enter_with_counters: vec![],
-                multi_target: Some(MultiTargetSpec::exact(count)),
-            });
         }
     }
 
@@ -12828,10 +14203,15 @@ pub(super) fn parse_exile_ast(
         ctx,
         EffectScope::Single,
     );
+    // CR 607.1: a singular reference to a linked ability's remembered object
+    // ("the Borg assimilated with this Saga") refers to each object the paired
+    // ability recorded (several when it was copied), so the exile moves the whole
+    // record — mirroring the `ExiledBySource` return's set-wide lowering.
+    let all = target.references_chosen_card();
     Some(ZoneCounterImperativeAst::Exile {
         origin,
         target,
-        all: false,
+        all,
         enter_with_counters,
         multi_target: None,
     })
@@ -13067,16 +14447,6 @@ pub(super) fn parse_counter_ast(
     }
     let abilities_match = nom_primitives::scan_contains(rest, "activated or triggered ability")
         || (mass_consumed && abilities_head(rest).is_ok());
-    if abilities_match {
-        // CR 118.12: Parse "unless pays" even for ability counters.
-        let unless_pay = parse_counter_unless_pay(rest)?;
-        return Some(ZoneCounterImperativeAst::Counter {
-            target: stack_ability_filter_from_text(rest),
-            source_rider: None,
-            unless_pay,
-            all: mass_consumed,
-        });
-    }
 
     // CR 701.6a + CR 115.1: "Counter target <stack-object phrase>" where the
     // phrase is a multi-way disjunction of spells and/or activated/triggered
@@ -13085,18 +14455,28 @@ pub(super) fn parse_counter_ast(
     // "activated ability" disjunct (it is not a card type) and silently drops
     // the noncreature restriction, yielding a degenerate empty-`type_filters`
     // stack filter. Strip the leading "target " token (nom `tag`, not string
-    // matching) and try the dedicated stack-object combinator first; it
-    // composes the ability-kind axis with an optional restricted-spell tail.
+    // matching) and try the dedicated stack-object combinator; it composes the
+    // ability-kind axis with an optional restricted-spell tail and the
+    // trailing controller / "that targets" qualifier.
     let stack_phrase = opt(tag::<_, _, OracleError<'_>>("target "))
         .parse(rest)
         .map(|(after, _)| after)
         .unwrap_or(rest);
-    if let Ok((_, stack_target)) =
-        crate::parser::oracle_nom::target::parse_stack_object_target(stack_phrase)
-    {
+    let stack_target = crate::parser::oracle_nom::target::parse_stack_object_target(stack_phrase)
+        .ok()
+        .map(|(_, target)| target);
+    // Single-target mode prefers the grammar so a qualifier after "activated
+    // or triggered ability" is kept (Nimble Obstructionist).
+    let target = if abilities_match && (mass_consumed || stack_target.is_none()) {
+        Some(stack_ability_filter_from_text(rest))
+    } else {
+        stack_target
+    };
+    if let Some(target) = target {
+        // CR 118.12: Parse "unless pays" even for ability counters.
         let unless_pay = parse_counter_unless_pay(rest)?;
         return Some(ZoneCounterImperativeAst::Counter {
-            target: stack_target,
+            target,
             source_rider: None,
             unless_pay,
             all: mass_consumed,
@@ -13186,6 +14566,28 @@ fn parse_pay_life_amount(rest: &str) -> Option<QuantityExpr> {
                 name: "X".to_string(),
             },
         });
+    }
+
+    // CR 608.2c + CR 119.4: "pay that much life" — the payment amount is the
+    // triggering event's amount ("that much" names the life just gained for a
+    // LifeGained trigger), read at resolution through the shared
+    // `EventContextAmount` cascade. FULL-CONSUMPTION (an optional trailing
+    // period only): a rider the cost grammar cannot read makes the whole cost
+    // decline, so Verrak, Warped Sengir's "pay that much life again" stays
+    // honestly `Unimplemented` — its repeat-payment adverb plus the "if life
+    // was paid to activate it" condition need their own feature (issue
+    // #11295) — instead of silently dropping "again" and flipping green with
+    // a mis-bound amount.
+    if let Ok((tail, _)) = tag::<_, _, OracleError<'_>>("that much life").parse(rest) {
+        if terminated(opt(tag::<_, _, OracleError<'_>>(".")), eof)
+            .parse(tail.trim())
+            .is_ok()
+        {
+            return Some(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
+            });
+        }
+        return None;
     }
 
     // CR 118.8: "pay half your life[, rounded up]" — delegate the life-fraction
@@ -14067,34 +15469,234 @@ fn anaphoric_trigger_body_note_value(rest: &str) -> Option<QuantityExpr> {
 }
 
 /// CR 205.1a + CR 205.1b + CR 110.2a + CR 122.1 + CR 115.2: recognize the
-/// `assimilate <target phrase>` keyword action and return the phrase's target
-/// filter.
+/// `assimilate <operand>` keyword action and classify what it acts on.
 ///
 /// Anchored on `tag("assimilate ")` — the trailing space IS the word boundary,
-/// so `assimilates`/`assimilation`/`Assimilation Aegis` cannot match. The
-/// target phrase itself is delegated to `parse_target_with_ctx`, the shared
-/// target-phrase authority, so "from an opponent's graveyard" resolves through
+/// so `assimilates`/`assimilation`/`Assimilation Aegis` cannot match. Target
+/// phrases are delegated to `parse_target_with_ctx`, the shared target-phrase
+/// authority, so "from an opponent's graveyard" resolves through
 /// `parse_zone_suffix` to `Owned{Opponent}` + `InZone{Graveyard}` exactly as it
 /// does for Ashen Powder and Puppeteer Clique.
 ///
+/// The operand's ZONE picks the reminder text that defines the action:
+///   * a card outside the battlefield — a graveyard target, a card linked to
+///     the source by exile (CR 607.2a: "a creature card exiled with it"), or
+///     the card an earlier instruction found (CR 608.2c: "that card") — is put
+///     onto the battlefield ([`AssimilateOperand::Card`]);
+///   * a card chosen from a preceding reveal ("one of the creature cards
+///     revealed this way") is chosen, then put onto the battlefield
+///     ([`AssimilateOperand::ChosenRevealed`]);
+///   * a permanent ("target nonartifact creature an opponent controls") is
+///     gained control of ([`AssimilateOperand::Permanent`]).
+///
 /// Fails closed (returns `None`, so the caller falls through to the imperative
-/// `Effect::Unimplemented` fallback and coverage stays red) when either:
-///   * the target phrase leaves an unconsumed remainder, or
-///   * CR 115.2: the phrase does not name a graveyard zone. This second guard
-///     exists for COVERAGE HONESTY, not to license an `origin` value: the
-///     lowering emits `ChangeZone { origin: None }` (the zone constraint travels
-///     on the target filter), and a non-graveyard `assimilate` phrasing is a
-///     shape this production does not model, so it must keep reporting as
-///     unsupported rather than be silently lowered into a reanimation.
-fn parse_assimilate_target(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
+/// `Effect::Unimplemented` fallback and coverage stays red) when the target
+/// phrase leaves an unconsumed remainder, or names neither a card in one of
+/// those zones nor a permanent (a player, or a card in another zone).
+fn parse_assimilate_operand(lower: &str, ctx: &mut ParseContext) -> Option<AssimilateOperand> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("assimilate ")
         .parse(lower.trim())
         .ok()?;
+    let rest = rest.trim_end_matches('.');
+    if let Some(choose) = revealed_pool_choice(rest, Chooser::Controller) {
+        return Some(AssimilateOperand::ChosenRevealed {
+            choose: Box::new(choose),
+        });
+    }
     let (target, remainder) = parse_target_with_ctx(rest, ctx);
     if !remainder.trim().is_empty() {
         return None;
     }
-    (target.extract_in_zone() == Some(Zone::Graveyard)).then_some(target)
+    if matches!(target, TargetFilter::ParentTarget) {
+        return Some(AssimilateOperand::Card {
+            target,
+            origin: None,
+        });
+    }
+    // CR 607.2a: "exiled with it" names the source's linked exile set, whose
+    // cards are in the exile zone.
+    if target.references_exiled_by_source() {
+        return Some(AssimilateOperand::Card {
+            target,
+            origin: Some(Zone::Exile),
+        });
+    }
+    match target.extract_in_zone() {
+        Some(Zone::Graveyard) => Some(AssimilateOperand::Card {
+            target,
+            origin: None,
+        }),
+        // An object filter naming no zone names a permanent on the battlefield.
+        None if matches!(target, TargetFilter::Typed(_)) => {
+            Some(AssimilateOperand::Permanent { target })
+        }
+        _ => None,
+    }
+}
+
+/// CR 205.1a + CR 205.1b + CR 613.1d + CR 611.2a: the "It's a Borg artifact
+/// creature and loses all other creature types" step every `assimilate` ends
+/// with — a `Duration::Permanent` layer-4 type override on the assimilated
+/// object (`ParentTarget`).
+///
+/// `entry_onset` is `WithEntry` when the object is entering the battlefield
+/// with this instruction (CR 611.2e: the "is" form applies simultaneously with
+/// the entry), and `WhenFollowed` when it is already a permanent.
+fn assimilate_retype_step(entry_onset: ContinuousEffectOnset) -> AbilityDefinition {
+    // CR 205.1b: "becomes a '[creature type or types] artifact creature'"
+    // RETAINS every prior card type, supertype, and non-creature subtype and
+    // REPLACES only the creature types. `SetCardTypes` would replace the whole
+    // card-type set and is therefore rules-WRONG here.
+    //
+    // WRITTEN ORDER IS LOAD-BEARING and all four modifications must ride ONE
+    // StaticDefinition: they are all layer 4 (CR 613.1d), so list order decides.
+    // The CR 613.8 intra-static dependency edge RemoveAllSubtypes -> AddSubtype
+    // is deliberately suppressed in layers.rs so the written pre-sort wins
+    // (guarded by layers.rs::same_static_modifications_apply_in_written_order);
+    // splitting these into separate StaticDefinitions would create separate
+    // transient effects ordered by CR 613.7 timestamp instead, and the wipe could
+    // erase Borg.
+    let retype = StaticDefinition::continuous()
+        .affected(TargetFilter::ParentTarget)
+        .modifications(vec![
+            // CR 205.1a: the new creature subtype replaces the existing
+            // creature-type set. Wipe first.
+            ContinuousModification::RemoveAllSubtypes {
+                set: crate::types::card_type::SubtypeSet::Creature,
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Borg".to_string(),
+            },
+            // CR 205.1b: additive card types — prior card types and all
+            // supertypes (e.g. Legendary) are retained.
+            ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+            // CR 205.1b + CR 613.7: the phrase asserts the object IS a creature.
+            // A filter's creature guarantee is checked when the object is
+            // selected, not continuously, so a lower-timestamped type-removal
+            // effect must be overridden here. Idempotent when already present.
+            ContinuousModification::AddType {
+                core_type: CoreType::Creature,
+            },
+        ])
+        .description(
+            "It's a Borg artifact creature and loses all other creature types.".to_string(),
+        );
+
+    // CR 611.2a: no stated duration on a keyword-action definition means "until
+    // the end of the game" — Duration::Permanent. Setting this explicitly is
+    // REQUIRED: effects/effect.rs's
+    // `ability.duration.or(duration).unwrap_or(Duration::UntilEndOfTurn)` would
+    // otherwise let layers.rs::prune_end_of_turn_effects drop the override at the
+    // next cleanup.
+    // CR 611.2c: the affected set freezes to the resolved parent target at
+    // install.
+    let mut step = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::GenericEffect {
+            static_abilities: vec![retype],
+            duration: Some(Duration::Permanent),
+            target: Some(TargetFilter::ParentTarget),
+            end_cost: None,
+        },
+    )
+    .duration(Duration::Permanent);
+    step.entry_onset = entry_onset;
+    step
+}
+
+/// CR 110.2a + CR 122.1 + CR 205.1b: assimilate a card outside the battlefield
+/// — "Put it onto the battlefield under your control with a +1/+1 counter. It's
+/// a Borg artifact creature and loses all other creature types." The same
+/// reanimate-then-retype chain the class already produces from spelled-out
+/// Oracle text (Ashen Powder's move, Rise from the Grave's type rider).
+fn assimilate_card_chain(target: TargetFilter, origin: Option<Zone>) -> AbilityDefinition {
+    // CR 110.2a: enters under the instruction's controller, not its owner
+    // (CR 108.3: ownership is unchanged).
+    // CR 122.1: the +1/+1 counter is placed as part of the entry event; it
+    // modifies P/T in layer 7c (CR 613.4c), never in the layer-4 list.
+    // CR 115.2: for a graveyard target `origin` stays None — the graveyard
+    // constraint travels on the target filter (FilterProp::InZone{Graveyard}),
+    // which both target enumeration and resolution-time re-legality consult,
+    // matching Ashen Powder / Puppeteer Clique / Macabre Mockery.
+    //
+    // CR 608.2c: the type override is a resolution STEP of the single
+    // `assimilate` instruction, not a following independent instruction, so the
+    // link stays the default `ContinuationStep` (mirroring Recruit).
+    // `forward_result` is intentionally NOT hand-set: the sub binds via
+    // `ParentTarget`, and `lower::rewire_result_anchored_subchain` already stamps
+    // the flag for this shape.
+    //
+    // CR 611.2e: "It's a Borg artifact creature" is the "is [characteristic]"
+    // form, which must apply SIMULTANEOUSLY with the entry. The continuation
+    // still installs it after entry, but it is stamped `WithEntry`, so enter
+    // observers read the entrant only once it has applied (same as Rise from the
+    // Grave / Grave Betrayal). Residual: the observation is the resolution's end,
+    // so observers also see any later instruction's change.
+    AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
+            origin,
+            destination: Zone::Battlefield,
+            target,
+            owner_library: false,
+            enter_transformed: false,
+            enters_under: Some(ControllerRef::You),
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![(
+                crate::types::counter::CounterType::Plus1Plus1,
+                QuantityExpr::Fixed { value: 1 },
+            )],
+            conditional_enter_with_counters: Vec::new(),
+            face_down_profile: None,
+            enters_modified_if: None,
+        },
+    )
+    .sub_ability(assimilate_retype_step(ContinuousEffectOnset::WithEntry))
+}
+
+/// CR 508.7 + CR 115.1: recognize "reselect which player or permanent
+/// <target phrase> is attacking" and return the phrase's target filter.
+///
+/// Anchored on `tag("reselect which ")` + `tag("player or permanent ")`, with
+/// the subject running up to the terminal " is attacking" and an optional
+/// period before end of input. The target phrase itself is delegated to
+/// `parse_target_with_ctx`, the shared target-phrase authority.
+///
+/// Fails closed (returns `None`, so the caller falls through to the imperative
+/// `Effect::Unimplemented` fallback and coverage stays red) when the subject is
+/// not an announced target, when the target phrase leaves an unconsumed
+/// remainder, or when it does not resolve to a typed filter. This keeps the
+/// per-attacker "for each attacking creature, you may reselect … that
+/// creature" (Windshaper Planetar, Tuvok) and the player-only "reselect which
+/// player ~ is attacking" (Capricopian) shapes reporting as unsupported.
+fn parse_reselect_attack_target(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
+    let (rest, _) = (
+        tag::<_, _, OracleError<'_>>("reselect which "),
+        tag("player or permanent "),
+    )
+        .parse(lower.trim())
+        .ok()?;
+    let (_, (subject, _, _, _)) = (
+        take_until::<_, _, OracleError<'_>>(" is attacking"),
+        tag(" is attacking"),
+        opt(tag(".")),
+        eof,
+    )
+        .parse(rest)
+        .ok()?;
+    // Only an announced target is claimed; "that creature" (Windshaper Planetar,
+    // Tuvok) and "~" (Capricopian) stay red.
+    peek(tag::<_, _, OracleError<'_>>("target "))
+        .parse(subject)
+        .ok()?;
+    let (target, remainder) = parse_target_with_ctx(subject, ctx);
+    (remainder.trim().is_empty() && !matches!(target, TargetFilter::Any)).then_some(target)
 }
 
 /// CR 701.71a: recognize the `empower Jace N` keyword action.
@@ -14455,117 +16057,6 @@ fn parse_context_set_referent<'a>(
     }
 }
 
-/// CR 115.1 + CR 701.3a + CR 303.4b: is this parsed referent phrase a real
-/// OBJECT host filter? `TargetFilter::Any` is the target grammar's fallback for
-/// an unrecognized phrase and an all-empty `Typed` carries no information — either
-/// would widen the clause to "attached to anything", so both fail closed.
-///
-/// The player axis is object-incompatible by construction: `game::filter`'s
-/// `attached_to_host_filter` resolves `Host` against battlefield HOSTS, so a
-/// player filter (`Player`, a controller/owner projection, `PlayerMatching`, …)
-/// can never match there and would make the whole clause inert while coverage
-/// reports it supported. Every player read therefore declines, including a
-/// mixed `Or`/`And` leg (`Or[Typed(Creature), Player]`).
-fn is_object_host_filter(filter: &TargetFilter) -> bool {
-    if super::player_filter_as_controller_ref(filter).is_some() || is_player_axis_filter(filter) {
-        return false;
-    }
-    match filter {
-        TargetFilter::Any => false,
-        TargetFilter::Typed(tf) => {
-            !(tf.type_filters.is_empty() && tf.properties.is_empty() && tf.controller.is_none())
-        }
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            !filters.is_empty() && filters.iter().all(is_object_host_filter)
-        }
-        _ => true,
-    }
-}
-
-/// CR 303.4b + CR 701.3a + CR 109.5: the player-axis reads of [`TargetFilter`] —
-/// every variant that resolves to a player (or a player-and-permanents set)
-/// rather than to a battlefield object, plus [`TargetFilter::Not`] and the
-/// boolean combinators that can hide one. `Player`-typed `Typed` filters and the
-/// controller references already caught by
-/// `super::player_filter_as_controller_ref` are checked there; this match names
-/// the remaining player projections explicitly so a new player variant cannot be
-/// admitted silently by `is_object_host_filter`'s `_ => true` object fallback.
-fn is_player_axis_filter(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Player
-        | TargetFilter::Controller
-        | TargetFilter::SourceController
-        | TargetFilter::ControllerAndControlledPermanents { .. }
-        | TargetFilter::Opponent
-        | TargetFilter::SpecificPlayer { .. }
-        | TargetFilter::PlayerWhoChoseLabel { .. }
-        | TargetFilter::PlayerMatching { .. }
-        | TargetFilter::Neighbor { .. }
-        | TargetFilter::ScopedPlayer
-        | TargetFilter::TriggeringSpellController
-        | TargetFilter::TriggeringSpellOwner
-        | TargetFilter::TriggeringPlayer
-        | TargetFilter::TriggeringSourceController
-        | TargetFilter::EventTargetController
-        | TargetFilter::DeclaredPlayer { .. }
-        | TargetFilter::ParentTargetController
-        | TargetFilter::ParentTargetOwner
-        | TargetFilter::SourceChosenPlayer
-        | TargetFilter::OriginalController
-        | TargetFilter::PostReplacementSourceController
-        | TargetFilter::PostReplacementDamageTarget
-        | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
-        // CR 508.1b + CR 601.2c: "the attacked player or planeswalker" can name
-        // a player, so it is not a plain object host filter — fail closed here
-        // rather than admitting it through the object default.
-        | TargetFilter::AttackedPlayerOrPlaneswalker
-        | TargetFilter::Owner
-        | TargetFilter::AffectedObjectOwner
-        | TargetFilter::AllPlayers => true,
-        TargetFilter::Not { filter } => is_player_axis_filter(filter),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(is_player_axis_filter)
-        }
-        // Every remaining variant denotes an OBJECT (or a resolution-local
-        // object reference), never a player. Listed exhaustively: a new
-        // player-axis variant must fail to compile here instead of falling to
-        // `is_object_host_filter`'s object default and being admitted as a Host
-        // (the inert-green failure this gate exists to prevent).
-        TargetFilter::None
-        | TargetFilter::Any
-        | TargetFilter::SelfRef
-        | TargetFilter::GrantingObject { .. }
-        | TargetFilter::SourceOrPaired
-        | TargetFilter::Typed(_)
-        | TargetFilter::StackAbility { .. }
-        | TargetFilter::StackSpell
-        | TargetFilter::SpecificObject { .. }
-        | TargetFilter::AttachedTo
-        | TargetFilter::LastCreated
-        | TargetFilter::LastRevealed
-        | TargetFilter::LastZoneChanged
-        | TargetFilter::CostPaidObject
-        | TargetFilter::AmassedArmy
-        | TargetFilter::ChosenCard
-        | TargetFilter::TrackedSet { .. }
-        | TargetFilter::TrackedSetFiltered { .. }
-        | TargetFilter::ChoiceAssignment { .. }
-        | TargetFilter::ExiledBySource
-        | TargetFilter::ExiledCardByIndex { .. }
-        | TargetFilter::TriggeringSource
-        | TargetFilter::CastingSpell
-        | TargetFilter::EventTarget
-        | TargetFilter::ParentTarget
-        | TargetFilter::ParentTargetSlot { .. }
-        | TargetFilter::OriginalSource
-        | TargetFilter::PostReplacementDamageSource
-        | TargetFilter::HasChosenName
-        | TargetFilter::ChosenDamageSource { .. }
-        | TargetFilter::Named { .. } => false,
-    }
-}
-
 /// CR 701.3a: the clause-tail authority — what may follow the host referent.
 ///
 /// * `Return` requires the Owners'-hand destination ("to their owners' hands" /
@@ -14855,6 +16346,14 @@ fn attached_set_mass_effect(verb: AttachedSetVerb, population: TargetFilter) -> 
     })
 }
 
+pub(super) fn parse_become_monarch(input: &str) -> OracleResult<'_, ImperativeFamilyAst> {
+    value(
+        ImperativeFamilyAst::BecomeMonarch,
+        (alt((tag("becomes"), tag("become"))), tag(" the monarch")),
+    )
+    .parse(input)
+}
+
 pub(super) fn parse_imperative_family_ast(
     text: &str,
     lower: &str,
@@ -14912,8 +16411,15 @@ pub(super) fn parse_imperative_family_ast(
     // `recruit`, rather than as a `match first_word` arm: a new string-literal
     // match arm is exactly what `scripts/check-parser-combinators.sh` family (B)
     // forbids.
-    if let Some(target) = parse_assimilate_target(lower, ctx) {
-        return Some(ImperativeFamilyAst::Assimilate { target });
+    if let Some(operand) = parse_assimilate_operand(lower, ctx) {
+        return Some(ImperativeFamilyAst::Assimilate { operand });
+    }
+
+    // CR 508.7: "reselect which player or permanent <target> is attacking".
+    // Anchored nom production beside `assimilate` for the same family (B)
+    // reason: no new string-literal `match first_word` arm.
+    if let Some(target) = parse_reselect_attack_target(lower, ctx) {
+        return Some(ImperativeFamilyAst::ReselectAttackTarget(target));
     }
 
     // CR 701.71a: `empower Jace N` is a standalone keyword action. Anchored nom
@@ -15147,26 +16653,12 @@ pub(super) fn parse_imperative_family_ast(
     }
 
     if nom_on_lower(first_word, first_word, |i| value((), tag("put")).parse(i)).is_some() {
-        return if nom_primitives::scan_contains(lower, "that many")
-            && nom_primitives::scan_contains(lower, "counter")
-        {
-            try_parse_that_many_counters(lower, ctx)
-                .map(ImperativeFamilyAst::GainKeyword)
-                .or_else(|| {
-                    try_parse_put_sticker_effect(lower, ctx).map(ImperativeFamilyAst::GainKeyword)
-                })
-                .or_else(|| {
-                    parse_zone_counter_family_ast(text, lower, ctx)
-                        .or_else(|| parse_put_ast(text, lower, ctx).map(ImperativeFamilyAst::Put))
-                })
-        } else {
-            try_parse_put_sticker_effect(lower, ctx)
-                .map(ImperativeFamilyAst::GainKeyword)
-                .or_else(|| {
-                    parse_zone_counter_family_ast(text, lower, ctx)
-                        .or_else(|| parse_put_ast(text, lower, ctx).map(ImperativeFamilyAst::Put))
-                })
-        };
+        return try_parse_put_sticker_effect(lower, ctx)
+            .map(ImperativeFamilyAst::GainKeyword)
+            .or_else(|| {
+                parse_zone_counter_family_ast(text, lower, ctx)
+                    .or_else(|| parse_put_ast(text, lower, ctx).map(ImperativeFamilyAst::Put))
+            });
     }
 
     // CR 614.11 + CR 614.6: One-shot "the next time you would draw a card this
@@ -15753,14 +17245,9 @@ pub(super) fn parse_imperative_family_ast(
         }
         // Blight N as an effect (e.g. trigger effect "blight 1")
         "blight" => {
-            let rest = alt((tag::<_, _, OracleError<'_>>("blight "), tag("blight")))
+            let (_, count) = all_consuming(terminated(parse_fixed_blight, opt(tag("."))))
                 .parse(lower)
-                .map(|(r, _)| r)
-                .unwrap_or("");
-            let count = nom_primitives::parse_number
-                .parse(rest.trim())
-                .map(|(_, n)| n)
-                .unwrap_or(1);
+                .ok()?;
             Some(ImperativeFamilyAst::GainKeyword(Effect::BlightEffect {
                 count,
                 // CR 701.68a: bare "blight N" is the controller blighting.
@@ -15801,7 +17288,8 @@ pub(super) fn parse_imperative_family_ast(
                 .map(|(r, _)| r)
                 .unwrap_or("");
             let amount = if let Some(expr) = where_x {
-                parse_where_x_quantity_expression(&expr)
+                let antecedents = ctx.player_antecedents();
+                WhereXBinding::new(Some(&expr), &antecedents).resolve_quantity(&expr)
                     .unwrap_or(QuantityExpr::Fixed { value: 0 })
             } else {
                 // CR 107.3a + CR 701.63a: Endure X uses the activation's
@@ -15878,7 +17366,8 @@ pub(super) fn parse_imperative_family_ast(
         // plain attack recognizer since both share the "attacks" first word.
         // CR 508.1d: "attacks/attack this turn/combat if able" — forced attack requirement.
         "attacks" | "attack" => {
-            try_parse_attack_or_block_if_able(lower).or_else(|| try_parse_attack_if_able(lower))
+            try_parse_attack_or_block_if_able(lower)
+                .or_else(|| try_parse_attack_if_able(lower, ctx.relative_player_scope.as_ref()))
         }
         // CR 509.1b / CR 508.1d: "can't be blocked [this turn]", "can't attack", etc.
         // These appear as subjectless clauses in compound effects (e.g., "gets +2/+0 and can't be blocked this turn").
@@ -15944,6 +17433,8 @@ pub(super) fn parse_imperative_family_ast(
             .is_some()
             {
                 Some(ImperativeFamilyAst::RollToVisitAttractions)
+            } else if let Some(ast) = try_parse_roll_die_plus_additional(lower) {
+                Some(ast)
             } else if let Some(ast) = try_parse_roll_n_dice(lower) {
                 // CR 706.1: "roll two six-sided dice" / "roll X d12" — the
                 // multi-dice form. Tried before the single-die path; returns
@@ -15963,13 +17454,10 @@ pub(super) fn parse_imperative_family_ast(
         // CR 701.51b: "open an Attraction" / "open two Attractions"
         "open" | "opens" => parse_open_attraction_imperative(lower),
         // CR 725.1: "become the monarch"
-        "become" | "becomes" => {
-            if lower == "become the monarch" || lower == "becomes the monarch" {
-                Some(ImperativeFamilyAst::BecomeMonarch)
-            } else {
-                None
-            }
-        }
+        "become" | "becomes" => all_consuming(parse_become_monarch)
+            .parse(lower)
+            .ok()
+            .map(|(_, ast)| ast),
         // CR 701.49: "venture into the dungeon" / "venture into the Undercity"
         "venture" => alt((
             value(
@@ -16025,6 +17513,37 @@ pub(super) fn parse_imperative_family_ast(
         .parse(lower.trim())
         .ok()
         .map(|_| ImperativeFamilyAst::AbandonScheme),
+        // CR 701.32b: "set that scheme in motion (again)" (My Laughter
+        // Echoes) — re-fire a scheme's set-in-motion abilities. Composed
+        // per-axis: verb × scheme referent × ("in"|"into") + "motion" ×
+        // optional "again". "that scheme" is the triggering event's scheme
+        // (`TriggeringSource`); "this scheme" is the ability source
+        // (`SelfRef` — the axis's other leg, no printed card). The "again"
+        // adverb is the effect's identity (a re-application), not a count,
+        // so it is accepted and carries no payload; "into motion" is the
+        // Archenemy's-Charm preposition variant. All-consuming: any other
+        // "set ..." shape fails closed.
+        "set" | "sets" => all_consuming(terminated(
+            (
+                // Longer alternative first, mirroring "abandons" above.
+                alt((
+                    tag::<_, _, OracleError<'_>>("sets "),
+                    tag("set "),
+                )),
+                alt((
+                    value(TargetFilter::TriggeringSource, tag("that scheme")),
+                    value(TargetFilter::SelfRef, tag("this scheme")),
+                )),
+                alt((tag(" into motion"), tag(" in motion"))),
+                opt(tag(" again")),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(lower.trim())
+        .ok()
+        .map(
+            |(_, (_, target, _, _))| ImperativeFamilyAst::SetSchemeInMotion { target },
+        ),
         // CR 500.7: "take an extra turn after this one"
         // CR 726.1: "take the initiative"
         "take" | "takes" => {
@@ -16888,6 +18407,35 @@ fn try_parse_roll_n_dice(lower: &str) -> Option<ImperativeFamilyAst> {
     })
 }
 
+/// CR 706.1: "roll a <die> plus an additional <die> for each <quantity>" (Mr.
+/// House, President and CEO) — one die, and one more of the same kind per
+/// counted unit. The two die phrases must name the same die; otherwise the
+/// instruction rolls two kinds of dice and this is not its reading.
+fn try_parse_roll_die_plus_additional(lower: &str) -> Option<ImperativeFamilyAst> {
+    let (sides, rest) = try_parse_roll_die_sides_with_rest(lower)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>(" plus an additional ")
+        .parse(rest)
+        .ok()?;
+    let (additional_sides, rest) = parse_die_sides_with_rest(rest)?;
+    if additional_sides != sides {
+        return None;
+    }
+    let (rest, _) = tag::<_, _, OracleError<'_>>(" for each ")
+        .parse(rest)
+        .ok()?;
+    let (_, per_each) = nom_quantity::parse_for_each_clause_ref_complete(rest).ok()?;
+    Some(ImperativeFamilyAst::RollDie {
+        count: QuantityExpr::Sum {
+            exprs: vec![
+                QuantityExpr::Fixed { value: 1 },
+                QuantityExpr::Ref { qty: per_each },
+            ],
+        },
+        sides,
+        modifier: None,
+    })
+}
+
 /// CR 706.1a: Returns `(sides, remainder)`. The remainder is the slice immediately after
 /// the consumed die phrase, with whitespace untrimmed. Callers needing to
 /// attach trailing modifiers / clauses can branch on the remainder shape.
@@ -17334,7 +18882,10 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 }
 
 /// CR 705: Try to parse "if you win the flip, [effect]" / "if you lose the flip,
-/// [effect]" from Oracle text. Returns `(is_win, effect_text)`.
+/// [effect]" from Oracle text. Returns the typed outcome (`CoinFlipResult::Won`
+/// or `CoinFlipResult::Lost`) and the effect text in its original case. The head
+/// grammar is `conditions::parse_coin_flip_branch_head`, the single authority
+/// the chain splitter also reads.
 ///
 /// Only the "if you win/lose the flip" wording is matched here. This phrasing is
 /// part of the same one-shot resolution as the flip itself (Krark, the
@@ -17349,20 +18900,9 @@ fn parse_die_result_row<'a>(text: &'a str, separator: &'static str) -> Option<(u
 /// effect resolves — rather than running inline during the flip's resolution.
 /// `try_parse_reflexive_coin_flip_branch` owns that "when" wording and lowers it
 /// to a `CreateDelayedTrigger`; this function is strictly the inline-fold path.
-pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(bool, &str)> {
-    const WIN: &str = "if you win the flip, ";
-    const LOSE: &str = "if you lose the flip, ";
-    if let Some(prefix) = text.get(..WIN.len()) {
-        if prefix.eq_ignore_ascii_case(WIN) {
-            return Some((true, &text[WIN.len()..]));
-        }
-    }
-    if let Some(prefix) = text.get(..LOSE.len()) {
-        if prefix.eq_ignore_ascii_case(LOSE) {
-            return Some((false, &text[LOSE.len()..]));
-        }
-    }
-    None
+pub(crate) fn try_parse_coin_flip_branch(text: &str) -> Option<(CoinFlipResult, &str)> {
+    let lower = text.to_lowercase();
+    nom_on_lower(text, &lower, super::conditions::parse_coin_flip_branch_head)
 }
 
 /// CR 603.12: Parse the reflexive coin-flip-result trigger wording
@@ -17398,7 +18938,44 @@ pub(crate) fn try_parse_reflexive_coin_flip_branch<'a>(
 }
 
 pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEffectClause {
+    // CR 607.2a: a return's "the exiled card(s)" mark rides the AST variant, which
+    // `lower_targeted_action_ast` turns into a bare `Effect`; lift it onto the clause
+    // here, the one seam every imperative-family lowering passes through.
+    let linked_exile_return = ast.linked_exile_return();
+    let mut clause = lower_imperative_family_clause(ast);
+    clause.linked_exile_return = linked_exile_return;
+    clause
+}
+
+fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
+        // then copy each remaining legal target. The child binds to that slot.
+        ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Copy {
+            target,
+            multi_target: Some(spec),
+            retarget,
+            additional_modifications,
+        })) => {
+            let mut child = AbilityDefinition::new(
+                AbilityKind::Spell,
+                lower_utility_imperative_ast(UtilityImperativeAst::Copy {
+                    target: TargetFilter::ParentTarget,
+                    multi_target: None,
+                    retarget,
+                    additional_modifications,
+                }),
+            );
+            child.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::ParentTarget,
+                },
+            });
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.multi_target = Some(spec);
+            clause.sub_ability = Some(Box::new(child));
+            clause
+        }
         // CR 701.9a + CR 701.70a + CR 608.2c: Recruit's contingent token sees exactly the
         // immediately preceding discard result. The typed condition is carried
         // by the direct child, so no later chain step can consume stale discard
@@ -17426,9 +19003,11 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                     attach_to: None,
                     enters_attacking: false,
                     attack_destination: TokenAttackDestination::ControllerChooses,
+                    enters_blocking: None,
                     supertypes: Vec::new(),
                     static_abilities: Vec::new(),
                     enter_with_counters: Vec::new(),
+                    additional_members: Vec::new(),
                 },
             )
             .condition(AbilityCondition::DiscardedCardMatchesFilter { filter: nonland });
@@ -17451,134 +19030,61 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
             clause
         }
         // CR 205.1a + CR 205.1b + CR 613.1d + CR 110.2a + CR 122.1: `assimilate`
-        // expands to the same two-step chain the reanimate-then-retype class
-        // already produces from spelled-out Oracle text (Ashen Powder's move,
-        // Rise from the Grave's / Grave Betrayal's type rider): move the
-        // targeted graveyard card to the battlefield under the instruction's
-        // controller with a +1/+1 counter, then install a Duration::Permanent
-        // layer-4 type override on that same object.
-        ImperativeFamilyAst::Assimilate { target } => {
-            // CR 205.1b: "becomes a '[creature type or types] artifact
-            // creature'" RETAINS every prior card type, supertype, and
-            // non-creature subtype and REPLACES only the creature types.
-            // `SetCardTypes` would replace the whole card-type set and is
-            // therefore rules-WRONG here.
-            //
-            // WRITTEN ORDER IS LOAD-BEARING and all four modifications must ride
-            // ONE StaticDefinition: they are all layer 4 (CR 613.1d), so list
-            // order decides. The CR 613.8 intra-static dependency edge
-            // RemoveAllSubtypes -> AddSubtype is deliberately suppressed in
-            // layers.rs so the written pre-sort wins (guarded by
-            // layers.rs::same_static_modifications_apply_in_written_order);
-            // splitting these into separate StaticDefinitions would create
-            // separate transient effects ordered by CR 613.7 timestamp instead,
-            // and the wipe could erase Borg.
-            let retype = StaticDefinition::continuous()
-                .affected(TargetFilter::ParentTarget)
-                .modifications(vec![
-                    // CR 205.1a: the new creature subtype replaces the existing
-                    // creature-type set. Wipe first.
-                    ContinuousModification::RemoveAllSubtypes {
-                        set: crate::types::card_type::SubtypeSet::Creature,
+        // expands to the chain its reminder text spells out for the operand's
+        // zone — see `AssimilateOperand`.
+        ImperativeFamilyAst::Assimilate { operand } => match operand {
+            AssimilateOperand::Card { target, origin } => {
+                let card = assimilate_card_chain(target, origin);
+                let mut clause = parsed_clause(*card.effect);
+                clause.sub_ability = card.sub_ability;
+                clause
+            }
+            // CR 608.2d: choose the card from the revealed pool, then assimilate
+            // the chosen card (the choice's published pick, `ParentTarget`).
+            AssimilateOperand::ChosenRevealed { choose } => {
+                let mut clause = parsed_clause(lower_choose_ast(*choose));
+                clause.sub_ability = Some(Box::new(assimilate_card_chain(
+                    TargetFilter::ParentTarget,
+                    None,
+                )));
+                clause
+            }
+            // CR 613.1b + CR 122.1: "Gain control of it and put a +1/+1 counter
+            // on it. It's a Borg artifact creature and loses all other creature
+            // types."
+            AssimilateOperand::Permanent { target } => {
+                // CR 607.1: record the assimilated permanent on the source, so a
+                // linked ability of the same object ("the Borg assimilated with
+                // this Saga") names exactly the object this instruction affected.
+                let remember = AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::RememberCard {
+                        target: TargetFilter::ParentTarget,
+                        retention: crate::types::ability::RememberRetention::Accumulate,
                     },
-                    ContinuousModification::AddSubtype {
-                        subtype: "Borg".to_string(),
-                    },
-                    // CR 205.1b: additive card types — prior card types and all
-                    // supertypes (e.g. Legendary) are retained.
-                    ContinuousModification::AddType {
-                        core_type: CoreType::Artifact,
-                    },
-                    // CR 205.1b + CR 613.7: the phrase asserts the object IS a
-                    // creature. The filter's creature guarantee was checked once
-                    // in the graveyard at target selection (CR 601.2c), not
-                    // continuously, so a lower-timestamped type-removal effect
-                    // must be overridden here. Idempotent when already present.
-                    ContinuousModification::AddType {
-                        core_type: CoreType::Creature,
-                    },
-                ])
-                .description(
-                    "It's a Borg artifact creature and loses all other creature types.".to_string(),
                 );
-
-            // CR 611.2a: no stated duration on a keyword-action definition means
-            // "until the end of the game" — Duration::Permanent. Setting this
-            // explicitly is REQUIRED: effects/effect.rs's
-            // `ability.duration.or(duration).unwrap_or(Duration::UntilEndOfTurn)`
-            // would otherwise let layers.rs::prune_end_of_turn_effects drop the
-            // override at the next cleanup.
-            // CR 611.2c: the affected set freezes to the resolved parent target
-            // at install.
-            let mut override_step = AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::GenericEffect {
-                    static_abilities: vec![retype],
-                    duration: Some(Duration::Permanent),
-                    target: Some(TargetFilter::ParentTarget),
-                    end_cost: None,
-                },
-            )
-            .duration(Duration::Permanent);
-            // CR 611.2e: the reminder text defines the retype with the "is" form
-            // ("It's a Borg artifact creature"), so it applies simultaneously with
-            // the entry: the resolution defers its enter observation until this step
-            // has applied.
-            override_step.entry_onset = ContinuousEffectOnset::WithEntry;
-
-            // CR 110.2a: enters under the instruction's controller, not its
-            // owner (CR 108.3: ownership is unchanged).
-            // CR 122.1: the +1/+1 counter is placed as part of the entry event;
-            // it modifies P/T in layer 7c (CR 613.4c), never in the layer-4
-            // modification list above.
-            // CR 115.2: `origin` stays None — the graveyard constraint travels
-            // on the target filter (FilterProp::InZone{Graveyard} +
-            // FilterProp::Owned{Opponent}), which is what both target
-            // enumeration and resolution-time re-legality consult. This matches
-            // every shipped card with this exact phrase ("from an opponent's
-            // graveyard"): Ashen Powder, Puppeteer Clique, Macabre Mockery all
-            // store origin: None. (Cards phrased "from A graveyard" — Rise from
-            // the Grave, Reanimate — store Some(Graveyard); that is a different
-            // phrase and not this card's.)
-            let mut clause = parsed_clause(Effect::ChangeZone {
-                actor: crate::types::ability::LibraryInstructionActor::Controller,
-                library_shuffle: Default::default(),
-                origin: None,
-                destination: Zone::Battlefield,
-                target,
-                owner_library: false,
-                enter_transformed: false,
-                enters_under: Some(ControllerRef::You),
-                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                enters_attacking: false,
-                up_to: false,
-                enter_with_counters: vec![(
-                    crate::types::counter::CounterType::Plus1Plus1,
-                    QuantityExpr::Fixed { value: 1 },
-                )],
-                conditional_enter_with_counters: Vec::new(),
-                face_down_profile: None,
-                enters_modified_if: None,
-            });
-            // CR 608.2c: the type override is a resolution STEP of the single
-            // `assimilate` instruction, not a following independent instruction,
-            // so the link stays the default `ContinuationStep` (mirroring
-            // Recruit). `forward_result` is intentionally NOT hand-set: the sub
-            // binds via `ParentTarget`, not `SelfRef`, and
-            // `lower::rewire_result_anchored_subchain` already stamps the flag
-            // for this shape.
-            //
-            // CR 611.2e: the definition's "It's a Borg artifact creature" is the
-            // "is [characteristic]" form, which the rule says must apply
-            // SIMULTANEOUSLY with the permanent entering the battlefield. This
-            // continuation still installs it after entry, but the step is stamped
-            // `WithEntry` above, so enter observers read the entrant only once it
-            // has applied (same as Rise from the Grave / Grave Betrayal, also the
-            // "is" form). Residual: the observation is the resolution's end, so
-            // observers also see any later instruction's change.
-            clause.sub_ability = Some(Box::new(override_step));
-            clause
-        }
+                // CR 611.2a: the retype has no stated duration, so it lasts for the
+                // rest of the game. The permanent is already on the battlefield,
+                // so the retype has no entry to apply alongside.
+                let retype = assimilate_retype_step(ContinuousEffectOnset::WhenFollowed)
+                    .sub_ability(remember);
+                let counter = AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::PutCounter {
+                        counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                        count: QuantityExpr::Fixed { value: 1 },
+                        target: TargetFilter::ParentTarget,
+                    },
+                )
+                .sub_ability(retype);
+                // CR 611.2a: a control change with no stated duration lasts for
+                // the rest of the game.
+                let mut clause = parsed_clause(Effect::GainControl { target });
+                clause.duration = Some(Duration::Permanent);
+                clause.sub_ability = Some(Box::new(counter));
+                clause
+            }
+        },
         // CR 118.12: A Counter with an "unless [player] pays [cost]" modifier
         // — intercepted here so the modifier propagates to
         // `ParsedEffectClause.unless_pay`. The Effect itself becomes the
@@ -17730,6 +19236,7 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                 enter_tapped: crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped),
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 // CR 401.4: `library_position` is the PRIMARY move's own
                 // position (set only when the primary destination is a library
@@ -17747,6 +19254,7 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                 enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 enters_attacking: false,
                 enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
                 face_down_profile: None,
                 // CR 401.4: the "rest" pile's bottom/top position and randomness.
                 library_position: rest_library_position,
@@ -17823,6 +19331,26 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
             clause.multi_target = multi_target;
             clause
         }
+        // CR 115.6 + CR 122.8: "put its counters on up to one target …"
+        // (Heroic Sacrifice, Scolding Administrator) announces a
+        // zero-inclusive recipient slot. Without the stamp the trigger would
+        // demand a recipient and strand a chained conjunct (Heroic's draw).
+        // Mirrors the RemoveCounter arm above: a bare `Effect` cannot express
+        // the slot, only `ParsedEffectClause` can.
+        ImperativeFamilyAst::ZoneCounter(
+            ast @ ZoneCounterImperativeAst::MoveCounters {
+                multi_target: Some(_),
+                ..
+            },
+        ) => {
+            let multi_target = match &ast {
+                ZoneCounterImperativeAst::MoveCounters { multi_target, .. } => multi_target.clone(),
+                _ => None,
+            };
+            let mut clause = parsed_clause(lower_zone_counter_ast(ast));
+            clause.multi_target = multi_target;
+            clause
+        }
         // CR 115.1c + CR 601.2c: "Choose target X and target Y" — two
         // independent target slots. Lowered to a primary `Effect::TargetOnly`
         // (slot A) with a chained `TargetOnly` sub_ability (slot B). At
@@ -17853,6 +19381,25 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
             );
             target_b_clause.multi_target = target_b_multi_target;
             clause.sub_ability = Some(Box::new(target_b_clause));
+            clause
+        }
+        // CR 115.1 + CR 608.2d + CR 122.1: "choose a counter on target X" —
+        // the declared target is owned by `TargetOnly` (stack-time slot), and
+        // the counter-kind choice over that same object is its chained child,
+        // read through `ParentTarget` at resolution. A following "counter of
+        // that kind" instruction reads the kind this choice binds.
+        ImperativeFamilyAst::Structured(ImperativeAst::Choose(
+            ChooseImperativeAst::CounterKindOnTarget { target },
+        )) => {
+            let mut clause = parsed_clause(Effect::TargetOnly { target });
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::ChooseCounterKind {
+                    target: TargetFilter::ParentTarget,
+                    domain: CounterKindDomain::default(),
+                    chooser: CounterKindChooser::default(),
+                },
+            )));
             clause
         }
         // CR 115.10a + CR 608.2d: untargeted object and player choices resolve
@@ -18384,6 +19931,7 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                 enter_with_counters,
                 face_down,
                 attach_host: Some(host),
+                linked_exile_return,
             },
         )) => {
             // CR 110.2a: fail closed before the attachment is installed. An
@@ -18409,6 +19957,7 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                     enter_with_counters,
                     face_down,
                     attach_host: None,
+                    linked_exile_return,
                 },
             ));
             // CR 701.3a: the returning Aura/permanent is SelfRef; the host is the
@@ -18447,6 +19996,28 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
                 },
             ));
             clause.multi_target = Some(multi_target);
+            clause
+        }
+        // CR 406.3: the fused subject look-then-exile ("Target opponent looks
+        // at the top card of your library, then exiles it face down", Vulcan
+        // Mind-Meld) keeps the looker's look via a conceal on the
+        // just-published set, mirroring the Dig-rewrite path. The grantee is
+        // the recorded exiler (the named subject here).
+        ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
+            ast @ SearchCreationImperativeAst::ExileTopLookedAt {
+                face_down: true, ..
+            },
+        )) => {
+            let mut clause = parsed_clause(lower_search_and_creation_ast(ast));
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::HideawayConceal {
+                    target: TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                    grantee: Some(crate::types::ability::PermissionGrantee::ObjectExiler),
+                },
+            )));
             clause
         }
         // All other arms produce a bare Effect with no sub_ability chain.
@@ -18686,6 +20257,8 @@ fn lower_imperative_family_effect(ast: ImperativeFamilyAst) -> Effect {
         ImperativeFamilyAst::Planeswalk => Effect::Planeswalk,
         // CR 701.33a-b: An ability abandons its source scheme.
         ImperativeFamilyAst::AbandonScheme => Effect::AbandonScheme,
+        // CR 701.32b: An ability sets a scheme in motion again.
+        ImperativeFamilyAst::SetSchemeInMotion { target } => Effect::SetSchemeInMotion { target },
         ImperativeFamilyAst::OpenAttractions { count } => Effect::OpenAttractions { count },
         ImperativeFamilyAst::RollToVisitAttractions => Effect::RollToVisitAttractions,
         ImperativeFamilyAst::AssembleContraptions { count } => {
@@ -18752,6 +20325,10 @@ fn lower_imperative_family_effect(ast: ImperativeFamilyAst) -> Effect {
         },
         // CR 506.4: Remove from combat.
         ImperativeFamilyAst::RemoveFromCombat(target) => Effect::RemoveFromCombat { target },
+        // CR 508.7: reselect what an attacking creature is attacking.
+        ImperativeFamilyAst::ReselectAttackTarget(target) => {
+            Effect::ReselectAttackTarget { target }
+        }
         // Shuffle and Support are handled in `lower_imperative_family_ast` directly.
         ImperativeFamilyAst::Shuffle(_) | ImperativeFamilyAst::Support { .. } => unreachable!(),
     }
@@ -19060,6 +20637,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 target,
             },
             _rem,
+            multi_target,
         )) = super::counter::try_parse_move_counters(lower, text, ctx)
         {
             return Some(Ok(ZoneCounterImperativeAst::MoveCounters {
@@ -19069,6 +20647,7 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                multi_target,
             }));
         }
         // CR 122.1: Multi-typed counter list ("put a flying counter, a first
@@ -19223,6 +20802,10 @@ pub(super) fn parse_zone_counter_ast<'a>(
                 mode,
                 selection,
                 target,
+                // The "move … from … onto …" grammar names a required
+                // recipient; only the "put its counters on …" path above
+                // carries a recipient quantifier.
+                multi_target: None,
             }));
         }
     }
@@ -19267,6 +20850,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
                     face_down_profile: None,
                     library_position: None,
                     library_shuffle: Default::default(),
@@ -19422,6 +21006,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
             mode,
             selection,
             target,
+            multi_target: _,
         } => Effect::MoveCounters {
             source,
             counter_type,
@@ -19508,7 +21093,7 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
     // already resolves against (see `parent_target_controller`) and reads the
     // object live while present, falling back to its LKI once it has left
     // (CR 608.2h) — mirroring the identical rebind
-    // `rebind_cost_paid_object_pt_to_target` already performs for a targeted
+    // `rebind_pt_scope_to_target` already performs for a targeted
     // continuous grant's "that creature's power" (Xenagos, God of Revels).
     // Gated on the parent-target player anaphor so a plain "you"/"they"
     // amass (`player == Controller`, no parent-target dependency) is
@@ -19517,7 +21102,7 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
         player,
         TargetFilter::ParentTargetController | TargetFilter::ParentTargetOwner
     ) {
-        rebind_cost_paid_object_pt_to_target(&mut count);
+        rebind_pt_scope_to_target(&mut count, ObjectScope::CostPaidObject);
     }
 
     Some(Effect::Amass {
@@ -19563,7 +21148,16 @@ fn try_parse_adapt(lower: &str) -> Option<Effect> {
 /// CR 506.3 makes the defender axis one category — "a player, a planeswalker, or
 /// a battle" — so the player arms and the source-permanent arm are alternatives
 /// on a single `alt()`, not separate parsers.
-pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAst> {
+///
+/// `scope` is the caller chain's `relative_player_scope`: it disambiguates the
+/// "that player" anaphor. Under a damage-trigger scope the anaphor names the
+/// player the trigger condition named (Silver Surfer, Galactus's Herald);
+/// every other scope — including the Ruhan-class choice scope and no scope —
+/// keeps the chosen-player binding.
+pub(super) fn try_parse_attack_if_able(
+    lower: &str,
+    scope: Option<&ControllerRef>,
+) -> Option<ImperativeFamilyAst> {
     let trimmed = lower.trim_end_matches('.');
 
     // First try: bare forms without a player reference.
@@ -19607,19 +21201,66 @@ pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAs
         }));
     }
 
+    // CR 508.1d + CR 510.2 + CR 608.2c: the "that player" anaphor reads the
+    // caller chain's relative-player scope. Under a damage-trigger scope it
+    // names the player the trigger condition named — the damaged player
+    // (Silver Surfer, Galactus's Herald: "whenever ~ deals combat damage to a
+    // player, ... target creature attacks that player each combat if able").
+    // Every other scope keeps the Ruhan-class reading: the opponent chosen
+    // earlier in the same resolution (Ruhan of the Fomori, Raving Dead, Knight
+    // Rampager — "choose an opponent at random. This creature attacks that
+    // player this combat if able."). CR 608.2c: the choose+attack resolve
+    // together, so the resolution-scoped ChosenPlayer { index } (read from
+    // chosen_players) is the correct reference, not the durable
+    // SourceChosenPlayer. The opponent choice is the single preceding choice
+    // in every card of this class, so index 0.
+    let that_player_defender = match scope {
+        Some(ControllerRef::TriggeringPlayer) => TargetFilter::TriggeringPlayer,
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index (CR 608.2c:
+        // the choose+attack resolve together, so the choice is read from
+        // chosen_players at its own position).
+        scope @ Some(ControllerRef::ChosenPlayer { .. }) => {
+            super::subject::chosen_player_anaphor_filter(scope)
+                .expect("a ChosenPlayer scope always builds the shared anaphor filter")
+        }
+        // Legacy unscoped default: with no relative-player scope the anaphor
+        // keeps the historical ChosenPlayer { index: 0 } binding. The printed
+        // Ruhan sequence ("choose an opponent at random. Ruhan attacks that
+        // player this combat if able") does not reach this arm: the choice
+        // parser sets a ChosenPlayer scope that the clause loop carries into
+        // the next sentence, so it takes the explicit-scope arm above. The
+        // remaining scopes are enumerated explicitly (no wildcard) so a
+        // future ControllerRef variant forces a binding decision here; each
+        // takes the same legacy binding today — no card of this shape
+        // carries one, and the parse must not fail for it.
+        None
+        | Some(
+            ControllerRef::You
+            | ControllerRef::Opponent
+            | ControllerRef::ScopedPlayer
+            | ControllerRef::TargetPlayer
+            | ControllerRef::TargetOpponent
+            | ControllerRef::ParentTargetController
+            | ControllerRef::EventTargetController
+            | ControllerRef::ParentTargetOwner
+            | ControllerRef::DefendingPlayer { .. }
+            | ControllerRef::DeclaredPlayer { .. }
+            | ControllerRef::SourceChosenPlayer
+            | ControllerRef::EnchantedPlayer
+            | ControllerRef::ActivePlayer
+            | ControllerRef::SpecificPlayer { .. },
+        ) => TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
+        ),
+    };
     let targeted: DefenderBoundAttackParse<'_> = (
         alt((tag("attacks"), tag("attack"))),
         preceded(
             tag(" "),
             // CR 508.1d: the required player. "you" binds the resolving ability
-            // controller; "that player" references the opponent chosen earlier
-            // in the same resolution — Ruhan of the Fomori, Raving Dead, Knight
-            // Rampager ("choose an opponent at random. This creature attacks
-            // that player this combat if able."). CR 608.2c: the choose+attack
-            // resolve together, so the resolution-scoped ChosenPlayer { index }
-            // (read from chosen_players) is the correct reference, not the
-            // durable SourceChosenPlayer. The opponent choice is the single
-            // preceding choice in every card of this class, so index 0.
+            // controller; "that player" is the scope-relative anaphor computed
+            // above.
             // CR 506.3: one defender axis covering both permitted referent
             // kinds. The player arms bind a player; the `~` arm binds the
             // ability's own source permanent (Gideon Jura: "creatures that
@@ -19628,12 +21269,7 @@ pub(super) fn try_parse_attack_if_able(lower: &str) -> Option<ImperativeFamilyAs
             // is the single place that classifies which kind a filter denotes.
             alt((
                 value(TargetFilter::Controller, tag("you")),
-                value(
-                    TargetFilter::Typed(
-                        TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
-                    ),
-                    tag("that player"),
-                ),
+                value(that_player_defender, tag("that player")),
                 // CR 108.3 + CR 508.1d: "its owner" names the owner of each
                 // affected object, resolved per member at install — "Each of
                 // them attacks its owner" (My Crushing Masterstroke), "Each
@@ -19868,7 +21504,7 @@ pub(crate) fn is_standalone_combat_requirement(lower: &str) -> bool {
     if try_parse_attack_or_block_if_able(trimmed).is_some() {
         return true;
     }
-    if try_parse_attack_if_able(trimmed).is_some() {
+    if try_parse_attack_if_able(trimmed, None).is_some() {
         return true;
     }
     // CR 509.1c: "must be blocked [this turn] [if able]" — mirrors the
@@ -19956,6 +21592,9 @@ fn try_parse_bolster(lower: &str) -> Option<Effect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ability::{
+        filter_contains_filter_prop, filter_grammar_any, FilterGrammarNode, TurnWindow,
+    };
 
     use crate::types::ability::{EffectKind, ParitySource, ZoneChoiceChooser};
     use crate::types::counter::CounterType;
@@ -20634,8 +22273,8 @@ mod tests {
         let ast =
             try_parse_choose_counter_on_target("a counter on target permanent or suspended card.")
                 .expect("counter-on-target designation must parse");
-        let ChooseImperativeAst::TargetOnly { target } = ast else {
-            panic!("expected TargetOnly, got {ast:?}");
+        let ChooseImperativeAst::CounterKindOnTarget { target } = ast else {
+            panic!("expected CounterKindOnTarget, got {ast:?}");
         };
         let TargetFilter::Or { filters } = target else {
             panic!("expected an Or target pool, got {target:?}");
@@ -20725,8 +22364,55 @@ mod tests {
         assert!(
             try_parse_choose_counter_kind("a counter on target permanent or suspended card.")
                 .is_none(),
-            "Clockspinning literal target must stay in TargetOnly parsing"
+            "Clockspinning literal target must stay in the declared-target parsing"
         );
+    }
+
+    /// CR 115.1 + CR 608.2d + CR 122.1: the declared-target counter choice
+    /// lowers, by itself, to the stack-time `TargetOnly` slot with the
+    /// resolution-time `ChooseCounterKind` over that same target chained
+    /// beneath it. The binding is the clause's own: it holds with no
+    /// "counter of that kind" instruction anywhere after it, which a
+    /// neighbour-shape inference could not produce.
+    ///
+    /// Both inputs are synthetic controls, not printed Oracle text: the first
+    /// appends an unrelated sentence to the clause and the second is the clause
+    /// alone. The nearest printed cards are Dathon, His Heart Open ("choose a
+    /// counter on target enchantment you control. Put another counter of that
+    /// kind on it") and Animation Module, whose full printed text is witnessed
+    /// in `oracle_tests.rs`.
+    #[test]
+    fn choose_counter_on_declared_target_binds_its_own_kind_choice() {
+        use crate::parser::oracle_effect::parse_effect_chain;
+        for text in [
+            "Choose a counter on target enchantment you control. Draw a card.",
+            "Choose a counter on target enchantment you control.",
+        ] {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::TargetOnly {
+                target: TargetFilter::Typed(filter),
+            } = def.effect.as_ref()
+            else {
+                panic!("the declared target owns the head slot: {def:?}");
+            };
+            assert_eq!(filter.type_filters, vec![TypeFilter::Enchantment]);
+            assert_eq!(filter.controller, Some(ControllerRef::You));
+            let choice = def
+                .sub_ability
+                .as_deref()
+                .expect("the counter-kind choice is chained under its target");
+            assert!(
+                matches!(
+                    choice.effect.as_ref(),
+                    Effect::ChooseCounterKind {
+                        target: TargetFilter::ParentTarget,
+                        domain: CounterKindDomain::OnTarget,
+                        chooser: CounterKindChooser::Controller,
+                    }
+                ),
+                "{text}: the choice reads the declared target, got {choice:?}"
+            );
+        }
     }
 
     /// CR 608.2d + CR 122.1: Every supported definite anaphor binds the
@@ -21871,6 +23557,91 @@ mod tests {
     }
 
     #[test]
+    fn parse_attach_source_to_bare_it_binds_created_referent_only_after_a_producer() {
+        let input = "attach ~ to it";
+        let lower = input.to_lowercase();
+        for (created, expected_target) in [
+            (true, TargetFilter::LastCreated),
+            (false, TargetFilter::SelfRef),
+        ] {
+            let mut ctx = ParseContext {
+                subject: Some(TargetFilter::SelfRef),
+                token_created_in_chain: created,
+                ..Default::default()
+            };
+            let result = parse_utility_imperative_ast(input, &lower, &mut ctx);
+            let Some(UtilityImperativeAst::Attach {
+                attachment, target, ..
+            }) = result
+            else {
+                panic!("{input}: expected Attach, got {result:?}");
+            };
+            assert_eq!(attachment, TargetFilter::SelfRef);
+            assert_eq!(target, expected_target, "token_created_in_chain: {created}");
+        }
+    }
+
+    #[test]
+    fn cryptic_coat_attaches_itself_to_the_cloaked_card() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "When this Equipment enters, cloak the top card of your library, then attach this Equipment to it. (To cloak a card, put it onto the battlefield face down as a 2/2 creature with ward {2}. Turn it face up any time for its mana cost if it's a creature card.)\nEquipped creature gets +1/+0 and can't be blocked.\n{1}{U}: Return this Equipment to its owner's hand.",
+            "Cryptic Coat",
+            &[],
+            &["Artifact".to_string()],
+            &["Equipment".to_string()],
+        );
+        let execute = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Cryptic Coat ETB execute");
+        assert!(
+            matches!(&*execute.effect, Effect::Cloak { .. }),
+            "got {:?}",
+            execute.effect
+        );
+        let attach = execute.sub_ability.as_deref().expect("attach continuation");
+        assert_eq!(
+            *attach.effect,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::LastCreated,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn armory_automaton_bare_it_host_stays_self_without_a_producer() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Whenever this creature enters or attacks, you may attach any number of target Equipment to it. (Control of the Equipment doesn't change.)",
+            "Armory Automaton",
+            &[],
+            &["Artifact".to_string(), "Creature".to_string()],
+            &["Construct".to_string()],
+        );
+        let execute = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Armory Automaton execute");
+        let Effect::Attach {
+            attachment, target, ..
+        } = &*execute.effect
+        else {
+            panic!("expected Attach, got {:?}", execute.effect);
+        };
+        let TargetFilter::Typed(typed) = attachment else {
+            panic!("expected typed Equipment attachment, got {attachment:?}");
+        };
+        assert!(typed.type_filters.iter().any(
+            |filter| matches!(filter, TypeFilter::Subtype(subtype) if subtype == "Equipment")
+        ));
+        assert!(execute.sub_ability.is_none());
+        assert_eq!(*target, TargetFilter::SelfRef);
+    }
+
+    #[test]
     fn parse_attach_recipient_it_preserves_chosen_parent_target_for_self_subject() {
         let input = "attach up to one target Equipment you control to it";
         let lower = input.to_lowercase();
@@ -22334,10 +24105,10 @@ mod tests {
                     matches!(
                         amount,
                         QuantityExpr::Ref {
-                            qty: crate::types::ability::QuantityRef::LifeLostThisTurn { .. }
+                            qty: crate::types::ability::QuantityRef::LifeLost { .. }
                         }
                     ),
-                    "Expected LifeLostThisTurn, got {amount:?}"
+                    "Expected LifeLost, got {amount:?}"
                 );
             }
             other => panic!("Expected GainLife, got {other:?}"),
@@ -22591,7 +24362,8 @@ mod tests {
                 .expect("sacrifice filter union");
             let Effect::Sacrifice {
                 target: TargetFilter::Or { filters },
-                count: QuantityExpr::Fixed { value: 1 },
+                count:
+                    crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
                 ..
             } = lower_targeted_action_ast(ast)
             else {
@@ -22668,7 +24440,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 1);
@@ -22707,7 +24479,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 0);
@@ -22743,7 +24515,11 @@ mod tests {
         let result =
             parse_targeted_action_ast(text, &lower, &mut ctx).expect("sacrifice should parse");
         match lower_targeted_action_ast(result) {
-            Effect::Sacrifice { target, count, .. } => {
+            Effect::Sacrifice {
+                target,
+                count: crate::types::ability::SacrificeSelection::Count(count),
+                ..
+            } => {
                 let TargetFilter::Typed(tf) = &target else {
                     panic!("expected Typed target, got {target:?}");
                 };
@@ -22782,7 +24558,12 @@ mod tests {
             };
             let result =
                 parse_targeted_action_ast(text, &lower, &mut ctx).expect("sacrifice should parse");
-            let Effect::Sacrifice { target, count, .. } = lower_targeted_action_ast(result) else {
+            let Effect::Sacrifice {
+                target,
+                count: crate::types::ability::SacrificeSelection::Count(count),
+                ..
+            } = lower_targeted_action_ast(result)
+            else {
                 panic!("expected Effect::Sacrifice for {text:?}");
             };
             let TargetFilter::Typed(ref tf) = target else {
@@ -22887,7 +24668,7 @@ mod tests {
         match lower_targeted_action_ast(result) {
             Effect::Sacrifice {
                 target,
-                count,
+                count: crate::types::ability::SacrificeSelection::Count(count),
                 min_count,
             } => {
                 assert_eq!(min_count, 0, "\"any number\" includes zero (CR 107.1c)");
@@ -23306,6 +25087,7 @@ mod tests {
                 enter_tapped,
                 enters_attacking: false,
                 enter_with_counters: _,
+                conditional_enter_with_counters: _,
                 face_down_profile: None,
                 library_position: None,
                 library_shuffle: _,
@@ -23453,8 +25235,8 @@ mod tests {
     /// CR 122.1: literal-N earthbend keeps the `Fixed` count path intact.
     #[test]
     fn earthbend_count_expr_literal_n() {
-        let (target, count) =
-            parse_earthbend_count_expr("2", "2").expect("literal-N earthbend parses");
+        let (target, count) = parse_earthbend_count_expr("2", "2", &ParseContext::default())
+            .expect("literal-N earthbend parses");
         assert_eq!(count, QuantityExpr::Fixed { value: 2 });
         assert_eq!(target, default_earthbend_target());
     }
@@ -23464,8 +25246,8 @@ mod tests {
     #[test]
     fn earthbend_count_expr_x_with_player_counter_tail() {
         let tail = "x, where x is the number of experience counters you have";
-        let (_, count) =
-            parse_earthbend_count_expr(tail, tail).expect("player-counter where-clause parses");
+        let (_, count) = parse_earthbend_count_expr(tail, tail, &ParseContext::default())
+            .expect("player-counter where-clause parses");
         assert_eq!(
             count,
             QuantityExpr::Ref {
@@ -23481,7 +25263,8 @@ mod tests {
     /// to the spell-cost X resolution path (Variable("X")), not Fixed 0.
     #[test]
     fn earthbend_count_expr_bare_x_falls_through_to_variable() {
-        let (_, count) = parse_earthbend_count_expr("x", "x").expect("bare earthbend X parses");
+        let (_, count) = parse_earthbend_count_expr("x", "x", &ParseContext::default())
+            .expect("bare earthbend X parses");
         assert_eq!(
             count,
             QuantityExpr::Ref {
@@ -23505,8 +25288,8 @@ mod tests {
             Comparator, ControllerRef, FilterProp, PtStat, TargetFilter, TypeFilter,
         };
         let tail = "x, where x is the number of creatures you control with power 4 or greater";
-        let (target, count) =
-            parse_earthbend_count_expr(tail, tail).expect("object-count where-clause parses");
+        let (target, count) = parse_earthbend_count_expr(tail, tail, &ParseContext::default())
+            .expect("object-count where-clause parses");
         assert_eq!(
             target,
             default_earthbend_target(),
@@ -23545,8 +25328,8 @@ mod tests {
     fn earthbend_count_expr_object_count_subtype() {
         use crate::types::ability::{ControllerRef, TargetFilter, TypeFilter};
         let tail = "x, where x is the number of forests you control";
-        let (target, count) =
-            parse_earthbend_count_expr(tail, tail).expect("subtype-count where-clause parses");
+        let (target, count) = parse_earthbend_count_expr(tail, tail, &ParseContext::default())
+            .expect("subtype-count where-clause parses");
         assert_eq!(target, default_earthbend_target());
         let QuantityExpr::Ref {
             qty: QuantityRef::ObjectCount { filter },
@@ -23573,8 +25356,8 @@ mod tests {
     #[test]
     fn earthbend_count_expr_mana_spent_to_cast() {
         let tail = "x, where x is the amount of mana spent to cast her";
-        let (target, count) =
-            parse_earthbend_count_expr(tail, tail).expect("mana-spent where-clause parses");
+        let (target, count) = parse_earthbend_count_expr(tail, tail, &ParseContext::default())
+            .expect("mana-spent where-clause parses");
         assert_eq!(target, default_earthbend_target());
         assert!(
             matches!(
@@ -23599,7 +25382,7 @@ mod tests {
     fn earthbend_count_expr_unrecognized_where_clause_is_strict_failure() {
         let tail = "x, where x is the number of glorbs you frobnicate";
         assert_eq!(
-            parse_earthbend_count_expr(tail, tail),
+            parse_earthbend_count_expr(tail, tail, &ParseContext::default()),
             None,
             "an unrecognized where-clause quantity must fail strictly, not bind a fake Variable{{X}}"
         );
@@ -23803,7 +25586,7 @@ mod tests {
     /// CR 115.1 + CR 119.3: Astarion (Feed mode) — "loses life equal to the
     /// amount of life they lost this turn." The third-person "they" anaphor in a
     /// targeted life-change refers to the effect's player target, so it maps to
-    /// `LifeLostThisTurn { Target }` (NOT `Controller` like the "you" form). The
+    /// `LifeLost { Target }` (NOT `Controller` like the "you" form). The
     /// maintainer's shared `parse_life_lost_ref` "amount of … they lost" tag is
     /// unreachable behind its own prefix strip, so this targeted-context
     /// recognizer is what resurrects the Feed mode.
@@ -23820,8 +25603,9 @@ mod tests {
                 NumericImperativeAst::LoseLife { amount } => assert_eq!(
                     amount,
                     QuantityExpr::Ref {
-                        qty: QuantityRef::LifeLostThisTurn {
+                        qty: QuantityRef::LifeLost {
                             player: PlayerScope::Target,
+                            window: TurnWindow::ThisTurn,
                         },
                     },
                     "{text:?} must be Target-scoped",
@@ -24057,7 +25841,7 @@ mod tests {
     /// other target creature" — established), not a cost/trigger-condition
     /// snapshot. The shared where-X/CDA grammar lowers the context-free
     /// phrase to `ObjectScope::CostPaidObject`; `try_parse_amass` rebinds it
-    /// to `ObjectScope::Target` (`rebind_cost_paid_object_pt_to_target`) so
+    /// to `ObjectScope::Target` (`rebind_pt_scope_to_target`) so
     /// the quantity reads the referenced creature LIVE while it remains on
     /// the battlefield (indestructible, regenerated, or otherwise-prevented
     /// destruction) and falls back to its LKI only once it has actually
@@ -27471,6 +29255,122 @@ mod tests {
         }
     }
 
+    fn has_stack_leg(filter: &TargetFilter, ability: bool) -> bool {
+        filter_grammar_any(filter, &|node| match node {
+            FilterGrammarNode::Filter(TargetFilter::StackSpell) => !ability,
+            FilterGrammarNode::Filter(TargetFilter::StackAbility { .. }) => ability,
+            FilterGrammarNode::Filter(_)
+            | FilterGrammarNode::Prop(_)
+            | FilterGrammarNode::Player(_) => false,
+        })
+    }
+
+    /// SHAPE — CR 115.1 + CR 115.9b: Flavor Judge's exact target clause must
+    /// preserve both stack-object kinds and the "targets a permanent" filter.
+    #[test]
+    fn flavor_judge_choose_target_preserves_spell_ability_and_targets_filter() {
+        let text = "Choose target spell or ability that targets a permanent you control.";
+        let lower = text.to_lowercase();
+        let Some(ChooseImperativeAst::TargetOnly { target }) =
+            parse_choose_ast(text, &lower, &mut ParseContext::default())
+        else {
+            panic!("Flavor Judge's exact target clause must lower to TargetOnly");
+        };
+
+        assert!(matches!(
+            target,
+            TargetFilter::Or { ref filters } if filters.len() == 2
+        ));
+        assert!(
+            has_stack_leg(&target, false),
+            "the spell leg must survive the target qualifier: {target:?}"
+        );
+        assert!(
+            has_stack_leg(&target, true),
+            "the ability leg must survive the target qualifier: {target:?}"
+        );
+        assert!(
+            filter_contains_filter_prop(&target, &|property| matches!(
+                property,
+                FilterProp::Targets { .. }
+            )),
+            "the Targets property must survive: {target:?}"
+        );
+    }
+
+    /// SHAPE — CR 115.1 + CR 115.9c: Radiant Performer's exact target clause
+    /// must preserve both stack-object kinds and both single-target qualifiers.
+    #[test]
+    fn radiant_performer_choose_target_preserves_spell_ability_and_single_target_filters() {
+        let text = "Choose target spell or ability that targets only a single permanent or player.";
+        let lower = text.to_lowercase();
+        let Some(ChooseImperativeAst::TargetOnly { target }) =
+            parse_choose_ast(text, &lower, &mut ParseContext::default())
+        else {
+            panic!("Radiant Performer's exact target clause must lower to TargetOnly");
+        };
+
+        assert!(matches!(
+            target,
+            TargetFilter::Or { ref filters } if filters.len() == 2
+        ));
+        assert!(
+            has_stack_leg(&target, false),
+            "the spell leg must survive the target qualifier: {target:?}"
+        );
+        assert!(
+            has_stack_leg(&target, true),
+            "the ability leg must survive the target qualifier: {target:?}"
+        );
+        assert!(
+            filter_contains_filter_prop(&target, &|property| matches!(
+                property,
+                FilterProp::TargetsOnly { .. }
+            )),
+            "the TargetsOnly property must survive: {target:?}"
+        );
+        assert!(
+            filter_contains_filter_prop(&target, &|property| {
+                matches!(property, FilterProp::HasSingleTarget)
+            }),
+            "the HasSingleTarget property must survive: {target:?}"
+        );
+    }
+
+    /// The exact Wyll's Reversal clause has an unsupported trailing target
+    /// cardinality rider. It must not be claimed by the all-consuming stack
+    /// target arm; the positive `Some` guard proves the ordinary choose path
+    /// still reaches a real AST instead of failing before the boundary check.
+    #[test]
+    fn choose_target_stack_grammar_respects_wyll_reversal_boundary() {
+        let text = "Choose target spell or ability with one or more targets.";
+        let lower = text.to_lowercase();
+        let result = parse_choose_ast(text, &lower, &mut ParseContext::default())
+            .expect("Wyll's Reversal target clause must reach a choose AST");
+        assert!(
+            !matches!(
+                result,
+                ChooseImperativeAst::TargetOnly {
+                    target: TargetFilter::Or { .. }
+                }
+            ),
+            "the unsupported Wyll's Reversal rider must not be swallowed as a complete Or target"
+        );
+
+        let ordinary = "Choose target creature.";
+        let ordinary_lower = ordinary.to_lowercase();
+        let Some(ChooseImperativeAst::TargetOnly { target }) =
+            parse_choose_ast(ordinary, &ordinary_lower, &mut ParseContext::default())
+        else {
+            panic!("ordinary choose-target text must still reach TargetOnly");
+        };
+        assert!(
+            matches!(target, TargetFilter::Typed(TypedFilter { ref type_filters, .. })
+                if type_filters.contains(&TypeFilter::Creature)),
+            "ordinary choose target creature must retain its creature filter: {target:?}"
+        );
+    }
+
     /// CR 609.7a: Desperate Gambit's "Choose a source you control" must lower to
     /// `ChooseDamageSource` with a controller-scoped candidate filter, not
     /// `TargetOnly { Any }`.
@@ -27733,7 +29633,7 @@ mod tests {
 
     #[test]
     fn parse_attack_this_turn_if_able() {
-        let result = try_parse_attack_if_able("attacks this turn if able");
+        let result = try_parse_attack_if_able("attacks this turn if able", None);
         assert!(result.is_some(), "Should parse 'attacks this turn if able'");
         match result.unwrap() {
             ImperativeFamilyAst::GainKeyword(Effect::GenericEffect {
@@ -27753,7 +29653,7 @@ mod tests {
 
     #[test]
     fn parse_attack_this_combat_if_able() {
-        let result = try_parse_attack_if_able("attack this combat if able");
+        let result = try_parse_attack_if_able("attack this combat if able", None);
         assert!(
             result.is_some(),
             "Should parse 'attack this combat if able'"
@@ -27768,7 +29668,7 @@ mod tests {
 
     #[test]
     fn parse_attack_you_this_combat_if_able() {
-        let result = try_parse_attack_if_able("attacks you this combat if able");
+        let result = try_parse_attack_if_able("attacks you this combat if able", None);
         assert!(
             result.is_some(),
             "Should parse 'attacks you this combat if able'"
@@ -27789,8 +29689,11 @@ mod tests {
     fn parse_attack_that_player_this_combat_if_able() {
         // CR 508.1d: Ruhan of the Fomori / Raving Dead / Knight Rampager —
         // "attacks that player" references the opponent chosen earlier in the
-        // same resolution, lowered to ControllerRef::ChosenPlayer { index: 0 }.
-        let result = try_parse_attack_if_able("attacks that player this combat if able")
+        // same resolution. Parsed alone with no scope, it takes the legacy
+        // ControllerRef::ChosenPlayer { index: 0 } default; an explicit
+        // ChosenPlayer scope preserves its carried index, and a
+        // TriggeringPlayer scope rebinds it (see below).
+        let result = try_parse_attack_if_able("attacks that player this combat if able", None)
             .expect("should parse 'attacks that player this combat if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -27809,11 +29712,172 @@ mod tests {
     }
 
     #[test]
+    fn attack_that_player_under_triggering_player_scope_binds_damaged_player() {
+        // CR 510.2 + CR 608.2c: under a damage-trigger scope, "that player" is
+        // the player the trigger condition named (the damaged player) —
+        // Silver Surfer, Galactus's Herald — not a chosen player.
+        let result = try_parse_attack_if_able(
+            "attacks that player each combat if able",
+            Some(&ControllerRef::TriggeringPlayer),
+        )
+        .expect("should parse 'attacks that player each combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                duration,
+                required_defender,
+            } => {
+                assert_eq!(duration, Some(Duration::Permanent));
+                assert_eq!(
+                    required_defender,
+                    TargetFilter::TriggeringPlayer,
+                    "under a damage-trigger scope that player must bind the damaged player, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attack_that_player_under_chosen_player_scope_keeps_chosen_binding() {
+        // The Ruhan-class choice path seeds a ChosenPlayer scope before the
+        // attack clause parses; that scope must keep the ChosenPlayer { 0 }
+        // binding rather than rebinding to the trigger player.
+        let result = try_parse_attack_if_able(
+            "attacks that player this combat if able",
+            Some(&ControllerRef::ChosenPlayer { index: 0 }),
+        )
+        .expect("should parse 'attacks that player this combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                required_defender, ..
+            } => {
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(0),
+                    "under a choice scope that player must keep the chosen binding, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn attack_that_player_carries_explicit_chosen_player_index() {
+        // An explicit chosen-player scope rides the shared anaphor
+        // constructor, which preserves the scope's carried index — a nonzero
+        // index must survive rather than collapsing to the scope-free legacy
+        // ChosenPlayer { 0 } fallback. REVERT-FAIL: the old wildcard arm
+        // rebuilds index 0 unconditionally, so this returns Some(0).
+        let result = try_parse_attack_if_able(
+            "attacks that player this combat if able",
+            Some(&ControllerRef::ChosenPlayer { index: 2 }),
+        )
+        .expect("should parse 'attacks that player this combat if able'");
+        match result {
+            ImperativeFamilyAst::ForceAttack {
+                required_defender, ..
+            } => {
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(2),
+                    "an explicit choice scope must carry its index, got {required_defender:?}"
+                );
+            }
+            other => panic!("Expected ForceAttack, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn silver_surfer_verbatim_binds_damaged_player() {
+        // Silver Surfer, Galactus's Herald — verbatim Oracle text (Scryfall).
+        // End-to-end: the DamageDone trigger seeds a TriggeringPlayer scope,
+        // so "attacks that player each combat if able" must bind the damaged
+        // player (CR 510.2 + CR 608.2c), not a chosen player.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Flying\nWhen Silver Surfer enters, you may search your library for a card named Galactus, Devourer of Worlds, reveal it, put it into your hand, then shuffle.\nWhenever Silver Surfer deals combat damage to a player, until the end of your next turn, target creature attacks that player each combat if able.",
+            "Silver Surfer, Galactus's Herald",
+            &["Flying".to_string()],
+            &["Legendary".to_string(), "Creature".to_string()],
+            &["Alien".to_string(), "Hero".to_string()],
+        );
+        assert_eq!(parsed.triggers.len(), 2, "both triggers must parse");
+        assert!(
+            parsed.abilities.is_empty(),
+            "no spell abilities expected, got {:?}",
+            parsed.abilities
+        );
+        let mut saw_force_attack = false;
+        for trigger in &parsed.triggers {
+            let mut node = trigger.execute.as_deref();
+            while let Some(def) = node {
+                assert!(
+                    !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+                    "reach-guard: no Unimplemented allowed, got {:?}",
+                    def.effect
+                );
+                if let Effect::ForceAttack {
+                    required_defender, ..
+                } = def.effect.as_ref()
+                {
+                    saw_force_attack = true;
+                    assert_eq!(
+                        *required_defender,
+                        TargetFilter::TriggeringPlayer,
+                        "Silver Surfer's required defender must be the damaged player"
+                    );
+                }
+                node = def.sub_ability.as_deref();
+            }
+        }
+        assert!(
+            saw_force_attack,
+            "the damage trigger must carry a ForceAttack"
+        );
+    }
+
+    #[test]
+    fn ruhan_verbatim_keeps_chosen_player_binding() {
+        // Ruhan of the Fomori — verbatim Oracle text (fixture). Regression
+        // guard: the choose-at-random class keeps ChosenPlayer { 0 } through
+        // the full Phase-trigger path.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of combat on your turn, choose an opponent at random. Ruhan attacks that player this combat if able.",
+            "Ruhan of the Fomori",
+            &[],
+            &["Legendary".to_string(), "Creature".to_string()],
+            &["Giant".to_string(), "Warrior".to_string()],
+        );
+        assert_eq!(parsed.triggers.len(), 1, "the combat trigger must parse");
+        let mut saw_force_attack = false;
+        let mut node = parsed.triggers[0].execute.as_deref();
+        while let Some(def) = node {
+            assert!(
+                !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+                "reach-guard: no Unimplemented allowed, got {:?}",
+                def.effect
+            );
+            if let Effect::ForceAttack {
+                required_defender, ..
+            } = def.effect.as_ref()
+            {
+                saw_force_attack = true;
+                assert_eq!(
+                    required_defender.chosen_player_index(),
+                    Some(0),
+                    "Ruhan's required defender must stay the chosen player, got {required_defender:?}"
+                );
+            }
+            node = def.sub_ability.as_deref();
+        }
+        assert!(saw_force_attack, "the trigger must carry a ForceAttack");
+    }
+
+    #[test]
     fn parse_attack_its_owner_this_turn_if_able() {
         // CR 108.3 + CR 508.1d: "its owner" names the owner of each affected
         // object, resolved per member at install — "Each of them attacks its
         // owner this turn if able" (My Crushing Masterstroke).
-        let result = try_parse_attack_if_able("attack its owner this turn if able")
+        let result = try_parse_attack_if_able("attack its owner this turn if able", None)
             .expect("should parse 'attack its owner this turn if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -27836,7 +29900,7 @@ mod tests {
         // CR 108.3 + CR 508.1d + CR 611.2a: unbounded "each combat" persists
         // every future combat ("Each of those creatures attacks its owner
         // each combat if able", The Dead Shall Serve) — not UntilEndOfCombat.
-        let result = try_parse_attack_if_able("attack its owner each combat if able")
+        let result = try_parse_attack_if_able("attack its owner each combat if able", None)
             .expect("should parse 'attack its owner each combat if able'");
         match result {
             ImperativeFamilyAst::ForceAttack {
@@ -28372,6 +30436,188 @@ mod tests {
                 try_parse_multi_zone_same_name_exile(text).is_none(),
                 "expected no match for: {text}"
             );
+        }
+    }
+
+    /// CR 201.2a + CR 400.1 + CR 608.2c: both word orders of the same-name zone exile,
+    /// across the owner and zone axes. Once the head is recognized the shape is
+    /// claimed (`Some`), and an owner, zone or tail it cannot represent is the inner
+    /// `None`; only a text that is not this shape gives the outer `None`.
+    #[test]
+    fn same_name_zone_exile_reads_both_word_orders_and_declines_the_rest() {
+        let with_reveal = ParseContext {
+            chain_prior_hand_reveal_target: Some(TargetFilter::Player),
+            ..ParseContext::default()
+        };
+        let without_reveal = ParseContext::default();
+
+        // Representable owners, each written in both word orders.
+        for (source, owner, zones) in [
+            // Legion's End's printed owner: the subject possessive, bound later.
+            (
+                "their hand and graveyard",
+                ControllerRef::ScopedPlayer,
+                vec![Zone::Hand, Zone::Graveyard],
+            ),
+            // No printed card exhibits these owner/word-order combinations; nearest printed cards: Legion's End, Hour of Glory.
+            (
+                "its controller's graveyard, hand, and library",
+                ControllerRef::ParentTargetController,
+                vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+            ),
+            (
+                "its owner's graveyard",
+                ControllerRef::ParentTargetOwner,
+                vec![Zone::Graveyard],
+            ),
+            (
+                "target player's hand",
+                ControllerRef::TargetPlayer,
+                vec![Zone::Hand],
+            ),
+            (
+                "your hand and graveyard",
+                ControllerRef::You,
+                vec![Zone::Hand, Zone::Graveyard],
+            ),
+        ] {
+            let expected = Some(Some((owner, zones)));
+            for text in [
+                format!("cards with that name from {source}"),
+                format!("cards with that name from {source}."),
+                format!("cards from {source} with the same name as that creature"),
+                format!("cards from {source} with that name."),
+            ] {
+                assert_eq!(
+                    try_parse_same_name_zone_exile(&text, &with_reveal),
+                    expected,
+                    "{text}"
+                );
+                assert_eq!(
+                    try_parse_same_name_zone_exile(&text, &without_reveal),
+                    expected,
+                    "a possessive needs no antecedent: {text}"
+                );
+            }
+        }
+
+        // Claimed, then declined, in both word orders. No printed card exhibits
+        // these owners, zone words or fragments; nearest printed card: Legion's End.
+        for (source, tail) in [
+            ("that player's hand and graveyard", ""),
+            ("target opponent's hand and graveyard", ""),
+            ("an opponent's hand", ""),
+            ("each opponent's hand and graveyard", ""),
+            ("each player's graveyard", ""),
+            ("his or her hand and graveyard", ""),
+            ("their deck", ""),
+            ("their hand and graveyard", " and shuffle"),
+            ("their hand", ", then draw a card"),
+        ] {
+            for text in [
+                format!("cards with that name from {source}{tail}"),
+                format!("cards from {source} with the same name as that creature{tail}"),
+            ] {
+                assert_eq!(
+                    try_parse_same_name_zone_exile(&text, &with_reveal),
+                    Some(None),
+                    "{text}"
+                );
+            }
+        }
+
+        // "from it" reads the recorded reveal's player.
+        let from_it = "cards from it with the same name as that creature";
+        for (reveal, owner) in [
+            (
+                TargetFilter::ParentTargetController,
+                ControllerRef::ParentTargetController,
+            ),
+            (
+                TargetFilter::ParentTargetOwner,
+                ControllerRef::ParentTargetOwner,
+            ),
+            (TargetFilter::Player, ControllerRef::TargetPlayer),
+            (TargetFilter::Controller, ControllerRef::You),
+        ] {
+            let ctx = ParseContext {
+                chain_prior_hand_reveal_target: Some(reveal.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                try_parse_same_name_zone_exile(from_it, &ctx),
+                Some(Some((owner, vec![Zone::Hand]))),
+                "{reveal:?}"
+            );
+        }
+        // No reveal, or a reveal the table cannot map to one player.
+        let any_reveal = ParseContext {
+            chain_prior_hand_reveal_target: Some(TargetFilter::Any),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            try_parse_same_name_zone_exile(from_it, &any_reveal),
+            Some(None)
+        );
+        assert_eq!(
+            try_parse_same_name_zone_exile(from_it, &without_reveal),
+            Some(None)
+        );
+
+        // CR 608.2k: under a typed trigger subject "that creature" is the trigger's
+        // object, not a parent target, so even an explicit owner declines. A
+        // self-trigger subject keeps the parent-target reading. No printed card
+        // exhibits these shapes; nearest printed card: Hour of Glory.
+        let your = "cards with that name from your graveyard";
+        let typed_subject = ParseContext {
+            subject: Some(TargetFilter::Typed(TypedFilter::creature())),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            try_parse_same_name_zone_exile(your, &typed_subject),
+            Some(None)
+        );
+        let self_subject = ParseContext {
+            subject: Some(TargetFilter::SelfRef),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            try_parse_same_name_zone_exile(your, &self_subject),
+            Some(Some((ControllerRef::You, vec![Zone::Graveyard])))
+        );
+
+        for text in [
+            // No name clause: the multi-zone player exile's class. No printed card exhibits this possessive; nearest printed card: Identity Crisis.
+            "cards from their hand and graveyard",
+            // Not a bare "cards" head. No printed card exhibits this fragment; nearest printed card: Legion's End.
+            "creature cards with that name from their hand",
+            "creature cards from their hand with that name",
+        ] {
+            assert_eq!(
+                try_parse_same_name_zone_exile(text, &with_reveal),
+                None,
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 400.1: the possessive-zone recognizer keeps its no-name class, which the
+    /// same-name recognizer in front of it does not claim.
+    #[test]
+    fn multi_zone_player_exile_keeps_the_no_name_class() {
+        let ctx = ParseContext {
+            chain_prior_hand_reveal_target: Some(TargetFilter::Player),
+            ..ParseContext::default()
+        };
+        for text in [
+            "cards from target player's hand and graveyard",
+            "noncreature, nonland cards from that player's hand and graveyard",
+        ] {
+            assert_eq!(try_parse_same_name_zone_exile(text, &ctx), None, "{text}");
+            let (_, owner, zones) = try_parse_multi_zone_player_exile(text)
+                .unwrap_or_else(|| panic!("multi-zone player exile must claim: {text}"));
+            assert_eq!(owner, ControllerRef::TargetPlayer, "{text}");
+            assert_eq!(zones, vec![Zone::Hand, Zone::Graveyard], "{text}");
         }
     }
 
@@ -29021,10 +31267,7 @@ mod tests {
     fn that_many_counters_multi_word_keyword() {
         use crate::types::counter::CounterType;
         use crate::types::keywords::KeywordKind;
-        let mut ctx = ParseContext::default();
-        let effect =
-            try_parse_that_many_counters("put that many double strike counters on it", &mut ctx)
-                .expect("clause should parse");
+        let effect = super::super::parse_effect("put that many double strike counters on it");
         match effect {
             Effect::PutCounter {
                 counter_type,
@@ -29405,6 +31648,47 @@ mod tests {
                 }
             }
         ));
+    }
+
+    /// CR 706.1: "roll a <die> plus an additional <die> for each <quantity>"
+    /// rolls one die plus one per counted unit, only when both phrases name the
+    /// same die. Mr. House, President and CEO prints the shape.
+    #[test]
+    fn roll_a_die_plus_an_additional_die_for_each() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric, QuantityRef};
+        let def = super::super::parse_effect_chain(
+            "Roll a six-sided die plus an additional six-sided die for each mana from \
+             Treasures spent to activate this ability.",
+            AbilityKind::Activated,
+        );
+        match &*def.effect {
+            Effect::RollDie { count, sides, .. } => {
+                assert_eq!(*sides, 6);
+                assert!(matches!(
+                    count,
+                    QuantityExpr::Sum { exprs }
+                        if exprs.len() == 2
+                            && exprs[0] == QuantityExpr::Fixed { value: 1 }
+                            && matches!(
+                                exprs[1],
+                                QuantityExpr::Ref {
+                                    qty: QuantityRef::ManaSpentToCast {
+                                        scope: CastManaObjectScope::ResolvingActivation,
+                                        metric: CastManaSpentMetric::FromSource { .. },
+                                    },
+                                }
+                            )
+                ));
+            }
+            other => panic!("expected RollDie, got {other:?}"),
+        }
+        // Synthetic control: no printed card mixes two kinds of dice in this
+        // shape (the nearest is Mr. House above, with two six-sided dice).
+        assert!(super::try_parse_roll_die_plus_additional(
+            "roll a six-sided die plus an additional twenty-sided die for each mana from \
+             treasures spent to activate this ability"
+        )
+        .is_none());
     }
 
     #[test]
@@ -30466,11 +32750,11 @@ mod tests {
             "draw a card for each spell you've cast this turn from anywhere other than your hand";
         match parse_numeric_imperative_ast(text, text) {
             Some(NumericImperativeAst::Draw { count, .. }) => {
-                // Must resolve to the SpellsCastThisTurn ref carrying the cast-origin
+                // Must resolve to the SpellsCast ref carrying the cast-origin
                 // filter, not a Fixed(1) draw.
                 match count {
                     QuantityExpr::Ref {
-                        qty: QuantityRef::SpellsCastThisTurn { filter, .. },
+                        qty: QuantityRef::SpellsCast { filter, .. },
                     } => {
                         let filter = filter.expect("cast-origin filter must be present");
                         assert!(
@@ -30479,7 +32763,7 @@ mod tests {
                             "draw count must carry the cast-origin Not(InZone(Hand)) filter, got {filter:?}"
                         );
                     }
-                    other => panic!("expected SpellsCastThisTurn ref, got {other:?}"),
+                    other => panic!("expected SpellsCast ref, got {other:?}"),
                 }
             }
             other => panic!("expected Draw imperative, got {other:?}"),
@@ -30826,6 +33110,63 @@ mod tests {
         );
     }
 
+    /// CR 701.33a-b + CR 608.2c: ", then abandon this scheme" splits into
+    /// its own clause chained as `sub_ability` (My Tendrils Run Deep's draw
+    /// tail; I Am Untouchable's token tail). "abandon" was missing from the
+    /// clause-starter verb table, gluing the tail onto the head: the draw
+    /// head refused the whole body while a token head silently dropped the
+    /// abandon entirely.
+    #[test]
+    fn then_abandon_this_scheme_chains_as_sub_ability() {
+        let draw = crate::parser::oracle_effect::parse_effect_chain(
+            "Draw two cards, then abandon this scheme.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(*draw.effect, Effect::Draw { .. }),
+            "head must be Draw, got {:?}",
+            draw.effect
+        );
+        let draw_tail = draw
+            .sub_ability
+            .as_deref()
+            .expect("abandon tail must chain off Draw");
+        assert!(
+            matches!(*draw_tail.effect, Effect::AbandonScheme),
+            "tail must be AbandonScheme, got {:?}",
+            draw_tail.effect
+        );
+        assert!(
+            !std::iter::successors(Some(&draw), |node| node.sub_ability.as_deref())
+                .any(|node| matches!(*node.effect, Effect::Unimplemented { .. })),
+            "draw/abandon chain must be fully parsed"
+        );
+
+        let token = crate::parser::oracle_effect::parse_effect_chain(
+            "Create a 4/4 colorless Scarecrow artifact creature token with vigilance, then abandon this scheme.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(*token.effect, Effect::Token { .. }),
+            "head must be Token, got {:?}",
+            token.effect
+        );
+        let token_tail = token
+            .sub_ability
+            .as_deref()
+            .expect("abandon tail must chain off Token");
+        assert!(
+            matches!(*token_tail.effect, Effect::AbandonScheme),
+            "tail must be AbandonScheme, got {:?}",
+            token_tail.effect
+        );
+        assert!(
+            !std::iter::successors(Some(&token), |node| node.sub_ability.as_deref())
+                .any(|node| matches!(*node.effect, Effect::Unimplemented { .. })),
+            "token/abandon chain must be fully parsed"
+        );
+    }
+
     /// CR 701.33a-b: "you may abandon this scheme" → optional
     /// `Effect::AbandonScheme` (My Laughter Echoes rider). The optional shell
     /// is produced by the upstream optional-prefix strip.
@@ -31111,6 +33452,89 @@ mod tests {
         }
     }
 
+    /// CR 701.20a: "reveals each nonland card in their hand" (Thought Rattle)
+    /// is a whole-hand reveal restricted to a typed filter, not an unfiltered one.
+    #[test]
+    fn parse_hand_reveal_each_filtered_card() {
+        for input in [
+            "reveals each nonland card in their hand",
+            "reveals each nonland card from their hand",
+        ] {
+            let lower = input.to_lowercase();
+            let result = parse_hand_reveal_ast(input, &lower, &mut ParseContext::default());
+            let Some(HandRevealImperativeAst::RevealAll {
+                card_filter,
+                cardinality,
+                ..
+            }) = result
+            else {
+                panic!("{input}: expected RevealAll, got {result:?}");
+            };
+            assert_eq!(cardinality, ObjectSelectionCardinality::SINGLE);
+            assert!(
+                matches!(card_filter, TargetFilter::Typed(_)),
+                "{input}: expected typed nonland filter, got {card_filter:?}"
+            );
+        }
+    }
+
+    /// CR 701.20a: "reveals all nonland cards in their hand" (Thought Partition, Juggernaut Peddler)
+    /// and "reveals all creature and land cards in their hand" (Boareskyr Tollkeeper)
+    /// retain the typed filter.
+    #[test]
+    fn parse_hand_reveal_all_filtered_cards() {
+        for input in [
+            "reveals all nonland cards in their hand",
+            "reveals all nonland cards from their hand",
+            "reveals all creature and land cards in their hand",
+        ] {
+            let lower = input.to_lowercase();
+            let result = parse_hand_reveal_ast(input, &lower, &mut ParseContext::default());
+            let Some(HandRevealImperativeAst::RevealAll {
+                card_filter,
+                cardinality,
+                ..
+            }) = result
+            else {
+                panic!("{input}: expected RevealAll, got {result:?}");
+            };
+            assert_eq!(cardinality, ObjectSelectionCardinality::SINGLE);
+            assert!(
+                matches!(
+                    card_filter,
+                    TargetFilter::Typed(_) | TargetFilter::Or { .. }
+                ),
+                "{input}: expected typed or disjunctive filter, got {card_filter:?}"
+            );
+        }
+    }
+
+    /// CR 107.1c + CR 701.20a: "any number of" preserves ObjectSelectionCardinality::AnyNumber
+    /// and the typed filter.
+    #[test]
+    fn parse_hand_reveal_any_number_filtered_cards() {
+        for input in [
+            "reveals any number of creature cards from their hand",
+            "reveals any number of nonland cards in their hand",
+        ] {
+            let lower = input.to_lowercase();
+            let result = parse_hand_reveal_ast(input, &lower, &mut ParseContext::default());
+            let Some(HandRevealImperativeAst::RevealAll {
+                card_filter,
+                cardinality,
+                ..
+            }) = result
+            else {
+                panic!("{input}: expected RevealAll, got {result:?}");
+            };
+            assert_eq!(cardinality, ObjectSelectionCardinality::AnyNumber);
+            assert!(
+                matches!(card_filter, TargetFilter::Typed(_)),
+                "{input}: expected typed filter, got {card_filter:?}"
+            );
+        }
+    }
+
     /// CR 107.1: Bare-ref subsumption regression — "equal to the number of
     /// creature cards in your graveyard" (no offset) must still lower to
     /// RevealPartial with a plain `Ref(ZoneCardCount)`, NOT an `Offset`. Proves
@@ -31368,6 +33792,399 @@ mod tests {
             })),
             "Nefarious Lich's dynamic event count must remain exact"
         );
+
+        // CR 402.3 + CR 609.3: the same counted branch covers a private hand,
+        // whose owner chooses what to exile.
+        let hand = crate::parser::oracle_effect::parse_effect_chain(
+            "exile two cards from their hand",
+            AbilityKind::Spell,
+        );
+        let Effect::ChangeZone {
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(target),
+            ..
+        } = hand.effect.as_ref()
+        else {
+            panic!("expected a hand->exile ChangeZone, got {:?}", hand.effect);
+        };
+        assert_eq!(target.type_filters, vec![TypeFilter::Card]);
+        assert_eq!(target.controller, None);
+        assert_eq!(
+            target.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                },
+                FilterProp::InZone { zone: Zone::Hand },
+            ],
+            "'their hand' names the choosing player's own hand"
+        );
+        assert_eq!(
+            hand.multi_target,
+            Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 2 })),
+            "the hand pick keeps its exact count"
+        );
+        assert_eq!(
+            hand.target_choice_timing,
+            TargetChoiceTiming::Resolution,
+            "the hand's owner picks while the effect is applied"
+        );
+    }
+
+    /// Every definition reachable from `def`, root first: its nested effect
+    /// payloads, `sub_ability`, `else_ability`, and modal branches.
+    fn chain_tree(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        fn visit<'a>(node: &'a AbilityDefinition, out: &mut Vec<&'a AbilityDefinition>) {
+            out.push(node);
+            node.effect
+                .for_each_nested_definition(&mut |_, nested| visit(nested, out));
+            if let Some(sub) = node.sub_ability.as_deref() {
+                visit(sub, out);
+            }
+            if let Some(otherwise) = node.else_ability.as_deref() {
+                visit(otherwise, out);
+            }
+            for mode in &node.mode_abilities {
+                visit(mode, out);
+            }
+        }
+        let mut out = Vec::new();
+        visit(def, &mut out);
+        out
+    }
+
+    /// The counted hand pick nodes in `def`'s tree.
+    fn counted_hand_exiles(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        chain_tree(def)
+            .into_iter()
+            .filter(|node| {
+                matches!(
+                    &*node.effect,
+                    Effect::ChangeZone {
+                        origin: Some(Zone::Hand),
+                        destination: Zone::Exile,
+                        ..
+                    }
+                ) && node.multi_target.as_ref().is_some_and(
+                    |spec| matches!(&spec.min, QuantityExpr::Fixed { value } if *value > 0),
+                )
+            })
+            .collect()
+    }
+
+    /// CR 402.3: "target opponent exiles two cards from their hand" announces
+    /// one player target and lets THAT player choose the cards.
+    #[test]
+    fn target_opponent_counted_hand_exile_uses_target_only_chain() {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Target opponent exiles two cards from their hand.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            !crate::parser::oracle::has_unimplemented(&def),
+            "the counted target-opponent hand exile must parse fully: {def:?}"
+        );
+        let Effect::TargetOnly {
+            target: TargetFilter::Typed(announced),
+        } = def.effect.as_ref()
+        else {
+            panic!(
+                "expected a TargetOnly player-announcing head, got {:?}",
+                def.effect
+            );
+        };
+        assert_eq!(announced.controller, Some(ControllerRef::Opponent));
+        assert!(announced.type_filters.is_empty());
+        assert!(
+            def.declares_chosen_group.is_some(),
+            "the announced opponent group must be stamped"
+        );
+
+        let sub = def
+            .sub_ability
+            .as_deref()
+            .expect("the announced opponent performs the exile");
+        let Effect::ChangeZone {
+            actor:
+                crate::types::ability::LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTarget,
+                },
+            origin: Some(Zone::Hand),
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(target),
+            ..
+        } = sub.effect.as_ref()
+        else {
+            panic!(
+                "expected the announced opponent's hand exile, got {:?}",
+                sub.effect
+            );
+        };
+        assert_eq!(target.type_filters, vec![TypeFilter::Card]);
+        assert_eq!(
+            target.properties,
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                },
+                FilterProp::InZone { zone: Zone::Hand },
+            ]
+        );
+        assert_eq!(
+            sub.multi_target,
+            Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 2 }))
+        );
+        assert_eq!(sub.target_choice_timing, TargetChoiceTiming::Resolution);
+        assert!(!sub.optional);
+    }
+
+    /// CR 402.3 + CR 101.4: "each opponent/player exiles two cards from their
+    /// hand" is a per-seat fan-out, and each seat owns its pick.
+    #[test]
+    fn group_counted_hand_exile_fans_out_per_seat() {
+        for (text, scope) in [
+            (
+                "Each opponent exiles two cards from their hand.",
+                PlayerFilter::Opponent,
+            ),
+            (
+                "Each player exiles two cards from their hand.",
+                PlayerFilter::All,
+            ),
+        ] {
+            let def = crate::parser::oracle_effect::parse_effect_chain(text, AbilityKind::Spell);
+            assert!(
+                !crate::parser::oracle::has_unimplemented(&def),
+                "{text}: must parse fully: {def:?}"
+            );
+            assert_eq!(def.player_scope, Some(scope), "{text}");
+            let counted = counted_hand_exiles(&def);
+            assert_eq!(
+                counted.len(),
+                1,
+                "{text}: one counted hand pick, got {def:?}"
+            );
+            let node = counted[0];
+            assert_eq!(
+                node.multi_target,
+                Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 2 })),
+                "{text}"
+            );
+            assert_eq!(node.target_choice_timing, TargetChoiceTiming::Resolution);
+            let Effect::ChangeZone {
+                target: TargetFilter::Typed(target),
+                ..
+            } = node.effect.as_ref()
+            else {
+                unreachable!("counted_hand_exiles matched a ChangeZone")
+            };
+            assert_eq!(
+                target.properties,
+                vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::ScopedPlayer,
+                    },
+                    FilterProp::InZone { zone: Zone::Hand },
+                ],
+                "{text}: the iterated seat owns the hand"
+            );
+        }
+    }
+
+    /// CR 115.1 + CR 608.2c: Witness the End's "and loses 2 life" tail is the
+    /// announced opponent's life loss, not the caster's and not a second seat.
+    #[test]
+    fn witness_the_end_keeps_the_life_loss_sibling() {
+        let def = crate::parser::oracle_effect::parse_effect_chain(
+            "Target opponent exiles two cards from their hand and loses 2 life.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            !crate::parser::oracle::has_unimplemented(&def),
+            "Witness the End's clause must parse fully: {def:?}"
+        );
+        let group = def
+            .declares_chosen_group
+            .expect("the head announces the opponent");
+        assert_eq!(counted_hand_exiles(&def).len(), 1, "{def:?}");
+        let losses: Vec<(QuantityExpr, Option<TargetFilter>)> = chain_tree(&def)
+            .into_iter()
+            .filter_map(|node| match &*node.effect {
+                Effect::LoseLife { amount, target } => Some((amount.clone(), target.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(losses.len(), 1, "exactly one life loss, got {def:?}");
+        assert_eq!(
+            losses[0],
+            (
+                QuantityExpr::Fixed { value: 2 },
+                Some(TargetFilter::DeclaredPlayer { group })
+            ),
+            "the announced opponent loses the life, not the caster"
+        );
+    }
+
+    /// The counted hand-exile faces, verbatim Oracle text, must parse with
+    /// their counted pick intact and no refusal gap. `whole_card` selects the
+    /// guard's reach; it does not by itself claim a release: Perfect
+    /// Intimidation parses whole-card while remaining fenced at runtime, and
+    /// Mind Swords keeps its `confirmed-misparses.toml` row and is guarded
+    /// only through its counted pick.
+    #[test]
+    fn release_cards_parse_without_unimplemented() {
+        // Whole-card guard selector. Typed, so the loop never dispatches on a
+        // card-name string literal.
+        enum CardCheck {
+            ModalSpellModes,
+            SorcerySpeedActivation,
+            DevoidKeyword,
+            ConditionalAlternativeCost,
+            EachOpponentScope,
+        }
+
+        const CARDS: [(&str, &[&str], &str, bool, CardCheck); 6] = [
+            (
+                "Aim for the Head",
+                &["Sorcery"],
+                "Choose one —\n• Exile target Zombie.\n• Target opponent exiles two cards from their hand.",
+                true,
+                CardCheck::ModalSpellModes,
+            ),
+            (
+                "Perfect Intimidation",
+                &["Sorcery"],
+                "Choose one or both —\n• Target opponent exiles two cards from their hand.\n• Remove all counters from target creature.",
+                true,
+                CardCheck::ModalSpellModes,
+            ),
+            (
+                "Vessel of Malignity",
+                &["Enchantment"],
+                "{1}{B}, Sacrifice this enchantment: Target opponent exiles two cards from their hand. Activate only as a sorcery.",
+                true,
+                CardCheck::SorcerySpeedActivation,
+            ),
+            (
+                "Witness the End",
+                &["Sorcery"],
+                "Devoid (This card has no color.)\nTarget opponent exiles two cards from their hand and loses 2 life.",
+                true,
+                CardCheck::DevoidKeyword,
+            ),
+            (
+                "Mind Swords",
+                &["Sorcery"],
+                "If you control a Swamp, you may sacrifice a creature rather than pay this spell's mana cost.\nEach player exiles two cards from their hand.",
+                // Fenced: Mind Swords keeps its `confirmed-misparses.toml` row
+                // (per-seat delivery vs CR 101.4), so only the counted hand
+                // pick and the conditional alternative cost are guarded.
+                false,
+                CardCheck::ConditionalAlternativeCost,
+            ),
+            (
+                // Whole-card runtime is fenced (the loyalty abilities have no
+                // printed witness yet), so only the counted chain is guarded.
+                "Nicol Bolas, God-Pharaoh",
+                &["Planeswalker"],
+                "[+2]: Target opponent exiles cards from the top of their library until they exile a nonland card. Until end of turn, you may cast that card without paying its mana cost.\n[+1]: Each opponent exiles two cards from their hand.\n[−4]: Nicol Bolas deals 7 damage to target opponent, creature an opponent controls, or planeswalker an opponent controls.\n[−12]: Exile each nonland permanent your opponents control.",
+                false,
+                CardCheck::EachOpponentScope,
+            ),
+        ];
+        for (name, types, oracle, whole_card, check) in CARDS {
+            let types: Vec<String> = types.iter().map(|t| (*t).to_string()).collect();
+            let parsed = crate::parser::oracle::parse_oracle_text(oracle, name, &[], &types, &[]);
+            let roots: Vec<&AbilityDefinition> = parsed
+                .abilities
+                .iter()
+                .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+                .chain(
+                    parsed
+                        .replacements
+                        .iter()
+                        .filter_map(|r| r.execute.as_deref()),
+                )
+                .collect();
+            let carriers: Vec<&AbilityDefinition> = roots
+                .iter()
+                .copied()
+                .filter(|root| !counted_hand_exiles(root).is_empty())
+                .collect();
+            assert_eq!(
+                carriers.len(),
+                1,
+                "{name}: exactly one counted hand exile must parse, got {parsed:#?}"
+            );
+            let guarded = if whole_card { roots } else { carriers };
+            for root in guarded {
+                for node in chain_tree(root) {
+                    assert!(
+                        !matches!(&*node.effect, Effect::Unimplemented { .. }),
+                        "{name}: {} must parse, got {:?}",
+                        node.description.as_deref().unwrap_or("clause"),
+                        node.effect
+                    );
+                }
+            }
+            // Whole-card guards: each face keeps the rest of its printed text.
+            match check {
+                CardCheck::ModalSpellModes => {
+                    let modal = parsed.modal.as_ref().unwrap_or_else(|| {
+                        panic!("{name}: 'choose one/both' must parse as a modal spell")
+                    });
+                    assert_eq!(
+                        modal.mode_count, 2,
+                        "{name}: both printed modes must be announced, got {parsed:#?}"
+                    );
+                    // Printed spell modes lower to one top-level ability each;
+                    // `mode_abilities` carries activated-modal and triggered-modal
+                    // payloads, not these parsed spell modes.
+                    assert_eq!(
+                        parsed.abilities.len(),
+                        2,
+                        "{name}: both printed modes must be kept, got {parsed:#?}"
+                    );
+                }
+                CardCheck::SorcerySpeedActivation => {
+                    assert!(
+                        parsed.abilities.iter().any(|ability| {
+                            ability.kind == AbilityKind::Activated
+                                && ability.activation_restrictions.contains(
+                                    &crate::types::ability::ActivationRestriction::AsSorcery,
+                                )
+                        }),
+                        "{name}: the activated ability keeps its sorcery-speed restriction"
+                    );
+                }
+                CardCheck::DevoidKeyword => {
+                    assert!(
+                        parsed
+                            .extracted_keywords
+                            .contains(&crate::types::keywords::Keyword::Devoid),
+                        "{name}: Devoid must survive the keyword line"
+                    );
+                }
+                CardCheck::ConditionalAlternativeCost => {
+                    assert!(
+                        parsed.casting_options.iter().any(|option| option.kind
+                            == crate::types::ability::SpellCastingOptionKind::AlternativeCost),
+                        "Mind Swords' conditional alternative cost must parse: {:?}",
+                        parsed.casting_options
+                    );
+                }
+                CardCheck::EachOpponentScope => {
+                    assert!(
+                        parsed
+                            .abilities
+                            .iter()
+                            .any(|ability| ability.player_scope == Some(PlayerFilter::Opponent)),
+                        "Bolas's +1 keeps its each-opponent seat scope"
+                    );
+                }
+            }
+        }
     }
 
     /// SHAPE — Carrion Wurm's verbatim Oracle text must preserve both the exact
@@ -31530,7 +34347,9 @@ mod tests {
             };
             assert!(
                 target.properties.contains(&FilterProp::Owned {
-                    controller: ControllerRef::DefendingPlayer,
+                    controller: ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    },
                 }),
                 "{name}: target must be owned by the defending player: {target:?}"
             );
@@ -32585,6 +35404,90 @@ mod tests {
             node = def.sub_ability.as_deref();
         }
     }
+
+    /// The first trigger's Attach operands, with whether its parent carries `forward_result`.
+    fn first_trigger_attach(
+        oracle: &str,
+        name: &str,
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> (bool, TargetFilter, TargetFilter) {
+        let strings = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            name,
+            &[],
+            &strings(types),
+            &strings(subtypes),
+        );
+        let mut parent_forwards = false;
+        let mut node = parsed.triggers.iter().find_map(|t| t.execute.as_deref());
+        while let Some(def) = node {
+            assert!(
+                !matches!(*def.effect, Effect::Unimplemented { .. }),
+                "{name}: {:?}",
+                def.effect
+            );
+            if let Effect::Attach {
+                attachment, target, ..
+            } = &*def.effect
+            {
+                return (parent_forwards, attachment.clone(), target.clone());
+            }
+            parent_forwards = def.forward_result;
+            node = def.sub_ability.as_deref();
+        }
+        panic!("{name}: no Attach under its trigger");
+    }
+
+    /// CR 400.7j + CR 701.3a: "attach ~ to it" after a battlefield move keeps the source as
+    /// the attachment (`OriginalSource`) and the moved card as the host.
+    #[test]
+    fn attach_source_to_moved_card_is_original_source_attachment() {
+        for (name, types, subtypes, oracle) in [
+            (
+                "Deathrender",
+                &["Artifact"][..],
+                &["Equipment"][..],
+                "Equipped creature gets +2/+2.\nWhenever equipped creature dies, you may put a creature card from your hand onto the battlefield and attach this Equipment to it.\nEquip {2}",
+            ),
+            (
+                "Last Voyage of the _____",
+                &["Enchantment"][..],
+                &[][..],
+                "When this enchantment enters, you may put a name sticker on it, then it becomes an Aura with enchant creature. Return a creature card from your graveyard to the battlefield and attach this Aura to it.\nEnchanted creature gets +2/+0 for each name sticker on this Aura with seven or fewer letters.\nWhen this Aura leaves the battlefield, sacrifice enchanted creature.",
+            ),
+            (
+                "Scythe of the Wretched",
+                &["Artifact"][..],
+                &["Equipment"][..],
+                "Equipped creature gets +2/+2.\nWhenever a creature dealt damage by equipped creature this turn dies, return that card to the battlefield under your control. Attach this Equipment to that creature.\nEquip {4}",
+            ),
+            (
+                "Nim Deathmantle",
+                &["Artifact"][..],
+                &["Equipment"][..],
+                "Equipped creature gets +2/+2, has intimidate, and is a black Zombie. (A creature with intimidate can't be blocked except by artifact creatures and/or creatures that share a color with it.)\nWhenever a nontoken creature is put into your graveyard from the battlefield, you may pay {4}. If you do, return that card to the battlefield and attach this Equipment to it.\nEquip {4}",
+            ),
+        ] {
+            let (parent_forwards, attachment, target) = first_trigger_attach(oracle, name, types, subtypes);
+            assert!(parent_forwards, "{name}: the move forwards its result");
+            assert_eq!(attachment, TargetFilter::OriginalSource, "{name}");
+            assert_eq!(target, TargetFilter::ParentTarget, "{name}");
+        }
+
+        let (_, attachment, _) = first_trigger_attach(
+            "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\nWhenever a creature an opponent controls enters, you may attach this Aura to that creature.",
+            "Prison Term",
+            &["Enchantment"],
+            &["Aura"],
+        );
+        assert_eq!(
+            attachment,
+            TargetFilter::SelfRef,
+            "no prior move: the Aura stays SelfRef"
+        );
+    }
 }
 
 /// Row 1.O — the die-result ROW grammar adds no arm that duplicates an existing
@@ -33248,7 +36151,7 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&mixed),
             "Or[Typed(Creature), Player] must be rejected"
         );
-        assert!(is_player_axis_filter(&mixed));
+        assert!(crate::parser::oracle_target::is_player_axis_filter(&mixed));
         assert!(!is_object_host_filter(&TargetFilter::And {
             filters: vec![creature.clone(), TargetFilter::Opponent],
         }));
@@ -33273,14 +36176,22 @@ mod loyalty_symbol_effect_tests {
             TargetFilter::EventTargetController,
             TargetFilter::ParentTargetController,
             TargetFilter::ParentTargetOwner,
-            TargetFilter::DefendingPlayer,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
             TargetFilter::Owner,
             TargetFilter::AllPlayers,
             TargetFilter::Not {
                 filter: Box::new(TargetFilter::Player),
             },
         ] {
-            assert!(is_player_axis_filter(&filter), "{filter:?}");
+            assert!(
+                crate::parser::oracle_target::is_player_axis_filter(&filter),
+                "{filter:?}"
+            );
             assert!(!is_object_host_filter(&filter), "{filter:?}");
         }
 

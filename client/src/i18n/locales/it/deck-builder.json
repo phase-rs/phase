@@ -74,6 +74,9 @@
     "saveMine": "Salva la mia versione"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Foil inciso",
+    "finishSurge": "Ondata foil",
     "moveToSideboard": "Sposta una {{name}} nella sideboard",
     "moveToMain": "Sposta una {{name}} nel mazzo principale",
     "removeOne": "Rimuovi una {{name}}",
@@ -88,6 +91,8 @@
     "unsupportedExpand_other": "{{count}} meccaniche non supportate; espandi dettagli",
     "unsupportedTitle_one": "{{count}} meccanica non supportata — clicca per espandere",
     "unsupportedTitle_other": "{{count}} meccaniche non supportate — clicca per espandere",
+    "unsupportedReasonsHeading": "Perché questa carta non è supportata",
+    "parseItemUnsupported": "Non supportata",
     "moveToTarget": "Sposta una {{name}} in {{target}}"
   },
   "grid": {
@@ -258,6 +263,10 @@
     "banned": "Bandita",
     "restricted": "Ristretta",
     "notLegal": "Non legale"
+  },
+  "finish": {
+    "label": "Finitura",
+    "normal": "Normale"
   },
   "contextMenu": {
     "chooseArt": "Scegli illustrazione…",

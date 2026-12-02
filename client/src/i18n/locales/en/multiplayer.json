@@ -47,6 +47,7 @@
     "disconnected": "Disconnected"
   },
   "connectionToast": {
+    "lobbyOnly": "This server only supports lobby traffic.",
     "opponentDisconnected": "Opponent disconnected",
     "forfeitCountdown": "— {{seconds}}s to forfeit",
     "retry": "Retry",
@@ -256,6 +257,7 @@
     "commanderDamage": "Commander Damage",
     "poisonCounters": "Poison Counters",
     "playerSeats": "Player Seats",
+    "archenemySeat": "Archenemy",
     "seat": "Seat {{number}}",
     "youHost": "You (Host)",
     "ai": "AI",

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
 import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
@@ -157,7 +158,7 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
 
     stableCountRef.current = 0;
     prevRectsRef.current = new Map();
-    let rafId: number;
+    let rafId = 0;
 
     function poll() {
       const currentRects = new Map<string, DOMRect>();
@@ -169,14 +170,15 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
           if (currentRects.has(selector)) continue;
           const el = document.querySelector(selector);
           if (!el) continue;
-          const rect = el.getBoundingClientRect();
+          const rect = visibleRect(el);
           currentRects.set(selector, rect);
           const prev = prevRectsRef.current.get(selector);
           if (
             !prev ||
             Math.abs(prev.left - rect.left) > 0.5 ||
             Math.abs(prev.top - rect.top) > 0.5 ||
-            Math.abs(prev.width - rect.width) > 0.5
+            Math.abs(prev.width - rect.width) > 0.5 ||
+            Math.abs(prev.height - rect.height) > 0.5
           ) {
             changed = true;
           }
@@ -214,11 +216,27 @@ function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
       // Stop polling after 10 stable frames
       if (stableCountRef.current < 10) {
         rafId = requestAnimationFrame(poll);
+      } else {
+        rafId = 0;
       }
     }
 
+    const restartPolling = () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      stableCountRef.current = 0;
+      rafId = requestAnimationFrame(poll);
+    };
+
     rafId = requestAnimationFrame(poll);
-    return () => cancelAnimationFrame(rafId);
+    // A scroll moves an arc's ends without changing the arcs: the stack panel
+    // scrolls its pile when it is too short for all of it (#11119). As in
+    // `useRafPositions`, a capture-phase `scroll` listener sees scrolls inside
+    // inner containers, and restarts the polling that had settled.
+    window.addEventListener("scroll", restartPolling, true);
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      window.removeEventListener("scroll", restartPolling, true);
+    };
   }, [arcs]);
 
   return positions;

@@ -92,9 +92,11 @@ impl HeadWindowProbe {
     }
 }
 
-/// The players an anaphoric controller phrase can bind to, read from the parse
-/// context (`ParseContext::player_antecedents`) or supplied by a named seed.
-/// `None` means no antecedent is in scope.
+/// The referents an anaphor in a captured clause may bind to — the players an
+/// anaphoric controller phrase names and the object a possessive-pronoun
+/// characteristic names — read from the parse context
+/// (`ParseContext::player_antecedents`) or supplied by a named seed. `None`
+/// means no antecedent is in scope.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PlayerAntecedents {
     /// CR 608.2c + CR 115.1a: the player the effect chain itself declared, the
@@ -108,6 +110,10 @@ pub(crate) struct PlayerAntecedents {
     pub third_person: Option<ControllerRef>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
+    /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
+    /// ("its power") in a where-X definition names — the characteristic twin of
+    /// `object_controller`; `None` keeps the `Source` default.
+    pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
 
 impl PlayerAntecedents {
@@ -142,6 +148,18 @@ impl PlayerAntecedents {
     pub(crate) fn basic_land_type_count() -> Self {
         PlayerAntecedents {
             third_person: Some(ControllerRef::TargetPlayer),
+            ..Default::default()
+        }
+    }
+
+    /// CR 608.2k: only the characteristic rung of `ctx`'s antecedents. The
+    /// count slot's where-X binder (`oracle_util::parse_count_slot`) reads
+    /// "its power" against the trigger's "it" antecedent, but it has never
+    /// threaded the player rungs, and threading them would rebind relative
+    /// controller phrases outside this class.
+    pub(crate) fn characteristic_owner_only(ctx: &ParseContext) -> Self {
+        PlayerAntecedents {
+            characteristic_pronoun_owner: ctx.player_antecedents().characteristic_pronoun_owner,
             ..Default::default()
         }
     }
@@ -393,6 +411,50 @@ pub enum SpellAnaphorBinding {
     EventSource,
 }
 
+/// Which object "it" names in a "for each <type> blocking it" quantity —
+/// see [`ParseContext::blocking_it_subject`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockItSubject {
+    /// The ability's source object (legacy default).
+    Source,
+    /// The trigger event's subject, read through the unannounced
+    /// `ParentTarget` narrowing at resolution.
+    EventSubject,
+}
+
+/// CR 608.2c + CR 607.2a: the prior clauses of the current clause's OWN resolution chain (and, for a nested delayed / reflexive / continuation body, its enclosing chain), each treated as a potential tracked-set publisher because runtime publication is generic (`publish_tracked_set_for_resolution`). Distinguishes "no prior publisher"
+/// (the linked-ability LTB return `detect_etb_exile_ltb_return` pairs) from
+/// "only non-exile publishers" (the linked-exile return, `linked_exile_return_binding`: the source's linked exile when the return is printed on the source, the `Exiled`-caused chain members when an effect creates it) and "an exile producer" (same-chain binding).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChainPriorPublishers {
+    /// No earlier clause in the chain (or its enclosing chain).
+    #[default]
+    Absent,
+    /// Earlier clauses exist, and none of them is an exile producer.
+    NonExileOnly,
+    /// At least one earlier clause is an exile producer
+    /// (`clause_ir_is_exile_producer`).
+    IncludesExile,
+}
+
+impl ChainPriorPublishers {
+    /// Lattice join: `Absent < NonExileOnly < IncludesExile`.
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::IncludesExile, Self::IncludesExile | Self::NonExileOnly | Self::Absent)
+            | (Self::NonExileOnly | Self::Absent, Self::IncludesExile) => Self::IncludesExile,
+            (Self::NonExileOnly, Self::NonExileOnly | Self::Absent)
+            | (Self::Absent, Self::NonExileOnly) => Self::NonExileOnly,
+            (Self::Absent, Self::Absent) => Self::Absent,
+        }
+    }
+
+    /// Whether an earlier clause of the chain is an exile producer.
+    pub fn includes_exile(self) -> bool {
+        matches!(self, Self::IncludesExile)
+    }
+}
+
 /// CR 601.2c + CR 608.2c: the target slots announced by the earlier clauses of
 /// an effect chain, for resolving a demonstrative ("that creature") to the
 /// declared slot it names. Only the stable prefix is numbered: once a clause
@@ -502,12 +564,31 @@ pub enum ConditionObjectAntecedent {
     BlockedAttacker,
 }
 
+/// CR 608.2k: which grammatical positions `ParseContext::object_pronoun_ref`
+/// may bind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectPronounRole {
+    /// Antecedent may bind both subject-position ("it deals ...") and
+    /// object-position ("destroy it") pronouns.
+    #[default]
+    SubjectAndObject,
+    /// Antecedent is strictly the trigger's grammatical object recipient
+    /// (active-voice "Whenever ~ deals combat damage to a creature", e.g. Phage;
+    /// the planeswalker-recipient form is a synthetic parser control whose
+    /// nearest printed clause is Questing Beast's "deals combat damage to an
+    /// opponent"): object-position pronouns bind to it, while subject-position
+    /// "it" falls through to `ctx.subject` (the dealer).
+    ObjectOnly,
+}
+
 /// Unified parsing context — threaded through all parser branches for
 /// pronoun/reference resolution ("it", "that creature", "that many").
 ///
 /// Callers set only the fields they need; all fields are Default-able (D-02).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParseContext {
+    /// CR 509.3b: the trigger condition binds the attacker in a block pair.
+    pub blocking_rider_antecedent: Option<TargetFilter>,
     /// The current subject (resolved target — "it", "that creature").
     pub subject: Option<TargetFilter>,
     /// Card name for self-reference (~) normalization.
@@ -555,6 +636,11 @@ pub struct ParseContext {
     /// under-expresses the referent axis): a chain-set cause or the ability's
     /// own targets (CR 608.2c + CR 115.1).
     pub bare_card_aggregate_source: Option<BareCardAggregateBinding>,
+    /// CR 608.2c: the type of the chain-published chosen set that a
+    /// demonstrative population ("the total power of those creatures") in this
+    /// body restates. Set only by a pass that has proven the antecedent — the
+    /// per-opponent choice rule reading its supported copy continuation.
+    pub chosen_set_population: Option<crate::types::ability::TypeFilter>,
     /// CR 611.2a: the durational scope the clause currently being lowered stated
     /// at a printed position the clause BODY can no longer see, because the
     /// positional strip seams peel it before the body parser runs.
@@ -637,11 +723,26 @@ pub struct ParseContext {
     /// card text or a DELAYED trigger created from a resolving effect chain. Gates
     /// delayed-only anaphoric subject resolution; see [`TriggerConditionScope`].
     pub trigger_condition_scope: TriggerConditionScope,
+    /// CR 603.7a + CR 109.4 (Matt R7-F5): while parsing a delayed-trigger
+    /// BODY whose temporal binding will stamp `ChosenPlayer { index }` as
+    /// the body's first player target at creation (delayed_trigger.rs), the
+    /// index the attack-endpoint bridge may resolve against that stamp.
+    /// `None` everywhere else — an immediate Choose→conditional has no
+    /// stamp, so bridging its `ChosenPlayer` endpoint to `PlayerScope::Target`
+    /// would consult no player or an unrelated declared target. Set with
+    /// save/set/restore at both temporal sites (prefix and suffix); inherited
+    /// — never reset — by [`ParseContext::clone_throwaway`], because every
+    /// probe taken under it parses the same stamped body.
+    pub stamped_delayed_chosen_player: Option<u8>,
     /// CR 608.2k + CR 601.2a: Event object that bare object pronouns in the
     /// current trigger body ("it", "them") should bind to. Spell-cast triggers
     /// set this to `TriggeringSource` so "Whenever you cast a spell, put it ..."
     /// moves the spell on the stack, not the trigger source or a parent target.
     pub object_pronoun_ref: Option<TargetFilter>,
+    /// CR 608.2k: Grammatical positions that `object_pronoun_ref` may bind
+    /// (`SubjectAndObject` by default; `ObjectOnly` for active-voice damage
+    /// triggers so subject-position "it deals ..." still binds to the dealer).
+    pub object_pronoun_role: ObjectPronounRole,
     /// CR 509.3c + CR 608.2k: what `object_pronoun_ref` names, when the pinned
     /// `TargetFilter` alone doesn't say it. `ParentTarget` is also the ordinary
     /// "it" of a spell's earlier target; under a bare "becomes blocked" trigger
@@ -794,6 +895,14 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
+    /// "choose a <characteristic> card name" instruction of this effect chain
+    /// ("nonland" → `TypeFilter::Non(Land)`), which `ChoiceType::CardName`
+    /// cannot carry. A later "… with that name" consumer that would let an
+    /// answer outside the characteristic act fails closed while this is
+    /// `Some`. Threaded across chunks beside `pending_choice_type`; parse-time
+    /// accumulator, never serialized.
+    pub pending_card_name_characteristic: Option<crate::types::ability::TypeFilter>,
     /// CR 105.4: gate for the printed chosen-colour object-filter qualifier.
     /// See `ChosenColorQualifierScope`, including its clone-inheritance rule.
     pub chosen_color_qualifier: ChosenColorQualifierScope,
@@ -940,22 +1049,30 @@ pub struct ParseContext {
     /// parsing leaves this false so bare "it" defaults to SelfRef instead of
     /// inventing a parent target.
     pub parent_target_available: bool,
-    /// CR 608.2c + CR 406.6 + CR 607.2a: Whether the current effect-chain
-    /// chunk has an EARLIER clause (in the SAME resolution chain) that
-    /// produces an exile — a `ChangeZone`/`ChangeZoneAll` to `Zone::Exile`,
-    /// `ExileTop`, `Dig { destination: Some(Zone::Exile), .. }`,
-    /// `ExileFromTopUntil`, or any other exile-producer shape recognized by
-    /// `chain_clause_is_exile_producer`. When true, a singular "the exiled
-    /// card" anaphor in a LATER clause of this chain refers to that
-    /// same-chain exile and keeps its pre-existing same-chain binding
-    /// (`TrackedSet{0}` / `ParentTarget`). When false, the referenced exile
-    /// happened in an earlier, SEPARATELY-RESOLVED ability (e.g. an ETB
-    /// Imprint or synthesized Hideaway ETB), so the anaphor must bind
-    /// durably via `TargetFilter::ExiledBySource` (CR 607.1 linked
-    /// abilities) instead. Seeded per top-level `parse_effect_chain_ir` call
-    /// from the chain-local clause accumulator; defaults `false` via
-    /// `derive(Default)` so standalone clause parsing is unaffected.
-    pub chain_has_prior_exile_producer: bool,
+    /// CR 608.2c + CR 406.6 + CR 607.2a: What the EARLIER clauses of the
+    /// current effect-chain chunk (in the SAME resolution chain, joined with
+    /// the enclosing chain's state for a nested body) publish — see
+    /// [`ChainPriorPublishers`]. `IncludesExile` when one of them produces an
+    /// exile — a `ChangeZone`/`ChangeZoneAll` to `Zone::Exile`, `ExileTop`,
+    /// `Dig { destination: Some(Zone::Exile), .. }`, `ExileFromTopUntil`, or
+    /// any other exile-producer shape recognized by
+    /// `chain_clause_is_exile_producer`: a singular "the exiled card" anaphor
+    /// in a LATER clause of this chain then refers to that same-chain exile
+    /// and keeps its pre-existing same-chain binding (`TrackedSet{0}` /
+    /// `ParentTarget`). Otherwise the referenced exile happened in an
+    /// earlier, SEPARATELY-RESOLVED ability (e.g. an ETB Imprint or
+    /// synthesized Hideaway ETB), so the singular anaphor binds durably via
+    /// `TargetFilter::ExiledBySource` (CR 607.1 linked abilities), and a
+    /// return over `NonExileOnly` publishers binds the cards the linked
+    /// exile put into exile (`linked_exile_return_binding`: `ExiledBySource`
+    /// when printed on the source, the `Exiled`-caused members of the chain
+    /// set when an effect creates it). Seeded per
+    /// top-level `parse_effect_chain_ir` call from the chain-local clause
+    /// accumulator; defaults to `Absent` via `derive(Default)` so standalone
+    /// clause parsing is unaffected.
+    pub chain_prior_publishers: ChainPriorPublishers,
+    /// Producer action for a bare, during-resolution cast from the prior batch.
+    pub bare_cast_batch_cause: Option<crate::types::ability::ThisWayCause>,
     /// CR 608.2c: The current effect-chain chunk's MOST-RECENT prior object
     /// referent is a just-created token (Token/CopyTokenOf/Populate), so a bare
     /// "it" anaphor in this chunk binds to that token (`TargetFilter::LastCreated`)
@@ -983,6 +1100,8 @@ pub struct ParseContext {
     /// `parse_target` binding (Embercleave's Equipment-ETB `ParentTarget`; Aura
     /// Graft's chained-referent `ParentTarget`).
     pub source_becomes_attachment_in_chain: bool,
+    /// CR 400.7j + CR 608.2c: the chain's most recent emitted instruction put a card onto the battlefield, so a following "it" can name that moved card.
+    pub prior_clause_moves_to_battlefield: bool,
     /// CR 608.2c: Full lowercased effect-chain text for cross-clause features
     /// like cultivate/Final-Parting split-destination detection on a search
     /// clause that does not include the put-destination phrase in its chunk.
@@ -1151,7 +1270,7 @@ pub struct ParseContext {
     /// THIS revealed player's hand instead of the exile-only
     /// `TargetFilter::ExiledBySource` default — no exile ever happened, so
     /// `ExiledBySource` would resolve to an empty set and silently swallow the
-    /// cast permission. Mirrors `chain_has_prior_exile_producer`'s same-chain
+    /// cast permission. Mirrors `chain_prior_publishers`' same-chain
     /// scan, but for the hand-reveal producer shape. `None` when no such
     /// producer exists in this chain, or during standalone clause parsing.
     pub chain_prior_hand_reveal_target: Option<TargetFilter>,
@@ -1188,7 +1307,7 @@ pub struct ParseContext {
     /// (look at the top N cards of YOUR library without exiling/moving them).
     /// The bare "from among them" cast anaphor that follows must route to the
     /// one-shot during-resolution cast (CR 608.2g), not the exile-and-grant
-    /// lingering path. Mirrors `chain_has_prior_exile_producer`.
+    /// lingering path. Mirrors `chain_prior_publishers`.
     // CR 608.2g + CR 701.20e
     pub chain_prior_self_library_peek: bool,
     /// CR 608.2c: the stop filter of the most recent earlier same-chain
@@ -1249,11 +1368,14 @@ pub struct ParseContext {
     pub trigger_condition_objects: TriggerConditionObjects,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
     /// characteristic binds to while this context is active. Set ONLY by
-    /// quantity interpreters parsing a clause whose subject position is known
-    /// (`parse_where_x_quantity_expression_with_owner`, for boon-granted
-    /// "it"/"that" perpetual tails, where the pronoun names the triggering
-    /// object). `None` (the default every other caller carries) preserves the
-    /// long-standing `Source` binding. Explicit self-references ("~'s",
+    /// quantity interpreters parsing a clause whose subject position is known:
+    /// the explicit owner of `parse_where_x_quantity_expression_with_owner`
+    /// (boon-granted "it"/"that" perpetual tails, where the pronoun names the
+    /// triggering object), or the antecedent rung
+    /// `PlayerAntecedents::characteristic_pronoun_owner` (a where-X tail in a
+    /// trigger body whose "it" names the trigger event's object). `None` (the
+    /// default every other caller carries) preserves the long-standing `Source`
+    /// binding. Explicit self-references ("~'s",
     /// "this creature's") NEVER consult this field — only the four genuinely
     /// anaphoric pronoun surfaces do.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
@@ -1309,6 +1431,13 @@ impl ParseContext {
                 }
                 _ => ControllerRef::ParentTargetController,
             }),
+            // CR 608.2k: "its" names the same object "it" does. Delegate to the
+            // single pronoun authority, so a nearer antecedent (a parent target,
+            // the source) keeps today's `Source` binding and only an "it" that
+            // names the trigger event's object moves the characteristic there.
+            characteristic_pronoun_owner: (crate::parser::oracle_effect::resolve_it_pronoun(self)
+                == TargetFilter::TriggeringSource)
+                .then_some(ObjectScope::EventSource),
         }
     }
 
@@ -1337,6 +1466,7 @@ impl ParseContext {
             relative_player_scope: self.relative_player_scope.clone(),
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
+            trigger_condition_scope: self.trigger_condition_scope,
             ..Self::default()
         }
     }
@@ -1427,6 +1557,45 @@ impl ParseContext {
         }
     }
 
+    /// CR 608.2k: which object "it" names in a "for each <type> blocking it"
+    /// quantity.
+    ///
+    /// `Source` is the legacy default — self-triggers and self-effects
+    /// ("Whenever this creature becomes blocked …", Gang of Elk) and every
+    /// shape whose antecedent cannot be positively established (including all
+    /// context-free entries, which see a default context). The default keeps
+    /// every existing parse byte-identical; the census remains the backstop
+    /// for shapes it misreads (announced-target "it", mixed pinning).
+    ///
+    /// `EventSubject` fires only when the context positively establishes the
+    /// trigger event's subject: the condition stamps a blocked attacker with
+    /// a non-self subject, the pronoun anaphor pins "it" to the unannounced
+    /// `ParentTarget` and no nearer chain object (She-Hulk, Wallbreaker;
+    /// Spined Sliver).
+    pub(crate) fn blocking_it_subject(&self) -> BlockItSubject {
+        let event_subject =
+            // CR 509.3c: a bare "<creature> becomes blocked" condition with a
+            // non-self subject (self, "becomes blocked by", and fused heads
+            // are excluded at the stamp site — no trigger-mode check needed).
+            self.condition_object_antecedent == Some(ConditionObjectAntecedent::BlockedAttacker)
+            // The anaphor authority pinned "it" to the ParentTarget anaphor …
+            && self.object_pronoun_ref == Some(TargetFilter::ParentTarget)
+            // … which no announced target backs (those stay on the legacy
+            // source reading; no printed card pairs them with "blocking it").
+            && self.chain_declared_object_target.is_none()
+            && self.chain_prior_chosen_target.is_none()
+            && !self.parent_target_available
+            // … and no nearer chain object competes (mirror the census guards).
+            && !self.token_created_in_chain
+            && self.chain_prior_mass_population.is_none()
+            && !self.chain_prior_publishers.includes_exile();
+        if event_subject {
+            BlockItSubject::EventSubject
+        } else {
+            BlockItSubject::Source
+        }
+    }
+
     /// Execute `f` with a temporary relative-player scope, restoring the prior
     /// value on return. Replaces thread-local ScopeGuard RAII pattern.
     pub fn with_player_scope<R>(
@@ -1478,9 +1647,14 @@ impl ParseContext {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let prev = self.object_pronoun_ref.replace(antecedent);
+        let prev_role = std::mem::replace(
+            &mut self.object_pronoun_role,
+            ObjectPronounRole::SubjectAndObject,
+        );
         let prev_antecedent = self.condition_object_antecedent.take();
         let result = f(self);
         self.object_pronoun_ref = prev;
+        self.object_pronoun_role = prev_role;
         self.condition_object_antecedent = prev_antecedent;
         result
     }
@@ -1490,6 +1664,7 @@ impl ParseContext {
 mod tests {
     use super::*;
     use crate::parser::oracle_nom::target::{ControllerForm, ControllerTense};
+    use crate::types::ability::AttackRelationReading;
     use crate::types::ability::TypedFilter;
 
     fn fallback(text: &str) -> OracleDiagnostic {
@@ -1549,6 +1724,7 @@ mod tests {
         for enclosing in [None, Some(TargetFilter::TriggeringSource)] {
             let mut ctx = ParseContext {
                 object_pronoun_ref: enclosing.clone(),
+                object_pronoun_role: ObjectPronounRole::ObjectOnly,
                 condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
                 ..ParseContext::default()
             };
@@ -1556,6 +1732,7 @@ mod tests {
                 (
                     ctx.object_pronoun_ref.clone(),
                     ctx.condition_object_antecedent,
+                    ctx.object_pronoun_role,
                 )
             });
             assert_eq!(
@@ -1569,6 +1746,11 @@ mod tests {
                 "the companion antecedent label is cleared for the span"
             );
             assert_eq!(
+                seen.2,
+                ObjectPronounRole::SubjectAndObject,
+                "the companion pronoun role resets to SubjectAndObject for the nearer pin"
+            );
+            assert_eq!(
                 ctx.object_pronoun_ref, enclosing,
                 "the enclosing antecedent must be restored, including when it was None"
             );
@@ -1576,6 +1758,11 @@ mod tests {
                 ctx.condition_object_antecedent,
                 Some(ConditionObjectAntecedent::BlockedAttacker),
                 "and so must its companion label"
+            );
+            assert_eq!(
+                ctx.object_pronoun_role,
+                ObjectPronounRole::ObjectOnly,
+                "and so must its companion pronoun role"
             );
         }
     }
@@ -1627,6 +1814,70 @@ mod tests {
         assert_eq!(seen, Some(ControllerRef::TargetPlayer));
         assert_eq!(ctx.target_selection_mode, TargetSelectionMode::Chosen);
         assert_eq!(ctx.diagnostics, vec![fallback("sub-parse")]);
+    }
+
+    /// CR 608.2k: "blocking it" binds the trigger event's subject only when
+    /// the condition stamps a blocked attacker with a non-self subject, the
+    /// pronoun pins to the unannounced ParentTarget, and no nearer chain
+    /// object competes. Everything else keeps the legacy source reading.
+    #[test]
+    fn blocking_it_subject_binds_event_subject_only_when_established() {
+        let event_ctx = ParseContext {
+            in_trigger: true,
+            subject: Some(TargetFilter::Typed(TypedFilter::creature())),
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
+            trigger_condition_objects: TriggerConditionObjects::NotSourceOnly,
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            event_ctx.blocking_it_subject(),
+            BlockItSubject::EventSubject,
+            "She-Hulk shape: unannounced event anaphor"
+        );
+
+        // Self shape (Gang of Elk): no stamp, source subject.
+        let self_ctx = ParseContext {
+            in_trigger: true,
+            subject: Some(TargetFilter::SelfRef),
+            trigger_condition_objects: TriggerConditionObjects::SourceOnly,
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            self_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "self shape keeps the legacy source reading"
+        );
+
+        // Context-free entries see a default context: legacy preserved.
+        assert_eq!(
+            ParseContext::default().blocking_it_subject(),
+            BlockItSubject::Source,
+            "default context keeps the legacy source reading"
+        );
+
+        // An announced target backing the anaphor stays legacy (no printed
+        // card pairs it with "blocking it"; the census backstops).
+        let announced_ctx = ParseContext {
+            chain_declared_object_target: Some(TargetFilter::ParentTarget),
+            ..event_ctx.clone()
+        };
+        assert_eq!(
+            announced_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "announced anaphor stays legacy"
+        );
+
+        // A nearer chain object competes: legacy.
+        let token_ctx = ParseContext {
+            token_created_in_chain: true,
+            ..event_ctx.clone()
+        };
+        assert_eq!(
+            token_ctx.blocking_it_subject(),
+            BlockItSubject::Source,
+            "nearer chain object keeps legacy"
+        );
     }
 
     #[test]
@@ -1813,10 +2064,14 @@ mod tests {
             assert_eq!(
                 bind(
                     ctx,
-                    ControllerSubject::Direct(ControllerRef::DefendingPlayer),
+                    ControllerSubject::Direct(ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current
+                    }),
                     ControllerTense::Past
                 ),
-                Some(ControllerRef::DefendingPlayer)
+                Some(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current
+                })
             );
         }
 
@@ -1896,5 +2151,114 @@ mod tests {
                 Some(expected_they)
             );
         }
+    }
+
+    /// CR 608.2k + CR 608.2c: the characteristic rung mirrors the single "it"
+    /// authority (`resolve_it_pronoun`). It names the trigger event's object
+    /// only where bare "it" does; every nearer or self antecedent leaves it
+    /// `None`, which keeps the `Source` default.
+    #[test]
+    fn characteristic_pronoun_owner_mirrors_it_pronoun() {
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let event_object = Some(ObjectScope::EventSource);
+        for (label, ctx, expected) in [
+            (
+                "typed creature trigger subject",
+                ParseContext {
+                    subject: Some(creature.clone()),
+                    ..Default::default()
+                },
+                event_object,
+            ),
+            (
+                "enchanted/equipped creature trigger subject",
+                ParseContext {
+                    subject: Some(TargetFilter::AttachedTo),
+                    ..Default::default()
+                },
+                event_object,
+            ),
+            (
+                "self subject, explicit triggering-source anaphor",
+                ParseContext {
+                    subject: Some(TargetFilter::SelfRef),
+                    object_pronoun_ref: Some(TargetFilter::TriggeringSource),
+                    ..Default::default()
+                },
+                event_object,
+            ),
+            ("no subject", ParseContext::default(), None),
+            (
+                "self subject",
+                ParseContext {
+                    subject: Some(TargetFilter::SelfRef),
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "any subject",
+                ParseContext {
+                    subject: Some(TargetFilter::Any),
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "cost-paid anchor",
+                ParseContext {
+                    subject: Some(TargetFilter::CostPaidObject),
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "typed subject, nearer self anaphor",
+                ParseContext {
+                    subject: Some(creature.clone()),
+                    object_pronoun_ref: Some(TargetFilter::SelfRef),
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "typed subject, nearer parent-target anaphor",
+                ParseContext {
+                    subject: Some(creature.clone()),
+                    object_pronoun_ref: Some(TargetFilter::ParentTarget),
+                    ..Default::default()
+                },
+                None,
+            ),
+        ] {
+            assert_eq!(
+                ctx.player_antecedents().characteristic_pronoun_owner,
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    /// CR 608.2k: the count slot's seed carries only the characteristic rung;
+    /// every player rung stays empty so relative controller phrases keep their
+    /// context-free binding.
+    #[test]
+    fn characteristic_owner_only_seed_carries_only_the_rung() {
+        let ctx = ParseContext {
+            subject: Some(TargetFilter::Typed(TypedFilter::creature())),
+            relative_player_scope: Some(ControllerRef::ScopedPlayer),
+            ..Default::default()
+        };
+        assert_eq!(
+            PlayerAntecedents::characteristic_owner_only(&ctx),
+            PlayerAntecedents {
+                characteristic_pronoun_owner: Some(ObjectScope::EventSource),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            PlayerAntecedents::characteristic_owner_only(&ParseContext::default()),
+            PlayerAntecedents::default()
+        );
     }
 }

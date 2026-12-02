@@ -74,6 +74,9 @@
     "saveMine": "自分のバージョンを保存"
   },
   "card": {
+    "finishFoil": "フォイル",
+    "finishEtched": "エッチング・フォイル",
+    "finishSurge": "サージ・フォイル",
     "moveToSideboard": "{{name}}を1枚サイドボードへ移動",
     "moveToMain": "{{name}}を1枚メインデッキへ移動",
     "moveToTarget": "{{name}}を1枚{{target}}へ移動",
@@ -88,7 +91,9 @@
     "unsupportedExpand_one": "未対応メカニック{{count}}件。詳細を展開",
     "unsupportedExpand_other": "未対応メカニック{{count}}件。詳細を展開",
     "unsupportedTitle_one": "未対応メカニック{{count}}件 — クリックして展開",
-    "unsupportedTitle_other": "未対応メカニック{{count}}件 — クリックして展開"
+    "unsupportedTitle_other": "未対応メカニック{{count}}件 — クリックして展開",
+    "unsupportedReasonsHeading": "このカードが未対応の理由",
+    "parseItemUnsupported": "未対応"
   },
   "grid": {
     "allFormats": "すべて",
@@ -258,6 +263,10 @@
     "banned": "禁止",
     "restricted": "制限",
     "notLegal": "使用不可"
+  },
+  "finish": {
+    "label": "仕上げ",
+    "normal": "通常"
   },
   "contextMenu": {
     "chooseArt": "アートを選択…",

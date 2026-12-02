@@ -47,6 +47,7 @@
     "disconnected": "Getrennt"
   },
   "connectionToast": {
+    "lobbyOnly": "Dieser Server unterstützt nur Lobby-Verbindungen.",
     "opponentDisconnected": "Gegner getrennt",
     "forfeitCountdown": "— {{seconds}}s bis zur Aufgabe",
     "retry": "Erneut versuchen",
@@ -256,6 +257,7 @@
     "commanderDamage": "Kommandeurschaden",
     "poisonCounters": "Giftmarken",
     "playerSeats": "Spielerplätze",
+    "archenemySeat": "Archenemy",
     "seat": "Platz {{number}}",
     "youHost": "Du (Host)",
     "ai": "KI",

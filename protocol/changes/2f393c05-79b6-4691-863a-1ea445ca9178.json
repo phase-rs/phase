@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Remove the ExileWithEnergyCost casting permission; a during-resolution paid cast offer and its exile permission now carry a non-mana alternative cost (alternative_cost on GraveyardPaidCast, alt_ability_cost on ExileWithAltCost). Old peers cannot read the new offer or permission field and would cast for the wrong cost."
+}

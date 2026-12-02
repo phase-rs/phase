@@ -47,6 +47,7 @@
     "disconnected": "Desconectado"
   },
   "connectionToast": {
+    "lobbyOnly": "Este servidor só aceita conexões com o lobby.",
     "opponentDisconnected": "Oponente desconectado",
     "forfeitCountdown": "— {{seconds}}s para desistir",
     "retry": "Tentar novamente",
@@ -256,6 +257,7 @@
     "commanderDamage": "Dano de Comandante",
     "poisonCounters": "Marcadores de veneno",
     "playerSeats": "Assentos de Jogadores",
+    "archenemySeat": "Archenemy",
     "seat": "Assento {{number}}",
     "youHost": "Você (Anfitrião)",
     "ai": "IA",
