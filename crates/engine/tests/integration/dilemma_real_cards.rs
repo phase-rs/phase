@@ -403,7 +403,8 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
 /// ability and The Caretaker's resolution cast miss the prototype option
 /// (CR 718.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
 /// power instead of last-known power after she leaves (CR 608.2h). Palantír
-/// of Orthanc and Grizzly Bears control for a different marker and no gap.
+/// of Orthanc (`wrong_object`) is the reach-guard marked face and Grizzly Bears
+/// the unmarked control.
 #[test]
 fn all_nine_dilemma_class_cards_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
