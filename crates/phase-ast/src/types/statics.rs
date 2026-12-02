@@ -1965,6 +1965,15 @@ pub enum StaticMode {
         /// zeros the spell's mana cost and routes this cost through
         /// `pay_additional_cost` (mirrors the `ExileWithAltAbilityCost` flow).
         alt_cost: Option<AbilityCost>,
+        /// CR 611.3d + CR 400.7b + CR 608.2c: "If you cast a <quality> spell this way,
+        /// it gains <modifications> [<duration>]" (Thundermane Dragon). Latched at
+        /// announcement and applied at finalization by the same rider loop as
+        /// `GraveyardCastPermission::enters_modifications`.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::types::ability::PendingEntersModifications::is_empty"
+        )]
+        enters_modifications: crate::types::ability::PendingEntersModifications,
     },
     /// CR 702.170a + CR 702.170f: GRANT half of plot-from-library — "The top
     /// card of your library has plot." The top card of the controller's library
@@ -3850,6 +3859,10 @@ impl fmt::Display for StaticMode {
                 alt_cost,
                 library,
                 mana_spend_permission,
+                // CR 611.3d: the gains-rider payload rides on serde, not the
+                // Display round-trip (mirrors `GraveyardCastPermission`'s
+                // `enters_modifications`); FromStr defaults it to empty.
+                enters_modifications: _,
             } => {
                 if *library != ControllerRef::You || mana_spend_permission.is_some() {
                     let payload = serde_json::to_string(&(
@@ -4444,6 +4457,7 @@ impl FromStr for StaticMode {
                 play_mode: CardPlayMode::Cast,
                 frequency: CastFrequency::Unlimited,
                 alt_cost: None,
+                enters_modifications: Default::default(),
             },
             s if s.starts_with("TopOfLibraryCastPermission(") => {
                 // Display form: "TopOfLibraryCastPermission(<play_mode>
@@ -4465,6 +4479,7 @@ impl FromStr for StaticMode {
                                 library,
                                 mana_spend_permission,
                                 alt_cost,
+                                enters_modifications: Default::default(),
                             }
                         },
                     ));
@@ -4487,6 +4502,7 @@ impl FromStr for StaticMode {
                     // CR 118.9: the alt_cost payload is preserved through serde,
                     // not the FromStr round-trip, so FromStr defaults to None.
                     alt_cost: None,
+                    enters_modifications: Default::default(),
                 }
             }
             // CR 702.170a grant + CR 702.170f permission markers; both nullary —
@@ -5186,6 +5202,7 @@ mod tests {
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
             mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+            enters_modifications: Default::default(),
         };
         assert_eq!(play.to_string().parse::<StaticMode>().unwrap(), play);
     }

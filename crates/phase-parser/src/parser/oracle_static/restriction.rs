@@ -4177,6 +4177,11 @@ pub(crate) fn try_parse_filtered_spend_any_type_to_cast(
 /// recognised via the existing `oracle_effect::try_parse_alt_cost_rider`
 /// helper and stamped into `StaticMode::TopOfLibraryCastPermission.alt_cost`.
 ///
+/// CR 611.3d: the optional gains rider (Thundermane Dragon: "If you cast a
+/// creature spell this way, it gains haste until end of turn.") is recognised
+/// on the perimeter forms by `top_of_library_gains_rider` and stamped into
+/// `StaticMode::TopOfLibraryCastPermission.enters_modifications`.
+///
 /// Also recognises the direct-object surface form — "you may [play|cast] the
 /// top card of your library[<gate>]" (The Lunar Whale) — in which the verb's
 /// object names the singular top card instead of bounding a filter with "from
@@ -4217,6 +4222,7 @@ pub(crate) fn try_parse_top_of_library_cast_permission(
         "you may play lands and cast spells from the top of your library",
     ) {
         let alt_cost = parse_top_of_library_alt_cost_rider(rest, text);
+        let enters_modifications = top_of_library_gains_rider(rest);
         let mut def = StaticDefinition::new(StaticMode::TopOfLibraryCastPermission {
             library: crate::types::ability::ControllerRef::You,
             mana_spend_permission: None,
@@ -4225,6 +4231,7 @@ pub(crate) fn try_parse_top_of_library_cast_permission(
             // shipping Bolas's Citadel form has no prefix → Unlimited).
             frequency,
             alt_cost,
+            enters_modifications,
         })
         .affected(TargetFilter::Any)
         .description(text.to_string());
@@ -4275,6 +4282,9 @@ pub(crate) fn try_parse_top_of_library_cast_permission(
             play_mode,
             frequency,
             alt_cost,
+            // The object form's fail-closed trailing validator admits no gains
+            // rider (no printed object-form card carries one).
+            enters_modifications: Default::default(),
         })
         .affected(TargetFilter::Any)
         .description(text.to_string());
@@ -4310,6 +4320,7 @@ pub(crate) fn try_parse_top_of_library_cast_permission(
     let (filter, _) = parse_type_phrase_folding(&cleaned);
 
     let alt_cost = parse_top_of_library_alt_cost_rider(trailing, text);
+    let enters_modifications = top_of_library_gains_rider(trailing);
 
     let mut def = StaticDefinition::new(StaticMode::TopOfLibraryCastPermission {
         library: crate::types::ability::ControllerRef::You,
@@ -4317,6 +4328,7 @@ pub(crate) fn try_parse_top_of_library_cast_permission(
         play_mode,
         frequency,
         alt_cost,
+        enters_modifications,
     })
     .affected(filter)
     .description(text.to_string());
@@ -4433,6 +4445,24 @@ fn is_bare_sentence_end(text: &str) -> bool {
     all_consuming(terminated(opt(tag::<_, _, OracleError<'_>>(".")), space0))
         .parse(text)
         .is_ok()
+}
+
+/// CR 611.3d + CR 608.2c: the "If you cast a <quality> spell this way, it gains …"
+/// rider at the head of a top-of-library permission's trailing text
+/// (Thundermane Dragon). Empty when absent or not fully consumed (the line
+/// keeps today's lowering). All rider grammar — the printed quality gate, the
+/// modifications and the stated duration — is the shared
+/// `oracle_effect::parse_cast_this_way_gains_rider` authority's; this helper
+/// only peels the leading sentence period and requires the rider to end the
+/// line.
+fn top_of_library_gains_rider(trailing: &str) -> crate::types::ability::PendingEntersModifications {
+    opt(terminated(tag::<_, _, OracleError<'_>>("."), space0))
+        .parse(trailing)
+        .ok()
+        .and_then(|(body, _)| super::oracle_effect::parse_cast_this_way_gains_rider(body))
+        .filter(|(rest, _)| is_bare_sentence_end(rest))
+        .map(|(_, rider)| rider)
+        .unwrap_or_default()
 }
 
 /// CR 118.9: Parse the alt-cost rider tail — "if you cast a spell this way,
@@ -4615,6 +4645,7 @@ fn try_parse_disjunctive_top_of_library_cast_permission(
     };
 
     let alt_cost = parse_top_of_library_alt_cost_rider(trailing, text);
+    let enters_modifications = top_of_library_gains_rider(trailing);
 
     let mut def = StaticDefinition::new(StaticMode::TopOfLibraryCastPermission {
         library: crate::types::ability::ControllerRef::You,
@@ -4622,6 +4653,7 @@ fn try_parse_disjunctive_top_of_library_cast_permission(
         play_mode: CardPlayMode::Play,
         frequency,
         alt_cost,
+        enters_modifications,
     })
     .affected(affected)
     .description(text.to_string());

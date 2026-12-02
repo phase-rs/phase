@@ -64147,6 +64147,7 @@ fn cast_this_way_enters_with_finality_counter_rider_parses() {
                     subtype: "Vampire".to_string(),
                 }],
                 cast_filter: None,
+                duration: None,
             },
         },
         "the type tail must lower to AddSubtype(Vampire)"
@@ -64596,6 +64597,9 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
         clause.condition.is_none(),
         "the \"this way\" prefix is a CR 608.2c back-reference, not a condition"
     );
+    // CR 611.2a: Strago's rider states no duration — the grant lasts until the
+    // end of the game.
+    assert_eq!(rider.duration, None, "Strago's rider states no duration");
 
     // Positive — the copy-route wording (The Mysterious Sphere): the quoted
     // sentence is not trigger-voiced, so it classifies as GrantAbility; the
@@ -64672,15 +64676,98 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
             .is_none(),
         "the no-quality wording must decline"
     );
-    // Negative — a stated duration has no carrier channel (CR 611.2a). Paired
-    // with the identical duration-free positive above.
+    // Positive — CR 611.3d: a stated "until end of turn" is carried on the
+    // rider payload (Thundermane Dragon's sentence), with and without the
+    // sentence period. Paired with the identical duration-free positive above.
+    for text in [
+        "if you cast a creature spell this way, it gains haste until end of turn",
+        "if you cast a creature spell this way, it gains haste until end of turn.",
+    ] {
+        let (remainder, rider) = parse_cast_this_way_gains_rider(text)
+            .unwrap_or_else(|| panic!("the duration-bound rider must parse for {text:?}"));
+        assert!(remainder.trim().is_empty(), "the rider consumes {text:?}");
+        assert_eq!(
+            rider,
+            crate::types::ability::PendingEntersModifications {
+                modifications: vec![ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste
+                }],
+                cast_filter: Some(TargetFilter::Typed(
+                    TypedFilter::default().with_type(TypeFilter::Creature)
+                )),
+                duration: Some(Duration::UntilEndOfTurn),
+            },
+            "the payload must carry the modifications, quality and stated duration for {text:?}"
+        );
+        // The effect route delegates to the same payload authority.
+        let clause = try_parse_cast_this_way_gains_rider(text)
+            .unwrap_or_else(|| panic!("the effect route must accept {text:?}"));
+        assert_eq!(
+            clause.effect,
+            Effect::AddPendingEntersModifications { rider },
+            "the effect route must lower to the shared payload for {text:?}"
+        );
+    }
+    // Negative — a duration not at the sentence tail leaves the body
+    // incomplete. Paired with the duration positive above.
     assert!(
-        try_parse_cast_this_way_gains_rider(
-            "if you cast a creature spell this way, it gains haste until end of turn"
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it gains haste until end of turn and frobnicates"
         )
         .is_none(),
-        "a duration-bound body must decline rather than lower to a permanent grant"
+        "a duration followed by unconsumed text must decline"
     );
+    // Negative — the no-quality wording stays declined with a duration too.
+    assert!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a spell this way, it gains haste until end of turn"
+        )
+        .is_none(),
+        "the no-quality wording must decline with a duration"
+    );
+    // Negative — empty modifications before the duration.
+    assert!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it frobnicates until end of turn"
+        )
+        .is_none(),
+        "an unclassifiable body must decline with a duration"
+    );
+    // F3 negative — CR 611.3d + CR 611.2a: a host-bound stated duration cannot
+    // be carried (the install keys the grant to the cast object, not to the
+    // permission's host), so the exhaustive duration gate declines it.
+    let host_bound =
+        "if you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.";
+    // Reach guard (a): the identical sentence ending "until end of turn." parses.
+    assert_eq!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it gains haste until end of turn."
+        )
+        .map(|(_, rider)| rider.duration),
+        Some(Some(Duration::UntilEndOfTurn)),
+        "reach guard: the until-end-of-turn twin of the host-bound sentence parses"
+    );
+    // Reach guard (b): the duration authority DOES read the host-bound tail, so
+    // the decline below is the duration gate's, not the body grammar's.
+    assert_eq!(
+        strip_trailing_duration("haste for as long as ~ remains on the battlefield."),
+        ("haste", Some(Duration::WhileHostOnBattlefield)),
+        "reach guard: the host-bound duration is recognized at the tail"
+    );
+    assert!(
+        parse_cast_this_way_gains_rider(host_bound).is_none(),
+        "a host-bound stated duration must decline the rider"
+    );
+    // Hostile siblings: other host/source-bound tails decline at the same gate.
+    for text in [
+        "if you cast a creature spell this way, it gains haste until ~ leaves the battlefield.",
+        "if you cast a creature spell this way, it gains haste for as long as you control ~.",
+    ] {
+        assert!(
+            parse_cast_this_way_gains_rider(text).is_none(),
+            "a host/source-bound stated duration must decline for {text:?}"
+        );
+    }
     // Negative — an unclassifiable bare body. Paired with the keyword positive.
     assert!(
         try_parse_cast_this_way_gains_rider(
@@ -64824,8 +64911,9 @@ fn cast_this_way_gains_rider_consumed_len_requires_a_complete_clause() {
 #[test]
 fn gains_rider_body_span_is_text_relative_with_trailing_whitespace() {
     let text = "it gains haste and \"granted\". leftover \n";
-    let (remainder, modifications) = try_parse_cast_this_way_gains_rider_body(text)
+    let (remainder, modifications, duration) = try_parse_cast_this_way_gains_rider_body(text)
         .expect("the partial body must still classify its consumed span");
+    assert_eq!(duration, None, "the body states no duration");
     assert_eq!(
         remainder, " leftover \n",
         "the remainder must be a suffix of the original text"
@@ -65056,14 +65144,14 @@ fn unclassifiable_gains_rider_stays_unimplemented() {
     );
 }
 
-/// CR 611.2a (row 3.6): Alaundo the Seer's duration-bound rider is declined, so
-/// no gains-modifications carrier is carved out of its base representation. The
-/// direct recognizer declines the duration-bound sentence (discriminator), and
-/// the card's quoted ability remains represented as an honest `Unimplemented`
-/// clause at this head (reach guard) — the rider must never be half-claimed as
-/// a permanent grant.
+/// CR 611.2a (row 3.6): Alaundo the Seer's duration-bound rider sits inside its
+/// quoted granted trigger, whose intervening-if head stays an honest
+/// `Unimplemented` clause (reach guard), so no gains-modifications carrier is
+/// carved out of its base representation. The block is upstream of the rider
+/// recognizer: the recognizer itself now reads the same sentence with its
+/// carried duration (CR 611.3d), documented by the discriminator below.
 #[test]
-fn alaundo_duration_bound_rider_is_not_claimed() {
+fn alaundo_rider_stays_inside_unimplemented_trigger() {
     const ALAUNDO: &str = "{T}: Draw a card, then exile a card from your hand and put a number of time counters on it equal to its mana value. It gains \"When the last time counter is removed from this card, if it's exiled, you may cast it without paying its mana cost. If you cast a creature spell this way, it gains haste until end of turn.\" Then remove a time counter from each other card you own in exile.";
     let parsed = parse_oracle_text(
         ALAUNDO,
@@ -65096,23 +65184,26 @@ fn alaundo_duration_bound_rider_is_not_claimed() {
             .map(|node| format!("{:?}", node.effect))
             .collect::<Vec<_>>()
     );
-    // Discriminator: the recognizer itself declines the duration-bound body
-    // rather than lowering it to a permanent grant.
-    assert!(
-        try_parse_cast_this_way_gains_rider(
+    // Discriminator: the recognizer itself accepts the sentence with its
+    // stated duration, so the negative above holds because the quoted trigger
+    // never reaches the recognizer — not because the recognizer declines.
+    assert_eq!(
+        parse_cast_this_way_gains_rider(
             "if you cast a creature spell this way, it gains haste until end of turn"
         )
-        .is_none(),
-        "the duration-bound rider sentence must decline at the recognizer"
+        .map(|(_, rider)| rider.duration),
+        Some(Some(Duration::UntilEndOfTurn)),
+        "the recognizer must carry the rider's stated duration"
     );
 }
 
-/// CR 611.2a (row 3.7): Thundermane Dragon's rider sentence is consumed by the
-/// static route (`TopOfLibraryCastPermission`) and never reaches the effect-path
-/// recognizer; the card keeps only its two statics and no gains rider carrier.
-/// The direct recognizer declines the duration-bound body as well.
+/// CR 611.3d + CR 400.7b (row 3.7): Thundermane Dragon's rider sentence is
+/// consumed by the static route and carried on the
+/// `TopOfLibraryCastPermission` itself — modifications, printed quality and
+/// stated duration — never as an effect-path gains rider carrier. The
+/// duration-swallow warning clears because the duration is represented.
 #[test]
-fn thundermane_static_route_rider_is_not_claimed() {
+fn thundermane_static_route_carries_duration_rider() {
     const THUNDERMANE: &str = "Flying\nYou may look at the top card of your library any time.\nYou may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.";
     let parsed = parse_oracle_text(
         THUNDERMANE,
@@ -65121,17 +65212,67 @@ fn thundermane_static_route_rider_is_not_claimed() {
         &["Creature".to_string()],
         &["Dragon".to_string()],
     );
+    // The rider rides the static, never an effect-path carrier — paired with
+    // the static's rider being present below.
     assert!(
         !has_gains_rider_carrier(&parsed),
-        "the static-route rider must not be claimed by the gains rider"
+        "the static-route rider must not be claimed by the effect-path carrier"
     );
+    let permission = parsed
+        .statics
+        .iter()
+        .find(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+        .unwrap_or_else(|| {
+            panic!(
+                "reach guard: the cast-permission static must parse, got {:?}",
+                parsed.statics
+            )
+        });
+    let StaticMode::TopOfLibraryCastPermission {
+        play_mode,
+        alt_cost,
+        enters_modifications,
+        ..
+    } = &permission.mode
+    else {
+        unreachable!("matched above");
+    };
+    assert_eq!(*play_mode, CardPlayMode::Cast);
+    assert_eq!(*alt_cost, None, "Thundermane's rider is not a cost");
+    // Reach guard: the permission filter (creature, power 4 or greater) is
+    // unchanged by the rider — identical to the rider-free permission sentence.
+    let rider_free = parse_oracle_text(
+        "You may cast creature spells with power 4 or greater from the top of your library.",
+        "Thundermane Dragon",
+        &[],
+        &["Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    let rider_free_affected = rider_free
+        .statics
+        .iter()
+        .find(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+        .and_then(|stat| stat.affected.clone());
     assert!(
-        parsed
-            .statics
-            .iter()
-            .any(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. })),
-        "reach guard: the cast-permission static must parse, got {:?}",
-        parsed.statics
+        rider_free_affected.is_some(),
+        "reach guard: the rider-free permission must carry a filter"
+    );
+    assert_eq!(
+        permission.affected, rider_free_affected,
+        "the rider must not change the permission filter"
+    );
+    assert_eq!(
+        *enters_modifications,
+        crate::types::ability::PendingEntersModifications {
+            modifications: vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Haste
+            }],
+            cast_filter: Some(TargetFilter::Typed(
+                TypedFilter::default().with_type(TypeFilter::Creature)
+            )),
+            duration: Some(Duration::UntilEndOfTurn),
+        },
+        "the static must carry the gains rider with its stated duration"
     );
     assert!(
         parsed
@@ -65141,11 +65282,15 @@ fn thundermane_static_route_rider_is_not_claimed() {
         "the look-at-top static must remain"
     );
     assert!(
-        try_parse_cast_this_way_gains_rider(
-            "if you cast a creature spell this way, it gains haste until end of turn"
-        )
-        .is_none(),
-        "the duration-bound body must decline even if the static route ever fed it here"
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                detector,
+                ..
+            } if detector == "Duration_UntilEndOfTurn"
+        )),
+        "the represented duration must clear the duration-swallow warning, got {:?}",
+        parsed.parse_warnings
     );
 }
 

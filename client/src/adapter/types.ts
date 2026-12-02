@@ -2952,6 +2952,8 @@ export type SpellStackToGraveyardReplacement =
 export type PendingEntersModifications = {
   modifications?: ContinuousModification[];
   cast_filter?: TargetFilter;
+  /** The rider's stated duration; omitted when none is stated. */
+  duration?: string | Record<string, unknown>;
 };
 
 export type CastOfferKind =

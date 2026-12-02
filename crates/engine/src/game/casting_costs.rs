@@ -17274,7 +17274,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .context
         .top_of_library_cast_latch
         .take()
-        .map(|latch| (latch.source, latch.frequency))
+        .map(|latch| (latch.source, latch.frequency, latch.enters_modifications))
         .or_else(|| {
             // Older saved announcements predate the latch.
             if origin_zone != Zone::Library || casting_permission_index.is_some() {
@@ -17286,7 +17286,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 object_id,
                 crate::types::ability::CardPlayMode::Cast,
             )
-            .map(|grant| (grant.source, grant.frequency))
+            .map(|grant| {
+                (
+                    grant.source,
+                    grant.frequency,
+                    grant.enters_modifications.clone(),
+                )
+            })
         });
     let stack_ability = (!is_placeholder).then_some(ability);
 
@@ -17601,8 +17607,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 205.1b + CR 613.1d: A `CastFromZone` grant whose rider was "… is a
     // [type] in addition to its other types" records the
     // additive type-changing modifications on the granted `ExileWithAltCost`.
-    // Apply them as a `Duration::Permanent` continuous effect (CR 611.2a: no
-    // stated duration → until end of game) scoped to the one cast object
+    // Apply them as a continuous effect for the rider's stated duration
+    // (CR 611.3d for a static permission; CR 611.2a: none stated → until end of
+    // game, `Duration::Permanent`) scoped to the one cast object
     // (CR 611.2c: the affected set is fixed at SpecificObject when the effect
     // begins). `source_id = object_id` (self-contained; attribution snapshot is
     // the creature's own name). CR 608.2c: read from the *selected* permission
@@ -17616,18 +17623,39 @@ fn finalize_cast_with_phyrexian_choices_inner(
     //
     // A graveyard cast permission carries the same rider on its own grant
     // (`GraveyardCastPermission::enters_modifications`), latched as the cast
-    // was announced; it applies the same way.
+    // was announced; it applies the same way. So does a top-of-library cast
+    // permission (`TopOfLibraryCastPermission::enters_modifications`, Thundermane
+    // Dragon), read from the elected permission's latch only (CR 400.7h: only a
+    // spell cast "this way" gets the rider).
+    //
+    // CR 611.3d + CR 400.7b: an ability granted to a permanent spell by the
+    // effect that permits its cast lasts as long as stated by that effect and
+    // continues to apply to the permanent the spell becomes — locked to this
+    // object and not ended by the permission's source leaving (an exception to
+    // CR 611.3a–b). CR 611.2a: with no stated duration it lasts until the end of
+    // the game (`Duration::Permanent`).
     let graveyard_enters_mods = graveyard_permission_latch
         .as_ref()
         .map(|latch| latch.enters_modifications.clone())
         .unwrap_or_default();
+    let library_enters_mods = elected_library_grant
+        .as_ref()
+        .map(|(_, _, enters_modifications)| enters_modifications.clone())
+        .unwrap_or_default();
     let mut rider_installed = false;
-    for rider in [cast_this_way_enters_mods, graveyard_enters_mods] {
+    for rider in [
+        cast_this_way_enters_mods,
+        graveyard_enters_mods,
+        library_enters_mods,
+    ] {
         if enters_rider_applies(state, object_id, &rider) {
             state.add_transient_continuous_effect(
                 object_id,
                 player,
-                crate::types::ability::Duration::Permanent,
+                rider
+                    .duration
+                    .clone()
+                    .unwrap_or(crate::types::ability::Duration::Permanent),
                 crate::types::ability::TargetFilter::SpecificObject { id: object_id },
                 rider.modifications,
                 None,
@@ -17919,7 +17947,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // Sight, Bolas's Citadel) authorized the cast — even if a OncePerTurn
     // permission also matched the top card — no bounded slot is spent, so a
     // second matching top spell remains castable this turn.
-    if let Some((source, crate::types::statics::CastFrequency::OncePerTurn)) = elected_library_grant
+    if let Some((source, crate::types::statics::CastFrequency::OncePerTurn, _)) =
+        elected_library_grant
     {
         crate::game::ledger::consume_once_per_turn_permission(
             state,

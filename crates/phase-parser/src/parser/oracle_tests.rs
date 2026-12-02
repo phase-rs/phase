@@ -35396,6 +35396,7 @@ fn render_net_reaches_every_nested_description_carrier() {
             rider: crate::types::ability::PendingEntersModifications {
                 modifications: vec![granted("add_pending_enters")],
                 cast_filter: None,
+                duration: None,
             },
         }));
     tags.push("add_pending_enters");
@@ -35593,6 +35594,7 @@ fn render_net_reaches_every_nested_description_carrier() {
                 enters_with_modifications: crate::types::ability::PendingEntersModifications {
                     modifications: vec![granted("grant_casting_permission")],
                     cast_filter: None,
+                    duration: None,
                 },
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
@@ -35824,6 +35826,7 @@ fn guard_walk_reaches_every_continuous_modification_carrier() {
                 rider: crate::types::ability::PendingEntersModifications {
                     modifications: vec![marked()],
                     cast_filter: None,
+                    duration: None,
                 },
             },
         ),
@@ -35855,6 +35858,7 @@ fn guard_walk_reaches_every_continuous_modification_carrier() {
                     enters_with_modifications: crate::types::ability::PendingEntersModifications {
                         modifications: vec![marked()],
                         cast_filter: None,
+                        duration: None,
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,

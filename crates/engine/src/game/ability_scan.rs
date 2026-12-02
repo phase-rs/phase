@@ -3120,10 +3120,14 @@ fn scan_pending_enters(rider: &PendingEntersModifications, mode: ScanMode) -> Ax
     let PendingEntersModifications {
         modifications,
         cast_filter,
+        duration,
     } = rider;
     let mut acc = modifications.iter().fold(Axes::NONE, |acc, m| {
         acc.or(scan_continuous_modification(m, mode))
     });
+    acc = acc.or(duration
+        .as_ref()
+        .map_or(Axes::NONE, |d| scan_duration(d, mode)));
     if let Some(filter) = cast_filter {
         acc = acc.or(scan_target_filter(
             filter,
@@ -9164,8 +9168,13 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         } => cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
             .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::TopOfLibraryCastPermission {
-            library, alt_cost, ..
-        } => scan_controller_ref(library).or(cost_opt(alt_cost.as_ref(), mode)),
+            library,
+            alt_cost,
+            enters_modifications,
+            ..
+        } => scan_controller_ref(library)
+            .or(cost_opt(alt_cost.as_ref(), mode))
+            .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::MayLookAtTopOfLibrary { library } => scan_controller_ref(library),
         StaticMode::ExileCastPermission { extra_cost, .. } => {
             cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)

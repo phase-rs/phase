@@ -14095,6 +14095,7 @@ mod tests {
                 enters_with_modifications: crate::types::ability::PendingEntersModifications {
                     modifications: rider,
                     cast_filter,
+                    duration: None,
                 },
                 member_pool: candidates,
             },
