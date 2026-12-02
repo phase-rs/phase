@@ -647,6 +647,48 @@ fn bind_transient_effect(
         }
     }
 
+    // CR 611.2c + CR 509.1b: bare "can't be blocked" over a broadcast
+    // population (overloaded Teleportal: "Each creature you control ... can't
+    // be blocked this turn") modifies the rules of the game rather than any
+    // characteristic, so it can reach creatures that enter after resolution
+    // (the printed ruling: creatures controlled when blockers are chosen
+    // can't be blocked). Keep the affected filter INTACT on one TCE so the
+    // layer pass re-evaluates WHICH OBJECTS it matches every derivation,
+    // instead of letting the broadcast branch below freeze it to a
+    // resolution-time `SpecificObject` set. Mirrors the
+    // `MustAttackAwayFromSource` branch above; like it, this one IS grafted
+    // onto objects (bare `CantBeBlocked` is not in the layer skip list), so
+    // combat keeps reading the grafted statics and no combat change is
+    // needed. Targeted (Distortion Strike, Invisible Woman) and self
+    // (Devourer of Memory) grants carry an inherited `affected` and fall
+    // through to their existing arms, as do the `CantBeBlockedBy` /
+    // `CantBeBlockedExceptBy` family (whose opponent-relative members keep
+    // their own live read in `combat.rs`).
+    if modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::AddStaticMode {
+                mode: crate::types::statics::StaticMode::CantBeBlocked,
+            }
+        )
+    }) {
+        if let Some(affected) = static_def.affected.clone() {
+            if !generic_effect_affected_uses_inherited_targets(&affected) {
+                install_transient(
+                    state,
+                    end_permission,
+                    ability,
+                    duration.clone(),
+                    affected,
+                    modifications,
+                    static_def.condition.clone(),
+                    bound_actor,
+                );
+                return;
+            }
+        }
+    }
+
     // CR 611.2c + CR 613.11: Keep the affected filter intact on one TCE for
     // direct rules such as Veilstone Amulet's targeting prohibition and Hall of
     // Echoes's legend-rule exemption. Their enforcement re-evaluates the filter

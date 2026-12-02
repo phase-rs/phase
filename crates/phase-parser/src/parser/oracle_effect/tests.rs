@@ -31216,57 +31216,84 @@ fn invisible_woman_verbatim_binds_evasion_to_pumped_target() {
 }
 
 #[test]
-fn pump_compound_cant_be_blocked_broadcast_keeps_population() {
-    // Synthetic broadcast pin: no printed card pairs a broadcast pump with a
-    // trailing "can't be blocked" (the printed members are all targeted), so
-    // this pins the population reading directly — the evasion sub keeps the
-    // broadcast filter as its affected set with no target slot.
-    let def = parse_effect_chain(
-        "Creatures you control get +2/+2 until end of turn and can't be blocked this turn",
-        crate::types::ability::AbilityKind::Spell,
+fn teleportal_verbatim_binds_evasion_to_pumped_target() {
+    // Teleportal — verbatim Oracle text (Scryfall): "Target creature you
+    // control gets +1/+0 until end of turn and can't be blocked this turn."
+    // Same pump-compound evasion shape as Distortion Strike, with a
+    // you-controlled pump subject. This pins the PRE-transform input to the
+    // printed overload path: the overload cast promotes the head to PumpAll
+    // and re-homes this rider onto the pump's population (asserted with the
+    // exact broadcast filter by the engine's overload transform test), so no
+    // synthetic broadcast sentence is needed here.
+    let parsed = parse_oracle_text(
+        "Target creature you control gets +1/+0 until end of turn and can't be blocked this turn.\nOverload {3}{U}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")",
+        "Teleportal",
+        &["Overload".to_string()],
+        &["Sorcery".to_string()],
+        &[],
     );
-    assert!(
-        matches!(&*def.effect, Effect::PumpAll { .. }),
-        "Expected PumpAll as primary effect, got {:?}",
-        def.effect
-    );
-    let sub = def
-        .sub_ability
-        .as_ref()
-        .expect("Expected sub_ability for the evasion");
-    let Effect::GenericEffect {
-        static_abilities,
-        target,
-        duration: embedded,
-        ..
-    } = sub.effect.as_ref()
-    else {
-        panic!("Expected GenericEffect sub, got {:?}", sub.effect);
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    let head = &parsed.abilities[0];
+    let Effect::Pump { target, .. } = head.effect.as_ref() else {
+        panic!("head must be Pump, got {:?}", head.effect);
     };
-    assert_eq!(
-        sub.duration,
-        Some(crate::types::ability::Duration::UntilEndOfTurn),
-        "the evasion sub keeps the stated window"
-    );
-    assert_eq!(
-        *embedded,
-        Some(crate::types::ability::Duration::UntilEndOfTurn),
-        "the evasion effect keeps the stated window"
-    );
     assert!(
-        static_abilities
-            .iter()
-            .any(|sd| matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked)),
-        "Expected CantBeBlocked grant, got {static_abilities:?}"
+        matches!(
+            target,
+            TargetFilter::Typed(tf)
+                if tf.type_filters == vec![crate::types::ability::TypeFilter::Creature]
+                    && tf.controller == Some(crate::types::ability::ControllerRef::You)
+                    && tf.properties.is_empty()
+        ),
+        "the pump subject is the you-controlled population the overload re-homes, got {target:?}"
     );
-    assert_eq!(*target, None, "a broadcast grants no target slot");
-    for sd in static_abilities {
+    let mut node = head.sub_ability.as_deref();
+    let mut saw_evasion = false;
+    while let Some(def) = node {
         assert!(
-            !matches!(sd.affected, None | Some(TargetFilter::ParentTarget)),
-            "a broadcast evasion keeps its population filter, got {:?}",
-            sd.affected
+            !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+            "reach-guard: no Unimplemented allowed, got {:?}",
+            def.effect
         );
+        if let Effect::GenericEffect {
+            static_abilities,
+            target,
+            duration: embedded,
+            ..
+        } = def.effect.as_ref()
+        {
+            for sd in static_abilities {
+                if matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked) {
+                    saw_evasion = true;
+                    assert_eq!(
+                        sd.affected,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion must bind the pumped target, got {:?}",
+                        sd.affected
+                    );
+                    assert_eq!(
+                        *target,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion sub must inherit (not redeclare) the target, got {target:?}"
+                    );
+                    // CR 611.2a: the shell-peeled "this turn" is recovered on
+                    // both carriers, matching the standalone restriction shape.
+                    assert_eq!(
+                        def.duration,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion sub keeps the stated window"
+                    );
+                    assert_eq!(
+                        *embedded,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion effect keeps the stated window"
+                    );
+                }
+            }
+        }
+        node = def.sub_ability.as_deref();
     }
+    assert!(saw_evasion, "the evasion grant must survive the split");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Real-card runtime tests for owner-keyed destination-zone triggers (CR 400.3, CR 108.2b, CR 110.1).
 
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1649,6 +1650,118 @@ fn v11_devourer_mill_pumps_but_token_death_does_not() {
             }
         );
     }
+}
+
+/// CR 608.2c + CR 611.2c + CR 509.1b: Devourer of Memory — "Whenever one
+/// or more cards are put into your graveyard from your library, this
+/// creature gets +1/+1 until end of turn and can't be blocked this turn."
+/// The evasion remainder binds the source itself (affected SelfRef, no
+/// target slot) through the SelfRef installer. This extends the V11
+/// printed-mill setup through combat and proves both halves behaviorally:
+/// the Devourer is pumped and the same wall can block a decoy attacker but
+/// is rejected from blocking the Devourer, and 3 damage lands from it.
+/// REVERT-FAIL: with the unbound parse the wall→devourer block is accepted,
+/// so the rejection assertion fails (and the damage assertion flips with it).
+#[test]
+fn devourer_mill_pumps_and_makes_unblockable() {
+    const DEVOURER_SELF: &str = "Whenever one or more cards are put into your graveyard from your library, this creature gets +1/+1 until end of turn and can't be blocked this turn.\n{1}{U}{B}: Mill a card.";
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = s
+        .add_creature_from_oracle(P0, "Devourer of Memory", 2, 1, DEVOURER_SELF)
+        .id();
+    // Decoy attacker: blockable, so the DeclareBlockers prompt opens (with
+    // only an unblockable attacker the engine skips declaring entirely).
+    let bears = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let wall = s.add_creature(P1, "Wall of Omens", 0, 4).id();
+    let library = s.add_card_to_library_top(P0, "Milled card");
+    s.with_mana_pool(
+        P0,
+        [ManaType::Colorless, ManaType::Blue, ManaType::Black]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, source, false, vec![]))
+            .collect(),
+    );
+    let mut runner = s.build();
+
+    // Activate the printed mill (V11 flow); the self-pump trigger resolves
+    // through the SelfRef installer with no target prompt (CR 608.2c).
+    give_priority(&mut runner, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate printed mill");
+    for _ in 0..16 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && !runner.state().stack.iter().any(|e| {
+                e.source_id == source && matches!(e.kind, StackEntryKind::ActivatedAbility { .. })
+            })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pay and resolve mill activation");
+    }
+    assert_eq!(runner.state().objects[&library].zone, Zone::Graveyard);
+    assert_eq!(trigger_instances(runner.state()), 1);
+    drain_to_optional_or_priority(&mut runner);
+    assert_settled(&runner);
+
+    // The pump half lands on the Devourer itself.
+    let obj = &runner.state().objects[&source];
+    assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+
+    // Attack with the pumped Devourer and the decoy bears.
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (source, AttackTarget::Player(P1)),
+            (bears, AttackTarget::Player(P1)),
+        ])
+        .expect("declare attackers");
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected waiting state: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ),
+        "expected DeclareBlockers, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // The evasion half: blocking the Devourer is illegal (CR 509.1b).
+    let blocked = runner.act(GameAction::DeclareBlockers {
+        assignments: vec![(wall, source)],
+    });
+    assert!(
+        blocked.is_err(),
+        "blocking an unblockable attacker must be rejected: {blocked:?}"
+    );
+
+    // Reach-guard: the same wall CAN block the decoy bears, so the rejection
+    // above proves evasion rather than an inability to block at all.
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(wall, bears)],
+        })
+        .expect("blocking the decoy bears is legal");
+
+    // The pumped power half lands as 3 combat damage from the unblocked
+    // Devourer (CR 510.1b); the blocked bears deal none to P1.
+    let outcome = runner.combat_damage();
+    outcome.assert_life_delta(P1, -3);
 }
 
 /// S1 SHAPE: no printed qualified-library consumer exists. The nearest printed
