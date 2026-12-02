@@ -15905,7 +15905,7 @@ fn apply_non_priority_pass_action(
                 pending_cast,
                 resume_target_prefix,
                 ..
-            } = input_wait
+            } = input_wait.clone()
             else {
                 unreachable!("matched the election above");
             };

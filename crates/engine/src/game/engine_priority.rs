@@ -120,6 +120,7 @@ pub(super) fn run_post_action_pipeline_for_paused_resolution_cast(
         SpellFinalPartBoundary::AtPassTop,
         Some(event_start),
         None,
+        None,
     )
 }
 
