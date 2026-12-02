@@ -10884,7 +10884,7 @@ fn source_context_from_filter<'a>(
             read.convoked_creatures(),
         )
     } else {
-        let source_obj = state.objects.get(&source_id);
+        let source_obj = state.targeting_source_object(source_id);
         let lki = source_obj
             .map(GameObject::snapshot_public_characteristics)
             .or_else(|| state.lki_cache.get(&source_id).cloned())
