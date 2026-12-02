@@ -2866,7 +2866,7 @@ fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool 
 /// CR 800.4a: recheck saved answers after a player and their objects leave.
 /// CR 601.2c: the announced target count does not change. Newly available
 /// optional slots extend a completed declaration with declines, including
-/// when its original slots were auto-skipped for lack of legal targets.
+/// tail slots that were omitted for lack of legal targets.
 fn rebuild_checked_progress(
     view: AbilityTargetingView<'_>,
     receipt: Option<&KeyedAnnouncingTargetReceipt>,
