@@ -336,7 +336,7 @@ fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
         (
             victim,
             scenario
-                .add_spell_to_hand_from_oracle(P0, "Removal", true, DESTROY_TARGET_CREATURE)
+                .add_spell_to_hand_from_oracle(P0, "Murder", true, DESTROY_TARGET_CREATURE)
                 .id(),
         )
     });

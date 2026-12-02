@@ -23,7 +23,7 @@ struct Cast {
     foreign: ObjectId,
 }
 
-const REPLACEMENT: &str = "If you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.";
+const BARBARIAN_CLASS_ORACLE: &str = "(Gain the next level as a sorcery to add its ability.)\nIf you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.\n{1}{R}: Level 2\nWhenever you roll one or more dice, target creature you control gets +2/+0 and gains menace until end of turn.\n{2}{R}: Level 3\nCreatures you control have haste.";
 
 fn cast(seed: u64, creatures: bool, replacements: usize) -> Cast {
     cast_text(LAEZELS_ACROBATICS, seed, creatures, replacements)
@@ -41,15 +41,12 @@ fn cast_text(text: &str, seed: u64, creatures: bool, replacements: usize) -> Cas
     let foreign = scenario
         .add_creature_to_library_top(P0, "Unrelated card", 1, 1)
         .id();
-    if replacements >= 1 {
-        scenario.add_enchantment_from_oracle(P0, "Barbarian Class", REPLACEMENT);
-    }
-    if replacements >= 2 {
-        scenario.add_enchantment_from_oracle(
-            P0,
-            "Pixie Guide",
-            &format!("Grant an Advantage — {REPLACEMENT}"),
-        );
+    for _ in 0..replacements {
+        scenario
+            .add_creature(P0, "Barbarian Class", 0, 0)
+            .as_enchantment()
+            .with_subtypes(vec!["Class"])
+            .from_oracle_text(BARBARIAN_CLASS_ORACLE);
     }
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Lae'zel's Acrobatics", false, text)
@@ -322,8 +319,10 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
             first >= 10 && second <= 9
         })
         .unwrap();
-    // Retain both printed rows. With two survivors the high row reduces its
-    // second exile to one object, then the low row must still read both originals.
+    // Synthetic: no printed card rolls two surviving d20s on Lae'zel's exile
+    // table. Berserker's Frenzy rolls two but ignores the lower one. Keeping
+    // both here tests whether the low row can still read the original exile
+    // after the high row's choice publishes a smaller set.
     let text = LAEZELS_ACROBATICS.replace("roll a d20", "roll two d20");
     let mut cast = cast_text(&text, seed, true, 0);
     let WaitingFor::EffectZoneChoice {
@@ -417,6 +416,10 @@ fn a_row_local_publication_survives_a_choice_and_does_not_replace_the_next_dies_
 
 #[test]
 fn only_rows_reading_the_entering_population_request_its_publication() {
+    // Synthetic: no printed card has this combination of result rows.
+    // Lae'zel's Acrobatics supplies the initial exile and the inherited return.
+    // Replacing one row with a fresh exile and varying the other row isolates
+    // which instruction supplies each return, in either printed order.
     let first = LAEZELS_ACROBATICS.lines().next().unwrap();
     let local = "10—20 | Exile the top card of your library. Return those cards to the battlefield under their owner's control at the beginning of the next end step.";
     let no_read = "1—9 | You gain 1 life.";
@@ -447,8 +450,9 @@ fn only_rows_reading_the_entering_population_request_its_publication() {
 fn a_delayed_body_in_a_die_row_publishes_only_when_it_fires() {
     use engine::types::ability::CastingPermission;
 
-    // Compose Lae'zel's printed exile/roll with Waltz of Rage's printed watcher
-    // to put a firing-local producer and reader behind a die-result edge.
+    // Synthetic: no printed die table installs Waltz of Rage's death watcher.
+    // Splice it into Lae'zel's Acrobatics to check that the death, rather
+    // than the roll, publishes the card that can be played.
     let first = LAEZELS_ACROBATICS.lines().next().unwrap();
     let text = format!("{first}\n1—20 | Until end of turn, whenever a creature you control dies, exile the top card of your library. You may play it until the end of your next turn.");
     let mut scenario = GameScenario::new();

@@ -112803,6 +112803,10 @@ fn plural_sacrifice_requires_an_unambiguous_mass_antecedent() {
     let pump = "Attacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures.";
     let cleanup = "Sacrifice those creatures at the beginning of the next end step.";
     let tokens = "Create three 1/1 red Human creature tokens with haste.";
+    // The first row is printed Tears of Rage. No printed card combines its
+    // pump with the four variations below. They check that an explicit count,
+    // a competing producer or a different noun cannot acquire the pump's set.
+    // Thatcher Revolt supplies the printed token creation and token cleanup.
     for (line, admitted, counted, token_producer) in [
         (format!("{pump} {cleanup}"), true, false, false),
         (
