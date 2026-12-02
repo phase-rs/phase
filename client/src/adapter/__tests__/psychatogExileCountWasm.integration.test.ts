@@ -28,8 +28,8 @@
  *   ./scripts/build-wasm.sh wasm-dev   # (or the PowerShell equivalent)
  *   cd client && pnpm exec vitest run --config vitest.integration.config.ts \
  *     --coverage.enabled=false src/adapter/__tests__/psychatogExileCountWasm.integration.test.ts
- * CI runs the explicit list at .github/workflows/ci.yml (maintainer-owned);
- * this file needs adding there.
+ * CI runs this file in the `draft-match-wasm-proof` job, from the explicit list
+ * in .github/workflows/ci.yml.
  */
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
