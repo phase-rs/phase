@@ -6373,8 +6373,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         this.hostLatencies = Object.fromEntries(Object.keys(this.hostLatencies).map((pid) => [pid, null]));
         this.emit({ type: "playerLatencies", latencies: this.hostLatencies });
       },
-      // Already-received host_left/terminal frames decide whether EOF is
-      // recoverable. Unlike host admission, guest redial must wait for dispatch.
+      // Dispatch an already-received host_left before deciding whether to redial.
       onSessionEnd: () => {
         this.handleHostDisconnect(session);
       },
