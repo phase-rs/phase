@@ -281,6 +281,7 @@ jobs:
         continue-on-error: true
         run: |
           cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
+          df -h /
           sudo fallocate -l 16G /swapfile-build
           sudo chmod 600 /swapfile-build
           sudo mkswap /swapfile-build
@@ -294,12 +295,13 @@ jobs:
         # test binaries and their runtime dependencies for the shard jobs.
         run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
 
-      - name: Report memory pressure from the archive build
+      - name: Report memory and disk use from the archive build
         # /proc/vmstat counts from boot, so print the change since just before the
         # build. The counters cover the whole system: nonzero pswpout means pages
         # were swapped out during the build, not that it would have failed without swap.
         if: always() && steps.test-archive.outcome != 'skipped'
         run: |
+          df -h /
           free -h
           awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
             if (NR == FNR) before[$1] = $2
