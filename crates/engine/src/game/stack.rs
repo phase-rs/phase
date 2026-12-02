@@ -3656,7 +3656,7 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                     ));
                     state.waiting_for =
                         super::replacement::replacement_choice_waiting_for(player, state);
-                    // CR 608.2n: the CR 614.12a entry replacement choice leaves the resolution unfinished.
+                    // CR 608.3a + CR 614.12a: an entry replacement choice must finish before the permanent spell enters the battlefield.
                     state.resolving_stack_outcome =
                         Some(StackReportDebt::Instructions { entry: entry.id });
                     state.current_trigger_event = None;
