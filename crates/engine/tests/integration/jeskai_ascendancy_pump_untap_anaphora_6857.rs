@@ -668,7 +668,7 @@ fn coveted_falcon_draws_for_each_permanent_handed_over() {
 }
 
 // ===========================================================================
-// LEG WITNESSES — each pins one leg of `is_sole_chain_producer`
+// Surge to Victory and Outlaws' Fury
 // ===========================================================================
 
 /// Surge uses the exiled spell's mana value for the pump and offers a cast
