@@ -953,12 +953,13 @@ pub(crate) fn resume_after_ignore(
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so
             // it acts for the object that ability captured.
             inherit_result_branch_source_identity(state, &mut sub);
-            // CR 706.3b + CR 608.2c: restore the pre-roll tracked set before each
-            // surviving die's branch and run at nested depth 1 inside a fresh
-            // return-result occurrence so the branch reads the enclosing chain's
-            // tracked set without depth-0 wiping it, and its own rebinds cannot
-            // corrupt later dice or post-roll siblings.
-            state.chain_tracked_set_id = entry_tracked_set;
+            // CR 706.3b + CR 608.2c: an independent row producer publishes
+            // its own result for its continuation. Appending that result to
+            // the entering set would change what later dice and siblings read.
+            let publishes_row_result = sub.effect.publishes_direct_tracked_set()
+                && super::next_sub_needs_tracked_set(&sub)
+                && !super::node_consumes_tracked_set(&sub);
+            state.chain_tracked_set_id = entry_tracked_set.filter(|_| !publishes_row_result);
             let child_boundary = state.resolution_stack.capture_child_boundary();
             let progress =
                 match super::with_iteration_return_result_occurrence(state, &sub, |state| {
