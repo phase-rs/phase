@@ -2288,7 +2288,7 @@ fn begin_return_result_occurrence(
 /// CR 608.2c: A repeated instruction executes afresh each iteration. Its
 /// settled zone-change result belongs to that iteration, including across a
 /// player-choice pause, while an enclosing instruction keeps its own result.
-fn with_iteration_return_result_occurrence<T>(
+pub(super) fn with_iteration_return_result_occurrence<T>(
     state: &mut GameState,
     ability: &ResolvedAbility,
     run: impl FnOnce(&mut GameState) -> Result<T, EffectError>,
@@ -18090,7 +18090,71 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
             return true;
         }
     }
-    false
+    // CR 608.2c + CR 706.3b: Effects that resolve nested `AbilityDefinition`
+    // branches inline during THIS resolution (die-result tables, coin-flip
+    // win/lose branches, modal choice branches, votes, pile partitions,
+    // top-card contests, reveal-from-hand declines) can consume the enclosing
+    // chain's tracked set. Deferred edges (`CreateDelayedTriggerEffect`,
+    // `CreateDrawReplacementEffect`, `CreateBoonTrigger`) run in a separate
+    // resolution and are skipped here (`CreateDelayedTrigger { uses_tracked_set:
+    // true }` is already handled at the node level).
+    let mut has_nested_hit = false;
+    effect.for_each_nested_definition(&mut |edge, definition| {
+        if has_nested_hit {
+            return;
+        }
+        match edge {
+            crate::types::ability::NestedDefinitionEdge::RollDieResult
+            | crate::types::ability::NestedDefinitionEdge::FlipCoinsWin
+            | crate::types::ability::NestedDefinitionEdge::FlipCoinsLose
+            | crate::types::ability::NestedDefinitionEdge::ChooseOneOfBranch
+            | crate::types::ability::NestedDefinitionEdge::VotePerChoice
+            | crate::types::ability::NestedDefinitionEdge::VoteObjectOutcome
+            | crate::types::ability::NestedDefinitionEdge::SeparateIntoPilesChosen
+            | crate::types::ability::NestedDefinitionEdge::SeparateIntoPilesUnchosen
+            | crate::types::ability::NestedDefinitionEdge::ExileTopCardContestWinner
+            | crate::types::ability::NestedDefinitionEdge::RevealFromHandOnDecline => {
+                has_nested_hit |= definition_references_tracked_set(definition);
+            }
+            crate::types::ability::NestedDefinitionEdge::CreateDelayedTriggerEffect
+            | crate::types::ability::NestedDefinitionEdge::CreateDrawReplacementEffect
+            | crate::types::ability::NestedDefinitionEdge::CreateBoonTrigger => {}
+        }
+    });
+    has_nested_hit
+}
+
+/// CR 608.2c: Returns true when an inline nested `AbilityDefinition` (such as a
+/// die-result branch or `ChooseOneOf` branch) consumes the enclosing chain's
+/// tracked set through its own effect, modifiers, condition, or sub/else chain.
+fn definition_references_tracked_set(def: &AbilityDefinition) -> bool {
+    matches!(
+        def.effect.as_ref(),
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: true,
+            ..
+        } | Effect::ChooseFromZone { .. }
+    ) || effect_references_tracked_set(&def.effect)
+        || def
+            .repeat_for
+            .as_ref()
+            .is_some_and(quantity_expr_references_tracked_set)
+        || def
+            .player_scope
+            .as_ref()
+            .is_some_and(player_filter_references_tracked_set)
+        || def.condition.as_ref().is_some_and(|condition| {
+            condition.any_quantity_expr(&quantity_expr_references_tracked_set)
+                || condition.any_filter_grammar(&filter_grammar_node_consumes_tracked_set)
+        })
+        || def
+            .sub_ability
+            .as_deref()
+            .is_some_and(definition_references_tracked_set)
+        || def
+            .else_ability
+            .as_deref()
+            .is_some_and(definition_references_tracked_set)
 }
 
 /// CR 608.2c: Does a [`CardTypeSetSource`] population read the chain's tracked
@@ -77031,6 +77095,7 @@ mod entry_observation_settlement_tests {
                     local_target_pins: Vec::new(),
                     keyed_target_incarnations: Vec::new(),
                     declared_player: None,
+                    chain_tracked_set_id: None,
                 })));
             state
         };
@@ -82617,5 +82682,150 @@ mod cycling_candidate_scalar_tests {
             assert_eq!(count(filter.clone()), 0);
             assert!(!matches_player_scope(state, P0, &filter, P0, card));
         }
+    }
+
+    /// CR 608.2c + CR 706.3b: `effect_references_tracked_set` descends into
+    /// inline nested-definition edges (RollDie, ChooseOneOf, RevealFromHand)
+    /// while skipping deferred edges (`CreateDelayedTriggerEffect` when
+    /// `uses_tracked_set: false`).
+    #[test]
+    fn effect_references_tracked_set_descends_inline_nested_definitions() {
+        use crate::types::ability::{
+            ChooseOneOfKind, DelayedTriggerCondition, DieResultBranch, Effect,
+            LibraryInstructionActor, LibraryShuffleMode, PlayerFilter, TargetFilter,
+        };
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::phase::Phase;
+        use crate::types::zones::EtbTapState;
+
+        let tracked_move = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChangeZoneAll {
+                actor: LibraryInstructionActor::default(),
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: LibraryShuffleMode::default(),
+                random_order: false,
+            },
+        );
+        let draw_one = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+
+        // 1. RollDie direct TrackedSet branch
+        let roll_direct = Effect::RollDie {
+            count: QuantityExpr::Fixed { value: 1 },
+            sides: 20,
+            results: vec![DieResultBranch {
+                min: 0,
+                max: 9,
+                effect: Box::new(tracked_move.clone()),
+            }],
+            modifier: None,
+        };
+        assert!(
+            effect_references_tracked_set(&roll_direct),
+            "RollDie branch referencing TrackedSet must return true"
+        );
+
+        // 2. RollDie nested CreateDelayedTrigger { uses_tracked_set: true }
+        let roll_delayed_true = Effect::RollDie {
+            count: QuantityExpr::Fixed { value: 1 },
+            sides: 20,
+            results: vec![DieResultBranch {
+                min: 1,
+                max: 20,
+                effect: Box::new(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::CreateDelayedTrigger {
+                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                        effect: Box::new(draw_one.clone()),
+                        uses_tracked_set: true,
+                    },
+                )),
+            }],
+            modifier: None,
+        };
+        assert!(
+            effect_references_tracked_set(&roll_delayed_true),
+            "RollDie branch with CreateDelayedTrigger(uses_tracked_set: true) must return true"
+        );
+
+        // 3. ChooseOneOf inline branch referencing TrackedSet
+        let choose_one = Effect::ChooseOneOf {
+            chooser: PlayerFilter::Controller,
+            branches: vec![draw_one.clone(), tracked_move.clone()],
+            kind: ChooseOneOfKind::Ordinary,
+        };
+        assert!(
+            effect_references_tracked_set(&choose_one),
+            "ChooseOneOf branch referencing TrackedSet must return true"
+        );
+
+        // 4. RevealFromHand on_decline branch referencing TrackedSet
+        let reveal_decline = Effect::RevealFromHand {
+            filter: TargetFilter::Any,
+            on_decline: Some(Box::new(tracked_move.clone())),
+        };
+        assert!(
+            effect_references_tracked_set(&reveal_decline),
+            "RevealFromHand on_decline referencing TrackedSet must return true"
+        );
+
+        // 5. Negative: RollDie without any tracked-set consumer
+        let roll_plain = Effect::RollDie {
+            count: QuantityExpr::Fixed { value: 1 },
+            sides: 20,
+            results: vec![DieResultBranch {
+                min: 1,
+                max: 20,
+                effect: Box::new(draw_one.clone()),
+            }],
+            modifier: None,
+        };
+        assert!(
+            !effect_references_tracked_set(&roll_plain),
+            "RollDie with only Draw branch must return false"
+        );
+
+        // 6. Negative + positive reach guard: deferred CreateDelayedTriggerEffect
+        // edge does NOT descend when `uses_tracked_set: false`, even if the inner
+        // delayed body mentions TrackedSet; flipping `uses_tracked_set: true`
+        // flips the verdict to true (positive reach guard).
+        let delayed_false = Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            effect: Box::new(tracked_move.clone()),
+            uses_tracked_set: false,
+        };
+        assert!(
+            !effect_references_tracked_set(&delayed_false),
+            "CreateDelayedTrigger(uses_tracked_set: false) must not descend deferred edge"
+        );
+        let delayed_true_def = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(tracked_move),
+                uses_tracked_set: true,
+            },
+        );
+        assert!(
+            definition_references_tracked_set(&delayed_true_def),
+            "positive reach guard: uses_tracked_set: true returns true"
+        );
     }
 }

@@ -550,6 +550,10 @@ fn parse_filter_region_terminator(input: &str) -> Option<&str> {
         ", then ",
         ", shuffle ",
         ", exile ",
+        // CR 701.23a: "search ... for <filter> and put <referent> <dest>" stays
+        // unsplit as one search compound so " and put " terminates the filter
+        // region cleanly.
+        " and put ",
         " and exile ",
         " and reveal ",
         " with different names",
