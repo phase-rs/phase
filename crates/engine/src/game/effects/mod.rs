@@ -1035,7 +1035,7 @@ pub(crate) fn settle_forwarded_zone_result(
     }
     let result = if state
         .ability_continuation_at_top_or_parent()
-        .is_some_and(|frame| reads_arrival_controller(&frame.pending.chain))
+        .is_some_and(|frame| reads_arrival_population(&frame.pending.chain))
     {
         forwarded_battlefield_arrivals(settled_records.map_or_else(
             || crate::types::game_state::selected_battlefield_arrivals(group),
@@ -1069,12 +1069,23 @@ fn reads_arrival_controller(ability: &ResolvedAbility) -> bool {
     )
 }
 
-fn forwards_arrival_controller(ability: &ResolvedAbility) -> bool {
+/// CR 608.2c + CR 611.2e: the rider reads the preceding move's completed battlefield
+/// arrivals, either through its arrival-controller condition or as the recipients of an
+/// embedded "they're … in addition to their other types" static.
+fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
+    reads_arrival_controller(ability)
+        || matches!(&ability.effect, Effect::GenericEffect { static_abilities, .. }
+        if static_abilities.iter().any(|definition| {
+            definition.affected == Some(TargetFilter::ParentTarget)
+        }))
+}
+
+fn forwards_arrival_population(ability: &ResolvedAbility) -> bool {
     forwards_battlefield_move(ability)
         && ability
             .sub_ability
             .as_deref()
-            .is_some_and(reads_arrival_controller)
+            .is_some_and(reads_arrival_population)
 }
 
 fn forwarded_battlefield_arrivals(
@@ -1096,6 +1107,9 @@ fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
         && matches!(
             ability.effect,
             Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            } | Effect::ChangeZoneAll {
                 destination: Zone::Battlefield,
                 ..
             }
@@ -1343,6 +1357,11 @@ fn bind_arrival_result_recipient(child: &mut ResolvedAbility) {
     child.replace_target_occurrences(occurrences);
 }
 
+fn bind_completed_arrival_population(child: &mut ResolvedAbility, result: ForwardedResultContext) {
+    bind_forwarded_zone_result(child, result, Vec::new());
+    bind_arrival_result_recipient(child);
+}
+
 fn arrival_guard_controller(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1463,8 +1482,7 @@ fn bind_moved_objects_to_child(
     result: ForwardedResultContext,
 ) {
     if result.battlefield_arrivals.is_some() {
-        bind_forwarded_zone_result(child, result, Vec::new());
-        bind_arrival_result_recipient(child);
+        bind_completed_arrival_population(child, result);
         return;
     }
     let moved: Vec<ObjectId> = result
@@ -1713,7 +1731,8 @@ fn park_forwarded_zone_result_on_active_continuation(
 ) {
     // CR 400.7j: the continuation may sit immediately below the staged batch
     // child; the bounded top-or-parent accessor is the exact neighbour.
-    if !forwards_battlefield_move(ability)
+    if !matches!(ability.effect, Effect::ChangeZone { .. })
+        || !forwards_battlefield_move(ability)
         || !state
             .ability_continuation_at_top_or_parent()
             .is_some_and(|frame| {
@@ -1772,7 +1791,7 @@ pub(crate) fn settle_replaced_forwarded_zone_delivery(
     if owns_delivery {
         let result = if state
             .ability_continuation_at_top_or_parent()
-            .is_some_and(|frame| reads_arrival_controller(&frame.pending.chain))
+            .is_some_and(|frame| reads_arrival_population(&frame.pending.chain))
         {
             forwarded_battlefield_arrivals(
                 delivery_events
@@ -1811,13 +1830,11 @@ pub(crate) fn settle_empty_forwarded_zone_result(state: &mut GameState, producer
         {
             bind_forwarded_generic_self_ref(child);
             child.context.pending_forwarded_zone_result = None;
-            if reads_arrival_controller(child) {
-                bind_forwarded_zone_result(
+            if reads_arrival_population(child) {
+                bind_completed_arrival_population(
                     child,
                     forwarded_battlefield_arrivals(Vec::new()),
-                    Vec::new(),
                 );
-                bind_arrival_result_recipient(child);
             } else {
                 child.context.forwarded_result_context = Some(Box::new(ForwardedResultContext {
                     targets: Vec::new(),
@@ -2047,7 +2064,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         let mut chain = chain;
         // An unsettled moved-object referent must never fall back to the original source.
         if chain.context.pending_forwarded_zone_result.is_some()
-            && !reads_arrival_controller(&chain)
+            && !reads_arrival_population(&chain)
         {
             bind_forwarded_generic_self_ref(&mut chain);
             chain.context.pending_forwarded_zone_result = None;
@@ -2073,7 +2090,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                     attach::resume_reflexive_attach_members(state, &chain, operation, events)
                         .inspect_err(|_| execution_failed = true)
                         .ok();
-            } else if !reads_arrival_controller(&chain)
+            } else if !reads_arrival_population(&chain)
                 && bound_result_is_empty(&chain)
                 && ability_chain_depends_on_missing_forward_result(&chain)
             {
@@ -17052,7 +17069,7 @@ fn resolve_effect_node(
             })
         }
         Effect::ChangeZone { .. } => {
-            let mut battlefield_arrivals = forwards_arrival_controller(ability).then(Vec::new);
+            let mut battlefield_arrivals = forwards_arrival_population(ability).then(Vec::new);
             let mut parked_zone_group = None;
             let (result, progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
@@ -17083,6 +17100,31 @@ fn resolve_effect_node(
                 battlefield_arrivals,
                 parked_zone_group,
                 tail,
+            })
+        }
+        Effect::ChangeZoneAll { .. } if forwards_arrival_population(ability) => {
+            let mut battlefield_arrivals = Some(Vec::new());
+            let mut parked_zone_group = None;
+            let ((), progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
+                change_zone::resolve_all_with_arrivals(
+                    state,
+                    ability,
+                    events,
+                    &mut battlefield_arrivals,
+                    &mut parked_zone_group,
+                )?;
+                retire_empty_replacement_frames(state, boundary);
+                Ok(())
+            })?;
+            if progress == ResolutionProgress::Waiting {
+                battlefield_arrivals = None;
+            }
+            Ok(EffectStep {
+                progress,
+                result: None,
+                battlefield_arrivals,
+                parked_zone_group,
+                tail: TailOwnership::Caller,
             })
         }
         _ => {
@@ -30473,8 +30515,9 @@ fn resolve_chain_body(
     // choice. This must run after player_scope binding so scoped abilities test
     // conditions relative to the scoped player.
     let reads_arrivals = reads_arrival_controller(ability);
-    if reads_arrivals && ability.context.pending_forwarded_zone_result.is_some() {
-        tracing::debug!("entry controller rider reached resolution with an unsettled move");
+    if reads_arrival_population(ability) && ability.context.pending_forwarded_zone_result.is_some()
+    {
+        tracing::debug!("entry rider reached resolution with an unsettled move");
         return Ok(progress);
     }
     match ability.condition.as_ref() {
@@ -33704,7 +33747,7 @@ fn resolve_chain_body(
                 let awaiting = new_awaiting_damage_result_from_snapshots(state, ability, snapshots);
                 sub_clone.set_direct_damage_result(Some(awaiting), damage_delivery_owner);
             }
-            if forwards_arrival_controller(ability) {
+            if forwards_arrival_population(ability) {
                 let marker =
                     pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
                 match battlefield_arrivals.take() {
@@ -33719,7 +33762,9 @@ fn resolve_chain_body(
                     }
                     _ => sub_clone.context.pending_forwarded_zone_result = Some(marker),
                 }
-            } else if forwards_battlefield_move(ability) {
+            } else if matches!(ability.effect, Effect::ChangeZone { .. })
+                && forwards_battlefield_move(ability)
+            {
                 bind_forwarded_generic_self_ref(&mut sub_clone);
                 let marker =
                     pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
@@ -33859,19 +33904,10 @@ fn resolve_chain_body(
 
         // CR 608.2c: evaluate an entry rider through its ordinary condition entry,
         // after the preceding instruction has bound its own completed result.
-        if reads_arrival_controller(sub) {
+        if let Some(arrivals) = battlefield_arrivals {
             let mut child = sub.as_ref().clone();
             apply_parent_chain_context(&mut child, ability, effect_context_object.as_ref(), state);
-            if let Some(arrivals) = battlefield_arrivals {
-                bind_forwarded_zone_result(
-                    &mut child,
-                    forwarded_battlefield_arrivals(arrivals),
-                    Vec::new(),
-                );
-            } else {
-                child.context.forwarded_result_context = None;
-            }
-            bind_arrival_result_recipient(&mut child);
+            bind_completed_arrival_population(&mut child, forwarded_battlefield_arrivals(arrivals));
             return resolve_ability_chain_step(state, &child, events, depth + 1);
         }
 
