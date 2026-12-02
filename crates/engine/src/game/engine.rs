@@ -17837,7 +17837,7 @@ fn apply_non_priority_pass_action(
         }
         (
             WaitingFor::TriggerTargetSelection {
-                player,
+                selection,
                 target_slots,
                 target_constraints,
                 ..
@@ -17845,7 +17845,7 @@ fn apply_non_priority_pass_action(
             GameAction::SelectTargets { targets },
         ) => engine_stack::handle_trigger_target_selection_select_targets(
             state,
-            *player,
+            selection,
             target_slots,
             target_constraints,
             targets,

@@ -2860,13 +2860,27 @@ fn answer_player_is_live(state: &GameState, target: Option<&TargetRef>) -> bool 
     }
 }
 
+/// CR 115.1 + CR 601.2c: a flat assignment starts a target declaration; it
+/// cannot replace answers already made, including repaired answers now in the
+/// prefix. CR 603.3d: the same declaration procedure applies to triggers.
+pub(super) fn require_pristine_target_selection(
+    selection: &TargetSelectionProgress,
+) -> Result<(), EngineError> {
+    if selection.repair.is_some() || !selection.selected_slots.is_empty() {
+        return Err(EngineError::InvalidAction(
+            "An in-progress target announcement must be answered one slot at a time".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// CR 601.2c + CR 115.3: a hole reopens its own declaration, not a later,
 /// complete declaration. Prove each later run together with the ones already kept.
 ///
 /// CR 800.4a: recheck saved answers after a player and their objects leave.
 /// CR 601.2c: the announced target count does not change. Newly available
-/// optional slots extend a completed declaration with declines, including
-/// tail slots that were omitted for lack of legal targets.
+/// optional slots extend a completed declaration with declines, including a
+/// declaration previously represented by zero slots for lack of legal targets.
 fn rebuild_checked_progress(
     view: AbilityTargetingView<'_>,
     receipt: Option<&KeyedAnnouncingTargetReceipt>,
@@ -2876,14 +2890,14 @@ fn rebuild_checked_progress(
     };
     enum MappedAnswer<'a> {
         Recorded(&'a HeldTargetAnswer),
-        DeclinedTail,
+        Declined,
     }
 
     impl MappedAnswer<'_> {
         fn target(&self) -> Option<&TargetRef> {
             match self {
                 Self::Recorded(answer) => answer.target.as_ref(),
-                Self::DeclinedTail => None,
+                Self::Declined => None,
             }
         }
     }
@@ -2919,13 +2933,15 @@ fn rebuild_checked_progress(
                     })
                     .is_some()
                 {}
-                if instance_position > 0
-                    && old.peek().is_none_or(|(_, (key, _))| {
-                        key.instance_position.0.declaration() > declaration
-                    })
+                if old
+                    .peek()
+                    .is_none_or(|(_, (key, _))| key.instance_position.0.declaration() > declaration)
                 {
-                    let answer = (spec.optional && mapped.last().is_some_and(Option::is_some))
-                        .then_some(MappedAnswer::DeclinedTail);
+                    // At position zero there is no old entry at or after
+                    // (declaration, 0) for this declaration, so it announced zero.
+                    let answer = (spec.optional
+                        && (instance_position == 0 || mapped.last().is_some_and(Option::is_some)))
+                    .then_some(MappedAnswer::Declined);
                     mapped.push(answer);
                     continue;
                 }
@@ -33671,8 +33687,11 @@ mod tests {
         ));
     }
 
+    /// Synthetic slot-chain fixture; the nearest printed shape is Donatello's
+    /// Science Lesson. CR 601.2c: a declaration that announced zero targets
+    /// stays declined as one or two creature slots become available.
     #[test]
-    fn rebuild_target_selection_keeps_prompt_when_a_new_hole_precedes_a_retained_answer() {
+    fn rebuild_target_selection_keeps_a_zero_slot_decline_before_a_retained_answer() {
         let mut state = GameState::new_two_player(601);
         let source = ObjectId(100);
         let player_slot = || {
@@ -33693,16 +33712,16 @@ mod tests {
         let elected = TargetRef::Player(PlayerId(1));
         let (old, answers) = capture_first_target(&state, &ability, elected.clone());
         assert_eq!(old.selected_slots, [Some(elected.clone())]);
-        let bear = create_creature(&mut state, PlayerId(0), CardId(2), "New Bear");
-        let (slots, fresh) =
-            departure_rebuilt_walk(&state, &ability, &TargetSelectionProgress::default(), None);
-        assert_eq!(fresh.current_legal_targets, [TargetRef::Object(bear)]);
-        assert!(slots[1].legal_targets.contains(&elected));
-        assert_eq!(slots.len(), 3);
-        assert!(matches!(
-            rebuild_target_selection_progress(&state, &ability, None, &[], &old, Some(&answers)),
-            Ok(None)
-        ));
+        for (index, card_id) in [CardId(2), CardId(3)].into_iter().enumerate() {
+            create_creature(&mut state, P0, card_id, "New Bear");
+            let new_count = index + 1;
+            let (slots, rebuilt) = departure_rebuilt_walk(&state, &ability, &old, Some(&answers));
+            assert_eq!(slots.len(), new_count + 2);
+            assert_eq!(rebuilt.current_slot, new_count + 1);
+            let mut expected = vec![None; new_count];
+            expected.push(Some(elected.clone()));
+            assert_eq!(rebuilt.selected_slots, expected);
+        }
     }
 
     fn rebuild_regrown_declaration(
@@ -33727,6 +33746,44 @@ mod tests {
         .unwrap()
         .expect("the existing declaration can be rebuilt");
         (live.specs.len(), selection)
+    }
+
+    /// Synthetic receipt/live shape: an originally optional declaration with
+    /// no old slot now requires one. The nearest printed optional shape is
+    /// Donatello's Science Lesson; the required slot is a totality control.
+    #[test]
+    fn rebuild_checked_progress_leaves_a_hole_for_a_new_required_first_slot() {
+        let mut state = GameState::new_two_player(601);
+        let source = ObjectId(100);
+        let mut ability = up_to_two_self_creature_target_slots(source, P0);
+        ability.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
+            Vec::new(),
+            source,
+            P0,
+        )));
+        let old = checked_departure_target_slots(&state, &ability, None)
+            .ok()
+            .flatten()
+            .expect("checked target slots");
+        assert_eq!(old.specs.len(), 1);
+        let player = Some(TargetRef::Player(P1));
+        let receipt = park_announcing_receipt(old.specs, vec![player.clone()], None);
+
+        let bear = create_creature(&mut state, P0, CardId(2), "New Bear");
+        ability.multi_target = Some(MultiTargetSpec::fixed(1, 1));
+        let (slot_count, selection) = rebuild_regrown_declaration(&state, &ability, &receipt);
+        assert_eq!(slot_count, 2);
+        assert_eq!(selection.current_slot, 0);
+        assert!(selection.selected_slots.is_empty());
+        assert_eq!(selection.current_legal_targets, [TargetRef::Object(bear)]);
+        let held = selection
+            .repair
+            .expect("the independent player declaration is held");
+        assert_eq!(held[0].position, 1);
+        assert_eq!(held[0].target, player);
     }
 
     /// CR 601.2c + CR 800.4a: synthetic fixture (fictional "Bear" names); no printed card

@@ -1,15 +1,15 @@
 use crate::types::ability::{ResolvedAbility, TargetRef};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
-    GameState, TargetSelectionConstraint, TargetSelectionSlot, WaitingFor,
+    GameState, TargetSelectionConstraint, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
 use super::ability_utils::{
     assign_selected_slots_in_chain, assign_targets_in_chain, choose_target_for_ability,
-    declared_targets_in_chain, distribution_targets, validate_selected_targets_for_ability,
-    TargetSelectionAdvance,
+    declared_targets_in_chain, distribution_targets, require_pristine_target_selection,
+    validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::casting_targets::extract_distribution_total;
 use super::effects;
@@ -229,12 +229,13 @@ pub(super) fn restamp_pending_die_result(state: &mut GameState) {
 
 pub(super) fn handle_trigger_target_selection_select_targets(
     state: &mut GameState,
-    _player: PlayerId,
+    selection: &TargetSelectionProgress,
     target_slots: &[TargetSelectionSlot],
     target_constraints: &[TargetSelectionConstraint],
     targets: Vec<TargetRef>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    require_pristine_target_selection(selection)?;
     restamp_pending_die_result(state);
     let Some(pending) = state.pending_trigger.as_ref() else {
         return Err(EngineError::InvalidAction("No pending trigger".to_string()));

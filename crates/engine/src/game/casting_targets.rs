@@ -19,8 +19,8 @@ use super::ability_utils::{
     assign_targets_in_chain, auto_select_targets_for_ability, begin_target_selection_for_ability,
     build_chained_resolved, build_target_slots_labelled, choose_target_for_ability,
     distribution_targets, ordered_selected_mode_indices, prompt_actor_for_selection,
-    random_select_targets_for_ability, selected_mode_labels, validate_modal_indices,
-    validate_selected_targets_for_ability, TargetSelectionAdvance,
+    random_select_targets_for_ability, require_pristine_target_selection, selected_mode_labels,
+    validate_modal_indices, validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::announcement_triggers::stage_announcement_trigger_events;
 use super::casting_costs::{
@@ -391,8 +391,10 @@ pub(crate) fn handle_select_targets(
         WaitingFor::TargetSelection {
             pending_cast,
             target_slots,
+            selection,
             ..
         } => {
+            require_pristine_target_selection(selection)?;
             // CR 601.2c + CR 115.1: when any slot is announced by a player other
             // than the controller ("of an opponent's choice"), the bulk SelectTargets
             // action (which submits every slot at once on the controller's behalf)

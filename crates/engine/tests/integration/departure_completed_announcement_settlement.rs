@@ -27,6 +27,7 @@ use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::combat::AttackTarget;
+use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
@@ -4464,6 +4465,46 @@ fn answer_target_slot(runner: &mut GameRunner, target: Option<TargetRef>) {
         .expect("answer the live target declaration");
 }
 
+fn assert_bulk_targets_refused_unchanged(runner: &mut GameRunner, targets: Vec<TargetRef>) {
+    assert_target_action_refused_unchanged(runner, GameAction::SelectTargets { targets });
+}
+
+fn assert_target_action_refused_unchanged(runner: &mut GameRunner, action: GameAction) {
+    // The action boundary clears the per-action library-knowledge ledger even
+    // on refusal. Compare the prompt (including held answers) and affected
+    // stack and zone lists, not the whole state.
+    let state = runner.state();
+    let waiting_for = serde_json::to_value(&state.waiting_for).unwrap();
+    let stack = serde_json::to_value(&state.stack).unwrap();
+    let battlefield = state.battlefield.clone();
+    let graveyards: Vec<_> = state
+        .players
+        .iter()
+        .map(|player| player.graveyard.clone())
+        .collect();
+
+    let result = runner.act(action);
+    assert!(
+        matches!(result, Err(EngineError::InvalidAction(_))),
+        "{result:?}"
+    );
+    let state = runner.state();
+    assert_eq!(
+        serde_json::to_value(&state.waiting_for).unwrap(),
+        waiting_for
+    );
+    assert_eq!(serde_json::to_value(&state.stack).unwrap(), stack);
+    assert_eq!(state.battlefield, battlefield);
+    assert!(
+        state
+            .players
+            .iter()
+            .map(|player| &player.graveyard)
+            .eq(&graveyards),
+        "graveyard lists changed"
+    );
+}
+
 fn concede_p1(runner: &mut GameRunner) {
     runner
         .act(GameAction::Concede { player_id: P1 })
@@ -4581,6 +4622,84 @@ fn n1_donatello_departure_keeps_an_announced_player() {
 
     answer_target_slot(&mut runner, None);
     assert_donatello_draws_only_for_p2(&mut runner, spell);
+}
+
+/// CR 601.2c + CR 800.4a: when P1's Auras leave, the creature declaration
+/// gains slots, not targets. P0 owes only the remaining player answer.
+#[test]
+fn r36_donatello_departure_keeps_the_zero_slot_creature_declaration_closed() {
+    let db = shared_card_db().expect("printed Donatello test card database");
+    // The shared board supplies synthetic library filler for turn and spell draws.
+    let mut scenario = three_player_game();
+    for (player, count) in [(P0, 3), (P1, 6)] {
+        for _ in 0..count {
+            scenario.add_real_card(player, "Island", Zone::Battlefield, db);
+        }
+    }
+    let spell = scenario.add_real_card(P0, "Donatello's Science Lesson", Zone::Hand, db);
+    let bears = [(); 2].map(|_| scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db));
+    let moons =
+        [(); 2].map(|_| scenario.add_real_card(P1, "Imprisoned in the Moon", Zone::Hand, db));
+    let mut runner = scenario.build();
+    {
+        // Start the board setup on P1's main phase so the Auras are cast normally.
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+    }
+    for (moon, bear) in moons.into_iter().zip(bears) {
+        cast_spell(&mut runner, moon, CastPaymentMode::Auto);
+        answer_target_slot(&mut runner, Some(TargetRef::Object(bear)));
+        resolve_stack(&mut runner);
+        assert_eq!(
+            runner.state().objects[&moon].attached_to,
+            Some(engine::game::game_object::AttachTarget::Object(bear))
+        );
+    }
+    for _ in 0..96 {
+        if runner.state().active_player == P0 && runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
+            WaitingFor::DeclareAttackers { .. } => runner.declare_attackers(&[]),
+            WaitingFor::DeclareBlockers { .. } => runner.declare_blockers(&[]),
+            other => panic!("unexpected prompt before P0's main phase: {other:?}"),
+        }
+        .expect("advance to P0's main phase");
+    }
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_priority(&runner, P0);
+
+    cast_spell(&mut runner, spell, CastPaymentMode::Auto);
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!((slots.len(), selection.current_slot), (2, 0));
+    assert_live_choices(selection, &[P0, P1, P2].map(TargetRef::Player));
+    answer_target_slot(&mut runner, Some(TargetRef::Player(P2)));
+    let (_, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!(selection.selected_slots, [Some(TargetRef::Player(P2))]);
+
+    concede_p1(&mut runner);
+    assert!(moons
+        .iter()
+        .all(|moon| !runner.state().battlefield.contains(moon)));
+    let (slots, selection) = announcing_targets(&runner, spell, None);
+    assert_eq!((slots.len(), selection.current_slot), (4, 3));
+    assert_eq!(
+        selection.selected_slots,
+        [None, None, Some(TargetRef::Player(P2))]
+    );
+    for (slot, bear) in slots.iter().take(2).zip(bears) {
+        assert!(slot.legal_targets.contains(&TargetRef::Object(bear)));
+    }
+    assert_live_choices(selection, &[TargetRef::Player(P0)]);
+    answer_target_slot(&mut runner, None);
+    assert_donatello_draws_only_for_p2(&mut runner, spell);
+    assert!(bears
+        .iter()
+        .all(|bear| !runner.state().objects[bear].tapped));
 }
 
 fn donatello_regrowth_prompt(
@@ -6180,6 +6299,8 @@ fn r33_assert_one_sacrificial_activation(
     trace.assert_drained(&[entry.id], P0);
 }
 
+/// CR 602.2b + CR 601.2c: a fresh bulk list cannot replace the creature
+/// decline, whether it is parked or already consumed into the prefix.
 #[test]
 fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
     let db = shared_card_db().expect("printed Boom Box fixtures");
@@ -6263,6 +6384,9 @@ fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
                     .contains(&TargetRef::Object(a2))
         );
         assert!(slots[1].legal_targets.contains(&TargetRef::Object(bear)));
+        assert!(selection.repair.is_some(), "the creature decline is parked");
+        let bulk_targets = [a2, bear, land].map(TargetRef::Object).to_vec();
+        assert_bulk_targets_refused_unchanged(&mut trace.runner, bulk_targets.clone());
         let artifact = pick_artifact.then_some(TargetRef::Object(a2));
         trace.act(GameAction::ChooseTarget {
             target: artifact.clone(),
@@ -6276,6 +6400,11 @@ fn r33_boom_box_consumes_its_held_creature_decline_after_departure() {
         assert!(selection
             .current_legal_targets
             .contains(&TargetRef::Object(land)));
+        assert!(
+            selection.repair.is_none(),
+            "the decline is now in the prefix"
+        );
+        assert_bulk_targets_refused_unchanged(&mut trace.runner, bulk_targets);
         trace.act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(land)),
         });
@@ -6401,6 +6530,8 @@ fn r33_lich_target_prompt<'a>(
     selection
 }
 
+/// CR 603.3d + CR 601.2c: the second mode's announced player survives both
+/// attempts to replace it with a fresh bulk assignment.
 #[test]
 fn r33_lich_repairs_one_declaration_without_overwriting_a_different_player_target() {
     let db = shared_card_db().expect("printed Vindictive Lich fixtures");
@@ -6465,19 +6596,22 @@ fn r33_lich_repairs_one_declaration_without_overwriting_a_different_player_targe
     );
     let selection = r33_lich_target_prompt(&trace, lich, entry, &[]);
     assert_live_choices(selection, &[TargetRef::Player(P2), TargetRef::Player(P4)]);
-    let before = serde_json::to_value(trace.runner.state()).unwrap();
-    assert!(trace
-        .runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Player(P3))
-        })
-        .is_err());
-    assert_eq!(serde_json::to_value(trace.runner.state()).unwrap(), before);
+    let bulk_targets = [P2, P4, P3].map(TargetRef::Player).to_vec();
+    assert!(selection.repair.is_some(), "P3's discard target is parked");
+    assert_bulk_targets_refused_unchanged(&mut trace.runner, bulk_targets.clone());
+    assert_target_action_refused_unchanged(
+        &mut trace.runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P3)),
+        },
+    );
     trace.act(GameAction::ChooseTarget {
         target: Some(TargetRef::Player(P2)),
     });
     let selection = r33_lich_target_prompt(&trace, lich, entry, &[P2, P3]);
     assert_live_choices(selection, &[TargetRef::Player(P4)]);
+    assert!(selection.repair.is_none(), "P3 is now in the prefix");
+    assert_bulk_targets_refused_unchanged(&mut trace.runner, bulk_targets);
     trace.act(GameAction::ChooseTarget {
         target: Some(TargetRef::Player(P4)),
     });

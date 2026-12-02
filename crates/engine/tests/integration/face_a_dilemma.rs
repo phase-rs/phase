@@ -1482,9 +1482,9 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
 /// owned (P1's two Control Magics); those leave the game with P2, while the
 /// third Bear — owned by P1 and controlled by P2 through P2's Control Magic —
 /// reverts to P1 and becomes the only legal choice. The live prompt must be
-/// rebuilt against the surviving board; at head it still offers the two dead
-/// Bears and rejects the returned one ("Illegal target selected"). Melkotian
-/// Adjudicator's observer puts exactly one +1/+1 counter on it.
+/// rebuilt against the surviving board. With the fix reverted it offers the two
+/// dead Bears and rejects the returned one ("Illegal target selected").
+/// Melkotian Adjudicator's observer puts exactly one +1/+1 counter on it.
 #[test]
 fn a_conceding_owner_rebuilds_the_trigger_target_prompt_around_the_returned_bear() {
     let Some(db) = shared_card_db() else { return };
@@ -4164,8 +4164,8 @@ fn a_dropped_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
 
 /// F5-Succ (success path) — CR 117.3c + CR 117.5: same board; P1 answers the
 /// goad target so the trigger reaches the stack. Once the batch has finished
-/// announcing, priority belongs to P1, the non-active caster. At head it
-/// settles at P0.
+/// announcing, priority belongs to P1, the non-active caster. With the fix
+/// reverted it settles at P0.
 #[test]
 fn a_completed_non_active_casters_cast_trigger_returns_priority_to_the_caster() {
     let Some(db) = shared_card_db() else { return };
@@ -4414,9 +4414,8 @@ fn four_player_deferred_sibling_board(
 ///
 /// The priority the interrupted batch owes still belongs to P1, the non-active
 /// caster (CR 117.3c), and the batch's deferred sibling does not change that
-/// (CR 117.5). At head the drop clears the carrier, so Kaervek's answer settles
-/// at `Priority { P3 }`; this row is the revert discriminator for
-/// re-installing the carried recipient across the deferred prompt.
+/// (CR 117.5). With the fix reverted the drop clears the carrier, so Kaervek's
+/// answer settles at `Priority { P3 }` instead of using the carried recipient.
 #[test]
 fn a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient() {
     let Some(db) = shared_card_db() else { return };
