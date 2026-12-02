@@ -16756,6 +16756,8 @@ fn resolve_effect_node(
             Ok(EffectStep {
                 progress,
                 result: None,
+                battlefield_arrivals: None,
+                parked_zone_group: None,
                 tail: if progress.is_pending() {
                     TailOwnership::Transferred
                 } else {
