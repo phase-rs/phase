@@ -65,8 +65,8 @@ use super::oracle_classifier::{
     is_collect_evidence_alt_cost_pattern, is_compound_turn_limit, is_defiler_cost_pattern,
     is_enters_tapped_cant_untap_compound, is_enters_with_counter_replacement_line,
     is_enters_with_counter_trigger, is_flashback_equal_mana_cost, is_granted_static_line,
-    is_instead_replacement_line, is_one_time_boon_grant_line, is_opening_hand_begin_game,
-    is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
+    is_instead_replacement_line, is_instruction_led_replacement_rider, is_one_time_boon_grant_line,
+    is_opening_hand_begin_game, is_pay_life_as_colored_mana_pattern, is_replacement_pattern,
     is_spells_alternative_cost_pattern, is_static_pattern, is_vehicle_tier_line, lower_starts_with,
     should_defer_spell_to_effect, split_flashback_trailing_self_spell_cost_reduction,
     strip_entry_this_way_riders,
@@ -8853,7 +8853,26 @@ fn parse_normalized_oracle_ir(
         // routing it here feeds the wrapper to the counter grammar and
         // publishes a prose counter type (issue #7495). The spell catch-all
         // below parses the grant via `try_parse_boon_creation` instead.
-        if is_replacement_pattern(&lower) && !is_one_time_boon_grant_line(&lower) {
+        //
+        // CR 608.2c + CR 611.2a: an instant/sorcery line that LEADS with an
+        // instruction and carries its replacement wording only in a later
+        // sentence ("~ deals 4 damage to target player or planeswalker. … If that
+        // player … would gain life this turn, that player gains no life
+        // instead." — Flames of the Blood Hand) is one spell ability: the rider is
+        // a continuous effect with a stated duration created by the resolution,
+        // read together with the instruction it follows. It skips the card-hosted
+        // replacement routes here, which would claim the whole line as a single
+        // replacement and drop the instruction, and reaches the spell chain at
+        // Priority 9. Lines whose head sentence is itself the replacement — a
+        // standalone replacement line (Nexus of Fate), a windowed installer
+        // (Yawgmoth's Will), a durational lead (Plagiarize) — keep every route
+        // below.
+        let is_spell_instruction_with_replacement_rider =
+            is_spell && is_instruction_led_replacement_rider(&lower);
+        if !is_spell_instruction_with_replacement_rider
+            && is_replacement_pattern(&lower)
+            && !is_one_time_boon_grant_line(&lower)
+        {
             // The replacement classifier correctly recognizes this prevention
             // wording, but the engine cannot yet model its continuous,
             // repeatable damage-event watcher. Preserve the precise `prevent`
