@@ -430,7 +430,7 @@ pub(crate) struct OfferedPicks {
 /// (`chain_retarget_slots`), against the reducer's own validator.
 pub(crate) struct RetargetSearch<'s> {
     state: &'s GameState,
-    stack_entry_index: usize,
+    entry: &'s crate::types::game_state::StackEntry,
     pre: &'s ResolvedAbility,
     current_targets: Vec<TargetRef>,
     slots: Vec<RetargetSlotAddress>,
@@ -446,7 +446,13 @@ impl<'s> RetargetSearch<'s> {
     /// Build the search for the stack entry at `stack_entry_index`; `None`
     /// when it has no ability or no addressed position.
     pub(crate) fn for_stack_entry(state: &'s GameState, stack_entry_index: usize) -> Option<Self> {
-        let entry = state.stack.get(stack_entry_index)?;
+        Self::for_entry(state, state.stack.get(stack_entry_index)?)
+    }
+
+    pub(crate) fn for_entry(
+        state: &'s GameState,
+        entry: &'s crate::types::game_state::StackEntry,
+    ) -> Option<Self> {
         let pre = entry.ability()?;
         let bindings = chain_retarget_slots(pre);
         if bindings.is_empty() {
@@ -554,7 +560,7 @@ impl<'s> RetargetSearch<'s> {
         }
         let mut search = RetargetSearch {
             state,
-            stack_entry_index,
+            entry,
             pre,
             current_targets,
             slots,
@@ -628,13 +634,8 @@ impl<'s> RetargetSearch<'s> {
         self.validator_calls.set(self.validator_calls.get() + 1);
         validate_retarget_submission(
             self.state,
+            self.entry,
             &RetargetProposal {
-                stack_entry_index: self.stack_entry_index,
-                stack_entry_id: self
-                    .state
-                    .stack
-                    .get(self.stack_entry_index)
-                    .map(|entry| entry.id),
                 scope: &RetargetScope::All,
                 current_targets: &self.current_targets,
                 slots: &self.slots,

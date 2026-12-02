@@ -4623,7 +4623,7 @@ mod player_scope_tail_serde_tests {
 /// Drained by `drain_pending_continuation` after the per-iteration
 /// `pending_continuation` chain fully drains. Each resumed iteration may
 /// itself pause and re-stash this struct (recursive drive).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRepeatIteration {
     pub ability: Box<crate::types::ability::ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4649,6 +4649,26 @@ pub struct PendingRepeatIteration {
         alias = "copy_order_fixed"
     )]
     pub order_fixed: Option<usize>,
+    /// CR 608.2f + CR 707.10c: ordered copies awaiting simultaneous publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_copies: Option<Vec<StagedSpellCopy>>,
+    /// CR 608.2h: original spell choices survive the provisional copies that
+    /// first read them, including when the resolving spell changes controller.
+    /// Snapshots are sorted by their unique stack entry IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spell_copy_sources: Vec<DepartedStackSpell>,
+    /// Base repetitions per eligible spell before copy-count replacements.
+    /// Older saves without base counts only carry the adjusted iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StagedSpellCopy {
+    pub(crate) entry: StackEntry,
+    pub(crate) object: Option<Box<GameObject>>,
+    pub(crate) original_id: ObjectId,
+    pub(crate) copied_trigger_firing: Option<TriggerFiring>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -22554,6 +22574,36 @@ impl GameState {
         Ok(())
     }
 
+    /// Staged copies reserve identities until publication inserts them into the
+    /// live game. Check every frame before any restored work can resume.
+    fn validate_persisted_staged_copy_ids(&self) -> Result<(), PersistedRestoreError> {
+        let mut staged_ids = HashSet::new();
+        for frame in self.resolution_stack.iter() {
+            let ResolutionFrame::RepeatFor(repeat) = frame else {
+                continue;
+            };
+            for copy in repeat.staged_copies.iter().flatten() {
+                let copy_id = copy.entry.id;
+                if copy_id.0 >= self.next_object_id
+                    || !staged_ids.insert(copy_id)
+                    || self.objects.contains_key(&copy_id)
+                    || self
+                        .stack
+                        .iter()
+                        .chain(&self.resolving_stack_entry)
+                        .any(|entry| entry.id == copy_id)
+                    || copy
+                        .object
+                        .as_ref()
+                        .is_some_and(|object| object.id != copy_id)
+                {
+                    return Err(PersistedRestoreError::InvalidStagedCopyIdentity { copy_id });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// CR 405.2 + CR 107.3a + CR 800.1: When restoring a legacy persisted state
     /// (written by a release that predates the field, v0.138.0 included) that
     /// carries a live `resolving_stack_entry`
@@ -22986,6 +23036,11 @@ pub enum PersistedRestoreError {
     /// malformed (its mode, decided picks, cursor or copy disagree).
     #[error("persisted copy target walk cannot be restored: {0}")]
     InvalidCopyTargetWalk(String),
+    /// A staged spell copy (not yet on the stack) reuses an identity that a
+    /// sibling, a live object or a stack entry already holds, or one the
+    /// allocator hasn't issued.
+    #[error("persisted staged spell copy has an invalid or conflicting identity: {copy_id:?}")]
+    InvalidStagedCopyIdentity { copy_id: ObjectId },
     /// CR 601.2c + CR 722.3c: a parked fresh-copy announcement (an old save,
     /// reconstructed) has no legal announcement on the restored board. The
     /// copy's cast is already recorded (CR 733.1), so it is neither resumable
@@ -23384,6 +23439,14 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        state.validate_persisted_staged_copy_ids()?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint.state.validate_persisted_staged_copy_ids()?;
+        }
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
@@ -29222,6 +29285,32 @@ impl StackEntry {
 pub struct DepartedStackSpell {
     pub entry: StackEntry,
     pub object: Box<GameObject>,
+}
+
+impl DepartedStackSpell {
+    pub(crate) fn find_source(sources: &[Self], spell: ObjectId) -> Option<&Self> {
+        sources
+            .binary_search_by_key(&spell, |snapshot| snapshot.entry.id)
+            .ok()
+            .map(|index| &sources[index])
+    }
+
+    pub(crate) fn insert_source_if_absent(
+        sources: &mut Vec<Self>,
+        spell: ObjectId,
+        snapshot: impl FnOnce() -> Self,
+    ) {
+        if let Err(index) = sources.binary_search_by_key(&spell, |snapshot| snapshot.entry.id) {
+            sources.insert(index, snapshot());
+        }
+    }
+
+    pub(crate) fn matches_stack_spell(&self, spell: ObjectId) -> bool {
+        self.entry.id == spell
+            && self.object.id == spell
+            && self.object.zone == Zone::Stack
+            && matches!(self.entry.kind, StackEntryKind::Spell { .. })
+    }
 }
 
 impl PartialEq for DepartedStackSpell {
@@ -39802,6 +39891,18 @@ impl GameState {
     /// stack top.
     pub fn active_repeat_for(&self) -> Option<&PendingRepeatIteration> {
         self.resolution_stack.active_repeat_for()
+    }
+
+    /// CR 707.10c + CR 702.16b: targets are chosen using the copy's source
+    /// characteristics before it enters the stack. Only source reads use
+    /// this projection; zone membership and target enumeration stay live.
+    pub(crate) fn targeting_source_object(&self, source_id: ObjectId) -> Option<&GameObject> {
+        self.objects.get(&source_id).or_else(|| {
+            let copy = self.active_repeat_for()?.staged_copies.as_ref()?.last()?;
+            copy.object
+                .as_deref()
+                .filter(|object| object.id == source_id)
+        })
     }
 
     /// Mutably accesses only the active repeat-for iteration frame.
@@ -77090,6 +77191,9 @@ mod restored_exact_attack_authority_tests {
                     next_iteration: 0,
                     total_iterations: 1,
                     order_fixed: None,
+                    staged_copies: None,
+                    spell_copy_sources: Default::default(),
+                    spell_copy_base_counts: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),

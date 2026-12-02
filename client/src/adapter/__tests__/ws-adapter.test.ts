@@ -3466,6 +3466,7 @@ describe("WebSocketAdapter", () => {
       const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
       deliverWithheld(4, lastSubmissionCommandId(socket));
       await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+      expect(subject.lastSettledRevision).toBe(4);
       expect(deliveries(events)).toEqual([]);
       deliverWithheld(5);
       expect(deliveries(events)).toEqual([{ revision: 5, reason: WITHHELD_REASON }]);
@@ -3637,6 +3638,31 @@ describe("WebSocketAdapter", () => {
       await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
     });
 
+    it("publishes only the answering revision to native P2P, resetting it for a no-op", async () => {
+      const first = subject.submitAction({ type: "PassPriority" }, 0);
+      const id = lastSubmissionCommandId(socket);
+      deliverOwnershipStateUpdate(socket, "ambient", 2);
+      expect(subject.lastSettledRevision).toBeNull();
+      deliverOwnershipStateUpdate(socket, "answer", 3, id);
+      await first;
+      expect(subject.lastSettledRevision).toBe(3);
+
+      const second = subject.submitAction({ type: "PassPriority" }, 0);
+      expect(subject.lastSettledRevision).toBeNull();
+      deliverWithheld(4);
+      expect(subject.lastSettledRevision).toBeNull();
+      deliverWithheld(5, lastSubmissionCommandId(socket));
+      await second;
+      expect(subject.lastSettledRevision).toBe(5);
+
+      const third = subject.submitAction({ type: "PassPriority" }, 0);
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp", command_id: lastSubmissionCommandId(socket),
+      }));
+      await third;
+      expect(subject.lastSettledRevision).toBeNull();
+    });
+
     it("settles its own correlated completion even when that frame's revision is stale", async () => {
       const events = vi.fn();
       subject.onEvent(events);
@@ -3648,6 +3674,7 @@ describe("WebSocketAdapter", () => {
       await expect(outcome()).resolves.toEqual({
         resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [] },
       });
+      expect(subject.lastSettledRevision).toBe(4);
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       // The stale snapshot itself is never applied.
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
