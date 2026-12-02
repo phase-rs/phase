@@ -280,6 +280,7 @@ jobs:
         # so a failure here does not fail the job.
         continue-on-error: true
         run: |
+          cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
           sudo fallocate -l 16G /swapfile-build
           sudo chmod 600 /swapfile-build
           sudo mkswap /swapfile-build
@@ -288,16 +289,22 @@ jobs:
           free -h
 
       - name: Build test archive
+        id: test-archive
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
         run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
 
       - name: Report memory pressure from the archive build
-        # Nonzero pswpout means the build needed swap to finish.
-        if: always()
+        # /proc/vmstat counts from boot, so print the change since just before the
+        # build. The counters cover the whole system: nonzero pswpout means pages
+        # were swapped out during the build, not that it would have failed without swap.
+        if: always() && steps.test-archive.outcome != 'skipped'
         run: |
           free -h
-          grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat
+          awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
+            if (NR == FNR) before[$1] = $2
+            else print $1, $2 - before[$1]
+          }' "$RUNNER_TEMP/vmstat-before-build" /proc/vmstat
 
       - name: Build binaries launched by integration tests
         # `CARGO_BIN_EXE_*` embeds target/debug paths. Nextest's archive does
