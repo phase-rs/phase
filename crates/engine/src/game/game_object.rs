@@ -3043,12 +3043,29 @@ impl GameObject {
     /// (`ManaColor::ALL`) so the result is deterministic and order-stable.
     pub fn effective_colors(&self) -> Vec<ManaColor> {
         match self.split_half_to_combine() {
-            Some(bf) => ManaColor::ALL
-                .into_iter()
-                .filter(|c| self.color.contains(c) || bf.color.contains(c))
-                .collect(),
+            Some(half) => self.combined_split_colors(half).collect(),
             None => self.color.clone(),
         }
+    }
+
+    pub(crate) fn with_effective_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
+        match self.split_half_to_combine() {
+            Some(bf) => {
+                let colors: smallvec::SmallVec<[ManaColor; 5]> =
+                    self.combined_split_colors(bf).collect();
+                read(&colors)
+            }
+            None => read(&self.color),
+        }
+    }
+
+    fn combined_split_colors<'a>(
+        &'a self,
+        half: &'a BackFaceData,
+    ) -> impl Iterator<Item = ManaColor> + 'a {
+        ManaColor::ALL
+            .into_iter()
+            .filter(move |color| self.color.contains(color) || half.color.contains(color))
     }
 
     /// The other Split half to combine when this object is being cast as a FUSED
@@ -3298,6 +3315,7 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
+            library_pile_seat: Default::default(),
             arrival: crate::types::game_state::ArrivalIdentity {
                 owner: self.owner,
                 controller: self.controller,

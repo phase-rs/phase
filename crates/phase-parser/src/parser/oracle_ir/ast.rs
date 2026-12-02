@@ -1881,6 +1881,8 @@ pub(crate) enum UtilityImperativeAst {
     },
     Copy {
         target: TargetFilter,
+        /// CR 601.2c + CR 115.6: announced target cardinality.
+        multi_target: Option<MultiTargetSpec>,
         /// CR 707.10c: set when the imperative remainder is a copy-retarget grant.
         retarget: CopyRetargetPermission,
         /// CR 707.9a + CR 707.10: typed modifications declared by a trailing
@@ -2947,6 +2949,22 @@ pub(crate) fn is_graveyard_permission_grant(effect: &Effect) -> bool {
                 crate::types::statics::StaticMode::GraveyardCastPermission { .. }
             )
     )
+}
+
+/// CR 601.3: the choice under a standing graveyard permission occurs when
+/// the player later casts the spell, so resolution installs the grant.
+pub(crate) fn graveyard_permission_may_is_later_cast(effect: &Effect) -> bool {
+    is_graveyard_permission_grant(effect)
+        || matches!(
+            effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    provenance: crate::types::ability::PlayFromExileProvenance::GraveyardAdventure,
+                    ..
+                },
+                ..
+            }
+        )
 }
 
 /// CR 611.2a: stamp the sentence's duration on one cast grant and reconcile its

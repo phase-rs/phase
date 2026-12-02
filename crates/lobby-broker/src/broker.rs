@@ -5589,6 +5589,7 @@ mod tests {
                 "section": "main_deck", "name": PRIVATE_CARD, "count": 1,
                 "printing": { "set_code": "cmm", "collector_number": "612", "finish": "etched" },
             }],
+            "sleeve": { "type": "Pattern", "pattern": "Lattice", "color": "#362637" },
         });
         let submitted_deck = serde_json::from_value(deck_json.clone()).unwrap();
         let wire = json!({

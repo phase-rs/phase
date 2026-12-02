@@ -1,4 +1,5 @@
 import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { sleeveAsset } from "../../../services/sleeves";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -224,6 +225,39 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("uses the projected library sleeve without reading the hidden top card", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        players: state.players.map((player) =>
+          player.id === 0 ? { ...player, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } : player),
+      },
+    });
+    render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+  });
+
+  it("turns only an opponent's library back upside down", () => {
+    setStore({ canPeek: false, actions: [] });
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        // Both seats hold the same hidden card so each pile renders a back.
+        players: state.players.map((player) => ({
+          ...player, library: [42], sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" },
+        })),
+      },
+    });
+    const { unmount } = render(<LibraryPile playerId={0} />);
+    expect(screen.getByRole("img")).not.toHaveClass("rotate-180");
+    unmount();
+    render(<LibraryPile playerId={1} />);
+    expect(screen.getByRole("img")).toHaveClass("rotate-180");
   });
 
   it("dispatches the CastSpell action when the top card is castable (Mystic Forge)", () => {

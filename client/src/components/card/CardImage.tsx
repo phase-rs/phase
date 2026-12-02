@@ -24,6 +24,7 @@ interface CardImageProps {
   tokenFilters?: TokenSearchFilters;
   tokenImageRef?: TokenImageRef | null;
   faceDown?: boolean;
+  sleeve?: import("../../services/sleeves.ts").BackPresentation;
   /**
    * Which keyword action turned the permanent face down. Selects the marker
    * token paper play uses (Morph / Manifest / A Mysterious Creature); without
@@ -69,6 +70,7 @@ export function CardImage({
   tokenFilters,
   tokenImageRef,
   faceDown = false,
+  sleeve,
   faceDownCause,
   tapIndicator = false,
   oracleId,
@@ -135,6 +137,7 @@ export function CardImage({
     <div className="relative inline-block w-fit select-none">
       {faceDown && (!faceDownMarker || !src) ? (
         <CardBackFallback
+          sleeve={sleeve}
           className={`${baseClasses} shadow-lg`}
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />

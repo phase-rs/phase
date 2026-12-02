@@ -98,6 +98,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: engine::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),

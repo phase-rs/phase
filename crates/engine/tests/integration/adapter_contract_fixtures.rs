@@ -379,7 +379,7 @@ fn combat_assignment_board(board: CombatBoard) -> (GameState, ObjectId, Vec<Obje
         Zone::Battlefield,
         db,
     );
-    // Horned Turtle and Benalish Hero are absent from the curated card database.
+    // Build these blockers directly, with printed Oracle text for the banding case.
     let blockers = match board {
         CombatBoard::LoneWolfBlocked => vec![scenario.add_creature(P1, "Horned Turtle", 1, 4).id()],
         CombatBoard::BearsDoubleBlocked => (0..2)

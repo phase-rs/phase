@@ -21659,6 +21659,87 @@ mod issue_4548_full_create_tests {
     }
 
     #[tokio::test]
+    async fn full_websocket_create_and_join_project_the_far_seats_sleeve() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let (url, server, _temp_dir, _app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let sleeves = [
+                (
+                    Some(json!({"type": "Pattern", "pattern": "Panel", "color": "#171E2A"})),
+                    Some(SleeveRef::Pattern {
+                        pattern: SleevePattern::Panel,
+                        color: SleeveColor::from_rgb(0x171e2a),
+                    }),
+                ),
+                (None, None),
+                (Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})), None),
+                (Some(json!({"type": "Pattern", "pattern": "Panel", "color": 42})), None),
+            ];
+            let deck = |sleeve: Option<&serde_json::Value>| {
+                let mut payload = json!({"main_deck": []});
+                if let Some(sleeve) = sleeve {
+                    payload["sleeve"] = sleeve.clone();
+                }
+                payload
+            };
+            for (password_room, case) in [false, true]
+                .into_iter()
+                .flat_map(|password_room| (0..sleeves.len()).map(move |case| (password_room, case)))
+            {
+                let (host_input, host_sleeve) = &sleeves[case];
+                let (guest_input, guest_sleeve) = &sleeves[(case + 1) % sleeves.len()];
+                let mut host = connect_and_hello(url.clone()).await;
+                let mut guest = connect_and_hello(url.clone()).await;
+                let create = if password_room {
+                    json!({"type": "CreateGameWithSettings", "data": {
+                        "deck": deck(host_input.as_ref()), "display_name": "Host", "public": true,
+                        "player_count": 2, "password": "pw", "start_when_full": true
+                    }})
+                } else {
+                    json!({"type": "CreateGame", "data": {"deck": deck(host_input.as_ref())}})
+                };
+                host.send(WsMessage::Text(create.to_string().into()))
+                    .await
+                    .unwrap();
+                let code = loop {
+                    match recv_server_message(&mut host).await {
+                        ServerMessage::GameCreated { game_code, .. } => break game_code,
+                        error @ ServerMessage::Error { .. } => panic!("{error:?}"),
+                        _ => {}
+                    }
+                };
+                let join = if password_room {
+                    json!({"type": "JoinGameWithPassword", "data": {
+                        "game_code": code, "deck": deck(guest_input.as_ref()), "display_name": "Guest", "password": "pw"
+                    }})
+                } else {
+                    json!({"type": "JoinGame", "data": {"game_code": code, "deck": deck(guest_input.as_ref())}})
+                };
+                guest
+                    .send(WsMessage::Text(join.to_string().into()))
+                    .await
+                    .unwrap();
+                let ServerMessage::GameStarted { state, .. } = settled_reply(&mut guest).await
+                else {
+                    panic!("guest did not receive the initial game projection");
+                };
+                assert_eq!(*state.players[0].sleeve.get(), *host_sleeve);
+                loop {
+                    if let ServerMessage::GameStarted { state, .. } =
+                        recv_server_message(&mut host).await
+                    {
+                        assert_eq!(*state.players[1].sleeve.get(), *guest_sleeve);
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_legacy_join_into_an_unregistered_legacy_room_starts_the_game() {
         let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
         timed(server, async {

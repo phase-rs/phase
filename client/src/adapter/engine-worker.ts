@@ -47,6 +47,7 @@ import init, {
   checkDeckPrintingsBounds,
   resolveDeckPrintingFinishes,
   admitDeckPrintings,
+  decodeDeckSleeve,
   customFormatFromLobbyConfig,
   formatConfigForCustomRules,
   apply_seat_mutation,
@@ -184,6 +185,7 @@ type EngineRequest =
   | { type: "checkDeckPrintingsBounds"; id: number; printings: unknown }
   | { type: "resolveDeckPrintingFinishes"; id: number; inputs: unknown }
   | { type: "admitDeckPrintings"; id: number; printings: unknown }
+  | { type: "decodeDeckSleeve"; id: number; sleeve: unknown }
   | { type: "customFormatFromLobbyConfig"; id: number; name: string; formatConfig: unknown }
   | { type: "formatConfigForCustomRules"; id: number; customRules: unknown }
   | { type: "getCardFaceData"; id: number; cardName: string }
@@ -401,6 +403,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
       case "admitDeckPrintings": {
         result(msg.id, admitDeckPrintings(msg.printings));
+        break;
+      }
+      case "decodeDeckSleeve": {
+        result(msg.id, decodeDeckSleeve(msg.sleeve));
         break;
       }
 

@@ -1,8 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CardPrinting } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useGameStore } from "../../../stores/gameStore";
+import { useGameSleeveImage } from "../../../services/gameSleeves";
+import { sleeveAsset, type BackPresentation } from "../../../services/sleeves.ts";
 import { CardImage } from "../CardImage.tsx";
 
 const mockUseEngineCardData = vi.hoisted(() => vi.fn<() => { name: string; oracle_text?: string } | null>(() => null));
@@ -271,6 +275,35 @@ describe("CardImage art fallback (issue #6156)", () => {
   });
 });
 
+describe("pattern sleeves", () => {
+  const sleeve: BackPresentation = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } };
+
+  it("uses the same sleeve for distinct backs and suppresses the opponent asset", () => {
+    const prefs = usePreferencesStore.getState();
+    prefs.setShowOpponentsSleeves(true);
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: false, isRotated: false, isFlip: false });
+    try {
+      const { rerender } = render(
+        <>
+          <CardImage cardName="Grizzly Bears" faceDown sleeve={sleeve} />
+          <CardImage cardName="Walking Corpse" faceDown sleeve={sleeve} />
+        </>,
+      );
+      expect(screen.getAllByRole("img").map((img) => img.getAttribute("src")))
+        .toEqual([sleeveAsset("Panel", "#171e2a"), sleeveAsset("Panel", "#171e2a")]);
+      expect(mockUseCardImage.mock.calls.map(([name]) => name)).toEqual(["", ""]);
+
+      act(() => prefs.setShowOpponentsSleeves(false));
+      rerender(<CardImage cardName="Grizzly Bears" faceDown sleeve={sleeve} />);
+      expect(screen.getByRole("img")).toHaveAttribute("src", "card-back.png");
+      rerender(<CardImage cardName="Grizzly Bears" faceDown sleeve={{ ...sleeve, seat: 0 }} />);
+      expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+    } finally {
+      act(() => prefs.setShowOpponentsSleeves(true));
+    }
+  });
+});
+
 describe("CardImage face-down marker (#7532)", () => {
   it("renders the marker token art for a face-down permanent", () => {
     mockUseCardImage.mockReturnValue({
@@ -289,7 +322,8 @@ describe("CardImage face-down marker (#7532)", () => {
     );
   });
 
-  it("falls back to the card back when the marker image fails to load", () => {
+  it("falls back to the sleeve when the marker image fails to load", () => {
+    const sleeve: BackPresentation = { seat: 0, sleeve: { type: "Pattern", pattern: "Panel", color: "#213626" } };
     const advanceFailedSource = vi.fn();
     mockUseCardImage.mockReturnValue({
       src: "https://cards.scryfall.io/normal/front/m/a/manifest.jpg",
@@ -300,7 +334,7 @@ describe("CardImage face-down marker (#7532)", () => {
     });
 
     const { rerender } = render(
-      <CardImage cardName="Hidden" faceDown faceDownCause="Manifest" />,
+      <CardImage cardName="Grizzly Bears" faceDown faceDownCause="Manifest" sleeve={sleeve} />,
     );
     const img = screen.getByRole("img");
     // A resolved marker URL can still 404 (CDN gap, stale printing). A face-down
@@ -316,9 +350,9 @@ describe("CardImage face-down marker (#7532)", () => {
       isRotated: false,
       isFlip: false,
     });
-    rerender(<CardImage cardName="Hidden" faceDown faceDownCause="Manifest" />);
+    rerender(<CardImage cardName="Grizzly Bears" faceDown faceDownCause="Manifest" sleeve={sleeve} />);
 
-    expect(screen.getByRole("img")).toHaveAttribute("src", "card-back.png");
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#213626"));
   });
 
   it("keeps the card back when no marker applies", () => {
@@ -386,4 +420,34 @@ it("qualifies the selected exact rung, clears at the same URL for nonfoil, and r
   fireEvent.load(node);
   fireEvent.error(node);
   expect(foil()).toBeUndefined();
+});
+
+it("uses per-seat private images while respecting the opponent sleeve preference", () => {
+  const gallery = { type: "Pattern", pattern: "Panel", color: "#171e2a" } as const;
+  const oldGameId = useGameStore.getState().gameId;
+  const oldShowOpponents = usePreferencesStore.getState().showOpponentsSleeves;
+  useGameStore.setState({ gameId: "custom-test" });
+  useGameSleeveImage.setState({ gameId: "custom-test", urls: { 0: "blob:local-sleeve", 1: "blob:ai-sleeve" } });
+  usePreferencesStore.setState({ showOpponentsSleeves: true });
+  try {
+    render(<>
+      <CardImage cardName="Grizzly Bears" faceDown sleeve={{ seat: 0, sleeve: gallery }} />
+      <CardImage cardName="Walking Corpse" faceDown sleeve={{ seat: 0, sleeve: gallery }} />
+      <CardImage cardName="Llanowar Elves" faceDown sleeve={{ seat: 1, sleeve: gallery }} />
+      <CardImage cardName="Forest" faceDown />
+    </>);
+    expect(screen.getAllByRole("img").map((img) => img.getAttribute("src")))
+      .toEqual(["blob:local-sleeve", "blob:local-sleeve", "blob:ai-sleeve", "card-back.png"]);
+    act(() => usePreferencesStore.setState({ showOpponentsSleeves: false }));
+    expect(screen.getAllByRole("img")[0]).toHaveAttribute("src", "blob:local-sleeve");
+    expect(screen.getAllByRole("img")[2]).toHaveAttribute("src", "card-back.png");
+    act(() => useGameSleeveImage.setState({ urls: {} }));
+    expect(screen.getAllByRole("img")[0]).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+  } finally {
+    act(() => {
+      useGameStore.setState({ gameId: oldGameId });
+      useGameSleeveImage.setState({ gameId: null, urls: {} });
+      usePreferencesStore.setState({ showOpponentsSleeves: oldShowOpponents });
+    });
+  }
 });

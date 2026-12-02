@@ -19,6 +19,7 @@ import { StatsPanel } from "./StatsPanel";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
 import { DeckBuilderToolbar } from "./DeckBuilderToolbar";
+import { DeckSleeveControl } from "./DeckSleeveControl";
 import { DeckBuilderTabBar } from "./DeckBuilderTabBar";
 import { panelId, tabId } from "./deckBuilderTabs";
 import { useDeckBuilder } from "./useDeckBuilder";
@@ -47,6 +48,9 @@ export function DeckBuilder({
   onResetSearch,
 }: DeckBuilderProps) {
   const {
+    sleeve,
+    sleeveEditorIdentity,
+    handleSleeveChange,
     deck,
     searchResults,
     deckName,
@@ -396,20 +400,27 @@ export function DeckBuilder({
           tabIndex={-1}
           className={`${mainVisible} min-h-0 min-w-0 flex-1 flex-col`}
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/8 px-3 py-2">
-            <button
-              type="button"
-              onClick={() => setFiltersOpen((v) => !v)}
-              aria-pressed={filtersOpen}
-              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
-                filtersOpen || searchActive
-                  ? "border-white/18 bg-white/10 text-white"
-                  : "border-white/10 bg-black/18 text-slate-200 hover:bg-white/6"
-              }`}
-            >
-              <FunnelIcon />
-              {t("filters.search")}
-            </button>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/8 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((v) => !v)}
+                aria-pressed={filtersOpen}
+                className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm transition-colors ${
+                  filtersOpen || searchActive
+                    ? "border-white/18 bg-white/10 text-white"
+                    : "border-white/10 bg-black/18 text-slate-200 hover:bg-white/6"
+                }`}
+              >
+                <FunnelIcon />
+                {t("filters.search")}
+              </button>
+              <DeckSleeveControl
+                key={sleeveEditorIdentity}
+                value={sleeve?.choice === "profileDefault" ? null : sleeve?.choice ?? null}
+                onChange={handleSleeveChange}
+              />
+            </div>
 
             {searchActive ? (
               <div className="flex items-center gap-2">

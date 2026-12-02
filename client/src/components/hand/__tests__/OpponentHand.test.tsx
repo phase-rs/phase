@@ -1,5 +1,6 @@
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { sleeveAsset } from "../../../services/sleeves";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -81,6 +82,20 @@ describe("OpponentHand", () => {
       writable: true,
       value: 768,
     });
+  });
+
+  it("shows the projected back on a hidden card", () => {
+    const card = cardObject(11, 1, "Grizzly Bears");
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([0, { id: 1, hand: [card.id], sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } }]),
+        objects: buildObjectMap(card),
+        card_back_seats: { 11: 1 },
+      }),
+    });
+    render(<OpponentHand playerId={1} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Slash", "#763137"));
+    expect(screen.queryByAltText("Grizzly Bears")).toBeNull();
   });
 
   it("uses explicit playerId instead of focusedOpponent", () => {

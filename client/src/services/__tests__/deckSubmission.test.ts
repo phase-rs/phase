@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeckPrinting, DeckSection } from "../../adapter/types";
-import { STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { ACTIVE_DECK_KEY, DECK_METADATA_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { usePreferencesStore, type ArtChainEntry, type CardArtOverride } from "../../stores/preferencesStore";
-import { captureSubmissionArtPreferences, submitDeckList, submitParsedDeck, type SubmissionDeck } from "../deckSubmission";
+import { captureActiveDeckSleeve, captureAiDeckSleeve, captureSeatSleeve, captureSubmissionArtPreferences, captureSubmissionSleeve, submitDeckList, submitParsedDeck, type SubmissionDeck } from "../deckSubmission";
 import { detectAndParseDeck, expandParsedDeck, type ParsedDeck } from "../deckParser";
 import { pileSeatDeck } from "../pileSource";
 import type { PrintingEntry } from "../scryfall";
@@ -59,7 +59,7 @@ function held<T>() {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+  usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
   io.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
   io.printings.mockResolvedValue(CATALOG);
   io.bounds.mockResolvedValue(undefined);
@@ -205,6 +205,67 @@ describe("finish submission", () => {
     expect(io.bounds.mock.calls).toEqual([[[expected]]]);
     expect(result).toEqual(plain);
   });
+});
+
+it("submits the selected deck sleeve even when the active deck and profile change during art lookup", async () => {
+  const pending = held<PrintingEntry[]>();
+  io.printings.mockReturnValue(pending.promise);
+  localStorage.setItem(ACTIVE_DECK_KEY, "Selected");
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { gallery: "slate" }, updatedAt: 1 } },
+  }));
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
+  const result = submitParsedDeck(separateSources(), undefined, captureActiveDeckSleeve());
+  localStorage.setItem(ACTIVE_DECK_KEY, "Different");
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" } });
+  pending.resolve(CATALOG);
+  expect((await result).sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+  expect(captureActiveDeckSleeve()).toEqual({ sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" } });
+  expect(captureSubmissionSleeve()).toEqual({ sleeve: { type: "Pattern", pattern: "Orbit", color: "#1b183e" } });
+});
+
+it("keeps both custom hashes private and submits a public pattern and color for engine seat projection", async () => {
+  const custom = "a".repeat(64);
+  const profile = "b".repeat(64);
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a", custom: profile } });
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { custom }, updatedAt: 1 } },
+  }));
+  const selection = captureSeatSleeve("Selected");
+  expect(selection.localSleeve).toEqual([custom, profile]);
+  const deck = await submitParsedDeck(separateSources(), undefined, selection.presentation);
+  expect(deck.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+  expect(JSON.stringify(deck)).not.toContain(custom);
+  expect(JSON.stringify(deck)).not.toContain(profile);
+  expect(deck).not.toHaveProperty("localSleeve");
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#213626" } });
+  expect(captureSubmissionSleeve("Selected")).toEqual({ sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } });
+});
+
+it("honors an explicit deck with no image even when the profile has one", () => {
+  const custom = "b".repeat(64);
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a", custom } });
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Selected: { addedAt: 1, sleeve: { choice: { pattern: "Slash", color: "#2468ac" }, updatedAt: 1 } },
+  }));
+  expect(captureSeatSleeve("Selected")).toEqual({
+    presentation: { sleeve: { type: "Pattern", pattern: "Slash", color: "#2468ac" } },
+  });
+});
+
+it("submits a custom AI deck’s own pattern and color and ignores profile defaults", () => {
+  const custom = "a".repeat(64);
+  localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+    Custom: { addedAt: 1, sleeve: { choice: { pattern: "Lattice", color: "#123456", custom }, updatedAt: 1 } },
+    Inherited: { addedAt: 1, sleeve: { choice: "profileDefault", updatedAt: 1 } },
+  }));
+  usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#213626" } });
+  expect(captureAiDeckSleeve("Custom")).toEqual({ presentation: { sleeve: { type: "Pattern", pattern: "Lattice", color: "#123456" } }, localSleeve: [custom] });
+  expect(captureAiDeckSleeve("Inherited")).toEqual({ presentation: {} });
+  expect(captureAiDeckSleeve("No override")).toEqual({ presentation: {} });
+
+  usePreferencesStore.setState({ defaultSleeve: null });
+  expect(captureAiDeckSleeve("Custom")).toEqual({ presentation: { sleeve: { type: "Pattern", pattern: "Lattice", color: "#123456" } }, localSleeve: [custom] });
 });
 
 describe("catalog-covered basic land submission", () => {

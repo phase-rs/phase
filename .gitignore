@@ -37,6 +37,7 @@ client/src/wasm/*.wasm.d.ts
 
 # Build output
 client/dist/
+client/dist-settlement/
 client/bootstrap/dist/
 client/storybook-static/
 

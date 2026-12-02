@@ -1,11 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import init, { clear_game_state } from "@wasm/engine";
+import init, * as engine from "@wasm/engine";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
+import { libraryBack, objectBack, resolveBack, sleeveAsset, type SleeveRef } from "../../services/sleeves";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter";
 import type { GameAction, GameEvent, GameState } from "../types";
@@ -59,7 +60,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  clear_game_state();
+  engine.clear_game_state();
 });
 
 it("delivers assigned art through fresh setup, live updates and reconnect", async () => {
@@ -292,3 +293,113 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
     host.dispose();
   }
 }, 60_000);
+
+it("canonicalizes a valid sleeve and drops unusable cosmetics in the WASM decoder", () => {
+  expect(engine.decodeDeckSleeve({ type: "Pattern", pattern: "Orbit", color: "#AbC123" }))
+    .toEqual({ type: "Pattern", pattern: "Orbit", color: "#abc123" });
+  for (const sleeve of [
+    null,
+    "Pattern",
+    ["Pattern", "Orbit", "#abc123"],
+    { type: "Future", pattern: "Orbit", color: "#abc123" },
+    { type: "Pattern", pattern: "Orbit" },
+    { type: "Pattern", pattern: "Orbit", color: null },
+    { type: "Pattern", pattern: "Orbit", color: 42 },
+  ]) {
+    expect(engine.decodeDeckSleeve(sleeve), JSON.stringify(sleeve)).toBeNull();
+  }
+});
+
+const nestedSleeveValue = Array.from({ length: 256 }).reduce<unknown>((inner) => [inner], null);
+
+it.each([
+  ["oversized", { type: "Pattern", pattern: "Orbit", color: "#".repeat(128 * 1024) }, undefined],
+  ["deeply nested", { type: "Pattern", pattern: nestedSleeveValue, color: "#171e2a" }, undefined],
+  ["known", { type: "Pattern", pattern: "Slash", color: "#763137" }, sleeveAsset("Slash", "#763137")],
+  ["absent", undefined, undefined],
+  ["unknown", { type: "Pattern", pattern: "Future", color: "#171e2a" }, undefined],
+  ["wrong color type", { type: "Pattern", pattern: "Panel", color: 7 }, undefined],
+  ["unknown type", { type: "Future", pattern: "Panel", color: "#171e2a" }, undefined],
+  ["non-object", 42, undefined],
+  ["malformed", { type: "Pattern", pattern: 7, color: "#171e2a" }, undefined],
+] as const)("projects the guest's %s sleeve through browser admission and reconnect", async (kind, sleeve, asset) => {
+  expect(typeof engine.decodeDeckSleeve, "regenerate the engine WASM to test sleeve admission").toBe("function");
+  const decode = vi.spyOn(WasmAdapter.prototype, "decodeDeckSleeve");
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json"
+      ? new Response(JSON.stringify({ forest, control }))
+      : new Response(null, { status: 404 }),
+  ));
+  const peer = { id: "phase-sleeve-host", destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  let accept!: (connection: TransportConnection) => void;
+  const host = new P2PHostAdapter({
+    player: { ...opponent, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } }, opponent,
+  }, peer, (handler) => {
+    accept = handler;
+    return () => {};
+  }, 2, FORMAT_DEFAULTS.Freeform);
+  let guest: P2PGuestAdapter | undefined;
+  let reconnect: P2PGuestAdapter | undefined;
+  try {
+    const joined = vi.fn();
+    host.onEvent((event) => { if (event.type === "roomFull") joined(); });
+    await host.initialize();
+    const initial = connectPair(accept);
+    guest = new P2PGuestAdapter({
+      player: { ...opponent, sleeve: sleeve as unknown as SleeveRef | undefined },
+    }, peer, peer.id, initial.guest);
+    await guest.initialize();
+
+    const pendingSetup = guest.initializeGame();
+    // A regression that kicks an admissible deck should fail without an
+    // unrelated unhandled rejection obscuring the admission error.
+    void pendingSetup.catch(() => {});
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    await host.initializeGame();
+    await pendingSetup;
+    const setup = (await initial.host.getSentMessages() as P2PMessage[])
+      .find((frame) => frame.type === "game_setup");
+    if (!setup) throw new Error("missing game setup");
+
+    const assertBacks = (state: GameState) => {
+      expect(state.players[1].sleeve).toEqual(kind === "known" ? sleeve : undefined);
+      expect(resolveBack(libraryBack(state, 1), 1, true)).toEqual(asset);
+      expect(resolveBack(libraryBack(state, 0), 1, true)).toEqual(sleeveAsset("Panel", "#171e2a"));
+    };
+    assertBacks(setup.state);
+    assertBacks(await guest.getState());
+    if (kind === "oversized" || kind === "deeply nested") expect(decode).not.toHaveBeenCalled();
+
+    const waiting = (await host.getState()).waiting_for;
+    if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected a starting-player choice");
+    const action = { type: "ChooseStartingPlayer", data: { player: 0 } } as const;
+    if (waiting.data.player === 0) await host.submitAction(action, 0);
+    else await guest.submitAction(action, 1);
+    await vi.waitFor(async () => expect((await host.getState()).waiting_for.type).not.toBe("ChooseStartingPlayer"));
+
+    guest.dispose();
+    initial.host.simulateClose();
+    const resumed = connectPair(accept);
+    reconnect = new P2PGuestAdapter({ player: opponent }, peer, peer.id, resumed.guest, setup.playerToken);
+    await reconnect.initialize();
+    await reconnect.initializeGame();
+    const ack = (await resumed.host.getSentMessages() as P2PMessage[])
+      .find((frame) => frame.type === "reconnect_ack");
+    if (!ack) throw new Error("missing reconnect acknowledgement");
+    assertBacks(ack.state);
+    const received = await reconnect.getState();
+    assertBacks(received);
+    const [guestCard] = received.players[1].hand;
+    expect(guestCard).toBeDefined();
+    expect(resolveBack(objectBack(received, guestCard), 1, true)).toEqual(asset);
+  } finally {
+    reconnect?.dispose();
+    guest?.dispose();
+    host.dispose();
+  }
+}, 30_000);
