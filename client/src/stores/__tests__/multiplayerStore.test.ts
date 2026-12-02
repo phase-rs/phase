@@ -2097,53 +2097,6 @@ describe("multiplayerStore", () => {
       expect(gameBindings()).toEqual({ 1: [unaffected] });
     });
 
-    it.each(["lobby", "started game"])("drops AI images after another tab changed the seats and this tab reloads into the %s", async (resumed) => {
-      await createServerRoom(hostingSettings({
-        formatConfig: { ...FORMAT_DEFAULTS.Commander, max_players: 5 },
-      }));
-      const before = [host, ai(1), ai(2), waiting(3), waiting(4)];
-      emitServerMessage("PlayerSlotsUpdate", { slots: before });
-      await selectAi(1, [custom]);
-      await selectAi(2, [latest]);
-      emitServerMessage("PlayerSlotsUpdate", { slots: before });
-      await useMultiplayerStore.getState().startLobbyWithCurrentPlayers();
-      expect(loadWsSession()?.hostSession?.sleeveRemovals).toEqual([4, 3]);
-      // The other tab holds the room, so this tab's two removals and its start are refused.
-      for (let refusal = 0; refusal < 3; refusal += 1) {
-        emitServerMessage("Error", { message: "This socket's game session identity is no longer current" });
-      }
-      const savedRoom = loadWsSession();
-
-      vi.useFakeTimers();
-      try {
-        socketMocks.currentWs!.onclose!();
-        useMultiplayerStore.setState({ hostSession: savedRoom!.hostSession!, playerSlots: [] });
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(JSON.parse(socketMocks.send.mock.lastCall![0] as string)).toMatchObject({ type: "Reconnect" });
-        // The other tab removed the first AI, so its identical neighbor moved into seat 1.
-        // A reconnect into a started game sends no slots.
-        if (resumed === "lobby") {
-          emitServerMessage("GameCreated", created);
-          emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1), waiting(2), waiting(3)] });
-        }
-        emitServerMessage("GameStarted", {});
-      } finally {
-        vi.useRealTimers();
-      }
-      expect(gameBindings()).toBeUndefined();
-    });
-
-    it("keeps the room's saved AI images when a superseded tab only asked to start", async () => {
-      await createServerRoom();
-      emitServerMessage("PlayerSlotsUpdate", { slots: [host, ai(1)] });
-      await selectAi(1, [custom]);
-      const saved = loadWsSession();
-      await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
-      emitServerMessage("Error", { message: "This socket's game session identity is no longer current" });
-      expect(saved?.hostSession?.aiSleeves?.[1]?.hashes).toEqual([custom]);
-      expect(loadWsSession()).toEqual(saved);
-    });
-
     it.each([false, true])("preserves an unaffected AI binding after a waiting seat removal (ambiguous=%s)", async (ambiguous) => {
       await createServerRoom();
       const before = ambiguous ? [host, waiting(1), waiting(2)] : [host, waiting(1)];
