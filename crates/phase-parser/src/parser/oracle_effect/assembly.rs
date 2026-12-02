@@ -4538,6 +4538,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .flatten();
                     let plural_library_recall = plural_library_shuffle_recall(&source_text_lower);
                     for current in &mut current_defs {
+                        // CR 608.2c: a mover already bound to the chosen
+                        // declaration keeps that referent even when an older
+                        // instruction published a tracked set.
+                        if current.reads_chosen_group.is_some()
+                            && matches!(
+                                current.effect.as_ref(),
+                                Effect::ChangeZoneAll {
+                                    target: TargetFilter::ParentTarget,
+                                    ..
+                                }
+                            )
+                        {
+                            continue;
+                        }
                         mark_uses_tracked_set(current);
                         // Per-def branch: only a battlefield-recall-shaped leg
                         // enters the carve-out; sibling defs of the same clause

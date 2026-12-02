@@ -44219,6 +44219,7 @@ impl GameState {
             &affected,
             &modifications,
             bindings,
+            creating_ability,
         )
         .then(|| {
             self.install_started_transient_continuous_effect(
@@ -44257,6 +44258,7 @@ impl GameState {
                 affected,
                 modifications,
                 bindings,
+                None,
             )
         });
         if all_begin {
@@ -44284,6 +44286,7 @@ impl GameState {
     /// has left the game. Tests a candidate on the settled board before any
     /// allocation, journaling or installation; replay installs verbatim
     /// through `apply_resolved_continuous_effect` and never reaches here.
+    #[allow(clippy::too_many_arguments)]
     fn transient_effect_begins(
         &mut self,
         source_id: ObjectId,
@@ -44292,6 +44295,7 @@ impl GameState {
         affected: &TargetFilter,
         modifications: &[ContinuousModification],
         bindings: TransientContinuousEffectBindings,
+        creating_ability: Option<&ResolvedAbility>,
     ) -> bool {
         // CR 800.4b: an object never changes to the control of a player who has left the game.
         if modifications
@@ -44305,8 +44309,20 @@ impl GameState {
             return true;
         }
         crate::game::layers::flush_layers(self);
+        let source_incarnation = creating_ability.and_then(|ability| {
+            ability
+                .trigger_source_incarnation()
+                .or(ability.announced_source_incarnation)
+                .or(ability.source_incarnation)
+        });
         crate::game::layers::resolved_duration_begins(
-            self, duration, controller, source_id, affected, bindings,
+            self,
+            duration,
+            controller,
+            source_id,
+            affected,
+            bindings,
+            source_incarnation,
         )
     }
 

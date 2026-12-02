@@ -114095,22 +114095,6 @@ fn each_player_target_fanout_parser_parity_rows() {
     // SHA-256 of the full serialized ParsedAbilities at b5e0620a7e.
     let rows = [
         (
-            "Afterlife from the Loam",
-            r#"Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)
-For each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types."#,
-            ["Sorcery"].as_slice(),
-            [].as_slice(),
-            "ad08b546c56e6b45b754ab2d013d75ff9c95e82f15d982c414f151519a29e0dd",
-        ),
-        (
-            "Kitesail Larcenist",
-            r#"Flying, ward {1}
-When this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with "{T}, Sacrifice this artifact: Add one mana of any color" and lose all other abilities."#,
-            ["Creature"].as_slice(),
-            ["Human", "Pirate"].as_slice(),
-            "eaaeadf044d5749948e2add532d8ec294f9b8cabe7cb06dc736951e012374c54",
-        ),
-        (
             "Turf War",
             r#"When this enchantment enters, for each player, put a contested counter on target land that player controls.
 Whenever a creature deals combat damage to a player, if that player controls one or more lands with contested counters on them, that creature's controller gains control of one of those lands of their choice and untaps it."#,
@@ -114406,4 +114390,66 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
             }
         }
     }
+}
+
+#[test]
+fn each_player_chosen_graveyard_group_binds_its_mover() {
+    let parsed = parse_oracle_text(
+        "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.",
+        "Afterlife from the Loam",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let def = parsed.abilities.first().expect("Afterlife spell");
+    let Effect::TargetOnly { target } = def.effect.as_ref() else {
+        panic!("expected a stack target declaration, got {def:#?}");
+    };
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    assert!(super::lower::target_filter_is_explicit_target_player_graveyard_card(target));
+    let group = def.declares_chosen_group.expect("declared group");
+    let mover = def.sub_ability.as_deref().expect("move chosen cards");
+    assert_eq!(mover.reads_chosen_group, Some(group));
+    assert!(
+        matches!(
+            mover.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "{mover:#?}"
+    );
+    assert!(matches!(
+        mover.sub_ability.as_deref().expect("Zombie rider").effect.as_ref(),
+        Effect::Unimplemented { name, .. } if name == "unrecognized_clause_head"
+    ));
+}
+
+#[test]
+fn each_player_chosen_permanent_group_binds_its_continuous_rider() {
+    let parsed = parse_oracle_text(
+        r#"Flying, ward {1}
+When this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with "{T}, Sacrifice this artifact: Add one mana of any color" and lose all other abilities."#,
+        "Kitesail Larcenist",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    let def = parsed.triggers[0].execute.as_deref().expect("Kitesail ETB");
+    assert!(matches!(*def.effect, Effect::TargetOnly { .. }), "{def:#?}");
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    let group = def.declares_chosen_group.expect("declared group");
+    let rider = def
+        .sub_ability
+        .as_deref()
+        .expect("modify chosen permanents");
+    assert_eq!(rider.reads_chosen_group, Some(group));
+    assert!(
+        matches!(*rider.effect, Effect::GenericEffect { .. }),
+        "{rider:#?}"
+    );
 }

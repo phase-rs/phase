@@ -10315,6 +10315,7 @@ pub(crate) fn resolved_duration_begins(
     source_id: ObjectId,
     affected: &TargetFilter,
     bindings: TransientContinuousEffectBindings,
+    source_incarnation: Option<u64>,
 ) -> bool {
     match duration {
         Duration::ForAsLongAs { condition } => bound_state_duration_holds(
@@ -10324,6 +10325,15 @@ pub(crate) fn resolved_duration_begins(
             source_id,
             state_duration_subject(state, bindings, affected),
         ),
+        // CR 400.7 + CR 611.2b: a returned host is a new object and cannot
+        // start the original object's presence-bound duration.
+        Duration::WhileHostOnBattlefield
+            if source_incarnation.is_some_and(|incarnation| {
+                !ObjectIncarnationRef::of(source_id, incarnation).is_current(state)
+            }) =>
+        {
+            false
+        }
         other => host_bound_duration_holds(state, other, source_id, controller),
     }
 }
