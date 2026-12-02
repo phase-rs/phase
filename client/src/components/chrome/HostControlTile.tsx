@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
 import {
+  hostedAiDeckSelection,
   useMultiplayerStore,
   type DeckChoice,
   type PlayerSlot,
@@ -34,9 +35,9 @@ const RANDOM_DECK: DeckChoice = { type: "Random" };
 type DeckOption = { id: string; label: string; choice: DeckChoice; source?: AiDeckCandidate };
 /** `expectedKind` is the seat kind the server must still find when the assignment lands (upstream #10448):
  *  set for the host's Add AI and Fill With AI so a human who joined while the deck was prepared is kept. */
-type AiAssignment = { slot: PlayerSlot; option: DeckOption; difficulty: string; expectedKind?: SeatKind };
+type AiAssignment = { slot: PlayerSlot; option: DeckOption; difficulty: string; expectedKind?: SeatKind; requestedDeckId?: string };
 
-/** Artwork is not selection identity; retain every other wire field and its order. */
+/** Public deck identity for matching catalog options against the published seat. */
 export function deckChoiceKey(choice: DeckChoice): string {
   switch (choice.type) {
     case "Random":
@@ -102,10 +103,11 @@ function SeatRow({
   const kickLabel = slot.name || t("hostControl.fallbackPlayerName", { number: slot.playerId + 1 });
   const aiSeat = slot.kind.type === "Ai" ? slot.kind : null;
   const selectedDeckKey = aiSeat ? deckChoiceKey(aiSeat.data.deck) : "";
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedOption = deckChoices.find((option) =>
-    option.id === selectedId && deckChoiceKey(option.choice) === selectedDeckKey)
-    ?? deckChoices.find((option) => deckChoiceKey(option.choice) === selectedDeckKey);
+  const selectedId = useMultiplayerStore((state) => hostedAiDeckSelection(state.hostSession, slot));
+  const matches = deckChoices.filter((option) => deckChoiceKey(option.choice) === selectedDeckKey);
+  const selectedOption = selectedId === undefined
+    ? (matches.length === 1 ? matches[0] : undefined)
+    : matches.find((option) => option.id === selectedId);
   const teamLabel = slot.teamInfo
     ? t("hostControl.teamLabel", { number: slot.teamInfo.teamIndex + 1 })
     : null;
@@ -187,11 +189,11 @@ function SeatRow({
                 onChange={(e) => {
                   const option = deckChoices.find(({ id }) => id === e.target.value);
                   if (!option || busy) return;
-                  setSelectedId(option.id);
-                  assign([{ slot, option, difficulty: aiSeat?.data.difficulty ?? "Medium" }]);
+                  assign([{ slot, option, difficulty: aiSeat?.data.difficulty ?? "Medium", requestedDeckId: option.id }]);
                 }}
                 className="rounded border border-white/10 bg-slate-950 px-1 py-0.5 text-xs text-slate-200"
               >
+                {!selectedOption && <option value="" disabled>{t("hostControl.chooseDeck")}</option>}
                 {deckChoices.map(({ id, label }) => (
                   <option
                     key={id}
@@ -282,9 +284,11 @@ const MAX_PROMOTION_ATTEMPTS = 2;
 
 export function HostControlTile() {
   const [collapsed, setCollapsed] = useState(false);
-  const [busy, setBusy] = useState(false);
-  // Rejection completion is its own reactive signal: `setBusy(false)` can batch
-  // with the send's `setBusy(true)` into no committed change, so the promotion
+  const [preparing, setPreparing] = useState(false);
+  const removalPending = useMultiplayerStore((s) => (s.hostSession?.sleeveRemovals?.length ?? 0) > 0);
+  const busy = preparing || removalPending;
+  // Rejection completion is its own reactive signal: `setPreparing(false)` can batch
+  // with the send's `setPreparing(true)` into no committed change, so the promotion
   // effect must not depend on the latch alone to see a rejected send.
   const [rejections, setRejections] = useState(0);
   const busyRef = useRef(false);
@@ -392,9 +396,9 @@ export function HostControlTile() {
   // Preparation is fenced once against the published room. The transport's
   // subsequent mutation sequence retains its existing non-atomic semantics.
   const assignAi = (assignments: AiAssignment[], start = false, onRejected?: () => void) => {
-    if (busyRef.current || !canEditSeats || assignments.length === 0) return;
+    if (busyRef.current || removalPending || !canEditSeats || assignments.length === 0) return;
     busyRef.current = true;
-    setBusy(true);
+    setPreparing(true);
     const room = hostSession;
     const code = hostGameCode;
     const topology = playerSlots.map((slot) => slot.playerId);
@@ -404,22 +408,26 @@ export function HostControlTile() {
     void (async () => {
       try {
         const snapshot = captureSubmissionArtPreferences();
-        const prepared = await Promise.all(assignments.map(async ({ slot, option, difficulty, expectedKind }) => ({
-          type: "SetKind" as const,
-          data: {
-            seatIndex: slot.playerId,
-            ...(expectedKind ? { expectedKind } : {}),
-            kind: {
-              type: "Ai" as const,
-              data: {
-                difficulty,
-                deck: option.source
-                  ? { type: "DeckList" as const, data: await submitCandidateSeatDeck(option.source, snapshot) }
-                  : option.choice,
-              },
+        const prepared = await Promise.all(assignments.map(async ({ slot, option, difficulty, expectedKind, requestedDeckId }) => {
+          let localSleeve: string[] = [];
+          const deck: DeckChoice = option.source
+            ? {
+                type: "DeckList",
+                data: await submitCandidateSeatDeck(option.source, snapshot, requestedDeckId, (hashes) => {
+                  localSleeve = hashes;
+                }),
+              }
+            : option.choice;
+          const mutation: SeatMutation = {
+            type: "SetKind",
+            data: {
+              seatIndex: slot.playerId,
+              ...(expectedKind ? { expectedKind } : {}),
+              kind: { type: "Ai", data: { difficulty, deck } },
             },
-          },
-        })));
+          };
+          return { mutation, localSleeve, requestedDeckId };
+        }));
         const live = useMultiplayerStore.getState();
         if (!mounted.current || live.hostingStatus !== "waiting"
           || live.hostGameCode !== code || live.hostSession !== room
@@ -429,24 +437,27 @@ export function HostControlTile() {
             const target = live.playerSlots.find((candidate) => candidate.playerId === expected.playerId);
             return !target || JSON.stringify(target.kind) !== expected.kind || target.name !== expected.name;
           })) return;
-        for (const mutation of prepared) await seatMutateAsync(mutation);
+        for (const { mutation, localSleeve, requestedDeckId } of prepared) {
+          if (requestedDeckId === undefined) await seatMutateAsync(mutation, localSleeve);
+          else await seatMutateAsync(mutation, localSleeve, requestedDeckId);
+        }
         if (start) await seatMutateAsync({ type: "Start" });
       } catch (err) {
         onRejected?.();
         if (mounted.current) showToast(err instanceof Error ? err.message : String(err));
       } finally {
         busyRef.current = false;
-        if (mounted.current) setBusy(false);
+        if (mounted.current) setPreparing(false);
       }
     })();
   };
 
   const mutate = (mutation: SeatMutation) => {
-    if (!busyRef.current) seatMutate(mutation);
+    if (!busyRef.current && !removalPending) seatMutate(mutation);
   };
 
   useEffect(() => {
-    if (!canEditSeats || !haveAnyDeck || busyRef.current) return;
+    if (!canEditSeats || !haveAnyDeck || removalPending || busyRef.current) return;
     // Latch release wakes skipped publications. A sent promotion is not
     // resubmitted while transport has yet to publish its concrete decks; a
     // rejected one publishes nothing, so it is retried once with a fresh pick
@@ -481,7 +492,7 @@ export function HostControlTile() {
   }
 
   const fillWithAiAndStart = () => {
-    if (busyRef.current || !haveAnyDeck) return;
+    if (busyRef.current || removalPending || !haveAnyDeck) return;
     const assignments: AiAssignment[] = [];
     for (const slot of waitingSeats) {
       const option = pickRandomAiDeck();
@@ -653,7 +664,7 @@ export function HostControlTile() {
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        if (busyRef.current) return;
+                        if (busyRef.current || removalPending) return;
                         void startLobbyWithCurrentPlayers().catch((err) => {
                           showToast(err instanceof Error ? err.message : String(err));
                         });

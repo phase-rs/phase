@@ -1,5 +1,7 @@
 import { createContext, useContext, useLayoutEffect, type ReactNode } from "react";
 
+import type { SettingsTabId } from "../settings/PreferencesModal";
+
 /**
  * True when a screen is rendered inside the modern AppShell (persistent rail +
  * tab bar). Menu pages read this to drop their own full-page chrome — the scene
@@ -46,6 +48,15 @@ const EMPTY_DRAFT_SHELL_TOP_ACTIONS: readonly DraftShellTopAction[] = [];
 const DraftShellChromeContext = createContext<(config: DraftShellChromeConfig) => void>(
   () => undefined,
 );
+
+type OpenShellSettings = (tab: SettingsTabId, launcher: HTMLButtonElement) => void;
+const ShellSettingsContext = createContext<OpenShellSettings | null>(null);
+
+export const ShellSettingsProvider = ShellSettingsContext.Provider;
+
+export function useOpenShellSettings() {
+  return useContext(ShellSettingsContext);
+}
 
 export const ShellProvider = ShellContext.Provider;
 export const DraftShellChromeProvider = DraftShellChromeContext.Provider;

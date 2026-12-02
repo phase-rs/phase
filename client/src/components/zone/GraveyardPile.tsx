@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject } from "../../adapter/types.ts";
@@ -25,7 +26,7 @@ function TopCard({ object }: { object: GameObject }) {
   // back-face cards (e.g. a transformed planeswalker) and would show the empty
   // placeholder instead of the card art.
   const imageProps = objectImageProps(object);
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(imageProps.cardName, {
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(imageProps.cardName, {
     size: "normal",
     faceIndex: imageProps.faceIndex,
     isToken: imageProps.isToken,
@@ -46,7 +47,9 @@ function TopCard({ object }: { object: GameObject }) {
   }
 
   return (
-    <img
+    <CardFoilImage
+      ownerFace={ownerFace}
+      foilObjectId={object.id}
       src={src}
       {...getCardImageSrcSetProps(src, rungs)}
       alt={object.name}

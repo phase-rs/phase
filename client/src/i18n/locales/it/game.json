@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Giocatore — {{life}} punti vita)",
     "playerTargetProjected": "{{name}} (Giocatore — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Giocatore — {{life}} → {{projectedLife}} · Letale)",
+    "hordeTarget": "{{name}} (Orda — {{library}} carte)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battaglia)",
     "you": "Tu",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "libraryLabel": "CARTE",
-    "libraryTooltip": "L'Orda non ha punti vita. I danni e la perdita di punti vita le fanno invece macinare carte dal grimorio: è sconfitta quando il suo grimorio finisce, quindi questo numero è il suo vero orologio."
+    "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
+    "creaturesLeft_one": "{{count}} creatura rimasta",
+    "creaturesLeft_few": "{{count}} creature rimaste",
+    "creaturesLeft_many": "{{count}} creature rimaste",
+    "creaturesLeft_other": "{{count}} creature rimaste"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -833,8 +838,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Assegna {{amount}} danno da combattimento",
+    "noDamageToAssignTitle": "Nessun danno da combattimento da assegnare",
     "assignDamageSubtitle": "{{name}} — Rimanente: {{remaining}}",
     "assignDamageButton": "Assegna danno",
+    "damageAssignmentMode": "Modalità di assegnazione del danno",
+    "assignDamageNormally": "Assegna il danno normalmente",
+    "assignDamageAsThoughUnblocked": "Assegna il danno come se la creatura non fosse bloccata",
     "lethalLabel": "letale: {{amount}}",
     "lethalBadge": "Letale",
     "planeswalkerLoyalty": "Planeswalker (lealtà: {{loyalty}})",
@@ -865,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Comprimi il pannello della pila",
-    "expandPanel": "Espandi il pannello della pila",
+    "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
+    "allTargets": "Tutti i bersagli",
+    "moreTargets_one": "+{{count}} altro",
+    "moreTargets_other": "+{{count}} altri",
+    "moreTargets_few": "+{{count}} altri",
+    "moreTargets_many": "+{{count}} altri",
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",
@@ -874,10 +888,6 @@
     "activated": "Attivata",
     "triggered": "Innescata",
     "triggeredFrom": "Innescata — Da {{source}}",
-    "controllerYou": "Tu",
-    "controllerOpp": "Avv",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "G{{seat}}",
     "targetingLabel": "Bersaglia {{label}}",
     "titleTargets": "Bersagli: {{targets}}",
     "titlePaid": "Pagato: {{paid}}",
@@ -1560,9 +1570,11 @@
       "badgeTop": "Cima {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Trascina per riordinare · le verdi vanno in cima (la prima è la più alta), le grigie in fondo",
-      "moveEarlier": "Sposta {{card}} prima",
-      "moveLater": "Sposta {{card}} dopo",
       "hintSplitOrderOnly": "Trascina o usa le frecce per riordinare all’interno di ogni pila · un altro giocatore ha scelto quali carte vanno in cima"
+    },
+    "reorder": {
+      "moveEarlier": "Sposta {{card}} in posizione {{position}} prima",
+      "moveLater": "Sposta {{card}} in posizione {{position}} dopo"
     },
     "surveil": {
       "title": "Sorvegliare",
@@ -1974,9 +1986,15 @@
       "title": "Metti il resto in fondo",
       "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
       "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
-      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila",
-      "moveLeft": "Sposta a sinistra",
-      "moveRight": "Sposta a destra"
+      "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
+    },
+    "libraryArrangement": {
+      "title": "Ordina le carte del grimorio",
+      "subtitle": "Sposta le carte tra le pile e ordina ogni pila dalla prima all'ultima.",
+      "library": "Grimorio di {{player}}",
+      "moveEarlier": "Sposta prima",
+      "moveToTop": "Metti in cima",
+      "moveToBottom": "Metti in fondo"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -2181,6 +2199,10 @@
   "entryController": {
     "title": "Scegli il controllore all'entrata",
     "subtitle": "Scegli quale avversario controlla questo permanente mentre entra."
+  },
+  "drawStepOrder": {
+    "title": "Scegli l'ordine di pescata",
+    "subtitle": "Scegli quale compagno di squadra pesca per prossimo durante questa sottofase di acquisizione."
   },
   "replacementDecisionOrder": {
     "title": "Scegli quale decisione prendere prima",
@@ -2520,6 +2542,10 @@
     "dontAskAgainForSameCard": "Usa questa scelta per ogni copia di questa carta in questa partita"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} che controlli",
+    "protectionOpponentsControl": "{{quality}} che i tuoi avversari controllano",
+    "protectionFrom": "da {{quality}}",
     "selfManaCost": "il suo costo di mana",
     "selfManaValue": "il suo valore di mana",
     "manaCostReduced": "il suo costo di mana ridotto di {{reduction}}",

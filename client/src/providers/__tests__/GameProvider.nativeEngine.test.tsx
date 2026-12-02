@@ -1,12 +1,14 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DECK_METADATA_KEY } from "../../constants/storage";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { detectAndParseDeck } from "../../services/deckParser";
 import type { ArtChainEntry, CardArtOverride } from "../../stores/preferencesStore";
 import type { PrintingEntry } from "../../services/scryfall";
+import type { ProfileSleeve } from "../../services/sleeves";
 import type { SubmissionDeck } from "../../services/deckSubmission";
 import type * as Scryfall from "../../services/scryfall";
 import type { DraftMatchLaunch } from "../../network/draftProtocol";
@@ -15,6 +17,7 @@ const artIo = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.
 vi.mock("../../services/scryfall", async (original) => ({
   ...await original<typeof Scryfall>(),
   getCardPrintings: artIo.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 type NativeAdapterEvent =
@@ -68,6 +71,7 @@ const {
   const nativeAdapterInitialize = vi.fn<() => Promise<void>>();
   const fetchAvatarArtUrl = vi.fn<() => Promise<string | null>>();
   const preferences = {
+    defaultSleeve: null as ProfileSleeve,
     artChain: [] as ArtChainEntry[],
     artOverrides: {} as Record<string, CardArtOverride>,
     aiArchetypeFilter: "Any",
@@ -160,11 +164,7 @@ const {
     checkDeckPrintingsBounds = artIo.bounds;
   }
   const wasmAdapters: InstanceType<typeof WasmAdapter>[] = [];
-  const getSharedAdapter = vi.fn(() => {
-    const adapter = new WasmAdapter();
-    wasmAdapters.push(adapter);
-    return adapter;
-  });
+  const getSharedAdapter = vi.fn(() => (wasmAdapters[0] ??= new WasmAdapter()));
 
   const gameStoreState = {
     adapter: null as unknown,
@@ -476,6 +476,7 @@ describe("GameProvider native AI routing", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     preferences.artChain = [];
+    preferences.defaultSleeve = null;
     preferences.artOverrides = {};
     preferences.nativeEngineEnabled = true;
     artIo.face.mockReset().mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
@@ -666,6 +667,7 @@ describe("GameProvider native AI routing", () => {
   it.each(["quick-session", "exact-stage", "Commander"] as const)(
     "V5 %s decorates only consumed memory and retries with a fresh snapshot", async (family) => {
       preferences.artChain = [{ type: "oldest" }];
+      preferences.defaultSleeve = { pattern: "Panel", color: "#171e2a" };
       const payload = { ...publishedPayload(), ai_decks: family === "Commander" ? Array.from({ length: 5 }, () => ({ main_deck: ["Extra"], sideboard: [], commander: [] })) : [],
         ...(family === "Commander" ? { draft_set_codes: ["TST"], booster_pack_pool: ["Cube", "Cube"] } : {}) };
       const raw = JSON.stringify(payload);
@@ -689,9 +691,13 @@ describe("GameProvider native AI routing", () => {
       const first = mount();
       await waitFor(() => expect(artIo.printings).toHaveBeenCalled());
       preferences.artChain = [{ type: "set", setCode: "ccc", label: "C" }];
+      preferences.defaultSleeve = { pattern: "Panel", color: "#213626" };
       await act(async () => { release(); });
       await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
       expect(submittedLocal().player.printings).toEqual([artRow("Player", "bbb")]);
+      expect(submittedLocal().player.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
+      expect(submittedLocal().opponent.sleeve).toBeUndefined();
+      expect(submittedLocal().ai_decks.every((deck) => !deck.sleeve)).toBe(true);
       expect(submittedLocal().opponent.printings).toEqual([artRow("Opponent", "bbb")]);
       for (const deck of submittedLocal().ai_decks) expect(deck.printings).toEqual([artRow("Extra", "bbb")]);
       expect(submittedLocal().ai_decks).toHaveLength(family === "Commander" ? 5 : 0);
@@ -704,6 +710,7 @@ describe("GameProvider native AI routing", () => {
       mount();
       await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledTimes(2));
       expect(submittedLocal(1).player.printings).toEqual([artRow("Player", "ccc")]);
+      expect(submittedLocal(1).player.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#213626" });
       expect(submittedLocal(1).opponent.printings).toEqual([artRow("Opponent", "ccc")]);
       for (const deck of submittedLocal(1).ai_decks) expect(deck.printings).toEqual([artRow("Extra", "ccc")]);
       if (family === "Commander") expect(submittedLocal(1)).toMatchObject({ draft_set_codes: ["TST"], booster_pack_pool: ["Cube", "Cube"] });
@@ -1629,6 +1636,7 @@ describe("GameProvider native AI routing", () => {
       expect.objectContaining({ id: "native-parity", mode: "ai" }),
     );
     expect(wasmAdapters).toHaveLength(1);
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     // The fallback is otherwise silent, and a version mismatch is a different
     // user problem than an engine that could not start at all.
     expect(multiplayerState.showToast).toHaveBeenCalledWith(
@@ -1875,6 +1883,36 @@ describe("GameProvider native AI routing", () => {
       "VeryHard",
       "CEDH",
     ]);
+  });
+
+  it("submits a pinned saved deck sleeve and leaves a random seat on the default back", async () => {
+    const saved = { ...aiCandidate("saved:Pick", ["Forest"], null), name: "Pick" };
+    const previous = localStorage.getItem(DECK_METADATA_KEY);
+    localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({
+      Pick: { addedAt: 1, sleeve: { choice: { gallery: "coral" }, updatedAt: 1 } },
+    }));
+    preferences.defaultSleeve = { pattern: "Panel", color: "#171e2a" };
+    preferences.aiSeats = [
+      { difficulty: "Medium", deckId: saved.id },
+      { difficulty: "Medium", deckId: "Random" },
+    ];
+    vi.mocked(buildLegalAiDeckCatalog).mockResolvedValue({ candidates: [saved], allCandidates: [saved] });
+
+    try {
+      render(<GameProvider gameId="native-ai-sleeves" mode="ai" playerCount={3}><div /></GameProvider>);
+      await waitFor(() => expect(nativeAdapters).toHaveLength(1));
+      const adapter = nativeAdapters[0]!;
+      expect(adapter.deck).toHaveProperty("sleeve", { type: "Pattern", pattern: "Panel", color: "#171e2a" });
+      const seats = adapter.nativeAiOptions!.aiSeats;
+      expect(seats[0].deck).toMatchObject({
+        main_deck: ["Forest"], sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" },
+      });
+      expect(seats[1].deck.main_deck).toEqual(["Forest"]);
+      expect(seats[1].deck).not.toHaveProperty("sleeve");
+    } finally {
+      if (previous === null) localStorage.removeItem(DECK_METADATA_KEY);
+      else localStorage.setItem(DECK_METADATA_KEY, previous);
+    }
   });
 
   it("restricts AI random draws to the selected brackets at game start", async () => {
@@ -2510,6 +2548,7 @@ describe("GameProvider native AI routing", () => {
       expect(gameStoreState.setEngineMode).toHaveBeenCalledWith("wasm", expect.anything());
     });
     expect(wasmAdapters).toHaveLength(1);
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     expect(onWsEvent).not.toHaveBeenCalled();
     // Silent to the banner, but not silent to the player.
     expect(multiplayerState.showToast).toHaveBeenCalledWith(
