@@ -16947,30 +16947,142 @@ fn effect_copy_retarget_plural_reaches_sibling_defs_banish_into_fable() {
     );
 }
 
-/// CR 707.10c: Ulalek, Fused Atrocity — copies all spells, THEN all other
-/// activated and triggered abilities: two sibling copy defs under one trigger.
+fn controlled_spell_population() -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            TargetFilter::StackSpell,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+        ],
+    }
+}
+
+fn controlled_ability_population() -> TargetFilter {
+    TargetFilter::StackAbility {
+        controller: Some(ControllerRef::You),
+        tag: None,
+        kind: None,
+    }
+}
+
+fn assert_bulk_copy(
+    node: &AbilityDefinition,
+    filter: TargetFilter,
+    retarget: CopyRetargetPermission,
+) {
+    assert_eq!(
+        *node.effect,
+        Effect::CopySpell {
+            target: TargetFilter::ParentTarget,
+            retarget,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+    assert_eq!(
+        node.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        })
+    );
+    assert_eq!(node.multi_target, None);
+    assert!(!node.optional_targeting);
+}
+
+/// CR 608.2c + CR 707.10c: the payment gates two consecutive untargeted
+/// populations, each carrying the plural retarget rider.
 #[test]
-fn effect_copy_retarget_plural_reaches_sibling_defs_ulalek() {
-    let (retargets, orphaned) = copy_retarget_scan_card(
+fn effect_bulk_copy_ulalek_lowers_payment_and_both_populations() {
+    let parsed = parse_oracle_text(
         "Devoid (This card has no color.)\n\
          Whenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells \
          you control, then copy all other activated and triggered abilities you control. \
          You may choose new targets for the copies. (Mana abilities can't be copied.)",
         "Ulalek, Fused Atrocity",
-        &["Creature"],
-        &["Eldrazi"],
+        &[],
+        &["Creature".into()],
+        &["Eldrazi".into()],
     );
-    assert_eq!(orphaned, 0, "orphaned_copy_retarget must not survive");
-    assert!(
-        retargets.len() >= 2,
-        "both the spell-copy and the ability-copy must be present, got {retargets:?}"
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", parsed.triggers);
+    };
+    let payment = trigger.execute.as_deref().expect("payment instruction");
+    assert_eq!(
+        *payment.effect,
+        Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Colorless; 2],
+                    generic: 0,
+                },
+            },
+            scale: None,
+            payer: TargetFilter::Controller,
+        }
     );
-    assert!(
-        retargets
-            .iter()
-            .all(|r| *r == CopyRetargetPermission::MayChooseNewTargets),
-        "the plural clause must retarget EVERY sibling copy, got {retargets:?}"
+    assert!(payment.optional);
+    assert_eq!(payment.multi_target, None);
+    let spells = payment.sub_ability.as_deref().expect("spell population");
+    let abilities = spells.sub_ability.as_deref().expect("ability population");
+    for (node, population) in [
+        (spells, controlled_spell_population()),
+        (abilities, controlled_ability_population()),
+    ] {
+        assert_bulk_copy(
+            node,
+            population,
+            CopyRetargetPermission::MayChooseNewTargets,
+        );
+        assert_eq!(
+            node.condition,
+            Some(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            })
+        );
+        assert!(node.else_ability.is_none());
+    }
+    assert_eq!(spells.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(abilities.sub_link, SubAbilityLink::ContinuationStep);
+    assert!(abilities.sub_ability.is_none());
+}
+
+#[test]
+fn effect_bulk_copy_controlled_stack_population_forms() {
+    for (text, filter) in [
+        (
+            "Copy all spells you control.",
+            controlled_spell_population(),
+        ),
+        (
+            "Copy all activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+        (
+            "Copy all other activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_bulk_copy(&def, filter, CopyRetargetPermission::KeepOriginalTargets);
+        assert!(def.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn effect_bulk_copy_preserves_single_target_spell_copy() {
+    let def = parse_effect_chain("Copy target spell.", AbilityKind::Spell);
+    assert_eq!(
+        *def.effect,
+        Effect::CopySpell {
+            target: TargetFilter::StackSpell,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
     );
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
 }
 
 /// CR 707.10c: Sea Gate Stormcaller — the delayed-trigger copy and the

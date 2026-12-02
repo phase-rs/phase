@@ -264,6 +264,83 @@ fn assert_departed_order_projection(
 }
 
 #[test]
+fn ulalek_bulk_copy_from_oracle_pays_and_copies_spells_before_abilities() {
+    const ORACLE: &str = "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ulalek = scenario
+        .add_creature_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5, ORACLE)
+        .with_subtypes(vec!["Eldrazi"])
+        .as_legendary()
+        .id();
+    let first_bell = scenario
+        .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
+        .id();
+    let second_bell = scenario
+        .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
+        .id();
+    let eldrazi = infiltrator(&mut scenario);
+    scenario.with_mana_pool(
+        P0,
+        mana(ManaType::Blue, 1)
+            .chain(mana(ManaType::Colorless, 3))
+            .collect(),
+    );
+
+    let mut runner = scenario.build();
+    let first = activate(&mut runner, first_bell);
+    let second = activate(&mut runner, second_bell);
+    runner.cast(eldrazi).commit();
+    let firing = runner.state().stack.last().unwrap();
+    assert_eq!(firing.source_id, ulalek);
+    assert!(firing.ability().unwrap().targets.is_empty());
+
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        2
+    );
+    let events = pay_for_batch(&mut runner);
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        0
+    );
+    let copies = copy_events(&events);
+    let [(spell_copy, original)] = copies.as_slice() else {
+        panic!("expected one spell copy, got {copies:?}");
+    };
+    assert_eq!(*original, eldrazi);
+    assert_eq!(top(&runner), *spell_copy);
+
+    choose_copy(&mut runner, &[first, second], second);
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 6);
+    assert_eq!(
+        stack
+            .iter()
+            .take(4)
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [first, second, eldrazi, *spell_copy],
+    );
+    for (entry, source) in stack.iter().skip(4).zip([second_bell, first_bell]) {
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::ActivatedAbility { source_id, .. } if source_id == source
+        ));
+        assert_ne!(entry.id, first);
+        assert_ne!(entry.id, second);
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
 fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
     for (staff, retarget) in [
         (false, CopyRetargetPermission::KeepOriginalTargets),
