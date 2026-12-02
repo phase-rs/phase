@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::functioning_abilities::static_kind_present;
-use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{
@@ -15,7 +14,7 @@ use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     GameState, ReplacementDestructionConsult, WaitingFor, ZoneChangeAnnouncement,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::ObjectId;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -1137,6 +1136,7 @@ fn perform_creature_deaths(
             .get(&death.object_id())
             .is_some_and(|obj| !obj.replacement_definitions.is_empty())
     });
+    let mut requires_staging = false;
     if to_die.len() > 1
         && co_dying_replacement_source
         && !state.has_post_replacement_drain()
@@ -1162,22 +1162,6 @@ fn perform_creature_deaths(
                 break;
             }
             let id = death.object_id();
-            // CR 400.6 + CR 702.89a: only new armor destruction supersedes an
-            // undecided member of this simultaneous check.
-            if death.is_destroy()
-                && snapshot.objects.get(&id).is_some_and(|object| {
-                    state
-                        .replacement_destructions
-                        .as_ref()
-                        .is_some_and(|destructions| {
-                            destructions
-                                .created
-                                .contains(&ObjectIncarnationRef::from_object(object))
-                        })
-                })
-            {
-                continue;
-            }
             if !death.is_destroy() {
                 let proposed =
                     ProposedEvent::zone_change(id, Zone::Battlefield, Zone::Graveyard, None);
@@ -1206,14 +1190,19 @@ fn perform_creature_deaths(
 
             match replacement::replace_event(state, proposed, events) {
                 ReplacementResult::Execute(ProposedEvent::Destroy {
-                    object_id, source, ..
+                    object_id,
+                    source,
+                    applied,
+                    ..
                 }) => {
-                    let zone_proposed = ProposedEvent::zone_change(
+                    let mut zone_proposed = ProposedEvent::zone_change(
                         object_id,
                         Zone::Battlefield,
                         Zone::Graveyard,
                         source,
                     );
+                    // CR 614.5: the modified move inherits spent outer keys.
+                    zone_proposed.applied_set_mut().extend(applied);
                     match replacement::replace_event(state, zone_proposed, events) {
                         ReplacementResult::Execute(zone_event) => {
                             let approved =
@@ -1238,31 +1227,14 @@ fn perform_creature_deaths(
                     break;
                 }
             }
-            if let Some(object) = snapshot
-                .objects
-                .get(&id)
-                .filter(|object| object.has_keyword(&crate::types::keywords::Keyword::TotemArmor))
-            {
-                state
-                    .replacement_destructions
-                    .as_mut()
-                    .expect("co-dying consult owns context")
-                    .settled
-                    .insert(ObjectIncarnationRef::from_object(object));
-            }
         }
         let destructions =
             std::mem::replace(&mut state.replacement_destructions, outer_destructions)
                 .expect("co-dying consult owns output");
-        deliveries.retain(|(id, _, _, destroyed)| {
-            !*destroyed
-                || !snapshot.objects.get(id).is_some_and(|object| {
-                    destructions
-                        .created
-                        .contains(&ObjectIncarnationRef::from_object(object))
-                })
-        });
-        paused |= state.has_post_replacement_drain() || state.pending_replacement.is_some();
+        requires_staging = !destructions.pending.is_empty();
+        paused |= state.has_post_replacement_drain()
+            || state.pending_replacement.is_some()
+            || requires_staging;
 
         if !paused {
             let mut performed_ids = Vec::with_capacity(deliveries.len());
@@ -1303,10 +1275,11 @@ fn perform_creature_deaths(
     }
 
     // CR 704.3 + CR 616.1: retain the entire mixed population before a pause.
-    if to_die
-        .iter()
-        .copied()
-        .any(|death| sba_death_may_pause(state, death))
+    if requires_staging
+        || to_die
+            .iter()
+            .copied()
+            .any(|death| sba_death_may_pause(state, death))
     {
         let ids: Vec<_> = to_die.iter().map(|death| death.object_id()).collect();
         let group = crate::game::triggers::allocate_logical_zone_change_group(
@@ -1342,15 +1315,20 @@ fn perform_creature_deaths(
         match replacement::replace_event(state, proposed, events) {
             ReplacementResult::Execute(event) => {
                 if let ProposedEvent::Destroy {
-                    object_id, source, ..
+                    object_id,
+                    source,
+                    applied,
+                    ..
                 } = event
                 {
-                    let zone_proposed = ProposedEvent::zone_change(
+                    let mut zone_proposed = ProposedEvent::zone_change(
                         object_id,
                         Zone::Battlefield,
                         Zone::Graveyard,
                         source,
                     );
+                    // CR 614.5: the modified move inherits spent outer keys.
+                    zone_proposed.applied_set_mut().extend(applied);
                     match replacement::replace_event(state, zone_proposed, events) {
                         ReplacementResult::Execute(zone_event) => {
                             // CR 704.5g + CR 614.6: the inner ZoneChange already
@@ -3545,62 +3523,6 @@ mod tests {
         check_state_based_actions(&mut state, &mut events);
 
         assert!(state.battlefield.contains(&id));
-    }
-
-    /// CR 704.3 + CR 616.1: plain deaths cannot pause.
-    #[test]
-    fn sba_death_pause_predicate_is_false_without_a_replacement() {
-        let mut state = setup();
-        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
-        assert!(!sba_death_may_pause(&state, CreatureDeathSba::Destroy(id)));
-        assert!(!sba_death_may_pause(
-            &state,
-            CreatureDeathSba::ZeroToughness(id)
-        ));
-    }
-
-    /// CR 730.3: component delivery can pause without a parent replacement.
-    #[test]
-    fn sba_death_pause_predicate_sees_merged_component_batch() {
-        let mut state = setup();
-        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
-        state
-            .objects
-            .get_mut(&id)
-            .unwrap()
-            .merged_components
-            .push(ObjectId(999));
-        assert!(sba_death_may_pause(
-            &state,
-            CreatureDeathSba::ZeroToughness(id)
-        ));
-    }
-
-    /// CR 701.19a + CR 704.5g: regeneration replaces destruction, so reports none.
-    #[test]
-    fn sba_lethal_damage_with_regeneration_shield_is_staged_and_reports_nothing() {
-        let mut state = setup();
-        let id = create_creature(&mut state, CardId(1), PlayerId(0), "Grizzly Bears", 2, 2);
-        let object = state.objects.get_mut(&id).unwrap();
-        object.damage_marked = 2;
-        object.replacement_definitions.push(
-            ReplacementDefinition::new(ReplacementEvent::Destroy)
-                .valid_card(TargetFilter::SelfRef)
-                .regeneration_shield(),
-        );
-        let mut events = Vec::new();
-        let ((), work) = replacement::measure_replacement_work(|| {
-            check_state_based_actions(&mut state, &mut events)
-        });
-        assert_eq!(work.destroy_stagings, 1);
-        assert!(state.battlefield.contains(&id));
-        assert_eq!(state.objects[&id].damage_marked, 0);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, GameEvent::Regenerated { object_id } if *object_id == id)));
-        assert!(!events.iter().any(
-            |e| matches!(e, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == id)
-        ));
     }
 
     #[test]

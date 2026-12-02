@@ -7,7 +7,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{PendingDestroyProvenance, PersistedGameState, WaitingFor};
+use engine::types::game_state::{PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -196,36 +196,206 @@ fn paused_nested_umbra_destruction_reports_exactly_once() {
     let WaitingFor::ReplacementChoice { .. } = b.runner.state().waiting_for else {
         panic!("Aura move must pause");
     };
-    let provenance = PendingDestroyProvenance {
-        object_id: aura,
-        source_id: Some(day),
-    };
-    assert_eq!(
-        b.runner
+    for restored in [false, true] {
+        if restored {
+            restore(&mut b.runner);
+        }
+        let staged = b
+            .runner
+            .state()
+            .active_batch_delivery()
+            .unwrap()
+            .staged
+            .as_ref()
+            .unwrap();
+        let member = staged
+            .members
+            .iter()
+            .find(|member| member.identity.object_id == aura)
+            .unwrap();
+        let Some(engine::types::proposed_event::ProposedEvent::Destroy {
+            object_id,
+            source,
+            cant_regenerate: false,
+            applied,
+        }) = &member.approved_outer
+        else {
+            panic!("Aura owns its exact outer approval")
+        };
+        assert_eq!(*object_id, aura);
+        assert_eq!(*source, Some(day));
+        assert!(applied.contains(
+            &engine::types::proposed_event::AppliedReplacementKey::object(aura, u64::MAX - 2)
+        ));
+        assert!(b
+            .runner
             .state()
             .pending_replacement
             .as_ref()
             .unwrap()
-            .destroy_provenance,
-        Some(provenance)
-    );
-    assert_eq!(destroyed_reports(&events, aura), 0);
-    restore(&mut b.runner);
-    assert_eq!(
-        b.runner
-            .state()
-            .pending_replacement
-            .as_ref()
-            .unwrap()
-            .destroy_provenance,
-        Some(provenance)
-    );
+            .destroy_provenance
+            .is_none());
+        assert_eq!(destroyed_reports(&events, aura), 0);
+    }
     let events = finish(&mut b.runner, events);
     assert_eq!(b.runner.state().objects[&aura].zone, Zone::Exile);
     assert_eq!(b.runner.state().objects[&host].zone, Zone::Battlefield);
     assert_eq!(destroyed_reports(&events, aura), 1);
     assert_eq!(destroyed_reports(&events, host), 0);
 }
+
+// Codec eligibility controls, not historical-writer fixtures.
+#[test]
+fn member_owned_raw_armor_pause_restores_both_delivery_boundaries() {
+    use engine::types::game_state::{GameState, ReplacementChoiceKind};
+    use engine::types::proposed_event::ProposedEvent;
+    use engine::types::resolution::DESTRUCTION_PROVENANCE_RESTORE_ERROR;
+
+    let mut b = armor_board(false, false, "Day of Judgment", "Destroy all creatures.");
+    let (host, aura, day) = (b.host, b.umbra, b.cleansing);
+    b.runner.cast(day).resolve();
+    let state = b.runner.state();
+    let pending = state.pending_replacement.as_ref().unwrap();
+    assert!(matches!(
+        &pending.proposed,
+        ProposedEvent::ZoneChange {
+            object_id,
+            from: Zone::Battlefield,
+            to: Zone::Graveyard,
+            cause: Some(source),
+            ..
+        } if *object_id == aura && *source == day
+    ));
+    assert!(pending.destroy_provenance.is_none());
+    assert!(pending.sacrifice_provenance.is_none());
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::Order,
+        candidates,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("the armor child's graveyard move must ask for redirect order")
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(candidates.len(), 2);
+    let owner = state.active_batch_delivery().unwrap();
+    let staged = owner.staged.as_ref().unwrap();
+    let member = staged
+        .members
+        .iter()
+        .find(|member| member.identity.object_id == aura)
+        .unwrap();
+    let outer = member.approved_outer.clone().unwrap();
+    assert!(matches!(
+        &outer,
+        ProposedEvent::Destroy { object_id, source: Some(source), .. }
+            if *object_id == aura && *source == day
+    ));
+    assert_eq!(staged.asking, Some(member.identity));
+    assert_eq!(
+        owner.paused_current.as_ref().unwrap().member,
+        member.identity
+    );
+    assert_eq!(
+        &owner.paused_current.as_ref().unwrap().expected_event,
+        pending.delivery_boundary_event()
+    );
+
+    let assert_refused = |state: &GameState| {
+        let raw = serde_json::to_value(state).unwrap();
+        let error = serde_json::from_value::<PersistedGameState>(raw)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(DESTRUCTION_PROVENANCE_RESTORE_ERROR),
+            "{error}"
+        );
+    };
+    for pin_outer in [false, true] {
+        let mut candidate = state.clone();
+        if pin_outer {
+            // Keep both copies of the owner key exact; only its event shape changes.
+            candidate
+                .pending_replacement
+                .as_mut()
+                .unwrap()
+                .delivery_boundary = Some(Box::new(outer.clone()));
+            candidate
+                .active_batch_delivery_mut()
+                .unwrap()
+                .paused_current
+                .as_mut()
+                .unwrap()
+                .expected_event = outer.clone();
+            let mut wrong_subject = candidate.clone();
+            let pending = wrong_subject.pending_replacement.as_mut().unwrap();
+            let Some(ProposedEvent::Destroy { object_id, .. }) =
+                pending.delivery_boundary.as_deref_mut()
+            else {
+                unreachable!()
+            };
+            *object_id = host;
+            let boundary = pending.delivery_boundary_event().clone();
+            wrong_subject
+                .active_batch_delivery_mut()
+                .unwrap()
+                .paused_current
+                .as_mut()
+                .unwrap()
+                .expected_event = boundary;
+            assert_refused(&wrong_subject);
+        }
+        let raw = serde_json::to_value(&candidate).unwrap();
+        assert!(raw.get("resolution_state_version").is_none());
+        assert!(raw.get("resolution_stack").is_some());
+        let restored = serde_json::from_value::<PersistedGameState>(raw)
+            .expect("the exact owning staged approval authorizes undeclared raw ingress")
+            .into_game_state()
+            .unwrap();
+        assert_eq!(restored.pending_replacement, candidate.pending_replacement);
+        assert_eq!(
+            restored.active_batch_delivery(),
+            candidate.active_batch_delivery()
+        );
+        assert_eq!(restored.resolution_stack, candidate.resolution_stack);
+        assert_eq!(restored.waiting_for, candidate.waiting_for);
+
+        let mut no_authority = candidate.clone();
+        no_authority
+            .active_batch_delivery_mut()
+            .unwrap()
+            .staged
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .find(|member| member.identity.object_id == aura)
+            .unwrap()
+            .approved_outer = None;
+        assert_refused(&no_authority);
+
+        // An approval on another member cannot authorize the asking Aura.
+        let mut sibling_outer = outer.clone();
+        let ProposedEvent::Destroy { object_id, .. } = &mut sibling_outer else {
+            unreachable!()
+        };
+        *object_id = host;
+        no_authority
+            .active_batch_delivery_mut()
+            .unwrap()
+            .staged
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .find(|member| member.identity.object_id == host)
+            .unwrap()
+            .approved_outer = Some(sibling_outer);
+        assert_refused(&no_authority);
+    }
+}
+
 #[test]
 fn reknit_regenerates_the_aura_and_the_armor_reports_nothing() {
     let mut b = armor_board(false, true, "Day of Judgment", "Destroy all creatures.");

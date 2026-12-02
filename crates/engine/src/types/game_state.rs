@@ -9394,6 +9394,31 @@ impl PendingBatchDeliveries {
             }
             Self::validate_staged_member(member)?;
         }
+        for (host, child) in &staged.replacement_destructions {
+            if staged.stage != BatchDeliveryStage::Approving {
+                return Err("replacement destruction queued outside approval".into());
+            }
+            let Some(parent) = members.iter().find(|member| member.identity == *host) else {
+                return Err("replacement destruction has no owning host".into());
+            };
+            let ProposedEvent::Destroy {
+                object_id,
+                source,
+                applied,
+                ..
+            } = &child.expected_event
+            else {
+                return Err("replacement destruction is not an outer Destroy".into());
+            };
+            if *object_id != child.member.object_id
+                || applied.is_empty()
+                || child.terminal_completion.is_some()
+                || !child.delivery_events.is_empty()
+                || !matches!(parent.operation, StagedMemberOperation::Destroy(operation) if operation.source == *source)
+            {
+                return Err("replacement destruction lost its identity, history or source".into());
+            }
+        }
         // CR 704.3 + CR 704.5f-h: only a typed SBA death population may mix
         // zero-toughness moves with lethal/deathtouch destructions.
         let state_based_deaths = matches!(
@@ -10362,7 +10387,7 @@ pub struct PendingBatchZoneMoveRequest {
 /// existing per-member loop and drain remain its authority. `Some` is created
 /// only when a batch is admitted to the staged driver and then owns the whole
 /// lifecycle for that batch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StagedBatchDelivery {
     pub stage: BatchDeliveryStage,
     /// Delivery order. A positioned mass placement expands merged members
@@ -10390,6 +10415,37 @@ pub struct StagedBatchDelivery {
         serialize_with = "crate::types::deterministic_serde::option_hash_set"
     )]
     pub population_devour_snapshot: Option<HashSet<ObjectId>>,
+    /// CR 702.89a + CR 400.6: replacement-created destructions awaiting
+    /// admission to this owner's approval sweep, not inline delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacement_destructions: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
+    /// Derived lookup only. Cache warmth is neither persisted nor game state.
+    #[serde(skip)]
+    pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
+}
+
+impl PartialEq for StagedBatchDelivery {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            stage,
+            members,
+            cursor,
+            asking,
+            arrangements,
+            arrangement_cursor,
+            population_devour_snapshot,
+            replacement_destructions,
+            destruction_member_index: _,
+        } = self;
+        *stage == other.stage
+            && *members == other.members
+            && *cursor == other.cursor
+            && *asking == other.asking
+            && *arrangements == other.arrangements
+            && *arrangement_cursor == other.arrangement_cursor
+            && *population_devour_snapshot == other.population_devour_snapshot
+            && *replacement_destructions == other.replacement_destructions
+    }
 }
 
 /// The three distinct stages of one admitted batch. Consultation and
@@ -10481,6 +10537,23 @@ pub struct StagedBatchMember {
     /// Aura), so it is not consulted until that decision resolves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked: bool,
+}
+
+impl StagedBatchMember {
+    /// CR 701.8a + CR 614.6: only a retained outer approval supplies
+    /// destruction, including the existing inner-prevention contract.
+    pub(crate) fn completed_destruction(&self) -> Option<(ObjectId, Option<ObjectId>)> {
+        match self.operation {
+            StagedMemberOperation::Destroy(StagedDestroyOperation {
+                source,
+                outer: StagedDestroyOuterApproval::Approved,
+                ..
+            }) if self.state != StagedBatchMemberState::Abandoned => {
+                Some((self.identity.object_id, source))
+            }
+            StagedMemberOperation::Destroy(_) | StagedMemberOperation::ZoneMove => None,
+        }
+    }
 }
 
 /// CR 616.1 + CR 101.4: a staged member's replacement decision exactly as the
@@ -10780,16 +10853,7 @@ pub(crate) fn settle_batch_delivery_outcome(
             *settled_destroyed = Some(
                 members
                     .iter()
-                    .filter(|member| {
-                        matches!(
-                            member.operation,
-                            StagedMemberOperation::Destroy(StagedDestroyOperation {
-                                outer: StagedDestroyOuterApproval::Approved,
-                                ..
-                            })
-                        ) && member.state != StagedBatchMemberState::Abandoned
-                    })
-                    .map(|member| member.identity.object_id)
+                    .filter_map(|member| member.completed_destruction().map(|(id, _)| id))
                     .collect(),
             );
         }
@@ -38017,8 +38081,7 @@ pub struct PendingSacrificeProvenance {
 /// CR 400.6: simultaneous destructions of one incarnation share one result.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReplacementDestructionConsult {
-    pub settled: HashSet<ObjectIncarnationRef>,
-    pub created: HashSet<ObjectIncarnationRef>,
+    pub pending: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
 }
 
 /// CR 701.8a + CR 702.89a: approved destruction awaiting its inner move.
@@ -69571,6 +69634,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 arrangement_cursor: 0,
                 population_devour_snapshot: None,
                 asking: None,
+                replacement_destructions: Vec::new(),
+                destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
         }

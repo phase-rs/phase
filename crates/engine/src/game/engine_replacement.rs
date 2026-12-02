@@ -2153,6 +2153,13 @@ fn handle_replacement_choice_inner(
             )
         })
         .and_then(|pending| pending.damage_delivery_owner);
+    // CR 400.6: capture child admissions only for the exact owner selected
+    // above, before continuation consumes its parked boundary.
+    let outer_destructions = staged_consult_owner.map(|_| {
+        state
+            .replacement_destructions
+            .replace(crate::types::game_state::ReplacementDestructionConsult::default())
+    });
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
     let (result, viewed_choice) = if impossible_parked_draw {
@@ -2185,6 +2192,24 @@ fn handle_replacement_choice_inner(
             ),
         }
     };
+    if let Some(outer) = outer_destructions {
+        let output = std::mem::replace(&mut state.replacement_destructions, outer)
+            .expect("staged answer owns lexical admissions");
+        if !output.pending.is_empty() {
+            let (group, _) = staged_consult_owner.expect("captured owner");
+            let owner = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child_mut()
+                .filter(|owner| owner.logical_zone_change_group.logical_group_id == group)
+                .expect("answer retains its exact staged owner");
+            owner
+                .staged
+                .as_mut()
+                .expect("staged answer")
+                .replacement_destructions
+                .extend(output.pending);
+        }
+    }
     // CR 614.12a: an optional `MayCost` accept whose payment surfaced an
     // interactive sub-choice (e.g. Mox Diamond's "discard a land card" with
     // multiple eligible lands) re-parked the pending replacement with

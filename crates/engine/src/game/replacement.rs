@@ -5124,19 +5124,21 @@ fn apply_umbra_armor_replacement(
             && !aura.has_keyword(&crate::types::keywords::Keyword::Indestructible)
     });
     if aura_destroyable {
-        // CR 400.6: an already-decided simultaneous Aura destruction supplies
-        // the result; only an undecided member yields to this new destruction.
-        let identity = ObjectIncarnationRef::from_object(&state.objects[&umbra_id]);
-        if !crate::game::zone_pipeline::supersede_replacement_destruction(
-            state, object_id, identity,
-        ) {
-            return Err(ApplyResult::Prevented);
-        }
+        let ProposedEvent::Destroy { applied, .. } = event else {
+            unreachable!("armor applies only to destruction");
+        };
         let proposed = ProposedEvent::Destroy {
             object_id: umbra_id,
             source,
             cant_regenerate: false,
-            applied: HashSet::new(),
+            applied,
+        };
+        // CR 702.89a + CR 400.6: the same owner must approve all moves
+        // before delivering any of them.
+        let Some(proposed) =
+            crate::game::zone_pipeline::defer_replacement_destruction(state, object_id, proposed)
+        else {
+            return Err(ApplyResult::Prevented);
         };
         match replace_event(state, proposed, events) {
             ReplacementResult::Execute(event) => {
@@ -11434,6 +11436,7 @@ pub(crate) fn destruction_may_pause(
     source: Option<ObjectId>,
     cant_regenerate: bool,
 ) -> bool {
+    count_replacement_work(|work| work.pause_probes += 1);
     let Some(object) = state.objects.get(&object_id) else {
         return false;
     };
@@ -12695,6 +12698,16 @@ pub struct ReplacementWork {
     pub index_rebuilds: u64,
     pub blocking_refreshes: u64,
     pub destroy_stagings: u64,
+    pub staged_zone_move_consults: u64,
+    pub staged_outer_consults: u64,
+    pub staged_inner_consults: u64,
+    pub staged_held_reconsults: u64,
+    pub armor_admission_entries: u64,
+    pub reconciliation_entries: u64,
+    pub reconciliation_member_visits: u64,
+    pub destruction_index_builds: u64,
+    pub destruction_index_lookups: u64,
+    pub pause_probes: u64,
 }
 
 thread_local! {

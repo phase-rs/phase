@@ -538,7 +538,7 @@ fn a_held_decisions_chooser_concedes_and_its_owner_decides() {
         runner.state().waiting_for,
         WaitingFor::ReplacementDecisionOrder {
             player: P0,
-            objects: vec![c_hyena, bear],
+            objects: vec![bear, c_hyena],
         },
         "the Bear's decision is now P0's, beside the Aura's"
     );
@@ -707,10 +707,10 @@ fn the_selecting_player_concedes_and_the_batch_finishes() {
 /// CR 104.3a + CR 800.4a + CR 702.89a: Wrath of God in a three-player game.
 /// P1's Runeclaw Bear wears P0's Hyena Umbra, so the armor destroys that Aura
 /// instead, and the Aura's move to P0's graveyard asks P0 to choose between
-/// P2's Dauthi Voidwalker and Rest in Peace: a live child held on the Bear. P0
-/// also holds an armor choice for their own creature and selects it first. P1
+/// P2's Dauthi Voidwalker and Rest in Peace: an admitted Aura member. P0 also
+/// holds an armor choice for their own creature and selects it first. P1
 /// concedes while that is asked; the Bear leaves the game, but the Aura is
-/// P0's and its decision is still asked, after which the batch finishes.
+/// P0's and its own decision is still asked, after which the batch finishes.
 #[test]
 fn a_live_child_survives_its_hosts_owner_conceding() {
     let p2 = PlayerId(2);
@@ -750,7 +750,7 @@ fn a_live_child_survives_its_hosts_owner_conceding() {
         runner.state().waiting_for,
         WaitingFor::ReplacementDecisionOrder {
             player: P0,
-            objects: vec![c_spider, p0_hyena],
+            objects: vec![p0_hyena, c_spider],
         },
         "the departed host's Aura decision survives beside the new one"
     );
@@ -889,7 +889,7 @@ fn a_departure_settles_a_held_umbra_destruction_without_asking_the_armor_again()
             runner.state().waiting_for,
             WaitingFor::ReplacementDecisionOrder {
                 player: P1,
-                objects: vec![hyena, bear],
+                objects: vec![bear, hyena],
             },
             "{case}: the Aura's destruction is held beside the Bear's"
         );
@@ -956,7 +956,7 @@ fn a_departure_leaves_a_held_umbra_destruction_a_smaller_choice() {
             runner.state().waiting_for,
             WaitingFor::ReplacementDecisionOrder {
                 player: P1,
-                objects: vec![hyena, bear],
+                objects: vec![bear, hyena],
             },
             "{case}: both moves are still choices, and the armor is not"
         );
@@ -1149,8 +1149,8 @@ enum Shown {
 /// order: every one of them can be made first, whichever order the battlefield
 /// lists the permanents.
 ///
-/// CR 400.6: a decided Aura move remains authoritative. Otherwise the armor's
-/// live child owns its unanswered choice. Each Aura is asked exactly once.
+/// CR 400.6: a decided Aura move remains authoritative. The Aura's own
+/// member retains its unanswered choice. Each Aura is asked exactly once.
 #[test]
 fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
     for auras_first in [true, false] {
@@ -1232,13 +1232,9 @@ fn akromas_vengeance_lets_one_player_order_the_armor_and_both_auras_moves() {
                     .filter(|object| *object != made)
                     .collect()
             };
-            // The armor's destruction of Hyena Umbra is the creature's
-            // decision, so it is listed where the creature is.
-            let after_armor = if auras_first {
-                vec![spider, hyena]
-            } else {
-                vec![hyena, spider]
-            };
+            // Coalescing armor destruction does not relocate an announced
+            // Aura member: both Aura decisions keep their own slots.
+            let after_armor = vec![hyena, spider];
             let expected = match first_pick {
                 "armor" => vec![
                     Shown::Order(members.clone()),
@@ -1757,6 +1753,21 @@ fn wrath_work(n: usize, umbras: bool) -> ReplacementWork {
     for creature in creatures {
         assert_eq!(zone(&runner, creature), expected);
     }
+    assert_eq!(work.pause_probes, 0);
+    if !umbras {
+        assert_eq!(work.staged_outer_consults, n as u64);
+        assert_eq!(work.staged_inner_consults, n as u64);
+        assert_eq!(
+            [
+                work.armor_admission_entries,
+                work.reconciliation_entries,
+                work.reconciliation_member_visits,
+                work.destruction_index_builds,
+                work.destruction_index_lookups
+            ],
+            [0; 5]
+        );
+    }
     work
 }
 
@@ -1852,24 +1863,18 @@ fn a_pre_scheduler_save_restores_its_member_as_the_asking_one() {
     assert_eq!(zone(&runner, runeclaw), Zone::Graveyard);
 }
 
-/// CR 616.1 + CR 702.89a: the pre-scheduler save of a live child (Hyena
-/// Umbra's Aura waiting on P1's Dauthi Voidwalker vs Rest in Peace choice, with
-/// no pause boundary on its host) restores with the host as the asking member,
-/// and the answer settles the population.
+/// The historical live child has no recorded destruction authority. Refuse
+/// rather than reopen it without the Aura's owed destruction report.
 #[test]
-fn a_pre_scheduler_live_child_save_restores_its_host_as_the_asking_one() {
-    let (bears, hyena, dauthi) = (ObjectId(1), ObjectId(2), ObjectId(3));
-    let mut runner = restore_fixture(FEEDCE4FC_LIVE_CHILD).expect("the old save restores");
-    assert_eq!(runner.state().objects[&hyena].name, "Hyena Umbra");
-    assert_eq!(asking_and_cursor(&runner), (Some(bears), 1));
-    assert_eq!(asked_choice(&runner), (P1, hyena));
-    runner
-        .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("P1 answers");
-    finish(&mut runner);
-    assert_eq!(zone(&runner, bears), Zone::Battlefield);
-    assert_eq!(zone(&runner, hyena), Zone::Exile);
-    assert_eq!(zone(&runner, dauthi), Zone::Exile);
+fn a_pre_scheduler_live_child_save_is_refused_without_provenance() {
+    let error = match restore_fixture(FEEDCE4FC_LIVE_CHILD) {
+        Ok(_) => panic!("ambiguous live child must not restore"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains(engine::types::resolution::DESTRUCTION_PROVENANCE_RESTORE_ERROR),
+        "{error}"
+    );
 }
 
 /// Checked restore refuses a pre-scheduler save whose member is
@@ -3203,8 +3208,7 @@ fn a_staged_population_applies_the_with_entry_rider_and_its_observers_see_it() {
 }
 
 const GLIMPSE_THE_UNTHINKABLE: &str = "Target player mills ten cards.";
-const DRYAD_MILITANT: &str =
-    "If an instant or sorcery card would be put into a graveyard from anywhere, exile it instead.";
+const DRYAD_MILITANT: &str = "({G/W} can be paid with either {G} or {W}.)\nIf an instant or sorcery card would be put into a graveyard from anywhere, exile it instead.";
 
 /// CR 400.2 + CR 401.2 + CR 616.1: P0 controls Rest in Peace and Dryad Militant
 /// and casts Glimpse the Unthinkable ("Target player mills ten cards.") at P1.
@@ -3220,18 +3224,23 @@ const DRYAD_MILITANT: &str =
 fn the_replacement_order_prompt_withholds_hidden_library_cards_from_other_viewers() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
-    scenario.add_creature_from_oracle(P0, "Dryad Militant", 2, 1, DRYAD_MILITANT);
-    for i in 0..8 {
-        scenario.add_land_to_library_top(P1, &format!("Forest {i}"));
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::ReplacementChoiceKind;
+    let rip = scenario
+        .add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let dryad = scenario
+        .add_creature_from_oracle(P0, "Dryad Militant", 2, 1, DRYAD_MILITANT)
+        .id();
+    let mut library: Vec<ObjectId> = Vec::new();
+    for _ in 0..8 {
+        library.push(scenario.add_land_to_library_top(P1, "Forest").id());
     }
-    let spells: Vec<ObjectId> = (0..2)
-        .map(|i| {
-            scenario
-                .add_spell_to_library_top(P1, &format!("Hidden Spell {i}"), true)
-                .id()
-        })
+    let spells: Vec<ObjectId> = ["Shock", "Lightning Bolt"]
+        .into_iter()
+        .map(|name| scenario.add_spell_to_library_top(P1, name, true).id())
         .collect();
+    library.extend(spells.iter().copied());
     let glimpse = scenario
         .add_spell_to_hand_from_oracle(
             P0,
@@ -3242,79 +3251,177 @@ fn the_replacement_order_prompt_withholds_hidden_library_cards_from_other_viewer
         .with_mana_cost(ManaCost::zero())
         .id();
     let mut runner = scenario.build();
-    runner.cast(glimpse).target_player(P1).commit();
-    for _ in 0..8 {
-        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            break;
+    let (events, work) = engine::game::replacement::measure_replacement_work(|| {
+        let mut events = runner
+            .cast(glimpse)
+            .target_player(P1)
+            .commit()
+            .events()
+            .to_vec();
+        for _ in 0..8 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes")
+                    .events,
+            );
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("priority passes");
-    }
-    let WaitingFor::ReplacementDecisionOrder { player, objects } =
-        runner.state().waiting_for.clone()
-    else {
-        panic!(
-            "reach guard: the mill reaches the ordering prompt: {:?}",
+        let WaitingFor::ReplacementDecisionOrder { player, objects } =
+            runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "reach guard: the mill reaches the ordering prompt: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P1, "the milled cards' owner orders their decisions");
+        let mut held = objects.clone();
+        held.sort();
+        let mut expected = spells.clone();
+        expected.sort();
+        assert_eq!(
+            held, expected,
+            "reach guard: exactly the two spell cards hold decisions"
+        );
+
+        let ids_in = |waiting_for: &WaitingFor| match waiting_for {
+            WaitingFor::ReplacementDecisionOrder { objects, .. } => objects.clone(),
+            other => panic!("the prompt survives the projection: {other:?}"),
+        };
+        // The chooser keeps real ids and can answer.
+        let chooser_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
+        assert_eq!(ids_in(&chooser_view.waiting_for).len(), 2);
+        // The opponent and an unseated spectator learn neither which hidden cards
+        // hold decisions nor how many.
+        let opponent_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P0);
+        let spectator_view =
+            engine::game::visibility::filter_state_for_unseated_viewer(runner.state());
+        for (who, view) in [("opponent", &opponent_view), ("spectator", &spectator_view)] {
+            assert!(
+                ids_in(&view.waiting_for).is_empty(),
+                "{who} receives hidden library ids: {:?}",
+                view.waiting_for
+            );
+        }
+        // The authorized player answers and both decisions complete.
+        events.extend(
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![objects[0]],
+                })
+                .unwrap()
+                .events,
+        );
+        for subject in objects {
+            let WaitingFor::ReplacementChoice {
+                player: P1,
+                kind: ReplacementChoiceKind::Order,
+                candidates,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("required library-card redirect");
+            };
+            assert_eq!(
+                runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .unwrap()
+                    .proposed
+                    .affected_object_id(),
+                Some(subject)
+            );
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.source_id == dryad));
+            let index = candidates
+                .iter()
+                .position(|candidate| candidate.source_id == rip)
+                .unwrap();
+            events.extend(
+                runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            );
+        }
+        for _ in 0..16 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::ReplacementChoice {
+                    player: P0,
+                    kind: ReplacementChoiceKind::Order,
+                    candidates,
+                    ..
+                } => {
+                    assert_eq!(
+                        runner
+                            .state()
+                            .pending_replacement
+                            .as_ref()
+                            .unwrap()
+                            .proposed
+                            .affected_object_id(),
+                        Some(glimpse)
+                    );
+                    assert_eq!(candidates.len(), 2);
+                    assert!(candidates
+                        .iter()
+                        .any(|candidate| candidate.source_id == dryad));
+                    GameAction::ChooseReplacement {
+                        index: candidates
+                            .iter()
+                            .position(|candidate| candidate.source_id == rip)
+                            .unwrap(),
+                    }
+                }
+                WaitingFor::Priority { .. }
+                    if runner.state().stack.is_empty()
+                        && runner.state().resolution_stack.is_empty() =>
+                {
+                    break
+                }
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                other => panic!("unexpected mill completion {other:?}"),
+            };
+            events.extend(runner.act(action).unwrap().events);
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "the mill completes: {:?}",
             runner.state().waiting_for
         );
-    };
-    assert_eq!(player, P1, "the milled cards' owner orders their decisions");
-    let mut held = objects.clone();
-    held.sort();
-    let mut expected = spells.clone();
-    expected.sort();
+        events
+    });
+    assert_eq!(work.staged_zone_move_consults, 10);
+    // Neither printed redirect changes the other held question's applicability.
+    // The separate lib control reaches the actual held-reconsult counter.
+    assert_eq!(work.staged_held_reconsults, 0);
     assert_eq!(
-        held, expected,
-        "reach guard: exactly the two spell cards hold decisions"
+        [
+            work.armor_admission_entries,
+            work.reconciliation_entries,
+            work.reconciliation_member_visits,
+            work.destruction_index_builds,
+            work.destruction_index_lookups
+        ],
+        [0; 5]
     );
-
-    let ids_in = |waiting_for: &WaitingFor| match waiting_for {
-        WaitingFor::ReplacementDecisionOrder { objects, .. } => objects.clone(),
-        other => panic!("the prompt survives the projection: {other:?}"),
-    };
-    // The chooser keeps real ids and can answer.
-    let chooser_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
-    assert_eq!(ids_in(&chooser_view.waiting_for).len(), 2);
-    // The opponent and an unseated spectator learn neither which hidden cards
-    // hold decisions nor how many.
-    let opponent_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P0);
-    let spectator_view = engine::game::visibility::filter_state_for_unseated_viewer(runner.state());
-    for (who, view) in [("opponent", &opponent_view), ("spectator", &spectator_view)] {
-        assert!(
-            ids_in(&view.waiting_for).is_empty(),
-            "{who} receives hidden library ids: {:?}",
-            view.waiting_for
-        );
-    }
-    // The authorized player answers and both decisions complete.
-    select_decision(&mut runner, objects[0]);
-    for _ in 0..4 {
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ) {
-            runner
-                .act(GameAction::ChooseReplacement { index: 0 })
-                .expect("the chooser answers");
-        }
-    }
-    for _ in 0..8 {
-        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            break;
-        }
-        if runner.state().stack.is_empty() {
-            break;
-        }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("priority passes");
-    }
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "the mill completes: {:?}",
-        runner.state().waiting_for
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::Milled { .. }))
+            .count(),
+        10
     );
+    for id in library {
+        assert_eq!(zone(&runner, id), Zone::Exile);
+    }
+    assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
 }
 
 /// The public control: a battlefield population's ordering prompt names visible
@@ -3552,4 +3659,295 @@ fn arrogant_bloodlords_second_end_of_combat_destruction_is_a_new_event() {
     ));
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().resolution_stack.is_empty());
+}
+
+/// CR 701.17a: ordinary staged mill reaches replacement consultation without
+/// doing any armor admission/reconciliation, at several small populations.
+#[test]
+fn ordinary_mill_has_no_destruction_reconciliation_work() {
+    use engine::types::events::GameEvent;
+    for n in [4, 8, 10] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
+        let cards: Vec<_> = (0..n)
+            .map(|_| s.add_card_to_library_top(P1, "Forest"))
+            .collect();
+        let glimpse = zero_cost_spell(&mut s, "Glimpse the Unthinkable", GLIMPSE_THE_UNTHINKABLE);
+        let mut runner = s.build();
+        let (outcome, work) = engine::game::replacement::measure_replacement_work(|| {
+            runner.cast(glimpse).target_player(P1).resolve()
+        });
+        assert_eq!(work.staged_zone_move_consults, n as u64);
+        assert_eq!(
+            [
+                work.staged_outer_consults,
+                work.staged_inner_consults,
+                work.armor_admission_entries,
+                work.reconciliation_entries,
+                work.reconciliation_member_visits,
+                work.destruction_index_builds,
+                work.destruction_index_lookups
+            ],
+            [0; 7]
+        );
+        assert_eq!(
+            outcome
+                .events()
+                .iter()
+                .filter(|event| matches!(event, GameEvent::Milled { .. }))
+                .count(),
+            n
+        );
+        for id in cards {
+            assert_eq!(zone(&runner, id), Zone::Exile);
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
+    }
+}
+
+/// CR 702.89a + CR 400.6: two actual child admissions share one lazy index;
+/// a checked restore cools that cache without changing the owner's decisions.
+#[test]
+fn armor_children_share_a_warm_index_and_restore_rebuilds_only_on_demand() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::ReplacementChoiceKind;
+    use engine::types::identifiers::ObjectIncarnationRef;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
+    let hosts = [
+        s.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        s.add_creature(P1, "Runeclaw Bear", 2, 2).id(),
+    ];
+    let auras = hosts.map(|host| {
+        (
+            host,
+            umbra(&mut s, P1, "Hyena Umbra", HYENA_UMBRA),
+            umbra(&mut s, P1, "Spider Umbra", SPIDER_UMBRA),
+        )
+    });
+    let wrath = zero_cost_spell(&mut s, "Wrath of God", WRATH_OF_GOD);
+    let mut runner = s.build();
+    for (host, hyena, spider) in auras {
+        attach(&mut runner, hyena, host);
+        attach(&mut runner, spider, host);
+    }
+    engine::game::layers::flush_layers(runner.state_mut());
+    let mut events = Vec::new();
+    let ((), prelude) = engine::game::replacement::measure_replacement_work(|| {
+        events.extend(runner.cast(wrath).commit().events().to_vec());
+        for _ in 0..8 {
+            match runner.state().waiting_for {
+                WaitingFor::ReplacementDecisionOrder { .. } => break,
+                WaitingFor::Priority { .. } => {
+                    events.extend(runner.act(GameAction::PassPriority).unwrap().events)
+                }
+                ref other => panic!("expected host decision order, got {other:?}"),
+            }
+        }
+        let WaitingFor::ReplacementDecisionOrder { player, objects } = &runner.state().waiting_for
+        else {
+            panic!("two hosts")
+        };
+        assert_eq!(*player, P1);
+        assert_eq!(objects, &hosts);
+        events.extend(
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![hosts[0]],
+                })
+                .unwrap()
+                .events,
+        );
+    });
+    assert!(prelude.staged_outer_consults > 0);
+    assert_eq!(
+        [
+            prelude.armor_admission_entries,
+            prelude.reconciliation_entries,
+            prelude.reconciliation_member_visits,
+            prelude.destruction_index_builds,
+            prelude.destruction_index_lookups
+        ],
+        [0; 5]
+    );
+    let initial_population = runner
+        .state()
+        .active_batch_delivery()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap()
+        .members
+        .len() as u64;
+    assert!(initial_population > 0);
+    assert!(runner
+        .state()
+        .active_batch_delivery()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap()
+        .destruction_member_index
+        .is_none());
+    let choose_armor = |runner: &GameRunner, host: ObjectId, chosen: ObjectId, other: ObjectId| {
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("armor source order")
+        };
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .proposed
+                .affected_object_id(),
+            Some(host)
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == other));
+        candidates
+            .iter()
+            .position(|candidate| candidate.source_id == chosen)
+            .unwrap()
+    };
+    let index = choose_armor(&runner, hosts[0], auras[0].1, auras[0].2);
+    let (_, first) = engine::game::replacement::measure_replacement_work(|| {
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .unwrap()
+                .events,
+        );
+    });
+    assert_eq!(first.armor_admission_entries, 1);
+    assert_eq!(first.reconciliation_entries, 1);
+    assert_eq!(first.reconciliation_member_visits, initial_population);
+    assert_eq!(first.destruction_index_builds, 1);
+    assert!(first.destruction_index_lookups > 0);
+    let staged = runner
+        .state()
+        .active_batch_delivery()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap();
+    let identity = ObjectIncarnationRef::from_object(&runner.state().objects[&auras[0].1]);
+    let slot = staged
+        .members
+        .iter()
+        .position(|member| member.identity == identity)
+        .unwrap();
+    assert_eq!(
+        staged
+            .destruction_member_index
+            .as_ref()
+            .unwrap()
+            .get(&identity),
+        Some(&slot)
+    );
+    let saved =
+        serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert!(!saved.contains("destruction_member_index"));
+    let index = choose_armor(&runner, hosts[1], auras[1].1, auras[1].2);
+    assert!(runner
+        .state()
+        .active_batch_delivery()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap()
+        .destruction_member_index
+        .is_some());
+    let (_, second) = engine::game::replacement::measure_replacement_work(|| {
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .unwrap()
+                .events,
+        );
+    });
+    assert_eq!(second.armor_admission_entries, 1);
+    assert_eq!(
+        [
+            second.reconciliation_entries,
+            second.reconciliation_member_visits,
+            second.destruction_index_builds
+        ],
+        [0; 3]
+    );
+    assert!(second.destruction_index_lookups > 0);
+    assert_eq!(
+        first.reconciliation_entries + second.reconciliation_entries,
+        1
+    );
+    assert_eq!(
+        first.reconciliation_member_visits + second.reconciliation_member_visits,
+        initial_population
+    );
+    let (restored, restore_work) = engine::game::replacement::measure_replacement_work(|| {
+        serde_json::from_str::<PersistedGameState>(&saved)
+            .unwrap()
+            .into_game_state()
+            .unwrap()
+    });
+    assert_eq!(
+        [
+            restore_work.reconciliation_entries,
+            restore_work.reconciliation_member_visits,
+            restore_work.destruction_index_builds
+        ],
+        [0; 3]
+    );
+    let mut reopened = GameRunner::from_state(restored);
+    let staged = reopened
+        .state()
+        .active_batch_delivery()
+        .unwrap()
+        .staged
+        .as_ref()
+        .unwrap();
+    assert!(staged.destruction_member_index.is_none());
+    let restored_population = staged.members.len() as u64;
+    let index = choose_armor(&reopened, hosts[1], auras[1].1, auras[1].2);
+    let (answer, cold) = engine::game::replacement::measure_replacement_work(|| {
+        reopened
+            .act(GameAction::ChooseReplacement { index })
+            .unwrap()
+    });
+    assert_eq!(cold.armor_admission_entries, 1);
+    assert_eq!(cold.reconciliation_entries, 1);
+    assert_eq!(cold.reconciliation_member_visits, restored_population);
+    assert_eq!(cold.destruction_index_builds, 1);
+    assert!(cold.destruction_index_lookups > 0);
+    for (runner, branch_events) in [(&runner, &events), (&reopened, &answer.events)] {
+        for (host, chosen, unselected) in auras {
+            assert_eq!(zone(runner, host), Zone::Battlefield);
+            assert_eq!(zone(runner, chosen), Zone::Exile);
+            assert_eq!(zone(runner, unselected), Zone::Battlefield);
+            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == chosen && *source == wrath)).count(), 1);
+            assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, .. } if *object_id == chosen)).count(), 1);
+            assert!(!branch_events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host)));
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
+        assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { source_id, kind: engine::types::ability::EffectKind::DestroyAll, .. } if *source_id == wrath)).count(), 1);
+    }
 }

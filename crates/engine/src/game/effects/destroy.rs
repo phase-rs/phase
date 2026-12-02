@@ -241,7 +241,7 @@ fn destroy_group_start(state: &GameState, ability: &ResolvedAbility, events_len:
 }
 
 /// CR 701.8a: Destroy moves permanent from battlefield to owner's graveyard.
-/// CR 701.8b: Indestructible permanents can't be destroyed.
+/// CR 702.12b: Indestructible permanents can't be destroyed.
 /// Skips objects with the "indestructible" keyword.
 pub fn resolve(
     state: &mut GameState,
@@ -267,15 +267,16 @@ pub fn resolve(
         }
     }
     // CR 614.1 + CR 616.1: even a singleton needs an owner if it can pause.
-    let may_pause = unique_targets.iter().any(|&object_id| {
-        replacement::destruction_may_pause(
-            state,
-            object_id,
-            Some(ability.source_id),
-            cant_regenerate,
-        )
-    });
-    if unique_targets.len() >= 2 || may_pause {
+    if unique_targets.len() >= 2
+        || unique_targets.iter().any(|&object_id| {
+            replacement::destruction_may_pause(
+                state,
+                object_id,
+                Some(ability.source_id),
+                cant_regenerate,
+            )
+        })
+    {
         let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
             state,
             &ZoneChangeAnnouncement::all(&unique_targets, Zone::Graveyard),
@@ -502,19 +503,18 @@ pub fn resolve_all(
             .as_deref()
             .is_none_or(|next| next.instruction_join == Some(InstructionJoin::Own));
     // CR 614.1 + CR 616.1: preserve singleton ownership when delivery can pause.
-    let may_pause = matching.iter().any(|&object_id| {
-        replacement::destruction_may_pause(
-            state,
-            object_id,
-            Some(ability.source_id),
-            cant_regenerate,
-        )
-    });
     if !matching.is_empty()
         && (matching.len() >= 2
             || ability.declares_return_result.is_some()
             || standalone_instruction
-            || may_pause)
+            || matching.iter().any(|&object_id| {
+                replacement::destruction_may_pause(
+                    state,
+                    object_id,
+                    Some(ability.source_id),
+                    cant_regenerate,
+                )
+            }))
     {
         let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
             state,
@@ -1750,5 +1750,69 @@ mod tests {
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
 
         assert_eq!(state.players[0].life, starting_life + 1);
+    }
+    /// Synthetic resolver contract: no printed DestroyAll declares this result.
+    /// The Eagles Are Coming! is the printed BounceAll result producer;
+    /// Decree of Pain is the printed destruction/count-reader analogue.
+    #[test]
+    fn return_result_singleton_skips_pause_probe() {
+        use crate::types::ability::ReturnResultId;
+        use crate::types::game_state::ReturnResultOccurrenceId;
+        for (declared, populated) in [(true, true), (false, true), (true, false)] {
+            let mut state = GameState::new_two_player(42);
+            let victim = populated.then(|| battlefield_creature(&mut state, "Grizzly Bears"));
+            let occurrence = ReturnResultOccurrenceId(1);
+            let result_id = ReturnResultId(1);
+            state
+                .return_result_frames
+                .insert(occurrence, Default::default());
+            state.active_return_result_occurrence = Some(occurrence);
+            let mut ability = ResolvedAbility::new(
+                Effect::DestroyAll {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    cant_regenerate: false,
+                },
+                Vec::new(),
+                ObjectId(100),
+                PlayerId(0),
+            );
+            ability.instruction_join = None;
+            ability.declares_return_result = declared.then_some(result_id);
+            let mut events = Vec::new();
+            let (result, work) = replacement::measure_replacement_work(|| {
+                resolve_all(&mut state, &ability, &mut events)
+            });
+            result.unwrap();
+            let staged = u64::from(declared && populated);
+            assert_eq!(work.destroy_stagings, staged);
+            assert_eq!(work.staged_outer_consults, staged);
+            assert_eq!(work.staged_inner_consults, staged);
+            assert_eq!(work.pause_probes, u64::from(!declared && populated));
+            assert_eq!(
+                [
+                    work.staged_zone_move_consults,
+                    work.staged_held_reconsults,
+                    work.armor_admission_entries,
+                    work.reconciliation_entries,
+                    work.reconciliation_member_visits,
+                    work.destruction_index_builds,
+                    work.destruction_index_lookups
+                ],
+                [0; 7]
+            );
+            if let Some(victim) = victim {
+                assert!(state.players[0].graveyard.contains(&victim));
+                assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == victim)).count(), 1);
+            }
+            if declared {
+                let records = &state.return_result_frames[&occurrence][&result_id];
+                assert_eq!(records.len(), usize::from(populated));
+                if let Some(victim) = victim {
+                    assert_eq!(records[0].object_id, victim);
+                }
+            } else {
+                assert!(state.return_result_frames[&occurrence].is_empty());
+            }
+        }
     }
 }

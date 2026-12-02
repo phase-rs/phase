@@ -7357,38 +7357,13 @@ fn retained_occurrence_record<'g>(
     group: &'g LogicalZoneChangeGroup,
     event: &GameEvent,
 ) -> Option<&'g crate::types::game_state::ZoneChangeRecord> {
-    let GameEvent::ZoneChanged {
-        object_id,
-        from,
-        to,
-        record,
-    } = event
-    else {
-        return None;
-    };
     group.all_origin_occurrences.iter().find_map(|occurrence| {
-        let GameEvent::ZoneChanged {
-            object_id: retained_id,
-            from: retained_from,
-            to: retained_to,
-            record: retained_record,
-        } = &occurrence.event
-        else {
+        if !same_zone_change_occurrence(&occurrence.event, event) {
             return None;
-        };
-        if retained_id == object_id
-            && retained_from == from
-            && retained_to == to
-            && retained_record
-                .trigger_source_context()
-                .map(|context| context.identity.reference)
-                == record
-                    .trigger_source_context()
-                    .map(|context| context.identity.reference)
-        {
-            Some(retained_record.as_ref())
-        } else {
-            None
+        }
+        match &occurrence.event {
+            GameEvent::ZoneChanged { record, .. } => Some(record.as_ref()),
+            _ => None,
         }
     })
 }

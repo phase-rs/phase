@@ -29,26 +29,49 @@ fn sba_replacement_choices_are_asked_in_apnap_order() {
             .replacement_definitions
             .is_empty());
     }
-    let paused = runner.cast(pyroclasm).resolve();
-    let WaitingFor::ReplacementChoice {
-        player, candidates, ..
-    } = paused.final_waiting_for()
-    else {
-        panic!("death must pause");
-    };
-    assert_eq!(*player, P1);
-    assert_eq!(candidates.len(), 2);
-    for _ in 0..24 {
-        let action = match runner.state().waiting_for.clone() {
-            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
-            WaitingFor::ReplacementDecisionOrder { objects, .. } => GameAction::SelectCards {
-                cards: vec![objects[0]],
-            },
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            other => panic!("unexpected {other:?}"),
+    runner.cast(pyroclasm).resolve();
+    for (player, subject, source) in [(P1, first, rip), (p2, second, leyline)] {
+        let WaitingFor::ReplacementChoice {
+            player: chooser,
+            kind: engine::types::game_state::ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("missing {player:?} decision");
         };
-        runner.act(action).unwrap();
+        assert_eq!(*chooser, player);
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .proposed
+                .affected_object_id(),
+            Some(subject)
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == rip));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == leyline));
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == source)
+            .unwrap();
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
+    for _ in 0..8 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
     for id in [first, second] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Exile);

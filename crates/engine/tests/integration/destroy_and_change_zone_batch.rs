@@ -3565,16 +3565,90 @@ fn destroyed_reports_of(events: &[GameEvent], id: ObjectId) -> usize {
         .count()
 }
 
+/// CR 702.89a + CR 400.6: both legal orders destroy the Aura once and
+/// Bane of Progress counts that same destruction once.
+#[test]
+fn bane_armor_counts_once_in_both_legal_orders() {
+    let db =
+        engine::database::card_db::CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .unwrap();
+    for aura_first in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bears = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let runeclaw = s.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+        let thopter = s.add_real_card(P0, "Ornithopter", Zone::Hand, &db);
+        // CR 303.4a: the exported face carries the parameterized Enchant
+        // keyword that supplies the Aura spell's target.
+        let aura = s.add_real_card(P0, "Hyena Umbra", Zone::Hand, &db);
+        s.with_mana_pool(
+            P0,
+            vec![engine::types::mana::ManaUnit::new(
+                engine::types::mana::ManaType::White,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
+        let graft = zero_cost_spell(&mut s, "Aura Graft", "Gain control of target Aura that's attached to a permanent. Attach it to another permanent it can enchant.");
+        // Full printed trigger; the existing typed definition isolates runtime support.
+        let bane = s
+            .add_creature_to_hand(P0, "Bane of Progress", 2, 2)
+            .with_trigger_definition(bane_etb())
+            .id();
+        let mut runner = s.build();
+        if aura_first {
+            runner.cast(aura).target_object(bears).resolve();
+            runner.cast(thopter).resolve();
+            runner.cast(graft).target_object(aura).resolve();
+            let WaitingFor::EffectZoneChoice {
+                effect_kind: EffectKind::Attach,
+                cards,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("Aura Graft must offer another host");
+            };
+            assert!(cards.contains(&thopter) && cards.contains(&runeclaw));
+            assert!(!cards.contains(&bears));
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![thopter],
+                })
+                .unwrap();
+            runner.advance_until_stack_empty();
+        } else {
+            runner.cast(thopter).resolve();
+            runner.cast(aura).target_object(thopter).resolve();
+        }
+        assert_eq!(
+            runner.state().objects[&aura].attached_to,
+            Some(engine::game::game_object::AttachTarget::Object(thopter))
+        );
+        let events = runner.cast(bane).commit().events().to_vec();
+        let events = resolve_prompts_and_triggers(&mut runner, events);
+        assert_eq!(runner.state().objects[&thopter].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&aura].zone, Zone::Graveyard);
+        assert_eq!(zone_changes_of(&events, aura).len(), 1);
+        assert_eq!(destroyed_reports_of(&events, aura), 1);
+        assert_eq!(destroyed_reports_of(&events, thopter), 0);
+        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == aura && *source == bane)));
+        assert_eq!(
+            runner.state().objects[&bane]
+                .counters
+                .get(&CounterType::Plus1Plus1),
+            Some(&1)
+        );
+    }
+}
+
 /// CR 702.89a + CR 701.8a + CR 603.10a: Akroma's Vengeance destroys the
 /// creature and its Hyena Umbra at once. The Umbra's armor replaces the
 /// creature's destruction by destroying the Aura, so the Aura's own slot has
 /// exactly one occurrence (it is put into the graveyard once) whether the Aura
-/// is consulted before or after the creature it protects. In the third case a
-/// later host wears Hyena Umbra and Spider Umbra, so its controller's ordering
-/// choice (CR 616.1) parks the batch after the first Aura already left during
-/// approval; that departure must survive the pause, a save and reopen, and the
-/// answer, with one occurrence for the Aura's own incarnation and a completed
-/// batch.
+/// is consulted before or after the creature it protects. A later host's armor
+/// choice must keep every approved departure on the battlefield until all
+/// simultaneous replacement decisions are complete (CR 400.6).
 #[test]
 fn akromas_vengeance_umbra_member_gets_one_terminal_in_either_order() {
     for (aura_first, later_choice) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -3626,7 +3700,10 @@ fn akromas_vengeance_umbra_member_gets_one_terminal_in_either_order() {
                 events.extend(runner.act(GameAction::PassPriority).unwrap().events);
             }
             let WaitingFor::ReplacementChoice {
-                player, candidates, ..
+                player,
+                candidates,
+                kind: ReplacementChoiceKind::Order,
+                ..
             } = runner.state().waiting_for.clone()
             else {
                 panic!(
@@ -3636,21 +3713,34 @@ fn akromas_vengeance_umbra_member_gets_one_terminal_in_either_order() {
             };
             assert_eq!(player, P1, "{case}");
             assert_eq!(candidates.len(), 2, "{case}");
-            let expected_umbra_zone = if aura_first {
-                Zone::Battlefield
-            } else {
-                Zone::Graveyard
-            };
+            assert_eq!(
+                runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .unwrap()
+                    .proposed
+                    .affected_object_id(),
+                Some(later_host)
+            );
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.source_id == hyena));
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.source_id == spider));
+            assert_eq!(zone_changes_of(&events, umbra).len(), 0);
+            assert_eq!(destroyed_reports_of(&events, umbra), 0);
             assert_eq!(
                 runner.state().objects[&umbra].zone,
-                expected_umbra_zone,
-                "{case}: only host-first armor moves the Aura during approval"
+                Zone::Battlefield,
+                "{case}: approval cannot deliver an Aura early"
             );
             round_trip_staged(&mut runner);
             assert_eq!(
                 runner.state().objects[&umbra].zone,
-                expected_umbra_zone,
-                "{case}: restore preserves pending or completed departure"
+                Zone::Battlefield,
+                "{case}: restore preserves the undelivered approval"
             );
             let spider_index = candidates
                 .iter()
@@ -3705,6 +3795,8 @@ fn akromas_vengeance_umbra_member_gets_one_terminal_in_either_order() {
             1,
             "{case}: Akroma's Vengeance reports the Aura once"
         );
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            GameEvent::EffectResolved { kind: EffectKind::DestroyAll, source_id, .. } if *source_id == vengeance)).count(), 1);
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { .. }),
             "{case}"
@@ -3882,9 +3974,6 @@ fn staged_owner_at_pause(
         _ => None,
     })
 }
-fn creature_destroyed_of(events: &[GameEvent], id: ObjectId) -> usize {
-    events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == id)).count()
-}
 fn resolve_prompts_and_triggers(runner: &mut GameRunner, events: Vec<GameEvent>) -> Vec<GameEvent> {
     resolve_prompts_and_triggers_tracking_placements(runner, events, None)
 }
@@ -3894,17 +3983,19 @@ fn resolve_prompts_and_triggers(runner: &mut GameRunner, events: Vec<GameEvent>)
 fn resolve_prompts_and_triggers_tracking_placements(
     runner: &mut GameRunner,
     mut events: Vec<GameEvent>,
-    mut placements: Option<&mut Vec<(ObjectId, ObjectId)>>,
+    mut placements: Option<&mut Vec<(ObjectId, ObjectId, Option<GameEvent>)>>,
 ) -> Vec<GameEvent> {
     for _ in 0..128 {
         if let Some(placements) = placements.as_deref_mut() {
             for entry in &runner.state().stack {
-                if matches!(
-                    &entry.kind,
-                    engine::types::game_state::StackEntryKind::TriggeredAbility { .. }
-                ) && !placements.iter().any(|(id, _)| *id == entry.id)
+                if let engine::types::game_state::StackEntryKind::TriggeredAbility {
+                    trigger_event,
+                    ..
+                } = &entry.kind
                 {
-                    placements.push((entry.id, entry.source_id));
+                    if !placements.iter().any(|(id, _, _)| *id == entry.id) {
+                        placements.push((entry.id, entry.source_id, trigger_event.clone()));
+                    }
                 }
             }
         }
@@ -3932,6 +4023,7 @@ fn resolve_prompts_and_triggers_tracking_placements(
                 GameAction::DecideOptionalEffect { accept: true }
             }
             WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards { cards: vec![] },
+            WaitingFor::CipherEncodeChoice { .. } => GameAction::CipherEncode { creature: None },
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
                 assert!(runner.state().resolution_stack.is_empty());
                 return events;
@@ -3968,6 +4060,43 @@ fn d10_singleton_inner_pause_emits_one_creature_destroyed() {
     };
     assert_eq!(candidates.len(), 2);
     assert!(staged_owner_at_pause(runner.state()).is_some());
+    let expected = engine::types::proposed_event::ProposedEvent::Destroy {
+        object_id: victim,
+        source: Some(doom),
+        cant_regenerate: false,
+        applied: std::collections::HashSet::new(),
+    };
+    for restored in [false, true] {
+        if restored {
+            round_trip_staged(&mut runner);
+        }
+        let pending = runner.state().pending_replacement.as_ref().unwrap();
+        assert!(matches!(&pending.proposed,
+            engine::types::proposed_event::ProposedEvent::ZoneChange {
+                object_id, from: Zone::Battlefield, to: Zone::Graveyard, ..
+            } if *object_id == victim));
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("victim's redirect order");
+        };
+        let names: Vec<_> = candidates
+            .iter()
+            .map(|candidate| runner.state().objects[&candidate.source_id].name.as_str())
+            .collect();
+        assert!(names.contains(&"Rest in Peace") && names.contains(&"Leyline of the Void"));
+        let member = staged_owner_at_pause(runner.state())
+            .unwrap()
+            .members
+            .iter()
+            .find(|member| member.identity.object_id == victim)
+            .unwrap();
+        assert_eq!(member.approved_outer.as_ref(), Some(&expected));
+    }
     let answer = runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .unwrap();
@@ -3986,7 +4115,7 @@ fn d10_singleton_inner_pause_emits_one_creature_destroyed() {
         events.into_iter().chain(answer.events).collect(),
     );
     assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
     let arrival = events
         .iter()
         .position(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == victim))
@@ -4020,26 +4149,47 @@ fn d11_repeated_ordering_emits_once() {
         .resolve()
         .events()
         .to_vec();
-    let mut declined = false;
-    let mut prompts = 0;
-    for _ in 0..16 {
+    for (step, source, answer) in [(0, a, None), (1, a, Some(1)), (2, b, Some(0))] {
         let WaitingFor::ReplacementChoice {
-            kind, candidates, ..
-        } = runner.state().waiting_for.clone()
+            player,
+            kind,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
         else {
-            break;
+            panic!("missing replacement step {step}");
         };
-        prompts += 1;
-        let index = match kind {
-            ReplacementChoiceKind::Order => candidates
-                .iter()
-                .position(|c| c.source_id == if declined { b } else { a })
-                .unwrap(),
-            _ if !declined => {
-                declined = true;
-                1
+        assert_eq!(*player, P0);
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .proposed
+                .affected_object_id(),
+            Some(victim)
+        );
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            *kind,
+            if step == 0 {
+                ReplacementChoiceKind::Order
+            } else {
+                ReplacementChoiceKind::OptionalBranch
             }
-            _ => 0,
+        );
+        let index = if let Some(answer) = answer {
+            assert!(candidates
+                .iter()
+                .all(|candidate| candidate.source_id == source));
+            answer
+        } else {
+            assert!(candidates.iter().any(|candidate| candidate.source_id == b));
+            candidates
+                .iter()
+                .position(|candidate| candidate.source_id == a)
+                .unwrap()
         };
         events.extend(
             runner
@@ -4048,10 +4198,9 @@ fn d11_repeated_ordering_emits_once() {
                 .events,
         );
     }
-    assert!(declined && prompts >= 2);
     let events = resolve_prompts_and_triggers(&mut runner, events);
     assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
 }
 
 // Synthetic battlefield-to-battlefield substitution: no printed card has this
@@ -4099,12 +4248,12 @@ fn d14_post_delivery_tail_pause_emits_once() {
         WaitingFor::EffectZoneChoice { .. }
     ));
     assert!(staged_owner_at_pause(paused.state()).is_some());
-    assert_eq!(creature_destroyed_of(paused.events(), victim), 0);
+    assert_eq!(destroyed_reports_of(paused.events(), victim), 0);
     let events = resolve_prompts_and_triggers(&mut runner, paused.events().to_vec());
     for id in [victim, snack] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
     }
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
     assert!(!events
         .iter()
         .any(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == victim)));
@@ -4130,39 +4279,58 @@ fn d16_outer_prevention_stays_silent() {
         engine::game::effects::attach::attach_to(runner.state_mut(), id, host);
     }
     engine::game::layers::flush_layers(runner.state_mut());
-    runner.cast(doom).target_object(host).resolve();
-    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+    let mut events = runner
+        .cast(doom)
+        .target_object(host)
+        .resolve()
+        .events()
+        .to_vec();
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::Order,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
         panic!("armor order");
     };
+    assert_eq!(*player, P0);
+    assert_eq!(
+        runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .unwrap()
+            .proposed
+            .affected_object_id(),
+        Some(host)
+    );
     assert_eq!(candidates.len(), 2);
-    let events = runner
-        .act(GameAction::ChooseReplacement { index: 0 })
-        .unwrap()
-        .events;
+    assert!(candidates.iter().any(|candidate| candidate.source_id == b));
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == a)
+        .unwrap();
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .unwrap()
+            .events,
+    );
+    let events = resolve_prompts_and_triggers(&mut runner, events);
     assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-    assert_eq!(creature_destroyed_of(&events, host), 0);
+    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&b].zone, Zone::Battlefield);
     assert_eq!(
-        [a, b]
-            .iter()
-            .map(|id| creature_destroyed_of(&events, *id))
-            .sum::<usize>(),
-        1
+        runner.state().objects[&b].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(host))
     );
-    assert_eq!(
-        [a, b]
-            .iter()
-            .filter(|id| runner.state().objects[id].zone == Zone::Graveyard)
-            .count(),
-        1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| matches!(e, GameEvent::EffectResolved { .. }))
-            .count(),
-        1
-    );
-    resolve_prompts_and_triggers(&mut runner, events);
+    assert_eq!(destroyed_reports_of(&events, host), 0);
+    assert_eq!(destroyed_reports_of(&events, a), 1);
+    assert_eq!(destroyed_reports_of(&events, b), 0);
+    assert_eq!(zone_changes_of(&events, a).len(), 1);
+    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == a && *source == doom)));
+    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Destroy, source_id, .. } if *source_id == doom)).count(), 1);
 }
 #[test]
 fn d17_non_destroy_graveyard_move_emits_no_destroyed() {
@@ -4170,29 +4338,34 @@ fn d17_non_destroy_graveyard_move_emits_no_destroyed() {
     s.at_phase(Phase::PreCombatMain);
     s.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
     let cards = [
-        s.add_card_to_library_top(P0, "A"),
-        s.add_card_to_library_top(P0, "B"),
-        s.add_card_to_library_top(P0, "C"),
+        s.add_card_to_library_top(P0, "Forest"),
+        s.add_card_to_library_top(P0, "Island"),
+        s.add_card_to_library_top(P0, "Swamp"),
     ];
-    let mill = zero_cost_spell(
-        &mut s,
-        "Omit Variables",
-        "Mill three cards. (Put the top three cards of your library into your graveyard.)",
-    );
+    let oracle = "Target player mills three cards.\nCipher (Then you may exile this spell card encoded on a creature you control. Whenever that creature deals combat damage to a player, its controller may cast a copy of the encoded card without paying its mana cost.)";
+    let mill = s
+        .add_spell_to_hand_from_oracle(P0, "Paranoid Delusions", false, oracle)
+        .from_oracle_text_with_keywords(&["Cipher"], oracle)
+        .with_mana_cost(engine::types::mana::ManaCost::zero())
+        .id();
     let mut runner = s.build();
-    let outcome = runner.cast(mill).resolve();
+    let outcome = runner.cast(mill).target_player(P0).resolve();
+    let events = resolve_prompts_and_triggers(&mut runner, outcome.events().to_vec());
     for id in cards {
-        assert_eq!(zone_of(&outcome, id), Zone::Exile);
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Library), to: Zone::Exile, .. } if *object_id == id)).count(), 1);
     }
     assert_eq!(
-        outcome
-            .events()
+        events
             .iter()
-            .filter(|e| matches!(e, GameEvent::Milled { .. }))
+            .filter(|event| matches!(event, GameEvent::Milled { .. }))
             .count(),
         3
     );
-    assert_eq!(destroyed_events(&outcome), 0);
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::CreatureDestroyed { .. })));
+    assert!(events.iter().any(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Mill, source_id, .. } if *source_id == mill)));
 }
 #[test]
 fn d18_pausable_singleton_is_staged_and_no_pause_singleton_is_not() {
@@ -4209,6 +4382,7 @@ fn d18_pausable_singleton_is_staged_and_no_pause_singleton_is_not() {
             runner.cast(murder).target_object(victim).resolve()
         });
         assert_eq!(work.destroy_stagings, u64::from(shield));
+        assert_eq!(work.pause_probes, 1);
         assert_eq!(
             zone_of(&outcome, victim),
             if shield {
@@ -4243,9 +4417,143 @@ fn d18_pausable_singleton_is_staged_and_no_pause_singleton_is_not() {
         runner.cast(murder).target_object(victim).resolve()
     });
     assert_eq!(work.destroy_stagings, 1);
+    assert_eq!(work.pause_probes, 1);
     assert!(staged_owner_at_pause(outcome.state()).is_some());
     let events = resolve_prompts_and_triggers(&mut runner, outcome.events().to_vec());
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
+}
+
+/// CR 701.8a: Reckless Spite's single instruction has two public targets;
+/// its following printed instruction loses five life.
+#[test]
+fn targeted_multi_destroy_skips_pause_probe() {
+    use engine::types::mana::{ManaType, ManaUnit};
+    let db =
+        engine::database::card_db::CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let a = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let b = s.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let spite = s.add_real_card(P0, "Reckless Spite", Zone::Hand, &db);
+    s.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = s.build();
+    let life = runner.state().players[0].life;
+    let (outcome, work) = engine::game::replacement::measure_replacement_work(|| {
+        runner.cast(spite).target_objects(&[a, b]).resolve()
+    });
+    assert_eq!(work.pause_probes, 0);
+    assert_eq!(work.destroy_stagings, 1);
+    assert_eq!(work.staged_outer_consults, 2);
+    assert_eq!(work.staged_inner_consults, 2);
+    assert_eq!(
+        [
+            work.staged_zone_move_consults,
+            work.staged_held_reconsults,
+            work.armor_admission_entries,
+            work.reconciliation_entries,
+            work.reconciliation_member_visits,
+            work.destruction_index_builds,
+            work.destruction_index_lookups
+        ],
+        [0; 7]
+    );
+    let events = resolve_prompts_and_triggers(&mut runner, outcome.events().to_vec());
+    for id in [a, b] {
+        assert!(runner.state().players[1].graveyard.contains(&id));
+        assert_eq!(zone_changes_of(&events, id).len(), 1);
+        assert_eq!(destroyed_reports_of(&events, id), 1);
+        assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == id && *source == spite)));
+    }
+    assert_eq!(runner.state().players[0].life, life - 5);
+    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { kind: EffectKind::Destroy, source_id, .. } if *source_id == spite)).count(), 1);
+}
+
+/// CR 701.8a: Decree's independent DestroyAll completes before its printed
+/// destruction-count draw. No return-result declaration supplies the owner.
+#[test]
+fn decree_singleton_standalone_skips_pause_probe() {
+    use engine::types::mana::{ManaType, ManaUnit};
+    let db =
+        engine::database::card_db::CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bear = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let top = s.add_card_to_library_top(P0, "Island");
+    let decree = s.add_real_card(P0, "Decree of Pain", Zone::Hand, &db);
+    s.with_mana_pool(
+        P0,
+        (0..8)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = s.build();
+    let committed = runner.cast(decree).commit();
+    let mut events = committed.events().to_vec();
+    let entry = runner.state().stack.last().unwrap();
+    let engine::types::game_state::StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &entry.kind
+    else {
+        panic!("Decree spell")
+    };
+    assert!(ability.declares_return_result.is_none());
+    assert_eq!(
+        ability.instruction_join,
+        Some(engine::types::ability::InstructionJoin::Own)
+    );
+    assert_eq!(
+        ability.sub_ability.as_ref().unwrap().instruction_join,
+        Some(engine::types::ability::InstructionJoin::Own)
+    );
+    let ((), work) = engine::game::replacement::measure_replacement_work(|| {
+        events = resolve_prompts_and_triggers(&mut runner, std::mem::take(&mut events));
+    });
+    assert_eq!(work.pause_probes, 0);
+    assert_eq!(work.destroy_stagings, 1);
+    assert_eq!(work.staged_outer_consults, 1);
+    assert_eq!(work.staged_inner_consults, 1);
+    assert_eq!(
+        [
+            work.staged_zone_move_consults,
+            work.staged_held_reconsults,
+            work.armor_admission_entries,
+            work.reconciliation_entries,
+            work.reconciliation_member_visits,
+            work.destruction_index_builds,
+            work.destruction_index_lookups
+        ],
+        [0; 7]
+    );
+    assert!(runner.state().players[1].graveyard.contains(&bear));
+    assert!(runner.state().players[0].hand.contains(&top));
+    assert_eq!(zone_changes_of(&events, bear).len(), 1);
+    assert_eq!(destroyed_reports_of(&events, bear), 1);
+    assert!(events.iter().any(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == bear && *source == decree)));
+    let completions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::EffectResolved {
+                kind, source_id, ..
+            } if *source_id == decree => Some(*kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions, [EffectKind::DestroyAll, EffectKind::Draw]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+            .count(),
+        1
+    );
 }
 #[test]
 fn d22_nested_umbra_destruction_reports_once() {
@@ -4270,7 +4578,7 @@ fn d22_nested_umbra_destruction_reports_once() {
                 outcome.final_waiting_for(),
                 WaitingFor::ReplacementChoice { .. }
             ));
-            assert_eq!(creature_destroyed_of(outcome.events(), aura), 0);
+            assert_eq!(destroyed_reports_of(outcome.events(), aura), 0);
         }
         let events = resolve_prompts_and_triggers(&mut runner, outcome.events().to_vec());
         assert_eq!(
@@ -4282,8 +4590,8 @@ fn d22_nested_umbra_destruction_reports_once() {
             }
         );
         assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-        assert_eq!(creature_destroyed_of(&events, host), 0);
-        assert_eq!(creature_destroyed_of(&events, aura), 1);
+        assert_eq!(destroyed_reports_of(&events, host), 0);
+        assert_eq!(destroyed_reports_of(&events, aura), 1);
     }
 }
 
@@ -4391,7 +4699,7 @@ fn d12_sba_lethal_death_emits_source_none_once() {
     assert_eq!(operation.source, None);
     let events = resolve_prompts_and_triggers(&mut runner, events);
     assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
     assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: None } if *object_id == victim)));
 }
 #[test]
@@ -4401,7 +4709,7 @@ fn d13_sba_batch_pause_collects_destroyed_trigger() {
     let events = resolve_prompts_and_triggers(&mut runner, events);
     for id in ids {
         assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
-        assert_eq!(creature_destroyed_of(&events, id), 1);
+        assert_eq!(destroyed_reports_of(&events, id), 1);
     }
     assert_eq!(runner.state().players[0].life, life + 2);
 }
@@ -4470,50 +4778,79 @@ fn d20_mixed_sba_pause_round_trips_and_zero_toughness_stays_silent() {
     for id in [zero, lethal] {
         assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
     }
-    assert_eq!(creature_destroyed_of(&events, zero), 0);
-    assert_eq!(creature_destroyed_of(&events, lethal), 1);
+    assert_eq!(destroyed_reports_of(&events, zero), 0);
+    assert_eq!(destroyed_reports_of(&events, lethal), 1);
 }
 #[test]
 fn d21_unpaused_sba_iteration_stamp_does_not_double_fire() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let victim = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    // Infrastructure zero-loyalty permanent; no planeswalker parser-support claim.
+    // Jace starts with one loyalty; public Arc Trail removes it.
     let db =
         engine::database::card_db::CardDatabase::from_integration_fixture_typing_faces_on_read()
             .unwrap();
     let walker = s.add_real_card(P0, "Jace Beleren", Zone::Battlefield, &db);
-    add_watcher(&mut s, "Destroyed observer", death_watcher());
-    add_watcher(&mut s, "LTB observer", leaves_battlefield_watcher());
+    let destroyed_watcher = add_watcher(&mut s, "Destroyed observer", death_watcher());
+    let ltb_watcher = add_watcher(&mut s, "LTB observer", leaves_battlefield_watcher());
     s.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+    let trail = s.add_real_card(P0, "Arc Trail", Zone::Hand, &db);
+    s.with_mana_pool(
+        P0,
+        vec![
+            engine::types::mana::ManaUnit::new(
+                engine::types::mana::ManaType::Red,
+                ObjectId(0),
+                false,
+                vec![],
+            ),
+            engine::types::mana::ManaUnit::new(
+                engine::types::mana::ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            ),
+        ],
+    );
     let mut runner = s.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&victim)
-        .unwrap()
-        .damage_marked = 2;
     let object = runner.state_mut().objects.get_mut(&walker).unwrap();
-    object.loyalty = Some(0);
-    object.counters.insert(CounterType::Loyalty, 0);
+    object.loyalty = Some(1);
+    object.counters.insert(CounterType::Loyalty, 1);
     let life = runner.state().players[0].life;
-    let mut events = vec![];
-    let (_, work) = engine::game::replacement::measure_replacement_work(|| {
-        check_state_based_actions(runner.state_mut(), &mut events)
-    });
-    assert_eq!(work.destroy_stagings, 1);
-    assert!(events.iter().any(|e| matches!(e, GameEvent::ZoneChanged { object_id, record, .. } if *object_id == victim && record.co_departed.contains(&walker))));
-    assert!(!runner
-        .state()
-        .consumed_before_priority_trigger_events
-        .iter()
-        .any(
-            |c| matches!(&c.event, GameEvent::ZoneChanged { object_id, .. } if *object_id == victim)
-        ));
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
-    assert_eq!(creature_destroyed_of(&events, walker), 0);
-    engine::game::triggers::process_triggers(runner.state_mut(), &events);
-    resolve_prompts_and_triggers(&mut runner, vec![]);
+    let mut events = runner
+        .cast(trail)
+        .target_objects(&[victim, walker])
+        .commit()
+        .events()
+        .to_vec();
+    let mut placements = Vec::new();
+    events = resolve_prompts_and_triggers_tracking_placements(
+        &mut runner,
+        events,
+        Some(&mut placements),
+    );
+    assert!(events.iter().any(|event| matches!(event, GameEvent::ZoneChanged { object_id, record, .. } if *object_id == victim && record.co_departed.contains(&walker))));
+    for (target, amount) in [(victim, 2), (walker, 1)] {
+        assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: actual, .. } if *source_id == trail && *id == target && *actual == amount)).count(), 1);
+    }
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, walker), 0);
+    for source in [destroyed_watcher, ltb_watcher] {
+        let firings: Vec<_> = placements
+            .iter()
+            .filter(|(_, id, _)| *id == source)
+            .collect();
+        assert_eq!(firings.len(), 1);
+        match firings[0]
+            .2
+            .as_ref()
+            .expect("production trigger carries its cause")
+        {
+            GameEvent::CreatureDestroyed { object_id, .. }
+            | GameEvent::ZoneChanged { object_id, .. } => assert_eq!(*object_id, victim),
+            unexpected => panic!("wrong watcher cause: {unexpected:?}"),
+        }
+    }
     assert_eq!(runner.state().players[0].life, life + 3);
 }
 #[test]
@@ -4533,7 +4870,7 @@ fn d27_sba_battlefield_redirect_scrubs_damage_and_settles_once() {
         check_state_based_actions(runner.state_mut(), &mut events)
     });
     assert_eq!(work.destroy_stagings, 1);
-    assert_eq!(creature_destroyed_of(&events, victim), 1);
+    assert_eq!(destroyed_reports_of(&events, victim), 1);
     assert_eq!(runner.state().objects[&victim].damage_marked, 0);
     assert!(!runner.state().objects[&victim].dealt_deathtouch_damage);
     assert!(!events
@@ -4597,13 +4934,13 @@ fn d29_delayed_dies_watcher_fires_once_across_pause_save_and_resume() {
         runner.state().waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
-    assert_eq!(creature_destroyed_of(&events, victim), 0);
+    assert_eq!(destroyed_reports_of(&events, victim), 0);
     round_trip_staged(&mut runner);
     let answer = runner
         .act(GameAction::ChooseReplacement { index: 1 })
         .unwrap();
     assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
-    assert_eq!(creature_destroyed_of(&answer.events, victim), 1);
+    assert_eq!(destroyed_reports_of(&answer.events, victim), 1);
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.state().stack[0].source_id, watcher);
     runner.advance_until_stack_empty();
@@ -4739,10 +5076,10 @@ fn bane_count_case(rest_in_peace: bool) {
         Some(expected)
     );
     assert_eq!(runner.state().objects[&darksteel].zone, Zone::Battlefield);
-    assert_eq!(creature_destroyed_of(&events, darksteel), 0);
+    assert_eq!(destroyed_reports_of(&events, darksteel), 0);
     assert_eq!(runner.state().objects[&battlesphere].zone, Zone::Exile);
     for id in tokens {
-        assert_eq!(creature_destroyed_of(&events, id), 1);
+        assert_eq!(destroyed_reports_of(&events, id), 1);
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::CreatureDestroyed {
@@ -4770,12 +5107,12 @@ fn bane_count_case(rest_in_peace: bool) {
     assert_eq!(
         placements
             .iter()
-            .filter(|(_, source)| *source == artist)
+            .filter(|(_, source, _)| *source == artist)
             .count(),
         if rest_in_peace { 0 } else { 4 }
     );
     for id in [battlesphere, leyline].into_iter().chain(rip) {
-        assert_eq!(creature_destroyed_of(&events, id), 1);
+        assert_eq!(destroyed_reports_of(&events, id), 1);
         assert!(events.iter().any(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, source_id: Some(source) } if *object_id == id && *source == bane)));
     }
 }
@@ -4887,11 +5224,82 @@ fn gitrog_batches_land_deaths_while_death_frenzy_counts_each_after_restore() {
             assert_eq!(object.toughness, Some(2));
             assert!(object.card_types.core_types.contains(&CoreType::Creature));
         }
+        if hostile {
+            // CR 400.3: A alone reaches its owner's graveyard despite P1 control.
+            // CR 613.1b: layer evaluation starts from base control, not the
+            // previous pass's derived controller.
+            for (id, controller) in [(a, P1), (b, P0)] {
+                let object = runner.state_mut().objects.get_mut(&id).unwrap();
+                object.base_controller = Some(controller);
+                object.controller = controller;
+            }
+            engine::game::layers::mark_layers_full(runner.state_mut());
+            engine::game::layers::flush_layers(runner.state_mut());
+            assert_eq!(runner.state().objects[&a].owner, P0);
+            assert_eq!(runner.state().objects[&a].controller, P1);
+            assert_eq!(runner.state().objects[&b].owner, P1);
+            assert_eq!(runner.state().objects[&b].controller, P0);
+        }
         runner.state_mut().priority_player = P0;
         runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
         let life = runner.state().players[0].life;
         let hand = runner.state().players[0].hand.len();
         let mut events = runner.cast(pyro).resolve().events().to_vec();
+        if hostile {
+            // CR 616.1 + CR 101.4: B is P0-controlled, so its decision
+            // precedes the P1-controlled Giant's even though B is P1-owned.
+            for restored in [false, true] {
+                if restored {
+                    round_trip_staged(&mut runner);
+                }
+                let WaitingFor::ReplacementChoice {
+                    player,
+                    kind: ReplacementChoiceKind::Order,
+                    candidates,
+                    ..
+                } = &runner.state().waiting_for
+                else {
+                    panic!("P0 must choose Factory B's redirect before P1 chooses Giant's");
+                };
+                assert_eq!(*player, P0);
+                assert_eq!(
+                    runner
+                        .state()
+                        .pending_replacement
+                        .as_ref()
+                        .unwrap()
+                        .proposed
+                        .affected_object_id(),
+                    Some(b)
+                );
+                assert_eq!(candidates.len(), 2);
+                for source in leylines {
+                    assert!(candidates
+                        .iter()
+                        .any(|candidate| candidate.source_id == source));
+                }
+                for (id, owner, controller) in [(a, P0, P1), (b, P1, P0)] {
+                    let object = &runner.state().objects[&id];
+                    assert_eq!(object.zone, Zone::Battlefield);
+                    assert_eq!(object.owner, owner);
+                    assert_eq!(object.controller, controller);
+                }
+            }
+            let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for
+            else {
+                unreachable!("Factory B's restored choice was checked above");
+            };
+            let index = candidates
+                .iter()
+                .position(|candidate| candidate.source_id == leylines[0])
+                .unwrap();
+            events.extend(
+                runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            );
+        }
         if let WaitingFor::ReplacementDecisionOrder { objects, .. } =
             runner.state().waiting_for.clone()
         {
@@ -4924,6 +5332,12 @@ fn gitrog_batches_land_deaths_while_death_frenzy_counts_each_after_restore() {
             Some(giant)
         );
         round_trip_staged(&mut runner);
+        if hostile {
+            assert_eq!(runner.state().objects[&a].owner, P0);
+            assert_eq!(runner.state().objects[&a].controller, P1);
+            assert_eq!(runner.state().objects[&b].owner, P1);
+            assert_eq!(runner.state().objects[&b].controller, P0);
+        }
         let mut placements = Vec::new();
         let events = resolve_prompts_and_triggers_tracking_placements(
             &mut runner,
@@ -4937,18 +5351,35 @@ fn gitrog_batches_land_deaths_while_death_frenzy_counts_each_after_restore() {
         assert_eq!(
             placements
                 .iter()
-                .filter(|(_, source)| *source == gitrog)
+                .filter(|(_, source, _)| *source == gitrog)
                 .count(),
             1
         );
+        if hostile {
+            let firing = placements
+                .iter()
+                .find(|(_, source, _)| *source == gitrog)
+                .unwrap();
+            let GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Graveyard,
+                ..
+            } = firing.2.as_ref().expect("Gitrog's recorded cause")
+            else {
+                panic!("Gitrog must be caused by A's graveyard arrival");
+            };
+            assert_eq!(*object_id, a);
+        }
         assert_eq!(
             placements
                 .iter()
-                .filter(|(_, source)| *source == frenzy)
+                .filter(|(_, source, _)| *source == frenzy)
                 .count(),
             deaths as usize
         );
         assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
+        assert!(runner.state().players[0].graveyard.contains(&a));
+        assert!(!runner.state().players[1].graveyard.contains(&a));
         assert_eq!(
             runner.state().objects[&b].zone,
             if hostile {
