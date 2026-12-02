@@ -10899,8 +10899,10 @@ fn deliver_replaced_batch_member(
         // `GameEvent::Attached` reaches attachment observers.
         if entered_battlefield {
             if let Some(target) = attach_to {
-                // CR 614.12: judged as the consult judged it; a quality only a
-                // co-entrant gives it is then handled by CR 704.5m.
+                // CR 614.12: judged on the projected entrant; a quality only a
+                // co-entrant gives it is then handled by CR 704.5m. A non-staged
+                // entry resumed after a replacement choice reaches this point
+                // without a host consult.
                 let authority = attach_view.as_deref().map_or(
                     crate::game::effects::attach::AttachmentAuthority::Stored,
                     crate::game::effects::attach::AttachmentAuthority::Projected,

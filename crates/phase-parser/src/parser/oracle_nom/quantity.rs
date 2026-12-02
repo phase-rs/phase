@@ -2370,8 +2370,8 @@ pub(crate) fn parse_restated_population_aggregate_ref<'a>(
     let restates = match &anaphor {
         PopulationAnaphor::Pronoun => true,
         PopulationAnaphor::Restated(type_filter) => type_filter == population,
-        // CR 111.1: token status is not a type, so "those tokens" restates no
-        // `TypeFilter` population and declines.
+        // CR 111.1 + CR 205.2a: "those tokens" identifies tokens, so it cannot
+        // restate a `TypeFilter` population.
         PopulationAnaphor::Tokens => false,
     };
     if !restates {
