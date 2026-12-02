@@ -834,7 +834,7 @@ fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid
     scenario.at_phase(Phase::PreCombatMain);
     let invoke = scenario
         .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
-        .with_mana_cost(ManaCost::generic(1))
+        .with_mana_cost(invoke_calamity_printed_cost())
         .id();
     let divination = scenario
         .add_spell_to_graveyard(P0, "Divination", false)
@@ -851,15 +851,7 @@ fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid
             "Scry 1. (Look at the top card of your library. You may put that card on the bottom.) Draw a card.",
         )
         .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(
-            ManaType::Colorless,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
-    );
+    scenario.with_mana_pool(P0, invoke_calamity_printed_cost_mana());
 
     let mut runner = scenario.build();
     let invoke_card_id = runner.state().objects[&invoke].card_id;
@@ -932,7 +924,7 @@ fn concession_during_invoke_calamity_free_cast_window_keeps_stack_order_and_paid
     assert!(views.stack_entry_details[&invoke].paid.iter().any(|fact| {
         matches!(
             fact,
-            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 1 }
+            engine::game::derived_views::StackPaidFactView::ManaSpent { amount: 5 }
         )
     }));
 }

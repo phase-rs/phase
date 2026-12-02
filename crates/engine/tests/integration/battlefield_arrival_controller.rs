@@ -10,13 +10,12 @@ use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use engine::types::GameEvent;
 
-const PHELIA: &str = "Flash\nWhenever Phelia attacks, exile up to one other target nonland permanent. At the beginning of the next end step, return that card to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on Phelia.";
 const RESPITE: &str = "Exile target nonlegendary creature, then return it to the battlefield under its owner's control. If it entered under your control, put a +1/+1 counter on it. Otherwise, tap it.\nFlashback {1}{W}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 fn counters(state: &GameState, id: ObjectId) -> u32 {
@@ -44,11 +43,8 @@ fn phelia_attack_with(
     subject: ObjectId,
     token: bool,
 ) -> (GameRunner, ObjectId, ObjectId) {
-    let phelia = scenario
-        .add_creature(P0, "Phelia, Exuberant Shepherd", 2, 2)
-        .as_legendary()
-        .from_oracle_text(PHELIA)
-        .id();
+    let db = crate::support::shared_card_db().expect("printed Phelia fixture");
+    let phelia = scenario.add_real_card(P0, "Phelia, Exuberant Shepherd", Zone::Battlefield, db);
     let mut runner = scenario.build();
     if token {
         runner
@@ -211,8 +207,19 @@ fn assert_cast_settled(result: &CastOutcome) {
 }
 
 fn add_respite(scenario: &mut GameScenario) -> ObjectId {
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::White, ManaType::Blue]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
     scenario
         .add_spell_to_hand_from_oracle(P0, "Hallowed Respite", false, RESPITE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White, ManaCostShard::Blue],
+            generic: 0,
+        })
         .id()
 }
 
@@ -635,16 +642,9 @@ fn respite_counters_each_component_after_a_merged_returns_counter_choice() {
 
 #[test]
 fn respite_replaced_return_leaves_the_recipient_and_decoy_untouched() {
+    let db = crate::support::shared_card_db().expect("printed Containment Priest fixture");
     let mut scenario = main_phase_scenario();
-    let priest = scenario
-        .add_creature_from_oracle(
-            P1,
-            "Containment Priest",
-            2,
-            2,
-            "Flash\nIf a nontoken creature would enter and it wasn't cast, exile it instead.",
-        )
-        .id();
+    let priest = scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
     let subject = scenario.add_creature(P0, "Recipient", 2, 2).id();
     let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
     let respite = add_respite(&mut scenario);

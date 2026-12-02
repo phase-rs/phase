@@ -21,11 +21,12 @@
 
 use engine::game::engine::EngineError;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -586,6 +587,7 @@ fn announcer_offer_excludes_a_phased_out_opponent_at_both_mints() {
 /// P0's slot and reject P0's own answer.
 #[test]
 fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
+    let db = super::support::shared_card_db().expect("printed Volcanic Offering fixture");
     let p2 = PlayerId(2);
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -596,13 +598,7 @@ fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
     let creature_a = scenario.add_creature(p2, "P2 Creature A", 5, 5).id();
     let creature_b = scenario.add_creature(p2, "P2 Creature B", 5, 5).id();
 
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Volcanic Offering", true, VOLCANIC_OFFERING)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
-            generic: 4,
-        })
-        .id();
+    let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
     // The printed {4}{R} stays payable: five basic Mountains, four generic and
     // one red, paid automatically on cast.
     for _ in 0..5 {

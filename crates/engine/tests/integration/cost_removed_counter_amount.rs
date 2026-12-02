@@ -28,6 +28,7 @@ use engine::game::casting::ActivationCostGuardSite;
 use engine::game::effects::attach::attach_to;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
     CardSelectionMode, ChosenAttribute, Comparator, ControllerRef, CounterCostSelection,
@@ -59,10 +60,6 @@ const ESSENCE_BOTTLE: &str = "{3}, {T}: Put an elixir counter on this artifact.\
 const CHANDRA_AWAKENED_INFERNO_ORACLE: &str = "This spell can't be countered.\n[+2]: Each opponent gets an emblem with \"At the beginning of your upkeep, this emblem deals 1 damage to you.\"\n[−3]: Chandra deals 3 damage to each non-Elemental creature.\n[−X]: Chandra deals X damage to target creature or planeswalker. If a permanent dealt damage this way would die this turn, exile it instead.";
 const WAY_OF_THE_MIND_SCULPTOR_ORACLE: &str = "When Way of the Mind Sculptor enters, empower Jace 5. (Put five loyalty counters on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")\nWhenever you activate a loyalty ability, if you removed two or more loyalty counters to activate it, draw a card.";
 const JACE_THE_MIND_SCULPTOR_ORACLE: &str = "[+2]: Look at the top card of target player's library. You may put that card on the bottom of that player's library.\n[0]: Draw three cards, then put two cards from your hand on top of your library in any order.\n[−1]: Return target creature to its owner's hand.\n[−12]: Exile all cards from target player's library, then that player shuffles their hand into their library.";
-const AJANI_UNRELENTING_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
-/// The Wandering Emperor (verbatim Oracle text): her printed static is the
-/// rules-legal route for a non-active player to activate a loyalty ability.
-const THE_WANDERING_EMPEROR_ORACLE: &str = "Flash\nAs long as The Wandering Emperor entered this turn, you may activate her loyalty abilities any time you could cast an instant.\n[+1]: Put a +1/+1 counter on up to one target creature. It gains first strike until end of turn.\n[−1]: Create a 2/2 white Samurai creature token with vigilance.\n[−2]: Exile target tapped creature. You gain 2 life.";
 const MOLTEN_HYDRA: &str = "{1}{R}{R}: Put a +1/+1 counter on this creature.\n{T}, Remove all +1/+1 counters from this creature: It deals damage to any target equal to the number of +1/+1 counters removed this way.";
 const RELIC_AMULET: &str = "Whenever you cast an instant, sorcery, or Wizard spell, put a charge counter on this artifact.\n{2}, {T}, Remove all charge counters from this artifact: It deals that much damage to target creature.";
 const BLADEMANE_BAKU: &str = "Whenever you cast a Spirit or Arcane spell, you may put a ki counter on this creature.\n{1}, Remove X ki counters from this creature: For each counter removed, this creature gets +2/+0 until end of turn.";
@@ -5638,36 +5635,18 @@ fn for_each_group_of_n_never_reads_the_bare_count() {
 /// announcer is what keeps P0's seat.
 #[test]
 fn h1_a_loyalty_activation_paused_on_its_counter_replacement_owes_the_non_active_player() {
+    let db = crate::support::shared_card_db().expect("printed planeswalker fixtures");
     let mut scenario = replacement_board();
     scenario.at_phase(Phase::PreCombatMain);
-    let ajani = scenario
-        .add_planeswalker_from_oracle(
-            P0,
-            "Ajani Unrelenting",
-            "Ajani",
-            5,
-            AJANI_UNRELENTING_ORACLE,
-        )
-        .id();
-    let emperor = scenario
-        .add_planeswalker_from_oracle(
-            P0,
-            "The Wandering Emperor",
-            "",
-            3,
-            THE_WANDERING_EMPEROR_ORACLE,
-        )
-        .id();
+    let ajani = scenario.add_real_card(P0, "Ajani Unrelenting", Zone::Battlefield, db);
+    let emperor = scenario.add_real_card(P0, "The Wandering Emperor", Zone::Battlefield, db);
     let mut runner = scenario.build();
     {
         // CR 604.1: her ActivateAsInstant permission is conditioned on having
         // entered this turn, and the fixture builder models a pre-existing
-        // permanent, so stamp the current turn explicitly. The real card has no
-        // planeswalker subtype, so drop the empty one the builder pushed.
+        // permanent, so stamp the current turn explicitly.
         let turn = runner.state().turn_number;
         let obj = runner.state_mut().objects.get_mut(&emperor).unwrap();
-        obj.card_types.subtypes.clear();
-        obj.base_card_types = obj.card_types.clone();
         obj.entered_battlefield_turn = Some(turn);
     }
     assert!(

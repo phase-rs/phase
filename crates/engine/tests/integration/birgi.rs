@@ -39,8 +39,6 @@ turns rather than once.";
 const HARNFEL_BACK: &str =
     "Discard a card: Exile the top two cards of your library. You may play those cards this turn.";
 
-const PYROSTATIC_PILLAR_ORACLE: &str = "Whenever a player casts a spell with mana value 3 or less, this enchantment deals 2 damage to that player.";
-
 const BOAST_ABILITY: &str = "Boast \u{2014} {1}: You gain 1 life.";
 
 fn pidx(p: PlayerId) -> usize {
@@ -690,9 +688,7 @@ fn h2_a_priority_window_modal_face_choice_keeps_the_non_active_casters_seat() {
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
     let birgi = scenario.add_real_card(P1, "Birgi, God of Storytelling", Zone::Hand, db);
     // {2}{R} for the front face.

@@ -2,6 +2,7 @@
 //! resolving a selected mana ability that has a mana sub-cost.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -9,6 +10,7 @@ use engine::types::game_state::{CastPaymentMode, ManaChoice, StackEntryKind, Wai
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const PLUNGE_INTO_DARKNESS_ORACLE: &str = "Choose one —\n• Sacrifice any number of creatures. You gain 3 life for each creature sacrificed this way.\n• Pay any amount of life, then look at that many cards from the top of your library. Put one of those cards into your hand and exile the rest.\nEntwine {B} (Choose both if you pay the entwine cost.)";
 const TWILIGHT_MIRE_ORACLE: &str = "{T}: Add {C}.\n{B/G}, {T}: Add {B}{B}, {B}{G}, or {G}{G}.";
@@ -284,8 +286,10 @@ fn f1a_a_colour_choice_triggered_mana_completion_keeps_the_casters_seat() {
     };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(P1, "Mirari's Wake", MIRARI_ECHO_ORACLE);
-    scenario.add_land_from_oracle(P1, "Simic Growth Chamber", SIMIC_CHAMBER_ORACLE);
+    scenario.add_real_card(P1, "Mirari's Wake", Zone::Battlefield, db);
+    scenario
+        .add_land_from_oracle(P1, "Simic Growth Chamber", SIMIC_CHAMBER_ORACLE)
+        .with_mana_cost(ManaCost::NoCost);
     let kaervek = engine::game::scenario_db::GameScenarioDbExt::add_real_card(
         &mut scenario,
         P0,

@@ -32,6 +32,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, CastingPermission, Effect, EffectKind, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -40,7 +41,7 @@ use engine::types::game_state::{
     StackEntry, StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -51,9 +52,6 @@ const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 const P4: PlayerId = PlayerId(4);
 
-const MU_ORACLE: &str = "[+1]: Until your next turn, up to one target creature gets -5/-0.\n[−3]: Return up to two target creatures to their owners' hands.\n[−7]: Creatures you control with flying get +5/+5 until end of turn.";
-const AJANI_ORACLE: &str = "Whenever you activate a loyalty ability, create a 2/2 colorless Wizard Soldier creature token named Cadet.\n[+1]: Creatures you control get +1/+0 and gain haste until end of turn.\n[−2]: Discard your hand, then draw a card for each creature you control.\n[−3]: Ajani deals 4 damage to each creature except for tokens you control.";
-const PYROSTATIC_PILLAR_ORACLE: &str = "Whenever a player casts a spell with mana value 3 or less, this enchantment deals 2 damage to that player.";
 const VICTIM: &str = "Grizzly Bears";
 
 fn three_player_game() -> GameScenario {
@@ -88,16 +86,11 @@ fn four_player_game() -> GameScenario {
     scenario
 }
 
-fn add_mu(scenario: &mut GameScenario, loyalty: u32) -> ObjectId {
-    scenario
-        .add_planeswalker_from_oracle(
-            P0,
-            "Mu Yanling, Celestial Wind",
-            "Yanling",
-            loyalty,
-            MU_ORACLE,
-        )
-        .id()
+fn set_mu_loyalty(runner: &mut GameRunner, mu: ObjectId, loyalty: u32) {
+    // Stage a pre-existing Mu at the required loyalty without changing the printed face.
+    let mu = runner.state_mut().objects.get_mut(&mu).unwrap();
+    mu.loyalty = Some(loyalty);
+    mu.counters.insert(CounterType::Loyalty, loyalty);
 }
 
 fn activate_mu_minus_three(runner: &mut GameRunner, mu: ObjectId) {
@@ -229,9 +222,10 @@ fn t1_a_conceding_sole_target_completion_settles_the_priority_boundary() {
         return;
     };
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 3);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 3);
 
     activate_mu_minus_three(&mut runner, mu);
     assert_sole_legal_target(&runner, victim, P0);
@@ -278,9 +272,10 @@ fn t1b_the_ordinary_no_target_completion_is_the_reference() {
         return;
     };
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 3);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 3);
 
     activate_mu_minus_three(&mut runner, mu);
     assert_sole_legal_target(&runner, victim, P0);
@@ -309,12 +304,11 @@ fn t1c_the_completions_activation_event_reaches_the_trigger_collector_once() {
         return;
     };
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 3);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
-    let ajani = scenario
-        .add_planeswalker_from_oracle(P0, "Ajani Unrelenting", "Ajani", 5, AJANI_ORACLE)
-        .id();
+    let ajani = scenario.add_real_card(P0, "Ajani Unrelenting", Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 3);
     assert!(
         !runner.state().objects[&ajani]
             .trigger_definitions
@@ -365,9 +359,7 @@ fn t2_a_spells_completion_settles_its_cast_observer() {
         scenario.add_basic_land(P0, ManaColor::Blue);
     }
     let spell = scenario.add_real_card(P0, "Lost in the Spirit World", Zone::Hand, db);
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
     assert!(
@@ -502,9 +494,7 @@ fn t4_a_required_targets_departure_cancels_the_announcement() {
     let swamp_a = scenario.add_basic_land(P0, ManaColor::Black);
     let swamp_b = scenario.add_basic_land(P0, ManaColor::Black);
     let spell = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, db);
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     let victim_a = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let victim_b = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
@@ -1572,9 +1562,7 @@ fn t6_a_cascade_casts_completion_settles_the_observer_exactly_once() {
     }
     let elf = scenario.add_real_card(P0, "Bloodbraid Elf", Zone::Hand, db);
     let pie = scenario.add_real_card(P0, "A Good Day to Pie", Zone::Library, db);
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
     assert!(
@@ -1722,9 +1710,10 @@ fn a_two_player_concession_ends_the_game_and_reports_each_event_once() {
     };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let mu = add_mu(&mut scenario, 3);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let victim = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 3);
 
     activate_mu_minus_three(&mut runner, mu);
     assert_sole_legal_target(&runner, victim, P0);
@@ -2007,10 +1996,11 @@ fn f4_an_announced_target_survives_a_departure_that_contracts_the_slot_list() {
         return;
     };
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 4);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let own_bear = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
     let leaver_bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 4);
 
     activate_mu_minus_three(&mut runner, mu);
     let WaitingFor::TargetSelection {
@@ -2129,10 +2119,11 @@ fn f4n_a_departed_announced_target_restarts_the_walk() {
         return;
     };
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 4);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let survivor = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
     let leaver_bear = scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 4);
 
     activate_mu_minus_three(&mut runner, mu);
     let WaitingFor::TargetSelection {
@@ -2518,11 +2509,17 @@ fn f5_x2_an_announced_target_survives_a_departure_that_contracts_the_slot_list()
 /// trigger at all, and its trigger is an untargeted, color-restricted +1/+1
 /// counter, so it cannot stand in either.)
 const FICTIONAL_CAST_OBSERVER_ORACLE: &str = "Whenever an opponent casts a spell, this creature deals damage equal to that spell's mana value to any target.";
-const MANABARBS_ORACLE: &str =
-    "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
 const BURNING_EARTH_ORACLE: &str = "Whenever a player taps a nonbasic land for mana, this enchantment deals 1 damage to that player.";
-const BLOOD_ARTIST_ORACLE: &str = "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.";
-const VEDALKEN_ORRERY_ORACLE: &str = "You may cast spells as though they had flash.";
+
+fn add_burning_earth(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
+    scenario
+        .add_enchantment_from_oracle(controller, "Burning Earth", BURNING_EARTH_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 3,
+        })
+        .id()
+}
 
 /// CR 117.3c + CR 603.3b: the durable trigger-construction recipient the engine
 /// persists across a placement prompt. The field is crate-private, so it is
@@ -2904,12 +2901,11 @@ fn o3_the_completed_alternate_cost_seat_re_points_past_the_departed_caster() {
 /// recipient (Blood Artist's targeted trigger opens with none).
 #[test]
 fn h3_a_sacrifice_cost_completion_owes_the_non_active_caster() {
+    let db = shared_card_db().expect("printed Blood Artist fixture");
     let mut scenario = three_player_game();
     scenario.add_basic_land(P1, ManaColor::Black);
     let fodder = scenario.add_creature(P1, "Rites Fodder", 1, 1).id();
-    let artist = scenario
-        .add_creature_from_oracle(P0, "Blood Artist", 0, 1, BLOOD_ARTIST_ORACLE)
-        .id();
+    let artist = scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P1,
@@ -2960,7 +2956,7 @@ fn f2a_a_replacement_answered_cast_still_owes_the_caster() {
     scenario.add_basic_land(P0, ManaColor::Black);
     // Bone Splinters is a sorcery; P0 casts it during P1's main phase through
     // the printed flash permission.
-    scenario.add_artifact_from_oracle(P0, "Vedalken Orrery", VEDALKEN_ORRERY_ORACLE);
+    scenario.add_real_card(P0, "Vedalken Orrery", Zone::Battlefield, db);
     let fodder = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
     let victim = scenario.add_creature(P1, "Splinters Victim", 2, 2).id();
     let kaervek = add_kaervek(&mut scenario, P1, db);
@@ -3022,6 +3018,7 @@ fn f2a_a_replacement_answered_cast_still_owes_the_caster() {
 /// targetless observer before the pass).
 #[test]
 fn ma_a_mana_ability_completion_keeps_the_non_active_casters_seat() {
+    let db = shared_card_db().expect("printed Pyrostatic Pillar fixture");
     let mut scenario = three_player_game();
     let petal = scenario
         .add_artifact_from_oracle(
@@ -3030,9 +3027,7 @@ fn ma_a_mana_ability_completion_keeps_the_non_active_casters_seat() {
             "{T}, Sacrifice this artifact: Add one mana of any color.",
         )
         .id();
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P1,
@@ -3091,13 +3086,10 @@ fn ma_a_mana_ability_completion_keeps_the_non_active_casters_seat() {
 /// survives the ordering answer).
 #[test]
 fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
+    let db = shared_card_db().expect("printed Manabarbs fixture");
     let mut scenario = three_player_game();
-    let barbs = scenario
-        .add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS_ORACLE)
-        .id();
-    let earth = scenario
-        .add_enchantment_from_oracle(P2, "Burning Earth", BURNING_EARTH_ORACLE)
-        .id();
+    let barbs = scenario.add_real_card(P2, "Manabarbs", Zone::Battlefield, db);
+    let earth = add_burning_earth(&mut scenario, P2);
     let nonbasic = scenario
         .add_land_from_oracle(P2, "P2 Nonbasic Wastes", "{T}: Add {C}.")
         .id();
@@ -3173,9 +3165,10 @@ fn ot_an_order_prompt_mid_payment_does_not_lose_the_caster() {
 /// departed resolver. Head: GREEN guard.
 #[test]
 fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
+    let db = shared_card_db().expect("printed Manabarbs fixture");
     let mut scenario = three_player_game();
-    scenario.add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS_ORACLE);
-    scenario.add_enchantment_from_oracle(P2, "Burning Earth", BURNING_EARTH_ORACLE);
+    scenario.add_real_card(P2, "Manabarbs", Zone::Battlefield, db);
+    add_burning_earth(&mut scenario, P2);
     let nonbasic = scenario
         .add_land_from_oracle(P2, "P2 Nonbasic Wastes", "{T}: Add {C}.")
         .id();
@@ -3232,16 +3225,11 @@ fn ot_variant_a_conceding_order_resolver_passes_to_the_next_living_player() {
 /// the construction recipient. Head: RED on the recipient.
 #[test]
 fn ot2_the_completion_that_opens_an_inline_order_prompt_keeps_the_caster() {
+    let db = shared_card_db().expect("printed Manabarbs and Pyrostatic Pillar fixtures");
     let mut scenario = three_player_game();
-    let barbs = scenario
-        .add_enchantment_from_oracle(P0, "Manabarbs", MANABARBS_ORACLE)
-        .id();
-    let earth = scenario
-        .add_enchantment_from_oracle(P0, "Burning Earth", BURNING_EARTH_ORACLE)
-        .id();
-    let pillar = scenario
-        .add_enchantment_from_oracle(P0, "Pyrostatic Pillar", PYROSTATIC_PILLAR_ORACLE)
-        .id();
+    let barbs = scenario.add_real_card(P0, "Manabarbs", Zone::Battlefield, db);
+    let earth = add_burning_earth(&mut scenario, P0);
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
     let land = scenario
         .add_land_from_oracle(P2, "P2 Nonbasic Blue Land", "{T}: Add {U}.")
         .id();
@@ -4599,10 +4587,11 @@ fn n1_donatello_departure_keeps_an_announced_player() {
 fn n1_mu_departure_without_capture_keeps_the_live_prefix() {
     let db = shared_card_db().expect("printed Grizzly Bears test card database");
     let mut scenario = three_player_game();
-    let mu = add_mu(&mut scenario, 4);
+    let mu = scenario.add_real_card(P0, "Mu Yanling, Celestial Wind", Zone::Battlefield, db);
     let own = scenario.add_real_card(P0, VICTIM, Zone::Battlefield, db);
     let other = scenario.add_real_card(P2, VICTIM, Zone::Battlefield, db);
     let mut runner = scenario.build();
+    set_mu_loyalty(&mut runner, mu, 4);
     let index = runner.state().objects[&mu]
         .abilities
         .iter()
@@ -4756,6 +4745,11 @@ fn n1_nissa_departure_does_not_answer_the_land_declaration() {
     let mut scenario = three_player_game();
     let nissa = scenario
         .add_planeswalker_from_oracle(P0, "Nissa, Genesis Mage", "Nissa", 5, NISSA_ORACLE)
+        .as_legendary()
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+            generic: 5,
+        })
         .id();
     let bears = [0, 1].map(|_| scenario.add_real_card(P1, VICTIM, Zone::Battlefield, db));
     let lands = [P0, P2].map(|player| scenario.add_basic_land(player, ManaColor::Green));

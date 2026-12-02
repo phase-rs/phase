@@ -28782,31 +28782,23 @@ mod resolving_carrier_settle_tests {
     #[test]
     fn a_finished_lagging_carrier_does_not_take_priority_from_a_nonactive_caster() {
         use crate::game::scenario::GameScenario;
-        use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-        // Exact pinned Oracle.
-        const KITT_KANTO: &str = "When Kitt Kanto enters, create a 1/1 green and white Citizen creature token.\nAt the beginning of combat on each player's turn, you may tap two untapped creatures you control. When you do, target creature that player controls gets +2/+2 and gains trample until end of turn. Goad that creature.";
-        const SHOCK: &str = "Shock deals 2 damage to any target.";
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        let db = crate::test_support::load_fixture();
         let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        let kitt = scenario
-            .add_creature_from_oracle(p1, "Kitt Kanto, Mayhem Diva", 3, 3, KITT_KANTO)
-            .id();
+        let kitt = scenario.add_real_card(p1, "Kitt Kanto, Mayhem Diva", Zone::Battlefield, &db);
         let tapped_for_kitt = [
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
         ];
         // Two creatures of the active player, so the reflexive's target and
         // Shock's target are each a real choice.
-        let reflexive_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock = scenario
-            .add_spell_to_hand_from_oracle(p1, "Shock", true, SHOCK)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Red],
-                generic: 0,
-            })
-            .id();
+        let reflexive_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock = scenario.add_real_card(p1, "Shock", Zone::Hand, &db);
         let mut runner = scenario.build();
         let turn = runner.state().turn_number;
 
@@ -29102,34 +29094,22 @@ mod resolving_carrier_settle_tests {
     #[test]
     fn kk_a_finished_carrier_does_not_suppress_a_priority_window_casts_seat() {
         use crate::game::scenario::GameScenario;
-        use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-        const KITT_KANTO: &str = "When Kitt Kanto enters, create a 1/1 green and white Citizen creature token.\nAt the beginning of combat on each player's turn, you may tap two untapped creatures you control. When you do, target creature that player controls gets +2/+2 and gains trample until end of turn. Goad that creature.";
-        const SHOCK: &str = "Shock deals 2 damage to any target.";
-        const PYROSTATIC_PILLAR: &str = "Whenever a player casts a spell with mana value 3 or less, this enchantment deals 2 damage to that player.";
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        let db = crate::test_support::load_fixture();
         let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        // Fixture handle: the creature only has to be on the battlefield for
-        // the trigger above; this row never names it again.
-        let _kitt = scenario
-            .add_creature_from_oracle(p1, "Kitt Kanto, Mayhem Diva", 3, 3, KITT_KANTO)
-            .id();
+        scenario.add_real_card(p1, "Kitt Kanto, Mayhem Diva", Zone::Battlefield, &db);
         let tapped_for_kitt = [
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
         ];
-        let reflexive_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock = scenario
-            .add_spell_to_hand_from_oracle(p1, "Shock", true, SHOCK)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Red],
-                generic: 0,
-            })
-            .id();
-        let pillar = scenario
-            .add_enchantment_from_oracle(p0, "Pyrostatic Pillar", PYROSTATIC_PILLAR)
-            .id();
+        let reflexive_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock = scenario.add_real_card(p1, "Shock", Zone::Hand, &db);
+        let pillar = scenario.add_real_card(p0, "Pyrostatic Pillar", Zone::Battlefield, &db);
         let mut runner = scenario.build();
         assert!(
             !runner.state().objects[&pillar]
