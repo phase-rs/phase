@@ -460,8 +460,8 @@ fn archnemesis_declined_attach_stays_on_the_enchanted_player() {
     );
 }
 
-/// CR 508.3e: "Whenever a player attacks you" triggers once per declaration,
-/// however many creatures attack — two attackers yield exactly one prompt.
+/// CR 508.3e: each player who attacks you causes one trigger, however many
+/// creatures they attack with — two attackers from P2 yield exactly one prompt.
 #[test]
 fn archnemesis_two_attackers_offer_one_attach() {
     let (mut runner, curse, bears) = setup_attacks_you(3, P1, 2);
