@@ -7744,8 +7744,9 @@ mod production_restore_owner_regression_tests {
             serde_json::from_str(stuck).expect("parse the fixture envelope");
         let saved = value.get("state").expect("the envelope carries the state");
         // Provenance: the live drive above names P1 (its rotation assert is the
-        // unproducibility witness), so these parked-shape asserts reject a
-        // current-writer substitution — a live export would fail every one.
+        // unproducibility witness). The waiting-seat and priority-cursor asserts
+        // below reject a current-writer substitution; the pass records and the
+        // pending Bolt target are the same on both writers.
         assert_eq!(
             saved["waiting_for"]["data"]["player"],
             json!(0),

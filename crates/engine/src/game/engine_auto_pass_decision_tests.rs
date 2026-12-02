@@ -2244,9 +2244,9 @@ fn two_hg_session_uses_team_representatives_in_the_live_runner() {
         "the stop-proof loop must leave pass records unchanged"
     );
 
-    // CR 805.5a: the teammate may pass on the team's window; CR 805.5b
-    // + CR 117.4: every seat has now passed in succession, so P1's
-    // pass resolves the top of the stack.
+    // CR 805.5b: P1's pass completes the active team's pass. Both teams
+    // have now passed in succession (CR 117.4), so the top of the stack
+    // resolves and the active team receives priority, surfaced on P0.
     let tail = apply(runner.state_mut(), P1, GameAction::PassPriority)
         .expect("P1 completes the succession");
     assert!(
