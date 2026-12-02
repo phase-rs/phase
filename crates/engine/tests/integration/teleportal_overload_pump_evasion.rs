@@ -122,7 +122,7 @@ fn teleportal_normal_cast_pumps_one_and_wall_blocks_decoy() {
     outcome.assert_life_delta(P1, -3);
 }
 
-/// Overload leg: the overloaded spell prompts for zero targets (CR 702.96c),
+/// Overload leg: the overloaded spell prompts for zero targets (CR 702.96b),
 /// pumps the creature already controlled, and its evasion reaches both that
 /// creature and a hasty goblin played afterward — which keeps its original
 /// power (the pump's resolution-time population, CR 611.2c).
@@ -175,7 +175,7 @@ fn teleportal_overload_pumps_board_and_evasion_reaches_later_creature() {
         })
         .expect("choose overload");
 
-    // CR 702.96c: the overloaded spell prompts for zero targets.
+    // CR 702.96b: the overloaded spell prompts for zero targets.
     let mut saw_target_prompt = false;
     for _ in 0..32 {
         match runner.state().waiting_for.clone() {

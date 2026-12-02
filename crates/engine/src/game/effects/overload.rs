@@ -70,7 +70,7 @@ pub fn transform_ability_def(def: &mut AbilityDefinition) {
 /// `Pump` head with an evasion sub whose statics carry
 /// `affected: ParentTarget` and whose `target` inherits the head's declared
 /// slot. Overload promotes the head to `PumpAll` but the spell has no
-/// targets (CR 702.96c), so the rider's anaphor binds nothing and the
+/// targets (CR 702.96b), so the rider's anaphor binds nothing and the
 /// runtime installs nothing. The overload text change ("target" → "each")
 /// gives the rider the pump's own population instead, so each re-homed
 /// static carries the pump's broadcast filter with no target slot.
@@ -108,7 +108,7 @@ fn carry_overload_population_to_inherited_restriction(
             }
         }
         if carried {
-            // CR 702.96c: the overloaded spell has no targets; the rider
+            // CR 702.96b: the overloaded spell has no targets; the rider
             // keeps no inherited slot once it carries its own population.
             *target = None;
         }
