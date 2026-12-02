@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { objectAnchorSelector } from "../../utils/objectAnchorSelector.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import { getArcPath } from "../targeting/arcPath.ts";
 import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
 
@@ -143,22 +144,6 @@ export function StackTargetArcs({
 }
 
 // ── RAF position polling (specialized for heterogeneous selectors) ───────
-
-/**
- * The rect an arc uses for an element: its own, except that a stack entry the
- * panel's pile has scrolled partly or wholly out of view (#11119) is cut to
- * the pile's visible band, so an arc starts or ends at what shows of it, or at
- * the band's nearest edge, rather than behind the header or over the board.
- */
-function visibleRect(element: Element): DOMRect {
-  const rect = element.getBoundingClientRect();
-  const pile = element.closest("[data-stack-pile-scroller]");
-  if (!pile) return rect;
-  const band = pile.getBoundingClientRect();
-  const top = Math.min(Math.max(rect.top, band.top), band.bottom);
-  const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
-  return new DOMRect(rect.left, top, rect.width, bottom - top);
-}
 
 function useStackArcPositions(arcs: ArcDatum[]): Map<string, ArcPosition> {
   const [positions, setPositions] = useState<Map<string, ArcPosition>>(new Map());

@@ -580,10 +580,8 @@ describe("StackEntry", () => {
         />,
       );
 
-      // REVERT-FAILING: reverting the `details?.controller ?? entry.controller`
-      // fallback to a bare `entry.controller` read makes this badge show "You"/"Y".
-      expect(screen.getByTitle("Opp")).toBeInTheDocument();
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      // The engine's live controller wins over the original caster.
+      expect(screen.getByRole("button", { name: "Opp 2" })).toBeInTheDocument();
       expect(screen.queryByTitle("You")).not.toBeInTheDocument();
     });
 
@@ -609,8 +607,7 @@ describe("StackEntry", () => {
 
       render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
-      expect(screen.getByTitle("Opp")).toBeInTheDocument();
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Opp 2" })).toBeInTheDocument();
     });
   });
 

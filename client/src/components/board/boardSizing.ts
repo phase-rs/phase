@@ -40,22 +40,16 @@ export function getCardSize(
   return { width, height, gap: Math.round(gap * scaleFactor) };
 }
 
-export function getStackCardSize(stackCount: number): CardSize {
-  const baseWidth = 240;
-  const minWidth = 140;
-
-  if (stackCount <= 1) {
-    return {
-      width: baseWidth,
-      height: Math.round(baseWidth / CARD_ASPECT_RATIO),
-      gap: 10,
-    };
-  }
-
-  // Shrink curve: exponential decay from 2+ items
-  const shrinkFactor = Math.max(minWidth / baseWidth, 1.2 / Math.sqrt(stackCount));
-  const width = Math.round(baseWidth * shrinkFactor);
-  const height = Math.round(width / CARD_ASPECT_RATIO);
-
-  return { width, height, gap: 6 };
+/** Scale the shipped face after rounding, preserving its reference dimensions. */
+export function getStackCardSize(stackCount: number, scale = 1): CardSize {
+  const shrinkFactor = stackCount <= 1
+    ? 1
+    : Math.max(140 / 240, 1.2 / Math.sqrt(stackCount));
+  const shippedWidth = stackCount <= 1 ? 240 : Math.round(240 * shrinkFactor);
+  const shippedHeight = Math.round(shippedWidth / CARD_ASPECT_RATIO);
+  return {
+    width: Math.round(shippedWidth * scale),
+    height: Math.round(shippedHeight * scale),
+    gap: stackCount <= 1 ? 10 : 6,
+  };
 }

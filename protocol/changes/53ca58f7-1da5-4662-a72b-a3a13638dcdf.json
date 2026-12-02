@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ZoneChangedThisWay gains arrival_controller and ForwardedResultContext gains battlefield_arrivals, so an older peer would silently evaluate the entry-controller guard with legacy semantics."
+}

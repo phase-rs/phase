@@ -2941,7 +2941,18 @@ fn assert_the_lifelink_win_waited_for_the_fight(
         )],
         "{label}"
     );
-    assert_nothing_after_the_game_ended(runner, events);
+    assert_no_events_after_game_over(events);
+    // CR 104.1 + CR 800.4: Pit Fight remains on the stack in the final state,
+    // its resolution carrier is retired, and no zone move puts it in the graveyard.
+    assert_eq!(runner.state().stack.len(), 1, "{label}");
+    assert_eq!(runner.state().stack[0].id, fight.pit_fight, "{label}");
+    assert_eq!(
+        runner.state().objects[&fight.pit_fight].zone,
+        Zone::Stack,
+        "{label}"
+    );
+    assert!(runner.state().resolving_stack_entry.is_none(), "{label}");
+    assert!(runner.state().owed_spell_final_part().is_none(), "{label}");
     // CR 104.1: the game ended as the batch settled, so the instruction never completes.
     assert!(
         resolutions_of(events, EffectKind::Fight).is_empty(),
@@ -3307,6 +3318,8 @@ const DUSKMANTLE_GUILDMAGE: &str = "{1}{U}{B}: Whenever a card is put into an op
 const SHEOLDRED: &str = "Deathtouch\nWhenever you draw a card, you gain 2 life.\nWhenever an opponent draws a card, they lose 2 life.";
 const EXQUISITE_BLOOD: &str = "Whenever an opponent loses life, you gain that much life.";
 const FLAME_RIFT: &str = "Flame Rift deals 4 damage to each player.";
+const EARTHQUAKE: &str =
+    "Earthquake deals X damage to each creature without flying and each player.";
 const DRALNU_LICH_LORD: &str = "If damage would be dealt to Dralnu, sacrifice that many permanents instead.\n{T}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost. (You may cast that card from your graveyard for its flashback cost. Then exile it.)";
 const BOROS_SWIFTBLADE: &str = "Double strike";
 const LABORATORY_MANIAC: &str =
@@ -4623,7 +4636,9 @@ fn nefarious_lich_ends_the_game_inside_the_batch() {
         for index in 0..graveyard {
             scenario.add_creature_to_graveyard(P1, &format!("Graveyard Filler {index}"), 1, 1);
         }
-        scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+        let lich = scenario
+            .add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH)
+            .id();
         let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
         let mut runner = scenario.build();
 
@@ -4632,7 +4647,13 @@ fn nefarious_lich_ends_the_game_inside_the_batch() {
         assert_p1_lost_inside_the_batch(&runner, &combat.events);
         assert!(combat.prompts.is_empty());
         assert_eq!(life(&runner, P1), 20, "graveyard {graveyard}");
-        assert!(runner.state().players[1].graveyard.is_empty());
+        // CR 104.1 + CR 800.4: P1's loss ends this two-player game, so no CR 800.4a
+        // departure sweep takes P1's objects out of the final board.
+        assert_eq!(
+            runner.state().objects[&lich].zone,
+            Zone::Battlefield,
+            "graveyard {graveyard}"
+        );
     }
 }
 
@@ -5472,9 +5493,7 @@ fn cast_by_p1(runner: &mut GameRunner, spell: ObjectId) -> Vec<GameEvent> {
         .events
 }
 
-/// No damage, prevention, counter, life change or zone change follows the `GameOver` event, no
-/// ability is put on the stack after it, and the stack is empty.
-fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]) {
+fn assert_no_events_after_game_over(events: &[GameEvent]) {
     let over = events
         .iter()
         .position(|e| matches!(e, GameEvent::GameOver { .. }))
@@ -5495,6 +5514,12 @@ fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]
         })
         .collect();
     assert!(after.is_empty(), "after the game ended: {after:?}");
+}
+
+/// No damage, prevention, counter, life change or zone change follows the `GameOver` event, no
+/// ability is put on the stack after it, and the stack is empty.
+fn assert_nothing_after_the_game_ended(runner: &GameRunner, events: &[GameEvent]) {
+    assert_no_events_after_game_over(events);
     assert!(
         runner.state().stack.is_empty(),
         "{:?}",
@@ -5536,9 +5561,150 @@ fn nothing_happens_after_a_noncombat_portion_ends_the_game() {
             std::collections::BTreeSet::from([engine::types::events::LossReason::EffectStatedLoss])
         )]
     );
-    assert_nothing_after_the_game_ended(&runner, &events);
+    assert_no_events_after_game_over(&events);
+    // CR 104.1 + CR 800.4: Flame Rift remains on the stack in the final state,
+    // its resolution carrier is retired, and the board projection shows Flame Rift on top of the stack.
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, rift);
+    assert_eq!(state.objects[&rift].zone, Zone::Stack);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.active_spell_resolution().is_none());
+    assert!(state.pending_resolution_completion.is_none());
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, rift);
+
     assert!(damage_dealt_to_player(&events, P1).is_empty());
     assert_eq!(life(&runner, P1), 20);
+}
+
+/// CR 104.1 + CR 800.4: Reverse seat - P0 casts Flame Rift while P1 controls Nefarious Lich
+/// with an empty graveyard. P1 loses during the spell's damage instruction, ending the duel with
+/// P0's win. Flame Rift remains on the stack in the final state, no completion hooks run, and no
+/// zone move puts it into the graveyard after game over.
+#[test]
+fn nothing_happens_after_a_noncombat_portion_ends_the_game_with_surviving_caster() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let rift = spell(&mut scenario, "Flame Rift", FLAME_RIFT, false);
+    let mut runner = scenario.build();
+
+    let events = cast(&mut runner, rift, Vec::new());
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(winner) } if winner == P0),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert!(state.players[1].is_eliminated);
+    assert_eq!(life(&runner, P0), 16);
+
+    let losses: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PlayerLost { player_id, reasons } => Some((*player_id, reasons.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        losses,
+        vec![(
+            P1,
+            std::collections::BTreeSet::from([engine::types::events::LossReason::EffectStatedLoss])
+        )]
+    );
+    assert_no_events_after_game_over(&events);
+
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, rift);
+    assert_eq!(state.objects[&rift].zone, Zone::Stack);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.active_spell_resolution().is_none());
+    assert!(state.pending_resolution_completion.is_none());
+
+    let views = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views.stack_display_groups.len(), 1);
+    assert_eq!(views.stack_display_groups[0].representative, rift);
+}
+
+/// CR 107.3a + CR 104.1 + CR 800.4: P0 casts Earthquake with X = 4 while P1
+/// controls Nefarious Lich with an empty graveyard. P1 loses during Earthquake's
+/// damage instruction, ending the duel with P0 winning; the restored Earthquake
+/// stack row and derived board projection still show X = 4 and the same paid
+/// facts as before resolution.
+#[test]
+fn earthquake_x_four_lich_loss_preserves_announced_x_and_paid_facts() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let earthquake = scenario
+        .add_spell_to_hand_from_oracle(P0, "Earthquake", false, EARTHQUAKE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+
+    let mut runner = scenario.build();
+    runner.cast(earthquake).x(4).commit();
+    let paid_before = runner.state().stack_paid_facts[&earthquake].clone();
+    let views_before = engine::game::derived_views::derive_views(runner.state(), None);
+    let paid_views_before = views_before.stack_entry_details[&earthquake].paid.clone();
+    assert_eq!(paid_before.x_value, Some(4));
+    assert!(paid_views_before.iter().any(|fact| matches!(
+        fact,
+        engine::game::derived_views::StackPaidFactView::XValue { value: 4 }
+    )));
+
+    let mut events = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes")
+        .events;
+    events.extend(
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 passes")
+            .events,
+    );
+
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+    assert!(state.players[1].is_eliminated);
+    assert_no_events_after_game_over(&events);
+    assert_eq!(state.objects[&earthquake].zone, Zone::Stack);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, earthquake);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.owed_spell_final_part().is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert_eq!(
+        state.stack_paid_facts.get(&earthquake),
+        Some(&paid_before),
+        "CR 107.3a: terminal stack retains Earthquake's complete StackPaidSnapshot"
+    );
+
+    let views_after = engine::game::derived_views::derive_views(state, None);
+    assert_eq!(views_after.stack_display_groups.len(), 1);
+    assert_eq!(
+        views_after.stack_display_groups[0].representative,
+        earthquake
+    );
+    assert_eq!(
+        views_after.stack_entry_details[&earthquake].paid, paid_views_before,
+        "projected paid facts (including X = 4) match the row before resolution"
+    );
 }
 
 fn damage_dealt_to_player(events: &[GameEvent], player: PlayerId) -> Vec<u32> {
