@@ -521,12 +521,20 @@ fn song_of_blood_milling_an_empty_library_keeps_zero_after_an_earlier_publicatio
     }
     scenario.add_basic_land(P0, ManaColor::Blue);
     let draw = scenario.add_land_to_library_top(P0, "Island").id();
+    for _ in 0..3 {
+        scenario.add_land_to_library_top(P0, "Mountain");
+    }
     let bear = scenario
-        .add_creature_to_library_top(P1, "Runeclaw Bear", 2, 2)
+        .add_creature_to_library_top(P0, "Runeclaw Bear", 2, 2)
         .id();
     let mut runner = scenario.build();
-    runner.cast(confession).target_player(P1).resolve();
-    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+    runner.cast(confession).target_player(P0).resolve();
+    assert!(runner.state().players[0].graveyard.contains(&bear));
+    assert!(runner
+        .state()
+        .tracked_object_sets
+        .values()
+        .any(|members| members.contains(&bear)));
     assert_eq!(runner.state().objects[&draw].zone, Zone::Hand);
     assert!(runner.state().players[0].library.is_empty());
     runner.cast(song).resolve();

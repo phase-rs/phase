@@ -6756,10 +6756,11 @@ pub enum DelayedTriggerCondition {
 }
 
 impl DelayedTriggerCondition {
-    /// CR 603.7c: Only phase-delayed triggers lose their event subject between
-    /// creation and firing. Event-based delayed triggers, including one-shot
-    /// `WhenNextEvent`, must resolve `TriggeringSource` from the event that
-    /// actually fires them.
+    /// Phase-delayed triggers capture the creating event's subject because the
+    /// phase change supplies none. Event-based triggers, including `WhenNextEvent`,
+    /// resolve `TriggeringSource` from the event that fires them.
+    /// CR 603.7c: a reference to a particular object survives characteristic
+    /// changes while that object remains in its expected zone.
     pub fn uses_creation_time_provenance(&self) -> bool {
         match self {
             Self::AtNextPhase { .. }
@@ -33438,7 +33439,13 @@ impl Effect {
             | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
             | DelayedTriggerCondition::WhenEntersBattlefield { filter }
             | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
-            _ => None,
+            DelayedTriggerCondition::AtNextPhase { .. }
+            | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+            | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
+            | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
+            | DelayedTriggerCondition::WhenLeavesPlay { .. }
+            | DelayedTriggerCondition::WhenNextEvent { .. }
+            | DelayedTriggerCondition::WheneverEvent { .. } => None,
         };
         let mut counts_creating_mill = false;
         if matches!(preceding, Some(Self::Mill { .. })) {

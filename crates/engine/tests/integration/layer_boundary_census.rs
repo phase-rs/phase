@@ -85,6 +85,7 @@ struct DelayedConstructions {
     inside_builder: bool,
     in_builder: usize,
     outside_builder: usize,
+    renamed_imports: usize,
 }
 
 fn test_item(attrs: &[syn::Attribute]) -> bool {
@@ -110,7 +111,38 @@ impl<'ast> Visit<'ast> for DelayedConstructions {
         }
     }
 
+    fn visit_item_impl(&mut self, implementation: &'ast syn::ItemImpl) {
+        if !test_item(&implementation.attrs) {
+            visit::visit_item_impl(self, implementation);
+        }
+    }
+
+    fn visit_item_use(&mut self, import: &'ast syn::ItemUse) {
+        if test_item(&import.attrs) {
+            return;
+        }
+        fn renames_variant(tree: &syn::UseTree, in_variant: bool) -> bool {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    renames_variant(&path.tree, path.ident == "CreateDelayedTrigger")
+                }
+                syn::UseTree::Group(group) => group
+                    .items
+                    .iter()
+                    .any(|item| renames_variant(item, in_variant)),
+                syn::UseTree::Rename(rename) => {
+                    rename.ident == "CreateDelayedTrigger" || (in_variant && rename.ident == "self")
+                }
+                _ => false,
+            }
+        }
+        self.renamed_imports += usize::from(renames_variant(&import.tree, false));
+    }
+
     fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        if test_item(&method.attrs) {
+            return;
+        }
         let previous = std::mem::replace(
             &mut self.inside_builder,
             method.sig.ident == "create_delayed_trigger",
@@ -152,6 +184,16 @@ impl<'ast> Visit<'ast> for DelayedConstructions {
 fn delayed_trigger_construction_census() {
     let mut planted = DelayedConstructions::default();
     planted.visit_file(&syn::parse_quote! {
+        use Effect::CreateDelayedTrigger as Delayed;
+        use Effect::CreateDelayedTrigger::{self as Timer};
+        #[cfg(test)]
+        use Effect::CreateDelayedTrigger as TestTimer;
+        #[cfg(test)]
+        impl TestEffect { fn literal() { Self::CreateDelayedTrigger { effect }; } }
+        impl Effect {
+            #[cfg(test)]
+            fn literal() { Self::CreateDelayedTrigger { effect }; }
+        }
         fn bypass(value: Effect) {
             let _ = match value {
                 Effect::CreateDelayedTrigger { effect, .. } => Some(Effect::CreateDelayedTrigger { effect }),
@@ -163,6 +205,7 @@ fn delayed_trigger_construction_census() {
         mod fixtures { fn literal() { Self::CreateDelayedTrigger { effect }; } }
     });
     assert_eq!(planted.outside_builder, 2, "production literals only");
+    assert_eq!(planted.renamed_imports, 2, "production aliases only");
 
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut builders = 0;
@@ -179,6 +222,10 @@ fn delayed_trigger_construction_census() {
             let file = syn::parse_file(&source).unwrap_or_else(|e| panic!("parse {path:?}: {e}"));
             let mut hits = DelayedConstructions::default();
             hits.visit_file(&file);
+            assert_eq!(
+                hits.renamed_imports, 0,
+                "renaming CreateDelayedTrigger evades the constructor census in {path:?}"
+            );
             assert_eq!(
                 hits.outside_builder, 0,
                 "production delayed construction in {path:?}"

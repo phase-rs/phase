@@ -3010,15 +3010,21 @@ fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
     #[derive(PartialEq)]
     enum AttackerMove {
         Exile,
+        Borrowed,
         Reexile,
         UnsummonInResponse,
     }
     use AttackerMove::*;
-    for movement in [Exile, Reexile, UnsummonInResponse] {
+    for movement in [Exile, Borrowed, Reexile, UnsummonInResponse] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         stock_libraries(&mut scenario);
-        let body = scenario.add_creature(P0, "Attacker", 2, 3).id();
+        let owner = if movement == Borrowed { P1 } else { P0 };
+        let defender = if owner == P1 { P0 } else { P1 };
+        let body = scenario
+            .add_creature(owner, "Attacker", 2, 3)
+            .controlled_by(P0)
+            .id();
         scenario.add_creature(P1, "Opponent with a legal attacker", 1, 1);
         let other = scenario.add_creature(P0, "Nonattacker", 2, 3).id();
         let stale = scenario
@@ -3057,6 +3063,8 @@ fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
         state.next_tracked_set_id += 1;
         state.tracked_object_sets.insert(earlier, vec![stale]);
         runner.advance_to_combat();
+        assert_eq!(runner.state().objects[&body].owner, owner);
+        assert_eq!(runner.state().objects[&body].controller, P0);
         runner
             .declare_attackers(&[(body, AttackTarget::Player(P1))])
             .unwrap();
@@ -3115,9 +3123,9 @@ fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
             watcher.condition,
             DelayedTriggerCondition::AtNextPhaseForPlayer {
                 phase: Phase::DeclareAttackers,
-                player: P0,
+                player,
                 ..
-            }
+            } if player == owner
         ));
         if movement == UnsummonInResponse {
             let id = watcher
@@ -3148,11 +3156,11 @@ fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
             );
             assert_ne!(runner.state().objects[&body].incarnation, arrival);
         }
-        let mut saw_opponent_step = false;
+        let mut saw_nonowner_step = false;
         for _ in 0..180 {
             let state = runner.state();
-            if state.active_player == P1 && state.phase == Phase::DeclareAttackers {
-                saw_opponent_step = true;
+            if state.active_player != owner && state.phase == Phase::DeclareAttackers {
+                saw_nonowner_step = true;
                 assert_eq!(state.objects[&body].zone, expected_zone);
                 assert_eq!(state.delayed_triggers.len(), 1);
             }
@@ -3173,24 +3181,25 @@ fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
             }
         }
         let state = runner.state();
-        assert!(saw_opponent_step);
-        assert_eq!(state.active_player, P0);
+        assert!(saw_nonowner_step);
+        assert_eq!(state.active_player, owner);
         assert_eq!(state.phase, Phase::DeclareAttackers);
         assert!(state.delayed_triggers.is_empty() && state.stack.is_empty());
         let attackers = &state.combat.as_ref().unwrap().attackers;
-        if movement != Exile {
+        if matches!(movement, Reexile | UnsummonInResponse) {
             assert_eq!(state.objects[&body].zone, expected_zone);
             assert!(attackers.is_empty());
         } else {
             let returned = &state.objects[&body];
             assert_eq!(returned.zone, Zone::Battlefield);
-            assert_eq!(returned.controller, P0);
+            assert_eq!(returned.owner, owner);
+            assert_eq!(returned.controller, owner);
             assert!(returned.tapped);
             let [attacker] = attackers.as_slice() else {
                 panic!("expected one returned attacker")
             };
             assert_eq!(attacker.object_id, body);
-            assert_eq!(attacker.attack_target, AttackTarget::Player(P1));
+            assert_eq!(attacker.attack_target, AttackTarget::Player(defender));
         }
         assert_eq!(state.objects[&stale].zone, Zone::Exile);
         assert_eq!(state.objects[&other].zone, Zone::Battlefield);

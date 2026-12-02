@@ -5415,6 +5415,9 @@ fn filtered_tracked_set_size(
     usize_to_i32_saturating(count)
 }
 
+/// CR 608.2c: count from the preceding mill's publication when the delayed
+/// trigger is created, before another instruction can publish a different set.
+/// CR 701.17a + CR 614.6: only members that reached the graveyard count.
 pub(super) fn creating_mill_graveyard_count(
     state: &GameState,
     ability: &ResolvedAbility,

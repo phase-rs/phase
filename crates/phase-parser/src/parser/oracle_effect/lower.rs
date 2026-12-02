@@ -4515,21 +4515,21 @@ pub(super) fn bind_plural_sacrifice(
             && node.player_scope.is_none()
             && !node.optional
     };
+    let names_pumped_group = |producer: &AbilityDefinition| {
+        let Effect::PumpAll { target, .. } = producer.effect.as_ref() else {
+            return false;
+        };
+        match referent {
+            None | Some(AnaphorNoun::Type(TypeFilter::Permanent)) => true,
+            Some(AnaphorNoun::Type(TypeFilter::Creature)) => {
+                target_filter_has_demonstrative_type(target, DemonstrativeNoun::Creature)
+            }
+            Some(AnaphorNoun::Token | AnaphorNoun::Type(_)) => false,
+        }
+    };
     let terminal_pump_cleanup = terminal
         && simple(def)
-        && match prior_defs {
-            [producer] if simple(producer) => match producer.effect.as_ref() {
-                Effect::PumpAll { target, .. } => match referent {
-                    None | Some(AnaphorNoun::Type(TypeFilter::Permanent)) => true,
-                    Some(AnaphorNoun::Type(TypeFilter::Creature)) => {
-                        target_filter_has_demonstrative_type(target, DemonstrativeNoun::Creature)
-                    }
-                    _ => false,
-                },
-                _ => false,
-            },
-            _ => false,
-        };
+        && matches!(prior_defs, [producer] if simple(producer) && names_pumped_group(producer));
     let Effect::CreateDelayedTrigger {
         effect,
         uses_tracked_set,

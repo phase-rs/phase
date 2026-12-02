@@ -1,11 +1,13 @@
 //! Creation-bound exile populations across Lae'zel's Acrobatics' die-result table.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -30,7 +32,16 @@ fn cast(seed: u64, creatures: bool, replacements: usize) -> Cast {
 }
 
 fn cast_text(text: &str, seed: u64, creatures: bool, replacements: usize) -> Cast {
-    let mut scenario = GameScenario::new();
+    cast_in(GameScenario::new(), text, seed, creatures, replacements)
+}
+
+fn cast_in(
+    mut scenario: GameScenario,
+    text: &str,
+    seed: u64,
+    creatures: bool,
+    replacements: usize,
+) -> Cast {
     scenario.at_phase(Phase::PreCombatMain);
     let mut members = Vec::new();
     if creatures {
@@ -188,13 +199,26 @@ fn low_result_keeps_an_empty_publication() {
 
 #[test]
 fn low_result_leaves_a_reexiled_new_object_alone() {
-    let mut cast = cast(6, true, 0);
+    let mut scenario = GameScenario::new();
+    let db = crate::support::shared_card_db().expect("integration card fixture loads");
+    let pull = scenario.add_real_card(P0, "Pull from Eternity", Zone::Hand, db);
+    let cremate = scenario.add_real_card(P0, "Cremate", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    let mut cast = cast_in(scenario, LAEZELS_ACROBATICS, 6, true, 0);
     check_initial_exile(&cast, 1);
     let id = cast.members[0];
     let before = cast.runner.state().objects[&id].incarnation;
-    for zone in [Zone::Hand, Zone::Exile] {
-        engine::game::zones::move_to_zone(cast.runner.state_mut(), id, zone, &mut vec![]);
-    }
+    cast.runner
+        .cast(pull)
+        .target_object(id)
+        .resolve()
+        .assert_zone(&[id], Zone::Graveyard);
+    cast.runner
+        .cast(cremate)
+        .target_object(id)
+        .resolve()
+        .assert_zone(&[id], Zone::Exile);
     assert!(cast.runner.state().objects[&id].incarnation > before);
     fire(&mut cast.runner);
     assert_eq!(cast.runner.state().objects[&id].zone, Zone::Exile);

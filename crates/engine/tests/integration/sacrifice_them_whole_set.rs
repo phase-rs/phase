@@ -4,6 +4,7 @@ use std::sync::Arc;
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::object_has_static_other;
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
@@ -197,8 +198,7 @@ struct TearsCombat {
     set: TrackedSetId,
 }
 
-fn cast_tears(active: engine::types::player::PlayerId) -> TearsCombat {
-    let mut scenario = GameScenario::new();
+fn cast_tears(mut scenario: GameScenario, active: engine::types::player::PlayerId) -> TearsCombat {
     scenario.at_phase(Phase::PreCombatMain);
     let attackers =
         std::array::from_fn(|_| scenario.add_creature(active, "Goblin Piker", 2, 1).id());
@@ -286,7 +286,7 @@ fn tears_of_rage_sacrifices_both_original_attackers() {
         bystander,
         decoy_spell,
         ..
-    } = cast_tears(P0);
+    } = cast_tears(GameScenario::new(), P0);
     let decoys = publish_unrelated_tokens(&mut runner, decoy_spell);
     resolve_tears_end(&mut runner);
     assert_eq!(runner.life(P1), 12);
@@ -305,7 +305,7 @@ fn tears_of_rage_keeps_an_empty_cohort_empty() {
         bystander,
         set,
         ..
-    } = cast_tears(P1);
+    } = cast_tears(GameScenario::new(), P1);
     runner
         .state_mut()
         .tracked_object_sets
@@ -322,23 +322,25 @@ fn tears_of_rage_keeps_an_empty_cohort_empty() {
 #[test]
 fn tears_of_rage_rechecks_incarnation_and_controller_of_original_members() {
     for blink in [true, false] {
+        let mut scenario = GameScenario::new();
+        let db = crate::support::shared_card_db().expect("integration card fixture loads");
+        let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+        // Tears can spend two white mana toward its generic cost.
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::White);
+        }
         let TearsCombat {
             mut runner,
             attackers: [changed, untouched],
             bystander,
             set,
             ..
-        } = cast_tears(P0);
+        } = cast_tears(scenario, P0);
         let epoch = runner.state().objects[&changed].incarnation;
         if blink {
-            move_to_zone(runner.state_mut(), changed, Zone::Exile, &mut Vec::new());
-            assert_eq!(runner.state().objects[&changed].zone, Zone::Exile);
-            move_to_zone(
-                runner.state_mut(),
-                changed,
-                Zone::Battlefield,
-                &mut Vec::new(),
-            );
+            runner.cast(cloudshift).target_object(changed).resolve();
+            assert_priority(&runner);
+            assert_eq!(runner.state().objects[&cloudshift].zone, Zone::Graveyard);
             assert!(on_battlefield(&runner, changed));
             assert_ne!(runner.state().objects[&changed].incarnation, epoch);
         } else {
