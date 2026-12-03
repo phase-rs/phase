@@ -70,6 +70,9 @@ fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_cond
     );
 }
 
+/// Synthetic condition: The Aetherspark's printed line with its condition
+/// replaced by one no card prints, so the parser cannot type it. It pins that
+/// the line then takes the fallback, which marks the condition unrecognized.
 #[test]
 fn inverted_self_restriction_with_unknown_condition_uses_fallback() {
     let oracle = crate::parser::oracle_util::normalize_card_name_refs(
@@ -121,6 +124,10 @@ fn conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restri
     }));
 }
 
+/// Pins the printed card end to end. Its first Oracle line is claimed whole by
+/// the enters-with replacement gap, so "You can't be attacked." does not reach
+/// the player-subject guard in `build_restriction_clause`; that guard is pinned
+/// by `bare_players_subject_is_not_a_permanent_attack_restriction`.
 #[test]
 fn personal_decoy_player_protection_is_not_a_permanent_restriction() {
     let parsed = parse_card(
@@ -138,6 +145,9 @@ fn personal_decoy_player_protection_is_not_a_permanent_restriction() {
     assert_no_permanent_attack_restriction(&parsed);
 }
 
+/// Pins the printed card end to end. The "except by" tail fails the restriction
+/// list before any subject guard runs; the paired positive control is in
+/// `conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction`.
 #[test]
 fn island_sanctuary_player_protection_is_not_a_permanent_restriction() {
     let parsed = parse_card(
@@ -153,6 +163,10 @@ fn island_sanctuary_player_protection_is_not_a_permanent_restriction() {
     assert_no_permanent_attack_restriction(&parsed);
 }
 
+/// Synthetic line: no printed card says players can't be attacked. The nearest
+/// printed card is Everybody Lives! ("Players can't lose life this turn and
+/// players can't lose the game or win the game this turn."). It pins the
+/// player-subject guard in `build_restriction_clause`.
 #[test]
 fn bare_players_subject_is_not_a_permanent_attack_restriction() {
     let parsed = parse_card(

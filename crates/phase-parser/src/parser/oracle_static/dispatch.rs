@@ -4525,6 +4525,11 @@ fn parse_counters_cant_be_removed_static(
 mod structural_marker_tests {
     use super::*;
 
+    /// Synthetic line: no printed permanent joins a targeting restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Karplusan Strider ("This creature can't be the
+    /// target of blue or black spells."). It pins that an unparsed restriction
+    /// declines the whole line instead of keeping only the grants after it.
     #[test]
     fn inverted_self_restriction_declines_unsupported_prefix_before_quoted_grant() {
         let continuation = r#"has "{T}: Draw a card." and is goaded."#;
@@ -4545,6 +4550,11 @@ mod structural_marker_tests {
         assert!(try_parse_inverted_self_restriction(&split, &text).is_none());
     }
 
+    /// Synthetic line: no printed permanent joins a sacrifice restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Assault Suit ("Equipped creature gets +2/+2,
+    /// has haste, can't attack you or planeswalkers you control, and can't be
+    /// sacrificed.").
     #[test]
     fn inverted_self_restriction_declines_a_restriction_it_cannot_carry() {
         // `CantBeSacrificed` is not grant-propagated, so the shared modification
