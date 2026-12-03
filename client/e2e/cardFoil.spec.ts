@@ -201,6 +201,102 @@ const cards = [
     text: "({T}: Add {U}.)",
     layers: ["pale", "bloom"],
   },
+  {
+    recipe: "ripple", name: "Satya, Aetherflux Genius", oracle: "ce8af7dd-49df-4419-9776-4157efc60b0f",
+    printingId: "65a9bda0-80eb-4aa9-ad89-9f73e65dbce3", set: "m3c", number: "142", finishes: ["foil"],
+    promoTypes: ["ripplefoil", "portrait", "boosterfun"], games: ["paper", "mtgo"],
+    revision: "1783911398", typeLine: "Legendary Creature — Human Artificer",
+    setName: "Modern Horizons 3 Commander", releasedAt: "2024-06-14", borderColor: "borderless",
+    frameEffects: ["legendary", "inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/3/b/3b964bbe-54cc-425c-9cc6-c877f82af7ba.jpg?1783911437",
+    mana: "{1}{U}{R}{W}", cmc: 4.0, colors: ["R", "U", "W"],
+    colorIdentity: ["R", "U", "W"], keywords: ["Haste", "Menace"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Human", "Artificer"]},
+    manaCost: {"type": "Cost", "shards": ["Blue", "Red", "White"], "generic": 1},
+    power: 3, toughness: 5,
+    text: "Menace, haste\nWhenever Satya attacks, create a tapped and attacking token that's a copy of up to one other target nontoken creature you control. You get {E}{E} (two energy counters). At the beginning of the next end step, sacrifice that token unless you pay an amount of {E} equal to its mana value.",
+    layers: ["ripple-a", "ripple-b", "ripple-spectrum"],
+  },
+  {
+    recipe: "step_and_compleat", name: "Sheoldred, the Apocalypse", oracle: "34f34409-326d-4994-a0ea-1a69aa278f03",
+    printingId: "5ee7c1b3-36c3-4f81-a45d-f34331db5b18", set: "dmu", number: "436", finishes: ["foil"],
+    promoTypes: ["boosterfun", "setextension", "stepandcompleat", "concept"], games: ["paper"],
+    revision: "1783918186", typeLine: "Legendary Creature — Phyrexian Praetor",
+    setName: "Dominaria United", releasedAt: "2023-02-03", borderColor: "borderless",
+    frameEffects: ["legendary", "inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/d/6/d67be074-cdd4-41d9-ac89-0a0456c4e4b2.jpg?1783921327",
+    mana: "{2}{B}{B}", cmc: 4.0, colors: ["B"],
+    colorIdentity: ["B"], keywords: ["Deathtouch"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Phyrexian", "Praetor"]},
+    manaCost: {"type": "Cost", "shards": ["Black", "Black"], "generic": 2},
+    power: 4, toughness: 5,
+    text: "Deathtouch\nWhenever you draw a card, you gain 2 life.\nWhenever an opponent draws a card, they lose 2 life.",
+    layers: ["phyrexian-base", "phyrexian-lit", "step-wash", "step-bloom"],
+  },
+  {
+    recipe: "mana", name: "Koma, World-Eater", oracle: "1ebf2142-f171-40cd-8143-15f50084b707",
+    printingId: "a338cc7f-1134-42b4-b384-a93a4f92edc9", set: "fdn", number: "408", finishes: ["foil"],
+    promoTypes: ["manafoil", "boosterfun"], games: ["paper", "mtgo"],
+    revision: "1783908998", typeLine: "Legendary Creature — Serpent",
+    setName: "Foundations", releasedAt: "2024-11-15", borderColor: "borderless",
+    frameEffects: ["legendary", "inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/c/3/c3b92caa-3401-4b11-9515-152f3e057c05.jpg?1783909091",
+    mana: "{3}{G}{G}{U}{U}", cmc: 7.0, colors: ["G", "U"],
+    colorIdentity: ["G", "U"], keywords: ["Trample", "Ward"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Serpent"]},
+    manaCost: {"type": "Cost", "shards": ["Green", "Green", "Blue", "Blue"], "generic": 3},
+    power: 8, toughness: 12,
+    text: "This spell can't be countered.\nTrample, ward {4}\nWhenever Koma deals combat damage to a player, create four 3/3 blue Serpent creature tokens named Koma's Coil.",
+    layers: ["mana-dots-base", "mana-dots-lit", "mana-sweep", "vertical-spectrum"],
+  },
+  {
+    recipe: "textured", name: "Liliana, the Last Hope", oracle: "64a9a6b4-26b5-4d23-be86-85c54e9c4727",
+    printingId: "d5e2a410-fca6-4d3d-9b6b-519a968e5e86", set: "2x2", number: "573", finishes: ["foil"],
+    promoTypes: ["textured", "boosterfun"], games: ["paper"],
+    revision: "1783921685", typeLine: "Legendary Planeswalker — Liliana",
+    setName: "Double Masters 2022", releasedAt: "2022-07-08", borderColor: "borderless",
+    frameEffects: ["inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/f/7/f7ae5085-0d0d-4d7d-80a3-614315a07de5.jpg?1783921903",
+    mana: "{1}{B}{B}", cmc: 3.0, colors: ["B"],
+    colorIdentity: ["B"], keywords: ["Mill"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Planeswalker"], "subtypes": ["Liliana"]},
+    manaCost: {"type": "Cost", "shards": ["Black", "Black"], "generic": 1},
+    power: null, toughness: null, loyalty: 3,
+    text: "[+1]: Up to one target creature gets -2/-1 until your next turn.\n[−2]: Mill two cards, then you may return a creature card from your graveyard to your hand.\n[−7]: You get an emblem with \"At the beginning of your end step, create X 2/2 black Zombie creature tokens, where X is two plus the number of Zombies you control.\"",
+    layers: ["guilloche-base", "guilloche-lit", "textured-wash", "pale"],
+  },
+  {
+    recipe: "masterpiece", name: "Mox Opal", oracle: "de2440de-e948-4811-903c-0bbe376ff64d",
+    printingId: "522b853d-cfd9-466b-a6ff-08b466be2b6f", set: "mps", number: "19", finishes: ["foil"],
+    promoTypes: [], games: ["paper", "mtgo"],
+    revision: "1783937249", typeLine: "Legendary Artifact",
+    setName: "Kaladesh Inventions", releasedAt: "2016-09-30", borderColor: "black",
+    frameEffects: [], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/5/6/56001a36-126b-4c08-af98-a6cc4d84210e.jpg?1783930101",
+    mana: "{0}", cmc: 0.0, colors: [],
+    colorIdentity: [], keywords: ["Metalcraft"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Artifact"], "subtypes": []},
+    manaCost: {"type": "Cost", "shards": [], "generic": 0},
+    power: null, toughness: null,
+    text: "Metalcraft — {T}: Add one mana of any color. Activate only if you control three or more artifacts.",
+    layers: ["masterpiece-base", "masterpiece-spectrum", "masterpiece-sweep", "bloom"],
+  },
+  {
+    recipe: "first_place", name: "Aatchik, Emerald Radian", oracle: "405c4a7b-dbb3-48a1-9205-7dbe6e2ad363",
+    printingId: "71074080-d83d-4b4a-b385-f918186530b4", set: "dft", number: "473", finishes: ["foil"],
+    promoTypes: ["firstplacefoil", "boxtopper"], games: ["paper", "mtgo"],
+    revision: "1783907776", typeLine: "Legendary Creature — Insect Druid",
+    setName: "Aetherdrift", releasedAt: "2025-02-14", borderColor: "yellow",
+    frameEffects: ["legendary", "inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/f/b/fbdaa29b-85ff-4a06-b27e-fcdbdfd4a3fe.jpg?1783907862",
+    mana: "{3}{B}{B}{G}", cmc: 6.0, colors: ["B", "G"],
+    colorIdentity: ["B", "G"], keywords: [],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Insect", "Druid"]},
+    manaCost: {"type": "Cost", "shards": ["Black", "Black", "Green"], "generic": 3},
+    power: 3, toughness: 3,
+    text: "When Aatchik enters, create a 1/1 green Insect creature token for each artifact and/or creature card in your graveyard.\nWhenever another Insect you control dies, put a +1/+1 counter on Aatchik. Each opponent loses 1 life.",
+    layers: ["first-place-spectrum", "first-place-edge", "first-place-sweep", "bloom"],
+  },
 ] as const;
 
 const phaseChecks = {
@@ -211,6 +307,12 @@ const phaseChecks = {
   confetti: [".foil-confetti-sweep", "mask"],
   oil_slick: [".foil-oil-sweep", "mask"],
   chocobo_track: [".foil-pale", "mask"],
+  ripple: [".foil-ripple-a", "mask"],
+  step_and_compleat: [".foil-phyrexian-lit", "mask"],
+  mana: [".foil-vertical-spectrum", "mask"],
+  textured: [".foil-guilloche-lit", "mask"],
+  masterpiece: [".foil-masterpiece-sweep", "position"],
+  first_place: [".foil-first-place-sweep", "mask"],
 } as const satisfies Partial<Record<typeof cards[number]["recipe"], readonly [string, string]>>;
 
 function phaseCheck(recipe: typeof cards[number]["recipe"]) {
@@ -220,7 +322,20 @@ function phaseCheck(recipe: typeof cards[number]["recipe"]) {
 const unmaskedLayers = new Set([
   ".foil-galaxy-tint", ".foil-retro-wash", ".foil-rainbow-wash",
   ".foil-rainbow-arcs", ".foil-wash-soft", ".foil-dark",
+  ".foil-phyrexian-base", ".foil-mana-dots-base", ".foil-guilloche-base",
+  ".foil-masterpiece-base", ".foil-masterpiece-spectrum", ".foil-first-place-spectrum",
 ]);
+
+const patternedBackgrounds: Record<string, string> = {
+  ".foil-ripple-a": "radial-gradient(",
+  ".foil-ripple-b": "radial-gradient(",
+  ".foil-mana-dots-base": "radial-gradient(",
+  ".foil-mana-dots-lit": "radial-gradient(",
+  ".foil-guilloche-base": "repeating-radial-gradient(",
+  ".foil-guilloche-lit": "repeating-radial-gradient(",
+  ".foil-masterpiece-sweep": "rgb(245, 215, 122)",
+  ".foil-first-place-edge": "rgb(245, 215, 122)",
+};
 
 function imageUrl(card: typeof cards[number]) {
   const [first, second] = card.printingId;
@@ -232,15 +347,18 @@ async function loadBoard(page: Page) {
     name: card.name, scryfall_oracle_id: card.oracle, card_type: card.cardType, mana_cost: card.manaCost,
     power: card.power === null ? null : { type: "Fixed", value: card.power },
     toughness: card.toughness === null ? null : { type: "Fixed", value: card.toughness },
-    loyalty: null, defense: null, oracle_text: card.text,
+    loyalty: "loyalty" in card ? String(card.loyalty) : null, defense: null, oracle_text: card.text,
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   }]));
-  const catalog = Object.fromEntries(cards.map((card) => [card.oracle, [{
+  const printingRows = cards.map((card) => ({
     id: card.printingId, set: card.set, collector_number: card.number, finishes: card.finishes,
     set_name: card.setName, released_at: card.releasedAt, border_color: card.borderColor,
     frame_effects: card.frameEffects, full_art: card.fullArt,
     games: card.games, promo_types: card.promoTypes, faces: [{ normal: imageUrl(card) }],
-  }]]));
+  }));
+  const catalog = Object.fromEntries(cards.map(({ oracle }) => [
+    oracle, printingRows.filter((_, index) => cards[index].oracle === oracle),
+  ]));
   const names = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
     oracle_id: card.oracle, name: card.name, layout: "normal", type_line: card.typeLine,
     mana_cost: card.mana, cmc: card.cmc, colors: card.colors, color_identity: card.colorIdentity, keywords: card.keywords,
@@ -271,6 +389,9 @@ async function loadBoard(page: Page) {
   });
   const objects = cards.map((card, index) => {
     const id = index + 10;
+    // Place the patterned recipes across the table, including the second Mox Opal.
+    const player = index >= cards.findIndex(({ recipe }) => recipe === "ripple") ? 1 : 0;
+    const loyalty = "loyalty" in card ? card.loyalty : null;
     const printedRef = { oracle_id: card.oracle, face_name: card.name };
     // WASM derives resolved_finish from the retained annotation on import.
     const printing = {
@@ -279,11 +400,11 @@ async function loadBoard(page: Page) {
       resolved_finish: "nonfoil",
     };
     return {
-      id, card_id: id, owner: 0, controller: 0, name: card.name, zone: "Battlefield",
+      id, card_id: id, owner: player, controller: player, name: card.name, zone: "Battlefield",
       tapped: false, face_down: false, flipped: false, transformed: false, damage_marked: 0,
-      dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {}, is_commander: false,
+      dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: loyalty === null ? {} : { loyalty }, is_commander: false,
       power: card.power, toughness: card.toughness, base_power: card.power, base_toughness: card.toughness,
-      loyalty: null, card_types: card.cardType, mana_cost: card.manaCost, keywords: [], base_keywords: [],
+      loyalty, card_types: card.cardType, mana_cost: card.manaCost, keywords: [], base_keywords: [],
       abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [],
       color: [], base_color: [], timestamp: id, entered_battlefield_turn: 1,
       printed_ref: printedRef, base_printed_ref: printedRef, printing, base_printing: printing,
@@ -353,7 +474,8 @@ async function sampleKnownPhases(overlay: Locator, [selector, property]: NonNull
         // Override the clock input on this overlay only. Leave CSS to compute its phase.
         element.style.setProperty(time, String((1 + phase - offset) * period));
         const css = getComputedStyle(layer);
-        return { phase: style.getPropertyValue("--foil-phase").trim(), value: property === "mask" ? css.maskImage : Number(css.opacity) };
+        const value = { mask: css.maskImage, opacity: css.opacity, position: css.backgroundPosition }[property];
+        return { phase: style.getPropertyValue("--foil-phase").trim(), value };
       });
     } finally {
       element.style.removeProperty(time);
@@ -385,6 +507,18 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
       expect(await overlay.evaluate((node) => getComputedStyle(node, "::before").display)).toBe("none");
     } else if (card.recipe === "surge") {
       await expect(overlay.locator(".surge-sweep")).toHaveCSS("display", "none");
+    } else if (card.recipe === "step_and_compleat") {
+      await expect(overlay).toHaveAttribute("aria-hidden", "true");
+      for (const variant of ["base", "lit"]) {
+        const glyphs = overlay.locator(`.foil-phyrexian-${variant}`);
+        await expect(glyphs).toContainText("Φ");
+        await expect(glyphs).toHaveCSS("background-clip", "text");
+      }
+    } else if (card.recipe === "first_place") {
+      for (const variant of ["edge", "sweep"]) {
+        await expect(overlay.locator(`.foil-first-place-${variant}`))
+          .toHaveCSS("mask-composite", "intersect, add, add, add, add");
+      }
     }
     for (const [layerIndex, layer] of first.layers.entries()) {
       const label = selectors[layerIndex] || card.recipe;
@@ -392,6 +526,8 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
       expect(layer.visibility, label).toBe("visible");
       expect(layer.opacity, label).toBeGreaterThan(0);
       expect(layer.background !== "none" || layer.color !== "rgba(0, 0, 0, 0)", label).toBe(true);
+      const pattern = patternedBackgrounds[label];
+      if (pattern) expect(layer.background, label).toContain(pattern);
       expect(layer.width, label).toBeGreaterThan(0);
       expect(layer.height, label).toBeGreaterThan(0);
       if (card.recipe === "standard") {

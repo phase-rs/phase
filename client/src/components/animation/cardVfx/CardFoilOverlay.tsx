@@ -85,6 +85,9 @@ export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, .
 
 type Finish = ReturnType<typeof displayFinish>;
 
+const phyrexianGlyphs = Array.from({ length: 5 }, () =>
+  "Φ   Φ   Φ   Φ   Φ   Φ\n  Φ   Φ   Φ   Φ   Φ").join("\n");
+
 const foilLayers = {
   standard: ["foil-pointer-glint"],
   surge: [
@@ -110,6 +113,28 @@ const foilLayers = {
   confetti: ["foil-confetti-sweep foil-spectrum foil-band", "foil-bloom foil-band"],
   oil_slick: ["foil-dark", "foil-oil-sweep foil-spectrum foil-narrow-soft"],
   chocobo_track: ["foil-pale foil-band", "foil-bloom foil-band"],
+  ripple: ["foil-ripple-a foil-band", "foil-ripple-b foil-band", "foil-ripple-spectrum foil-spectrum foil-narrow"],
+  step_and_compleat: [
+    { className: "foil-phyrexian-base foil-phyrexian foil-spectrum", text: phyrexianGlyphs },
+    { className: "foil-phyrexian-lit foil-phyrexian foil-spectrum foil-band", text: phyrexianGlyphs },
+    "foil-step-wash foil-wash-soft foil-spectrum foil-band", "foil-step-bloom foil-bloom foil-band",
+  ],
+  mana: [
+    "foil-mana-dots-base foil-mana-dots", "foil-mana-dots-lit foil-mana-dots foil-band",
+    "foil-mana-sweep foil-spectrum foil-band", "foil-vertical-spectrum foil-beam-soft",
+  ],
+  textured: [
+    "foil-guilloche-base foil-guilloche", "foil-guilloche-lit foil-guilloche foil-band",
+    "foil-textured-wash foil-wash-soft foil-spectrum foil-band", "foil-pale foil-band",
+  ],
+  masterpiece: [
+    "foil-masterpiece-base foil-gold", "foil-masterpiece-spectrum foil-spectrum",
+    "foil-masterpiece-sweep foil-gold foil-band", "foil-bloom foil-band",
+  ],
+  first_place: [
+    "foil-first-place-spectrum foil-spectrum", "foil-first-place-edge foil-gold foil-edge",
+    "foil-first-place-sweep foil-gold foil-band foil-edge", "foil-bloom foil-band",
+  ],
 } as const;
 
 function foilRecipe(finish: Finish) {
@@ -164,9 +189,7 @@ function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
     scale: style.scale,
     translate: style.translate,
   });
-  if (overlay.dataset.cardFoil === "surge" || overlay.dataset.cardFoil === "rainbow") {
-    overlay.style.setProperty("--foil-width", overlay.style.width);
-  }
+  overlay.style.setProperty("--foil-width", overlay.style.width);
 }
 
 function ObservedFace({ image, finish, source, objectId, tilt }: {
@@ -348,7 +371,10 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
           data-foil-motion={moving ? "moving" : "static"}
           style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}
         >
-          {foilLayers[recipe].map((layer) => <span key={layer} className={layer} />)}
+          {foilLayers[recipe].map((layer) => {
+            const { className, text } = typeof layer === "string" ? { className: layer, text: undefined } : layer;
+            return <span key={className} className={className}>{text}</span>;
+          })}
         </span>
       )}
     </>

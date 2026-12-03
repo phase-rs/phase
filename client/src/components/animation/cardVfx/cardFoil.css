@@ -191,10 +191,11 @@
 }
 
 .foil-band {
-  mask-image: linear-gradient(115deg,
+  --foil-band-mask: linear-gradient(115deg,
     transparent calc(var(--foil-phase) * 190% - 80%),
     #000 calc(var(--foil-phase) * 190% - 45%),
     transparent calc(var(--foil-phase) * 190% - 10%));
+  mask-image: var(--foil-band-mask);
 }
 
 .foil-bloom {

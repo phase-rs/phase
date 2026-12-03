@@ -113,3 +113,154 @@
     rgb(0 0 0 / .45) calc(var(--foil-narrow-center) + 11%),
     transparent calc(var(--foil-narrow-center) + 33%));
 }
+
+/* Pattern dimensions are in units of the mockup's 180px artwork width. */
+.card-foil-overlay:where(.foil-layered) {
+  --foil-pattern-unit: calc(var(--foil-width) / 180);
+}
+
+.card-foil-overlay[data-card-foil="ripple"] { --foil-period: 9000; }
+
+.foil-ripple-a {
+  background: radial-gradient(circle at 26% 24%,
+      transparent 0 calc(8 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.9) calc(8 * var(--foil-pattern-unit)) calc(9.5 * var(--foil-pattern-unit)),
+      transparent calc(9.5 * var(--foil-pattern-unit)) calc(20 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.6) calc(20 * var(--foil-pattern-unit)) calc(21.5 * var(--foil-pattern-unit)),
+      transparent calc(21.5 * var(--foil-pattern-unit)) calc(33 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.35) calc(33 * var(--foil-pattern-unit)) calc(34.5 * var(--foil-pattern-unit)),
+      transparent calc(34.5 * var(--foil-pattern-unit)) calc(47 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.18) calc(47 * var(--foil-pattern-unit)) calc(48.5 * var(--foil-pattern-unit)),
+      transparent calc(48.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 44% 66%,
+      transparent 0 calc(10 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.85) calc(10 * var(--foil-pattern-unit)) calc(11.5 * var(--foil-pattern-unit)),
+      transparent calc(11.5 * var(--foil-pattern-unit)) calc(24 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.55) calc(24 * var(--foil-pattern-unit)) calc(25.5 * var(--foil-pattern-unit)),
+      transparent calc(25.5 * var(--foil-pattern-unit)) calc(39 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.3) calc(39 * var(--foil-pattern-unit)) calc(40.5 * var(--foil-pattern-unit)),
+      transparent calc(40.5 * var(--foil-pattern-unit)) calc(55 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.15) calc(55 * var(--foil-pattern-unit)) calc(56.5 * var(--foil-pattern-unit)),
+      transparent calc(56.5 * var(--foil-pattern-unit)));
+}
+
+.foil-ripple-b {
+  background: radial-gradient(circle at 80% 36%,
+      transparent 0 calc(7 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.85) calc(7 * var(--foil-pattern-unit)) calc(8.5 * var(--foil-pattern-unit)),
+      transparent calc(8.5 * var(--foil-pattern-unit)) calc(18 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.5) calc(18 * var(--foil-pattern-unit)) calc(19.5 * var(--foil-pattern-unit)),
+      transparent calc(19.5 * var(--foil-pattern-unit)) calc(30 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.25) calc(30 * var(--foil-pattern-unit)) calc(31.5 * var(--foil-pattern-unit)),
+      transparent calc(31.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 76% 86%,
+      transparent 0 calc(6 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.8) calc(6 * var(--foil-pattern-unit)) calc(7.5 * var(--foil-pattern-unit)),
+      transparent calc(7.5 * var(--foil-pattern-unit)) calc(16 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.45) calc(16 * var(--foil-pattern-unit)) calc(17.5 * var(--foil-pattern-unit)),
+      transparent calc(17.5 * var(--foil-pattern-unit)) calc(27 * var(--foil-pattern-unit)),
+      rgba(235,225,255,.22) calc(27 * var(--foil-pattern-unit)) calc(28.5 * var(--foil-pattern-unit)),
+      transparent calc(28.5 * var(--foil-pattern-unit)));
+}
+
+.foil-mana-dots {
+  background: radial-gradient(circle at 22% 18%,
+      transparent 0 calc(6 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.955) calc(6 * var(--foil-pattern-unit)) calc(7.5 * var(--foil-pattern-unit)),
+      transparent calc(7.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 64% 26%,
+      transparent 0 calc(7 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.95) calc(7 * var(--foil-pattern-unit)) calc(8.5 * var(--foil-pattern-unit)),
+      transparent calc(8.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 38% 44%,
+      transparent 0 calc(5 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.95) calc(5 * var(--foil-pattern-unit)) calc(6.5 * var(--foil-pattern-unit)),
+      transparent calc(6.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 80% 52%,
+      transparent 0 calc(6 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.95) calc(6 * var(--foil-pattern-unit)) calc(7.5 * var(--foil-pattern-unit)),
+      transparent calc(7.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 16% 62%,
+      transparent 0 calc(7 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.95) calc(7 * var(--foil-pattern-unit)) calc(8.5 * var(--foil-pattern-unit)),
+      transparent calc(8.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 54% 74%,
+      transparent 0 calc(6 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.95) calc(6 * var(--foil-pattern-unit)) calc(7.5 * var(--foil-pattern-unit)),
+      transparent calc(7.5 * var(--foil-pattern-unit))),
+    radial-gradient(circle at 86% 86%,
+      transparent 0 calc(5 * var(--foil-pattern-unit)),
+      rgba(255,255,255,.9) calc(5 * var(--foil-pattern-unit)) calc(6.5 * var(--foil-pattern-unit)),
+      transparent calc(6.5 * var(--foil-pattern-unit)));
+}
+
+.foil-guilloche {
+  background: repeating-radial-gradient(circle at 20% 30%,
+      rgba(230,235,245,0) 0 calc(2 * var(--foil-pattern-unit)),
+      rgba(230,235,245,.55) calc(2 * var(--foil-pattern-unit)) calc(2.6 * var(--foil-pattern-unit))),
+    repeating-radial-gradient(circle at 85% 75%,
+      rgba(230,235,245,0) 0 calc(2.4 * var(--foil-pattern-unit)),
+      rgba(230,235,245,.4) calc(2.4 * var(--foil-pattern-unit)) calc(3 * var(--foil-pattern-unit)));
+}
+
+.foil-ripple-spectrum,
+.foil-mana-sweep,
+.foil-masterpiece-base,
+.foil-masterpiece-spectrum,
+.foil-masterpiece-sweep,
+.foil-first-place-spectrum,
+.foil-first-place-sweep {
+  mix-blend-mode: color-dodge;
+}
+
+.foil-phyrexian {
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: calc(8 * var(--foil-pattern-unit)) calc(6 * var(--foil-pattern-unit));
+  font-family: Inter, sans-serif;
+  font-weight: 600;
+  font-size: calc(13 * var(--foil-pattern-unit));
+  line-height: calc(22 * var(--foil-pattern-unit));
+  letter-spacing: calc(2 * var(--foil-pattern-unit));
+  white-space: pre;
+  color: transparent;
+  background-clip: text;
+}
+
+.foil-ripple-spectrum,
+.foil-step-wash,
+.foil-mana-sweep { --foil-layer-opacity: .45; }
+
+.foil-phyrexian-base,
+.foil-masterpiece-base { --foil-layer-opacity: .12; }
+
+.foil-step-bloom,
+.foil-mana-dots-base,
+.foil-masterpiece-sweep { --foil-layer-opacity: .60; }
+
+.foil-guilloche-base,
+.foil-textured-wash { --foil-layer-opacity: .35; }
+
+.foil-masterpiece-spectrum { --foil-layer-opacity: .25; }
+.foil-first-place-spectrum { --foil-layer-opacity: .20; }
+
+.foil-gold {
+  background: linear-gradient(90deg,
+    #7a5a12, #f5d77a, #c79a2a, #fff1b8, #a8781c,
+    #7a5a12, #f5d77a, #c79a2a, #fff1b8, #a8781c, #7a5a12);
+  background-size: 200% 100%;
+  background-position: calc(var(--foil-phase) * 100%) 50%;
+}
+
+.foil-edge {
+  --foil-edge-width: calc(9 * var(--foil-pattern-unit));
+  --foil-solid-mask: linear-gradient(#000 0 0);
+  /* Intersect the optional moving band with the union of the four edges. */
+  mask:
+    var(--foil-band-mask, var(--foil-solid-mask)),
+    var(--foil-solid-mask) top / 100% var(--foil-edge-width) no-repeat,
+    var(--foil-solid-mask) bottom / 100% var(--foil-edge-width) no-repeat,
+    var(--foil-solid-mask) left / var(--foil-edge-width) 100% no-repeat,
+    var(--foil-solid-mask) right / var(--foil-edge-width) 100% no-repeat;
+  mask-composite: intersect, add, add, add, add;
+}
