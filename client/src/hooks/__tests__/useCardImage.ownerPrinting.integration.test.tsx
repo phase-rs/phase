@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
+import * as engineRuntime from "../../services/engineRuntime";
 import { act, cleanup, fireEvent, render, renderHook, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import init, {
@@ -22,7 +23,8 @@ import { restoreGameState } from "../../game/dispatch";
 import { PrintingPickerModal } from "../../components/deck-builder/PrintingPickerModal";
 import { CardImage } from "../../components/card/CardImage";
 import { CardPreview, type CardHoverInfo } from "../../components/card/CardPreview";
-import { loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
+import { MyDecks } from "../../components/menu/MyDecks";
+import { ACTIVE_DECK_KEY, loadActiveDeck, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
 import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
@@ -145,6 +147,39 @@ function canonicalEntry(name: string, oracleId: string, printingId: string) {
   };
 }
 
+const minstrelName = "The Wandering Minstrel";
+const minstrelOracle = "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc";
+const rograkhName = "Rograkh, Son of Rohgahh";
+const rograkhOracle = "584cee10-f18c-4633-95cc-f2e7a11841ac";
+const rograkhAlias = "ROGRAKH, SON OF ROHGAHH";
+function commanderPrinting(
+  id: string, set: string, collector_number: string, finishes: string[],
+): PrintingEntry {
+  return {
+    ...entries[0], id, set, collector_number, finishes, games: ["paper", "mtgo"],
+    faces: [{ normal: imageUrl(id) }],
+  };
+}
+const minstrelCanonical = commanderPrinting("77bc419d-ff69-4e7c-afe6-faca383a5ed7", "fin", "249", ["nonfoil", "foil"]);
+const minstrelFoil = commanderPrinting("f39b9892-9b82-4dea-bae0-e1735618341e", "fin", "403", ["nonfoil", "foil"]);
+const rograkhCanonical = commanderPrinting("a4fab67f-00c2-4125-9262-d21a29411797", "cmr", "197", ["nonfoil", "foil"]);
+const rograkhEtched = commanderPrinting("c7e7c27a-47e4-47d1-90b3-88a936839cbc", "cmr", "575", ["etched"]);
+const gandalfName = "Gandalf the Grey";
+const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
+const gandalfPinned = commanderPrinting("e2b975e6-e709-481f-bfbc-41a832508283", "ltr", "207", ["nonfoil", "foil"]);
+const gandalfPicked = commanderPrinting("d0ff7dea-1ed2-4987-b42a-6d1d8c493f5a", "ltr", "322", ["nonfoil", "foil"]);
+
+const ardennName = "Ardenn, Intrepid Archaeologist";
+const ardennOracle = "7c521612-21c6-4c4b-b10e-66e70928609b";
+const wilsonName = "Wilson, Refined Grizzly";
+const wilsonOracle = "d2766fd7-5cf9-4037-9f34-9ae3982c613a";
+const giantsName = "Raised by Giants";
+const giantsOracle = "1682cf24-17a3-49ad-8b6f-9b7f13ebf53c";
+const ardennEtchedPrinting = commanderPrinting("6eb712a0-b648-460b-8d3d-7d920ed11a8c", "cmr", "549", ["etched"]);
+const wilsonFoilPrinting = commanderPrinting("fb3ebc0c-ae58-46c9-addc-a91d32201a95", "clb", "411", ["nonfoil", "foil"]);
+const giantsFoilPrinting = commanderPrinting("11c93414-935e-462b-ad89-27ca21d01bf9", "clb", "250", ["nonfoil", "foil"]);
+const giantsEtchedPrinting = commanderPrinting("dc9caae7-fb67-42bf-bee0-b935a1b88d79", "clb", "520", ["etched"]);
+
 function response(input: string) {
   if (new URL(input, document.baseURI).pathname.endsWith("/scryfall-printings-singletons.json")) {
     return Response.json({
@@ -156,6 +191,9 @@ function response(input: string) {
     return Response.json({
       [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
       [palinchronOracle]: [palinchronDigital, palinchronPaper],
+      [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
+      [gandalfOracle]: [gandalfPinned, gandalfPicked],
+      [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
       [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
     });
   }
@@ -168,6 +206,16 @@ function response(input: string) {
     [medallionOracle]: canonicalEntry("Pearl Medallion", medallionOracle, normalMedallionPrinting.id),
     [witnessOracle]: canonicalEntry(witnessName, witnessOracle, witnessPrinting.id),
     [huatliOracle]: canonicalEntry(huatliName, huatliOracle, huatliId),
+    [minstrelOracle]: canonicalEntry(minstrelName, minstrelOracle, minstrelCanonical.id),
+    [gandalfOracle]: canonicalEntry(gandalfName, gandalfOracle, gandalfPinned.id),
+    [gandalfName.toLowerCase()]: {
+      ...canonicalEntry(gandalfName, gandalfOracle, gandalfPinned.id), cmc: 5,
+    },
+    [rograkhOracle]: canonicalEntry(rograkhName, rograkhOracle, rograkhCanonical.id),
+    [rograkhName.toLowerCase()]: { ...canonicalEntry(rograkhName, rograkhOracle, rograkhCanonical.id), cmc: 0 },
+    [ardennName.toLowerCase()]: { ...canonicalEntry(ardennName, ardennOracle, ardennEtchedPrinting.id), cmc: 3 },
+    [wilsonName.toLowerCase()]: { ...canonicalEntry(wilsonName, wilsonOracle, wilsonFoilPrinting.id), cmc: 2 },
+    [giantsName.toLowerCase()]: { ...canonicalEntry(giantsName, giantsOracle, giantsEtchedPrinting.id), cmc: 6 },
   });
   if (input.includes("card-data.json")) return Response.json({ forest });
   return new Response(null, { status: 404 });
@@ -1387,3 +1435,403 @@ it.each([true, false])("uses the viewer toggle for delivered art, automatic=%s",
   act(() => usePreferencesStore.setState({ showOwnerPrintings: false }));
   await waitFor(() => expect(tile.img()?.getAttribute("src")).toBe("/viewer.jpg"));
 });
+
+const commanderState = () => get_game_state().state as GameState;
+
+function designatedObjects(state: GameState, zone: "command_zone" | "battlefield") {
+  return state[zone]?.map((id) => state.objects[id])
+    .filter((object) => object.owner === 0 && object.is_commander) ?? [];
+}
+
+async function expectCommanderArt(
+  object: GameObject,
+  expected: CardPrinting | undefined,
+  imageId: string,
+  overlay?: string,
+) {
+  const stamped = expected?.finish ? { ...expected, resolved_finish: expected.finish } : expected;
+  expect(object.printing).toEqual(stamped);
+  if (stamped) expect(object).toHaveProperty("base_printing", stamped);
+  else expect(object).not.toHaveProperty("base_printing");
+  const url = expected ? `/commander-${imageId}.jpg` : imageUrl(imageId);
+  if (expected) install(imageId, url);
+  else {
+    useConnectivityStore.setState({ forcedOffline: false });
+    expect(await fetchCardImageByOracleId(rograkhOracle, object.name)).toBe(url);
+  }
+  const tile = render(<CardImage cardName={object.name} {...imageProps(object)} />);
+  try {
+    const image = await waitFor(() => {
+      const node = within(tile.container).getByRole<HTMLImageElement>("img", { name: object.name });
+      expect(node).toHaveAttribute("src", url);
+      return node;
+    });
+    Object.defineProperties(image, {
+      complete: { value: true }, currentSrc: { value: image.src },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+      decode: { value: async () => {} },
+    });
+    fireEvent.load(image);
+    if (overlay) {
+      await waitFor(() => expect(image.nextElementSibling).toHaveAttribute("data-card-foil", overlay));
+    } else {
+      expect(tile.container.querySelector("[data-card-foil]")).toBeNull();
+    }
+  } finally {
+    tile.unmount();
+    if (!expected) useConnectivityStore.setState({ forcedOffline: true });
+  }
+}
+
+const standardFoil = { foil: "standard" } as const;
+const minstrelExpected: CardPrinting = { set_code: "fin", collector_number: "403", finish: standardFoil };
+const rograkhExpected: CardPrinting = { set_code: "cmr", collector_number: "575", finish: "etched" };
+const rograkhDefault: CardPrinting = { set_code: "cmr", collector_number: "197" };
+const rograkhFoil: CardPrinting = { ...rograkhDefault, finish: standardFoil };
+
+it("shows and launches the saved Gandalf picker choice over a competing pin", async () => {
+  const deckName = "Saved Gandalf picker choice";
+  const pin = { scryfallId: gandalfPinned.id, setCode: "ltr", collectorNumber: "207" };
+  for (const printing of [gandalfPinned, gandalfPicked]) {
+    locations.set(
+      encodeCandidateKey("english_printing", [printing.id, 0, "art_crop", "art_crop"]),
+      `/gandalf-${printing.collector_number}-crop.jpg`,
+    );
+  }
+
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards(gandalfName, "Island", "Mountain")));
+  await resetSavedDeckLibraryForTests();
+  installFifoWebLocks();
+  try {
+    usePreferencesStore.getState().setArtOverride(gandalfOracle, pin);
+    const seed = renderHook(() => useDeckBuilder({
+      format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      seed.result.current.handleImport(parseMtgaDeck(`Commander\n1 ${gandalfName}\nDeck\n50 Island\n49 Mountain`));
+      seed.result.current.handleDeckNameChange(deckName);
+    });
+    await act(async () => expect(await seed.result.current.handleSave()).toBe("saved"));
+    seed.unmount();
+
+    const editor = render(<MemoryRouter>
+      <DeckBuilder format="Commander" onFormatChange={vi.fn()} initialDeckName={deckName}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()} />
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: `Choose art for ${gandalfName}` }));
+    const picker = await screen.findByRole("dialog", { name: "Choose Art" });
+    fireEvent.click(await within(picker).findByRole("button", { name: /#322/ }));
+    fireEvent.click(within(picker).getByRole("button", { name: "Foil" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(loadSavedDeck(deckName)?.commander).toEqual([{
+      name: gandalfName, sourcePrinting: { setCode: "ltr", collectorNumber: "322", selection: "explicit" },
+      finishIntent: "foil",
+    }]));
+    editor.unmount();
+
+    const library = render(<MemoryRouter><MyDecks mode="manage" /></MemoryRouter>);
+    const title = await screen.findByText(deckName);
+    expect(title).toBeVisible();
+    const tile = title.closest('[role="button"]');
+    await waitFor(() => expect(tile?.querySelector('img[alt=""]')).toHaveAttribute("src", "/gandalf-322-crop.jpg"));
+    library.unmount();
+    expect(usePreferencesStore.getState().artOverrides[gandalfOracle]).toEqual(pin);
+
+    const player = await submitParsedDeck(loadSavedDeck(deckName)!);
+    await adapter.initializeGame({ player, opponent: player }, FORMAT_DEFAULTS.Commander, 2, undefined, 0);
+    const state = commanderState();
+    expect(state.waiting_for.type).toBe("MulliganDecision");
+    // CR 903.6: Each player's designated commander starts in the command zone.
+    const commanders = designatedObjects(state, "command_zone");
+    expect(commanders.map(({ name }) => name)).toEqual([gandalfName]);
+    await expectCommanderArt(
+      commanders[0], { set_code: "ltr", collector_number: "322", finish: standardFoil }, gandalfPicked.id, "standard",
+    );
+  } finally {
+    cleanup();
+    uninstallWebLocks();
+    await resetSavedDeckLibraryForTests();
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each([
+  { name: minstrelName, set: "FIN", collector: "403", marker: "*F*", main: "50 Forest\n49 Island",
+    image: minstrelFoil.id, printing: minstrelExpected, overlay: "standard" },
+  { name: rograkhName, set: "CMR", collector: "575", marker: "*E*", main: "99 Mountain",
+    image: rograkhEtched.id, printing: rograkhExpected, overlay: "etched" },
+])("casts the saved printing of $name and renders it after resolution", async (fixture) => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  const cards = await realFinishCards(fixture.name, "Island", "Mountain");
+  load_card_database(JSON.stringify(cards));
+  const key = "Saved printed commander";
+  const saved = parseMtgaDeck(`Commander\n1 ${fixture.name} (${fixture.set}) ${fixture.collector} ${fixture.marker}\nDeck\n${fixture.main}`);
+  localStorage.setItem(STORAGE_KEY_PREFIX + key, JSON.stringify({ ...saved, format: "Commander" }));
+  localStorage.setItem(ACTIVE_DECK_KEY, key);
+  const seed = vi.spyOn(Math, "random").mockReturnValue(42 / Number.MAX_SAFE_INTEGER);
+  try {
+    const active = loadActiveDeck();
+    expect(active).toBeTruthy();
+    const player = await submitParsedDeck(active!, plain);
+    await adapter.initializeGame({ player, opponent: player }, FORMAT_DEFAULTS.Commander, 2, undefined, 0);
+    expect(commanderState().waiting_for.type).toBe("MulliganDecision");
+    for (const actor of [0, 1]) {
+      const actions = await adapter.getLegalActionsForViewer(actor);
+      const keep = actions.actions.find((action) => action.type === "MulliganDecision" && action.data.choice.type === "Keep");
+      expect(keep).toBeDefined();
+      await adapter.submitAction(keep!, actor);
+    }
+
+    const ownerMain = () => {
+      const state = commanderState();
+      return state.waiting_for.type === "Priority" && state.active_player === 0
+        && state.priority_player === 0 && state.phase === "PreCombatMain" && state.stack.length === 0;
+    };
+    async function advanceToMain(afterTurn = 0) {
+      for (let steps = 0; steps < 90; steps++) {
+        const state = commanderState();
+        if (ownerMain() && state.turn_number > afterTurn) return;
+        const discard = state.waiting_for.type === "DiscardToHandSize" ? state.waiting_for.data : undefined;
+        const actor = discard?.player ?? state.priority_player;
+        const choices = (await adapter.getLegalActionsForViewer(actor)).actions;
+        const action = choices.find(({ type }) => type === "PassPriority")
+          ?? choices.find(({ type }) => type === "DeclareAttackers" || type === "DeclareBlockers" || type === "SelectCards");
+        expect(action, JSON.stringify(state.waiting_for)).toBeDefined();
+        await adapter.submitAction(action!, actor);
+      }
+      throw new Error("owner main phase was not reached");
+    }
+    await advanceToMain();
+    const [commander] = designatedObjects(commanderState(), "command_zone");
+    expect(commander.name).toBe(fixture.name);
+    if (fixture.name === minstrelName) {
+      for (const land of ["Forest", "Island"]) {
+        const state = commanderState();
+        const action = (await adapter.getLegalActionsForViewer(0)).actions.find((choice) =>
+          choice.type === "PlayLand" && state.objects[choice.data.object_id].name === land,
+        );
+        expect(action, `play ${land} on turn ${state.turn_number}`).toBeDefined();
+        await adapter.submitAction(action!, 0);
+        if (land === "Forest") await advanceToMain(state.turn_number);
+      }
+      const state = commanderState();
+      const lands = state.battlefield.map((id) => state.objects[id]).filter((object) => object.owner === 0);
+      expect(lands.map(({ name }) => name)).toEqual(["Forest", "Island"]);
+      for (const land of lands) {
+        const legal = await adapter.getLegalActionsForViewer(0);
+        const mana = [...legal.actions, ...(legal.legalActionsByObject?.[land.id] ?? [])].find((action) =>
+          (action.type === "TapLandForMana" || action.type === "ActivateManaSource")
+          && action.data.selection.source.object_id === land.id,
+        );
+        expect(mana).toBeDefined();
+        await adapter.submitAction(mana!, 0);
+        expect(commanderState().objects[land.id].tapped).toBe(true);
+      }
+      expect(commanderState().players[0].mana_pool.mana.map(({ color }) => color)).toEqual(["Green", "Blue"]);
+    }
+
+    const cast = (await adapter.getLegalActionsForViewer(0)).actions.find((action) =>
+      action.type === "CastSpell" && action.data.object_id === commander.id,
+    );
+    expect(cast).toBeDefined();
+    await adapter.submitAction(cast!, 0);
+    const committed = commanderState();
+    expect(committed.stack).toHaveLength(1);
+    expect(committed.objects[committed.stack[0].source_id].name).toBe(fixture.name);
+    expect(committed.players[0].mana_pool.mana).toHaveLength(0);
+    for (let passes = 0; passes < 2; passes++) {
+      const actor = commanderState().priority_player;
+      const pass = (await adapter.getLegalActionsForViewer(actor)).actions.find((action) => action.type === "PassPriority");
+      expect(pass).toBeDefined();
+      await adapter.submitAction(pass!, actor);
+    }
+    expect(ownerMain()).toBe(true);
+    const [permanent] = designatedObjects(commanderState(), "battlefield");
+    expect(permanent.name).toBe(fixture.name);
+    await expectCommanderArt(permanent, fixture.printing, fixture.image, fixture.overlay);
+    await expectCommanderArt(commander, fixture.printing, fixture.image, fixture.overlay);
+  } finally {
+    seed.mockRestore();
+    localStorage.removeItem(ACTIVE_DECK_KEY);
+    localStorage.removeItem(STORAGE_KEY_PREFIX + key);
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it.each([rograkhName, rograkhAlias])("launches both copies of %s with default art in Commander Draft", async (first) => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards(rograkhName, "Mountain")));
+  try {
+    expect(await adapter.getCardFaceData(first)).toMatchObject({ round_trip_name: rograkhName });
+    const parsed = parseMtgaDeck(`Commander\n1 ${first} (CMR) 197 *F*\n1 ${rograkhName} (CMR) 575 *E*\nDeck\n58 Mountain`);
+    const player = await submitParsedDeck(parsed, plain);
+    expect(player.commander).toEqual([first, rograkhName]);
+    expect(player.printings).toBeUndefined();
+    await adapter.initializeGame({ player, opponent: player, ai_decks: [player] }, FORMAT_DEFAULTS.CommanderDraft, 3, undefined, 0);
+    const placed = designatedObjects(commanderState(), "command_zone");
+    expect(placed.map(({ name }) => name)).toEqual([rograkhName, rograkhName]);
+    expect(placed[0].id).not.toBe(placed[1].id);
+    for (const object of placed) {
+      await expectCommanderArt(object, undefined, rograkhCanonical.id, undefined);
+    }
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+function savePairFromEditor(first: string, second: string, main: string) {
+  const title = "Editor pairing";
+  const key = STORAGE_KEY_PREFIX + title;
+  localStorage.setItem(key, JSON.stringify({
+    ...parseMtgaDeck(`Deck\n${first}\n${second}\n${main}`), format: "Commander",
+  }));
+  const renderEditor = () => render(
+    <MemoryRouter>
+      <DeckBuilder
+        format="Commander" onFormatChange={() => {}} initialDeckName={title}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={() => {}} onResetSearch={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const editor = renderEditor();
+  return { title, key, editor, renderEditor };
+}
+
+it.each([
+  {
+    labels: [ardennName, rograkhName], main: "49 Plains\n49 Mountain", lines: [
+      `1 ${ardennName} (CMR) 549 *E*`, `1 ${rograkhName} (CMR) 197`,
+    ],
+    printings: [{ set_code: "cmr", collector_number: "549", finish: "etched" }, rograkhFoil],
+    art: [ardennEtchedPrinting.id, rograkhCanonical.id],
+    view: "Stack" as const,
+  },
+  {
+    labels: [wilsonName, giantsName], main: "98 Forest", lines: [
+      `1 ${wilsonName} (CLB) 411 *F*`, `1 ${giantsName} (CLB) 250`,
+    ],
+    printings: [
+      { set_code: "clb", collector_number: "411", finish: standardFoil },
+      { set_code: "clb", collector_number: "250", finish: standardFoil },
+    ],
+    art: [wilsonFoilPrinting.id, giantsFoilPrinting.id],
+    view: "List" as const,
+  },
+])("saves and places the printed commanders from real $view controls", async ({ labels, main, lines, printings, art, view }) => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards("Plains", "Mountain", ...labels)));
+  installFifoWebLocks();
+  try {
+    await resetSavedDeckLibraryForTests();
+    expect(await engineRuntime.commanderPartnerCandidates(labels[0], [labels[1]], [])).toEqual([labels[1]]);
+    const { editor, title, key, renderEditor } = savePairFromEditor(lines[0], lines[1], main);
+    if (view === "Stack") fireEvent.click(screen.getByRole("button", { name: "Stack view" }));
+    for (const label of labels) {
+      fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^Make ${label}.* the commander$`) }));
+      await waitFor(() => expect(document.querySelector(`[data-commander-row][data-card-name="${label.toLowerCase()}"]`)).toBeVisible());
+    }
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-commander-row]"));
+    expect(rows.map((row) => row.dataset.cardName)).toEqual(
+      (view === "Stack" ? [...labels].reverse() : labels).map((label) => label.toLowerCase()),
+    );
+    const second = rows.find((row) => row.dataset.cardName === labels[1].toLowerCase())!;
+    fireEvent.contextMenu(second);
+    const menu = screen.getByRole("menu", { name: labels[1] });
+    expect(await within(menu).findByRole("menuitemradio", { name: "Normal" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Foil" }));
+    expect(menu).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: /^Saved/ }, { timeout: 5000 });
+    editor.unmount();
+    const reopened = renderEditor();
+    const reopenLabel = `${printings[0].set_code.toUpperCase()} ${printings[0].collector_number} · ${view === "Stack" ? "Etched" : "Foil"}`;
+    await screen.findByText(reopenLabel);
+    const deck = loadSavedDeck(title)!;
+    reopened.unmount();
+
+    const player = await submitParsedDeck(deck, plain);
+    expect(player.commander).toEqual(labels);
+    await adapter.initializeGame({ player, opponent: player }, FORMAT_DEFAULTS.Commander, 2, undefined, 0);
+    const placed = designatedObjects(commanderState(), "command_zone");
+    expect(placed.map(({ name }) => name)).toEqual(labels);
+    for (const [index, object] of placed.entries()) {
+      const printing = printings[index] as CardPrinting;
+      await expectCommanderArt(object, printing, art[index], printing.finish === "etched" ? "etched" : "standard");
+    }
+    expect(player.printings).toEqual(labels.map((name, index) => ({
+      name, section: "commander", count: 1, printing: printings[index],
+    })));
+    expect(deck.commander).toEqual(labels.map((name, index) => ({
+      name,
+      sourcePrinting: { setCode: printings[index].set_code, collectorNumber: printings[index].collector_number },
+      finishIntent: index === 0 && view === "Stack" ? "etched" : "foil",
+    })));
+    localStorage.removeItem(key);
+  } finally {
+    uninstallWebLocks();
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+it("places an imported CLB 520 etched Background", async () => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards(wilsonName, giantsName)));
+  try {
+    const deck = parseMtgaDeck(`Commander\n1 ${wilsonName} (CLB) 411 *F*\n1 ${giantsName} (CLB) 520 *E*\nDeck\n98 Forest`);
+    const player = await submitParsedDeck(deck, plain);
+    await adapter.initializeGame({ player, opponent: player }, FORMAT_DEFAULTS.Commander, 2, undefined, 0);
+    const placed = designatedObjects(commanderState(), "command_zone");
+    expect(placed.map(({ name }) => name)).toEqual([wilsonName, giantsName]);
+    await expectCommanderArt(placed[0], { set_code: "clb", collector_number: "411", finish: standardFoil }, wilsonFoilPrinting.id, "standard");
+    await expectCommanderArt(placed[1], { set_code: "clb", collector_number: "520", finish: "etched" }, giantsEtchedPrinting.id, "etched");
+  } finally {
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);
+
+
+it("drops a real affirmative pairing answer after the editor removes the first designation", async () => {
+  const adapter = getSharedAdapter();
+  await adapter.warmCardDatabase();
+  load_card_database(JSON.stringify(await realFinishCards(ardennName, rograkhName)));
+  const realPairing = engineRuntime.commanderPartnerCandidates;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const answered = vi.fn();
+  const delivered = vi.fn();
+  const pairing = vi.spyOn(engineRuntime, "commanderPartnerCandidates").mockImplementation(async (...args) => {
+    const names = await realPairing(...args);
+    answered(names);
+    await blocked;
+    delivered(names);
+    return names;
+  });
+  try {
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    const listed = parseMtgaDeck(`Commander\n1 ${ardennName} (CMR) 549 *E*\nDeck\n1 ${rograkhName} (CMR) 197\n49 Mountain\n49 Plains`);
+    act(() => result.current.handleImport(listed));
+    await waitFor(() => expect(result.current.isCommanderEligible(rograkhName)).toBe(true));
+    act(() => result.current.handleSetCommander(listed.main[0]));
+    await waitFor(() => expect(answered).toHaveBeenCalledWith([rograkhName]));
+    act(() => result.current.handleRemoveCommander(result.current.commanderTargets[0]));
+    const before = { deck: result.current.currentDeck, targets: result.current.commanderTargets, dirty: result.current.dirty };
+    await act(async () => release());
+    expect(delivered).toHaveBeenCalledWith([rograkhName]);
+    expect({ deck: result.current.currentDeck, targets: result.current.commanderTargets, dirty: result.current.dirty }).toEqual(before);
+  } finally {
+    release();
+    pairing.mockRestore();
+    load_card_database(JSON.stringify({ forest }));
+  }
+}, 60_000);

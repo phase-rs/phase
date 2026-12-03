@@ -445,6 +445,9 @@ pub(crate) fn resolve_explore_effect(
             selectable_cards: vec![top_card_id],
             cards: vec![top_card_id],
             keep_count: 1,
+            // CR 701.44a + CR 701.20a: the explored card is revealed to all
+            // players and at most one is kept, so the count is already public.
+            public_keep_count: Some(1),
             up_to: true,
             kept_destination: Some(crate::types::zones::Zone::Library),
             rest_destination: Some(crate::types::zones::Zone::Graveyard),
@@ -459,6 +462,9 @@ pub(crate) fn resolve_explore_effect(
             source_id: Some(ability.source_id),
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         events.push(GameEvent::EffectResolved {

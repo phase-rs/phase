@@ -2343,20 +2343,34 @@ fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
 
 /// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
 /// before their target filters lose that grammatical distinction.
-pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
-    (
-        tag::<_, _, OracleError<'_>>("sacrifice "),
-        alt((
-            tag("them"),
-            preceded(
-                tag("those "),
-                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
-            ),
-        )),
-        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+pub(super) fn countless_plural_sacrifice_referent(
+    lower: &str,
+) -> OracleResult<'_, Option<crate::parser::oracle_target::AnaphorNoun>> {
+    use crate::parser::oracle_target::AnaphorNoun;
+    preceded(
+        tag("sacrifice "),
+        terminated(
+            alt((
+                value(None, tag("them")),
+                preceded(
+                    tag("those "),
+                    alt((
+                        value(Some(AnaphorNoun::Token), tag("tokens")),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Creature)),
+                            tag("creatures"),
+                        ),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Permanent)),
+                            tag("permanents"),
+                        ),
+                    )),
+                ),
+            )),
+            peek(alt((tag(" "), tag("."), eof))),
+        ),
     )
-        .parse(lower.trim_start())
-        .is_ok()
+    .parse(lower.trim_start())
 }
 
 pub(super) fn discard_is_random(after_discard: &str) -> bool {
@@ -3006,9 +3020,16 @@ pub(super) fn parse_targeted_action_ast(
         // CR 115.1 + Whitemane Lion ruling: Use `parse_target_with_syntax` so
         // the "target"-keyword vs descriptor discriminator flows back from
         // this parse alone, with no cross-clause residue to clear.
-        let (mut target, target_syntax, _count_for_shape) = match counted_return {
-            Some((target, c)) => (target, TargetSyntax::TargetKeyword, c),
-            None => {
+        let condition_pool = super::intervening_if_return_pool(target_text, ctx);
+        let returns_condition_pool = condition_pool.is_some();
+        let (mut target, target_syntax, _count_for_shape) = match (counted_return, condition_pool) {
+            (Some((target, c)), _) => (target, TargetSyntax::TargetKeyword, c),
+            (None, Some(pool)) => (
+                pool,
+                TargetSyntax::Descriptor,
+                QuantityExpr::Fixed { value: 0 },
+            ),
+            (None, None) => {
                 // CR 400.7j + CR 608.2c + CR 608.2d: "return the other to the
                 // battlefield tapped" immediately after this ability's OWN
                 // cost-paid exile choice (Coin of Fate). "The other" is the
@@ -3108,6 +3129,7 @@ pub(super) fn parse_targeted_action_ast(
         // when the printed phrase is singular. Lower it through the existing
         // set-wide ChangeZoneAll path so copied ETB abilities return every card.
         let is_mass = is_mass
+            || returns_condition_pool
             || count.is_some()
             || (returns_to_hand && matches!(&target, TargetFilter::ExiledBySource));
         let origin = super::infer_origin_zone(rest_lower)
@@ -3138,7 +3160,7 @@ pub(super) fn parse_targeted_action_ast(
         // stamp when `parse_type_phrase_folding` did not already capture the origin zone
         // itself ("... creature card from your graveyard" parses the zone + owner
         // inline) — re-stamping an already-zoned filter would double-scope it.
-        let target = if target.extract_in_zone().is_none() {
+        let target = if !returns_condition_pool && target.extract_in_zone().is_none() {
             super::add_inferred_origin_constraints_to_target(target, origin, rest_lower)
         } else {
             target
@@ -5241,6 +5263,8 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         },
         SearchCreationImperativeAst::ExileTopLookedAt {
             player,
@@ -8711,6 +8735,32 @@ fn parse_flip_permanent_subject(input: &str) -> OracleResult<'_, FlipSubjectAnap
     Ok((input, anaphor))
 }
 
+fn parse_copy_all_controlled_stack_entries(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (input, _) = tag("all ").parse(input)?;
+    let (input, filter) = alt((
+        value(
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                ],
+            },
+            tag("spells"),
+        ),
+        value(
+            TargetFilter::StackAbility {
+                controller: Some(ControllerRef::You),
+                tag: None,
+                kind: None,
+            },
+            preceded(opt(tag("other ")), tag("activated and triggered abilities")),
+        ),
+    ))
+    .parse(input)?;
+    let (input, _) = tag(" you control").parse(input)?;
+    Ok((input, filter))
+}
+
 pub(super) fn parse_utility_imperative_ast(
     text: &str,
     lower: &str,
@@ -8825,6 +8875,28 @@ pub(super) fn parse_utility_imperative_ast(
                                 ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
+                            retarget,
+                            additional_modifications,
+                        });
+                    }
+                }
+                // CR 608.2h + CR 707.10: enumerate the controlled stack entries
+                // at resolution and bind each member as the copy's parent target.
+                if let Ok((rem, filter)) = parse_copy_all_controlled_stack_entries(rest_lower) {
+                    let retarget = if rem.trim().is_empty() {
+                        Some(CopyRetargetPermission::KeepOriginalTargets)
+                    } else if super::sequence::recognize_copy_retarget_clause(rem.trim()) {
+                        Some(CopyRetargetPermission::MayChooseNewTargets)
+                    } else {
+                        None
+                    };
+                    if let Some(retarget) = retarget {
+                        ctx.pending_repeat_for = Some(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter },
+                        });
+                        return Some(UtilityImperativeAst::Copy {
+                            target: TargetFilter::ParentTarget,
                             multi_target: None,
                             retarget,
                             additional_modifications,
@@ -9535,6 +9607,16 @@ fn parse_attach_recipient<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetF
         {
             return (bound, &trimmed[lower.len()..]);
         }
+        // CR 608.2c + CR 702.5d + CR 508.3e: a "that player" host names the
+        // player the trigger is about — an Aura that can enchant a player is
+        // attached to that player ("Whenever a player attacks you, you may
+        // attach this Aura to that player", Archnemesis). Without a player
+        // referent the phrase keeps its established recipient parse.
+        if parse_that_player_attach_recipient(lower.trim()).is_ok() {
+            if let Some(player) = super::subject::attach_player_anaphor(ctx) {
+                return (player, &trimmed[lower.len()..]);
+            }
+        }
     }
     (target, rest)
 }
@@ -9557,6 +9639,16 @@ fn parse_gendered_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
 
 fn parse_neuter_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
     all_consuming(|i| parse_word_bounded(i, "it")).parse(input)
+}
+
+/// The whole-phrase "that player" attach recipient (an optional sentence-final
+/// period is tolerated, as the recipient text may carry it).
+fn parse_that_player_attach_recipient(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(terminated(
+        |i| parse_word_bounded(i, "that player"),
+        opt(tag(".")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 301.5: Resolve an Attach effect's `attachment` argument.
@@ -11049,8 +11141,12 @@ pub(super) fn parse_put_ast(
         }
     }
 
-    if let Some((effect, choice_count, enters_under)) =
-        super::try_parse_put_zone_change_parts(lower, text, ctx)
+    if let Some(super::PutZoneChangeParts {
+        effect,
+        choice_count,
+        enters_under,
+        attach_host,
+    }) = super::try_parse_put_zone_change_parts(lower, text, ctx)
     {
         // CR 110.2a: the control clause is bound by the seam that owns the
         // destination text and returned alongside the `Effect`, so the AST
@@ -11146,6 +11242,7 @@ pub(super) fn parse_put_ast(
                     up_to,
                     choice_count: choice_count.map(Box::new),
                     enter_with_counters,
+                    attach_host,
                 })
             }
             _ => None,
@@ -11258,7 +11355,15 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             up_to,
             choice_count: _,
             enter_with_counters,
+            attach_host,
         } => {
+            // CR 303.4i: a host is installed as an `Attach` sub by
+            // `lower_imperative_family_ast`, the only producer of this AST's
+            // lowering, which intercepts every `attach_host: Some(_)` first.
+            debug_assert!(
+                attach_host.is_none(),
+                "put attach host must be lowered by lower_imperative_family_ast"
+            );
             // CR 110.2a: fail closed. This lowering receives NO text, which
             // is exactly why `EntersUnderSpec::UnboundAnaphor` carries the
             // possessor — the printed clause is recoverable here without a
@@ -14244,12 +14349,10 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
         return TargetFilter::TriggeringPlayer;
     }
 
-    match &ctx.subject {
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
-        _ => TargetFilter::ParentTarget,
+    if super::subject::trigger_subject_is_player(ctx) {
+        TargetFilter::TriggeringPlayer
+    } else {
+        TargetFilter::ParentTarget
     }
 }
 
@@ -19272,6 +19375,63 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         // Intercepted here (rather than in lower_zone_counter_ast which returns
         // a bare Effect) because the chain requires a sub_ability linkage that
         // only ParsedEffectClause can express.
+        // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield attached
+        // to it" inside a per-member iteration (Liberated Livestock). The bare
+        // `Effect` lowering cannot carry the Attach sub — nest it here exactly
+        // as the `ReturnToBattlefield { attach_host: Some(_) }` arm does, so
+        // assembly forwards the moved object into the `Attach`.
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin,
+            destination,
+            target,
+            enters_under,
+            enter_tapped,
+            enter_transformed,
+            enters_attacking,
+            up_to,
+            choice_count,
+            enter_with_counters,
+            attach_host: Some(host),
+        }) => {
+            // CR 110.2a: fail closed before the attachment is installed; an
+            // executable Attach beneath an honest gap would attach a permanent
+            // that never entered the battlefield.
+            if let Some(p) = enters_under.unbound_possessor() {
+                return parsed_clause(Effect::unimplemented(
+                    "change_zone_enters_under_anaphor",
+                    p.printed_clause(),
+                ));
+            }
+            let multi_target = choice_count.as_deref().cloned();
+            let mut clause = parsed_clause(lower_put_ast(PutImperativeAst::ZoneChange {
+                origin,
+                destination,
+                target,
+                enters_under,
+                enter_tapped,
+                enter_transformed,
+                enters_attacking,
+                up_to,
+                choice_count,
+                enter_with_counters,
+                attach_host: None,
+            }));
+            clause.multi_target = multi_target;
+            // CR 701.3a: the moved object is SelfRef; the host is the iterated
+            // member captured on the IR.
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: host,
+                    // The attachment is the moved object; only the host is chosen.
+                    selection: AttachSelection::AtResolution {
+                        count: AttachCardinality::One,
+                    },
+                },
+            )));
+            clause
+        }
         ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
             origin,
             destination,
@@ -19283,6 +19443,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             up_to,
             choice_count: Some(choice_count),
             enter_with_counters,
+            attach_host: None,
         }) => {
             let effect = lower_put_ast(PutImperativeAst::ZoneChange {
                 origin,
@@ -19295,6 +19456,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 up_to,
                 choice_count: Some(choice_count.clone()),
                 enter_with_counters,
+                attach_host: None,
             });
             let mut clause = parsed_clause(effect);
             clause.multi_target = Some(*choice_count);
@@ -23609,6 +23771,59 @@ mod tests {
                     count: AttachCardinality::One
                 },
             }
+        );
+    }
+
+    /// CR 608.2c + CR 702.5d: "that player" in a player-subject attack trigger
+    /// is the attacking player, so the Aura's host is `TriggeringPlayer` — not
+    /// the object-only `ParentTarget` it used to fall through to.
+    #[test]
+    fn archnemesis_attaches_to_the_attacking_player() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Enchant opponent\nWhenever you attack enchanted player, that player loses 2 life. You draw a card and gain 2 life.\nWhenever a player attacks you, you may attach this Aura to that player.",
+            "Archnemesis",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let drain = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Archnemesis attack-enchanted-player execute");
+        assert!(
+            matches!(
+                &*drain.effect,
+                Effect::LoseLife {
+                    target: Some(TargetFilter::DefendingPlayer {
+                        reading: AttackRelationReading::AsDeclared
+                    }),
+                    ..
+                }
+            ),
+            "first trigger unchanged, got {:?}",
+            drain.effect
+        );
+
+        let attach_trigger = &parsed.triggers[1];
+        assert!(
+            attach_trigger.optional,
+            "\"you may\" makes the attach optional"
+        );
+        let attach = attach_trigger
+            .execute
+            .as_deref()
+            .expect("Archnemesis attacks-you execute");
+        assert!(
+            matches!(
+                &*attach.effect,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: TargetFilter::TriggeringPlayer,
+                    ..
+                }
+            ),
+            "got {:?}",
+            attach.effect
         );
     }
 
@@ -36206,5 +36421,60 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&opponent_scope),
             "a controller-only Typed is a player read"
         );
+    }
+}
+
+#[cfg(test)]
+mod put_attach_host_lowering_tests {
+    use super::*;
+    use crate::types::ability::{AttachCardinality, AttachSelection};
+
+    fn counted_put(attach_host: Option<TargetFilter>) -> ImperativeFamilyAst {
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::Typed(TypedFilter::default()),
+            enters_under: EntersUnderSpec::Default,
+            enter_tapped: false,
+            enter_transformed: false,
+            enters_attacking: false,
+            up_to: true,
+            choice_count: Some(Box::new(MultiTargetSpec::fixed(0, 2))),
+            enter_with_counters: Vec::new(),
+            attach_host,
+        })
+    }
+
+    /// CR 303.4i + CR 608.2c: a counted put with the member host keeps
+    /// its resolution-choice cardinality AND gains the `Attach` sub. The host
+    /// arm intercepts every `attach_host: Some(_)` whatever its
+    /// `choice_count`, so dropping `multi_target` would lower a counted put as
+    /// a single pick. Synthetic: no printed card has a counted put onto an
+    /// iteration member; the nearest printed card is Stormkeld Curator ("you
+    /// may put any number of Aura cards from your graveyard and/or hand onto
+    /// the battlefield attached to it"), a counted put with a self host.
+    #[test]
+    fn counted_put_with_member_host_keeps_multi_target_and_attach() {
+        let hosted = lower_imperative_family_clause(counted_put(Some(TargetFilter::ParentTarget)));
+        assert_eq!(hosted.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        let attach = hosted.sub_ability.as_deref().expect("the Attach sub");
+        assert_eq!(
+            *attach.effect,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One,
+                },
+            }
+        );
+        assert!(matches!(hosted.effect, Effect::ChangeZone { .. }));
+
+        // Reach guard: the same AST without a host takes the counted arm,
+        // keeping `multi_target` with no sub.
+        let bare = lower_imperative_family_clause(counted_put(None));
+        assert_eq!(bare.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        assert!(bare.sub_ability.is_none());
+        assert!(matches!(bare.effect, Effect::ChangeZone { .. }));
     }
 }

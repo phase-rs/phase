@@ -1093,14 +1093,17 @@ fn m1_fire_chapter_one(seed: u64) -> (GameRunner, ObjectId, ObjectId) {
 /// and auto-targets Magus Sisters; Cowardice triggers once.
 #[test]
 fn m1_in_window_finisher_span_is_collected_once() {
-    let (runner, magus, cowardice) = m1_fire_chapter_one(0);
+    // CR 115.6: chapter I's Fight! mode ("fights up to one target creature")
+    // stays eligible with no legal target, so the random draw now picks among
+    // three modes instead of two. Scan for a seed that draws Combine Powers!,
+    // one of two modes that target Magus Sisters on this board.
+    let (runner, magus, cowardice) = (0..=128)
+        .find_map(|seed| {
+            let found = m1_fire_chapter_one(seed);
+            chapter_is_combine_powers(found.0.state(), found.1).then_some(found)
+        })
+        .expect("REACH: some seed draws Combine Powers! targeting Magus Sisters");
     let state = runner.state();
-    assert!(
-        chapter_is_combine_powers(state, magus),
-        "reach guard: seed 0 draws Combine Powers! targeting Magus Sisters: {:?} waiting {:?}",
-        stack_summary(state),
-        state.waiting_for
-    );
     let (_, targets) = only_trigger_of(state, magus);
     assert_eq!(targets, vec![obj(magus)]);
     assert!(

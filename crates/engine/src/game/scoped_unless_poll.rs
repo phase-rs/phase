@@ -68,10 +68,16 @@ fn payment_is_deferred_selection(cost: &AbilityCost) -> bool {
     match cost {
         // CR 701.21a: the payer chooses which permanents to sacrifice.
         AbilityCost::Sacrifice(sacrifice) => match sacrifice.requirement {
-            SacrificeRequirement::Count { .. } | SacrificeRequirement::Aggregate { .. } => true,
-            // No unless-cost producer emits "sacrifice all"; the per-seat path
-            // fails it closed.
-            SacrificeRequirement::All => false,
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { .. },
+            }
+            | SacrificeRequirement::Variable
+            | SacrificeRequirement::Aggregate { .. } => true,
+            // The per-seat path does not bind a minimum or a determined set.
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::AtLeast { .. },
+            }
+            | SacrificeRequirement::All => false,
         },
         // CR 701.9a + CR 701.9b: a chosen discard is a choice; a random one is
         // not (the game picks at payment time).

@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Mazos suplementarios",
+    "section": "Sección",
+    "attraction_deck": "Atracciones",
+    "contraption_deck": "Artilugios",
+    "sticker_sheets": "Hojas de pegatinas",
+    "chooseEntry": "Elige una entrada",
+    "add": "Añadir"
+  },
   "search": {
     "title": "Buscar",
     "subtitle": "Añade cartas a la lista actual.",

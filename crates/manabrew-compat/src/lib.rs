@@ -2494,12 +2494,20 @@ pub fn translate_response(
         }),
         UpstreamPromptOutput::ChooseBoardTargets(ChooseBoardTargetsOutput::BoardTargets {
             chosen,
-        }) => Ok(GameAction::SelectTargets {
-            targets: chosen
-                .iter()
-                .map(target_ref_from_dto)
-                .collect::<Result<Vec<_>>>()?,
-        }),
+        }) => {
+            // This response family is admitted only for the two single-slot
+            // target prompts, never for a whole announcement.
+            let target = match chosen.as_slice() {
+                [] => None,
+                [target] => Some(target_ref_from_dto(target)?),
+                _ => {
+                    return Err(AdapterError::IllegalResponseForPrompt {
+                        response_kind: "chooseBoardTargets",
+                    });
+                }
+            };
+            Ok(GameAction::ChooseTarget { target })
+        }
         // Same rollback as PayManaCostOutput::Cancel, and refused the same
         // way: `cancellable` advertises the engine's answer, so a client that
         // respects it never reaches the error arm.
@@ -5823,6 +5831,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn board_target_responses_answer_one_slot_in_both_announcement_prompts() {
+        let mut state = GameState::new_two_player(7);
+        for mut waiting_for in [
+            target_selection_waiting_for(),
+            trigger_target_selection_waiting_for(),
+        ] {
+            let (target_slots, selection) = match &mut waiting_for {
+                WaitingFor::TargetSelection {
+                    target_slots,
+                    selection,
+                    ..
+                }
+                | WaitingFor::TriggerTargetSelection {
+                    target_slots,
+                    selection,
+                    ..
+                } => (target_slots, selection),
+                _ => unreachable!("test fixtures are announcement prompts"),
+            };
+            let target = TargetRef::Object(ObjectId(1));
+            let dto = target_ref_dto(&target).unwrap();
+            let mut previous = target_slots[0].clone();
+            previous.legal_targets = vec![TargetRef::Player(PlayerId(1))];
+            target_slots[0].optional = true;
+            target_slots.insert(0, previous);
+            selection.selected_slots = vec![Some(TargetRef::Player(PlayerId(1)))];
+            selection.current_slot = 1;
+            selection.current_legal_targets = vec![target.clone()];
+            state.waiting_for = waiting_for;
+
+            let pick = GameAction::ChooseTarget {
+                target: Some(target),
+            };
+            let decline = GameAction::ChooseTarget { target: None };
+            let context = context_with(vec![pick.clone(), decline.clone()]);
+            let answer = |chosen| {
+                translate_response(
+                    7,
+                    PromptOutput::ChooseBoardTargets(ChooseBoardTargetsOutput::BoardTargets {
+                        chosen,
+                    }),
+                    &context,
+                    &state,
+                )
+            };
+            assert_eq!(answer(vec![dto.clone()]).unwrap(), pick);
+            assert_eq!(answer(vec![]).unwrap(), decline);
+            assert!(matches!(
+                answer(vec![dto.clone(), dto]),
+                Err(AdapterError::IllegalResponseForPrompt { .. }),
+            ));
+        }
+    }
+
     /// 5.0.0 added `ChooseBoardTargetsInput.cancellable` — for target selection,
     /// the advertisement this adapter had asked upstream for on mana payment
     /// (see `local.cancel-mana-payment-unavailable`).
@@ -5853,16 +5916,8 @@ mod tests {
         );
     }
 
-    /// Sibling of the above. `ChooseBoardTargets` is built from two engine
-    /// states, and only one of them can be cancelled: CR 733.1 rollback
-    /// withdraws a pending *cast*, and a triggered ability has none
-    /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
-    /// `allows_cancel_cast` is false and no `CancelCast` candidate is
-    /// generated). Reading the action set rather than the prompt family is
-    /// what gets this right for free.
-    #[test]
-    fn a_trigger_target_prompt_is_never_cancellable() {
-        let prepared = prepared_for(WaitingFor::TriggerTargetSelection {
+    fn trigger_target_selection_waiting_for() -> WaitingFor {
+        WaitingFor::TriggerTargetSelection {
             player: PlayerId(0),
             trigger_controller: None,
             trigger_event: None,
@@ -5879,7 +5934,19 @@ mod tests {
             selection: TargetSelectionProgress::default(),
             source_id: None,
             description: None,
-        });
+        }
+    }
+
+    /// Sibling of the above. `ChooseBoardTargets` is built from two engine
+    /// states, and only one of them can be cancelled: CR 733.1 rollback
+    /// withdraws a pending *cast*, and a triggered ability has none
+    /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
+    /// `allows_cancel_cast` is false and no `CancelCast` candidate is
+    /// generated). Reading the action set rather than the prompt family is
+    /// what gets this right for free.
+    #[test]
+    fn a_trigger_target_prompt_is_never_cancellable() {
+        let prepared = prepared_for(trigger_target_selection_waiting_for());
 
         assert!(
             !prepared
@@ -5974,6 +6041,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal,
+                repair: None,
             },
         };
         // The intent rides the engine's interaction projection, which only

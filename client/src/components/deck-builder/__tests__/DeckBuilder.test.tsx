@@ -1,15 +1,21 @@
-import { deckEntryKey, type DeckEntry } from "../../../services/deckParser";
+import { deckEntryKey, type ParsedDeck } from "../../../services/deckParser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useState } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { DeckBuilder } from "../DeckBuilder";
+import type { CardHoverInfo } from "../../card/CardPreview";
 import type { GameFormat } from "../../../adapter/types";
 import { getSharedAdapter } from "../../../adapter/wasm-adapter";
 import { loadPreconDeckMap } from "../../../hooks/useDecks";
 import { canonicalizeSavedDeckNames } from "../../../services/deckMigrations";
+import * as engineRuntime from "../../../services/engineRuntime";
+import { buildLocalSearchCard } from "../../../services/scryfall";
 import { resolveCommander } from "../../../services/commanderResolution";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
+import type { PrintingEntry, ScryfallCard } from "../../../services/scryfall";
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import {
   ACTIVE_DECK_KEY,
@@ -29,7 +35,6 @@ import {
 } from "../../../constants/storage";
 import * as deckStorage from "../../../constants/storage";
 import { sleeveAsset } from "../../../services/sleeves";
-import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { useAppNotificationStore } from "../../../stores/appToastStore";
 import {
   setSavedDeckTxnGateForTests,
@@ -44,6 +49,22 @@ import {
 } from "../../../test/helpers/webLocks";
 
 const cacheCardsMock = vi.fn();
+const commanderCardData = new Map<string, ScryfallCard>();
+const commanderCatalog = new Map<string, PrintingEntry[]>();
+const commanderOracleIds = new Map<string, string>();
+
+vi.mock("../../../services/scryfall", async (original) => {
+  const actual = await original<typeof import("../../../services/scryfall")>();
+  return {
+    ...actual,
+    resolveOracleIdSync: (name: string) => commanderOracleIds.get(name) ?? actual.resolveOracleIdSync(name),
+    hasAlternatePrintingsSync: (id: string) => (commanderCatalog.get(id)?.length ?? 0) > 1
+      || actual.hasAlternatePrintingsSync(id),
+    getCardPrintings: (id: string) => commanderCatalog.has(id)
+      ? Promise.resolve(commanderCatalog.get(id)!) : actual.getCardPrintings(id),
+  };
+});
+vi.mock("../../../hooks/usePrintingsLoaded", () => ({ usePrintingsLoaded: () => true }));
 
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
 vi.mock("react-router", () => ({
@@ -58,7 +79,7 @@ vi.mock("../../../hooks/useIsMobile", () => ({
 }));
 
 vi.mock("../../../hooks/useDeckCardData", () => ({
-  useDeckCardData: () => ({ cardDataCache: new Map(), cacheCards: cacheCardsMock }),
+  useDeckCardData: () => ({ cardDataCache: commanderCardData, cacheCards: cacheCardsMock }),
 }));
 
 vi.mock("../../../hooks/useDecks", () => ({
@@ -79,43 +100,60 @@ vi.mock("../CardSearch", () => ({
 }));
 
 let useRealDeckStack = false;
+let useRealDeckList = false;
+const stackCommanders = vi.fn<(entries: string[]) => void>();
+const listCommanders = vi.fn<(entries: string[]) => void>();
 vi.mock("../DeckStack", async (importOriginal) => {
   const { DeckStack } = await importOriginal<typeof import("../DeckStack")>();
   return {
-    DeckStack: (props: React.ComponentProps<typeof DeckStack>) => useRealDeckStack ? (
-      <DeckStack {...props} />
-    ) : (
-      <div>
-        <div>Deck Stack</div>
-        {props.commanders.map((name) => <div key={name}>{name}</div>)}
-        {props.deck.main.map((entry) => <div key={deckEntryKey(entry)}>{entry.count} {entry.name}</div>)}
-      </div>
-    ),
+    DeckStack: (props: React.ComponentProps<typeof DeckStack>) => {
+      if (useRealDeckStack) return <DeckStack {...props} />;
+      stackCommanders(props.commanders);
+      return (
+        <div aria-label="Stack surface">
+          <div>Deck Stack</div>
+          {props.commanders.map((name, index) => typeof name === "string" && <div key={index}>{name}</div>)}
+          {props.deck.main.map((entry) => <div key={deckEntryKey(entry)}>{entry.count} {entry.name}</div>)}
+        </div>
+      );
+    },
   };
 });
 
-vi.mock("../DeckList", () => ({
-  DeckList: ({
-    deck,
-    onRemoveCard,
-  }: {
-    deck: { main: Array<{ name: string; count: number }>; commander?: string[] };
-    onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
-  }) => (
-    <div>
-      <div>Deck List</div>
-      {deck.commander?.map((name) => <div key={name}>{name}</div>)}
-      {deck.main.map((entry) => (
-        <div key={deckEntryKey(entry)}>
-          <span>{entry.count} {entry.name}</span>
-          <button type="button" onClick={() => onRemoveCard(entry, "main")}>
-            remove-{entry.name}
-          </button>
-        </div>
-      ))}
-    </div>
-  ),
-}));
+vi.mock("../DeckList", async (importOriginal) => {
+  const { DeckList } = await importOriginal<typeof import("../DeckList")>();
+  return { DeckList: (props: React.ComponentProps<typeof DeckList>) => {
+    if (useRealDeckList) return <DeckList {...props} />;
+    const { deck, commanders = [], onRemoveCard } = props;
+    listCommanders(commanders);
+    return (
+      <div aria-label="List surface">
+        <div>Deck List</div>
+        {commanders.map((name, index) => typeof name === "string" && <div key={index}>{name}</div>)}
+        {deck.main.map((entry) => (
+          <div key={deckEntryKey(entry)}>
+            <span>{entry.count} {entry.name}</span>
+            <button type="button" onClick={() => onRemoveCard(entry, "main")}>
+              remove-{entry.name}
+            </button>
+          </div>
+        ))}
+      </div>
+    );
+  } };
+});
+
+let captureCommanderFinish: ((action: () => void) => void) | undefined;
+vi.mock("../DeckCardContextMenu", async (original) => {
+  const { DeckCardContextMenu } = await original<typeof import("../DeckCardContextMenu")>();
+  return { DeckCardContextMenu: (props: React.ComponentProps<typeof DeckCardContextMenu>) => {
+    const { onFinish } = props;
+    useEffect(() => {
+      if (onFinish) captureCommanderFinish?.(() => onFinish("foil"));
+    }, [onFinish]);
+    return <DeckCardContextMenu {...props} />;
+  } };
+});
 
 vi.mock("../ManaCurve", () => ({
   ManaCurve: () => <div>Mana Curve</div>,
@@ -139,6 +177,12 @@ describe("DeckBuilder", () => {
   afterEach(() => {
     cleanup();
     useRealDeckStack = false;
+    useRealDeckList = false;
+    captureCommanderFinish = undefined;
+    commanderCardData.clear();
+    commanderCatalog.clear();
+    commanderOracleIds.clear();
+    usePreferencesStore.setState({ artChain: [], artOverrides: {} });
     navigateMock.mockReset();
     cacheCardsMock.mockClear();
     vi.mocked(loadPreconDeckMap).mockReset();
@@ -216,6 +260,398 @@ describe("DeckBuilder", () => {
       setDeckSleeve.mockRestore();
       usePreferencesStore.setState({ defaultSleeve: previousProfile });
     }
+  });
+
+  it("passes ordered commander names to List and Stack when loading printed saved entries", async () => {
+    const user = userEvent.setup();
+    const names = ["Ardenn, Intrepid Archaeologist", "Rograkh, Son of Rohgahh"];
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Printed Partners", JSON.stringify({
+      format: "Commander",
+      main: [{ count: 98, name: "Mountain" }],
+      sideboard: [],
+      commander: [
+        { name: names[0], sourcePrinting: { setCode: "cmr", collectorNumber: "549" }, finishIntent: "etched" },
+        { name: names[1], sourcePrinting: { setCode: "cmr", collectorNumber: "197" }, finishIntent: "foil" },
+      ],
+    }));
+    render(
+      <DeckBuilder
+        format="Commander"
+        onFormatChange={vi.fn()}
+        initialDeckName="Printed Partners"
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()}
+        onResetSearch={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue("Printed Partners"));
+    const listText = screen.getByLabelText("List surface").textContent;
+    await user.click(screen.getByRole("button", { name: "Stack view" }));
+    const stackText = screen.getByLabelText("Stack surface").textContent;
+    expect([listCommanders.mock.lastCall?.[0], stackCommanders.mock.lastCall?.[0]]).toEqual([names, names]);
+    expect(listText).toContain(names.join(""));
+    expect(stackText).toContain(names.join(""));
+  });
+
+  describe("Commander row controls", () => {
+    const ardenn = {
+      name: "Ardenn, Intrepid Archaeologist", finishIntent: "etched" as const,
+      sourcePrinting: { setCode: "cmr", collectorNumber: "549" },
+    };
+    const rograkh = {
+      name: "Rograkh, Son of Rohgahh", sourcePrinting: { setCode: "cmr", collectorNumber: "197" },
+    };
+    const gandalf = {
+      name: "Gandalf the Grey", finishIntent: "foil" as const,
+      sourcePrinting: { setCode: "ltr", collectorNumber: "207" },
+    };
+    const title = "Printed controls";
+    const key = STORAGE_KEY_PREFIX + title;
+    const lands = [{ name: "Mountain", count: 98 }];
+
+    function catalog(
+      name: string, cmc: number, oracleId: string, set: string,
+      rows: [string, string, string[]][],
+    ) {
+      commanderOracleIds.set(name, oracleId);
+      const card = name === ardenn.name
+        ? { mana_cost: "{2}{W}", type_line: "Legendary Creature — Kor Scout", color_identity: ["W"] }
+        : name === rograkh.name
+          ? { mana_cost: "{0}", type_line: "Legendary Creature — Kobold Warrior", color_identity: ["R"] }
+          : { mana_cost: "{3}{U}{R}", type_line: "Legendary Creature — Avatar Wizard", color_identity: ["U", "R"] };
+      commanderCardData.set(name, { name, cmc, ...card });
+      commanderCatalog.set(oracleId, rows.map(([collector_number, id, finishes]) => ({
+        id, set, collector_number, finishes, games: ["paper"],
+        set_name: set.toUpperCase(), released_at: "2020-11-20",
+        border_color: "black", frame_effects: [], full_art: false, faces: [],
+      })));
+    }
+
+    beforeEach(() => {
+      useRealDeckList = true;
+      useRealDeckStack = true;
+      usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+      catalog(ardenn.name, 3, "7c521612-21c6-4c4b-b10e-66e70928609b", "cmr", [
+        ["549", "6eb712a0-b648-460b-8d3d-7d920ed11a8c", ["etched"]],
+      ]);
+      catalog(rograkh.name, 0, "584cee10-f18c-4633-95cc-f2e7a11841ac", "cmr", [
+        ["197", "a4fab67f-00c2-4125-9262-d21a29411797", ["foil", "nonfoil"]],
+        ["575", "c7e7c27a-47e4-47d1-90b3-88a936839cbc", ["etched"]],
+      ]);
+      catalog(gandalf.name, 5, "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e", "ltr", [
+        ["207", "e2b975e6-e709-481f-bfbc-41a832508283", ["foil", "nonfoil"]],
+        ["322", "d0ff7dea-1ed2-4987-b42a-6d1d8c493f5a", ["foil", "nonfoil"]],
+      ]);
+    });
+
+    function mount(onCardHover?: (card: CardHoverInfo | null) => void) {
+      return render(<DeckBuilder
+        onCardHover={onCardHover}
+        format="Commander"
+        onFormatChange={vi.fn()}
+        initialDeckName={title}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()}
+        onResetSearch={vi.fn()}
+      />);
+    }
+
+    function rows() {
+      return Array.from(document.querySelectorAll<HTMLElement>("[data-commander-row]"))
+        .filter((row) => [ardenn.name, rograkh.name, gandalf.name]
+          .some((name) => row.dataset.cardName === name.toLowerCase()));
+    }
+
+    async function open(view: string, commander: ParsedDeck["commander"]) {
+      localStorage.setItem(key, JSON.stringify({ main: lands, sideboard: [], format: "Commander", commander }));
+      const mounted = mount();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(title));
+      if (view === "Stack") fireEvent.click(screen.getByRole("button", { name: "Stack view" }));
+      await waitFor(() => expect(rows()).toHaveLength(commander!.length));
+      return mounted;
+    }
+
+    async function save() {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByRole("button", { name: /^Saved/ });
+      return JSON.parse(localStorage.getItem(key)!) as ParsedDeck;
+    }
+
+    async function finish(row: HTMLElement, name: string, label: string) {
+      fireEvent.contextMenu(row);
+      const menu = screen.getByRole("menu", { name });
+      fireEvent.click(await within(menu).findByRole("menuitemradio", { name: label }));
+      expect(menu).not.toBeInTheDocument();
+    }
+
+    it.each([
+      ["List", "keyboard"], ["List", "touch"], ["Stack", "keyboard"], ["Stack", "touch"],
+    ])("opens the %s Commander menu from %s and applies Foil to the selected occurrence", async (view, input) => {
+      const mounted = await open(view, [ardenn, rograkh]);
+      expect(rows().map((row) => row.dataset.cardName)).toEqual(
+        (view === "Stack" ? [rograkh, ardenn] : [ardenn, rograkh]).map(({ name }) => name.toLowerCase()),
+      );
+      const row = rows().find((candidate) => candidate.dataset.cardName === rograkh.name.toLowerCase())!;
+      expect(within(row).getByText("CMR 197")).toBeVisible();
+      if (input === "keyboard") {
+        row.focus();
+        expect(row).toHaveFocus();
+        fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      } else {
+        vi.useFakeTimers();
+        try {
+          fireEvent.pointerDown(row, {
+            isPrimary: true, pointerId: 1, pointerType: "touch", button: 0, clientX: 18, clientY: 35,
+          });
+          act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+          fireEvent.pointerUp(row, { pointerId: 1, pointerType: "touch" });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      const menu = screen.getByRole("menu", { name: rograkh.name });
+      expect(await within(menu).findByRole("menuitemradio", { name: "Normal" })).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Foil" }));
+      const saved = await save();
+      expect(saved.commander).toEqual([ardenn, { ...rograkh, finishIntent: "foil" }]);
+      expect(within(row).getByText("CMR 197 · Foil")).toBeVisible();
+      mounted.unmount();
+      mount();
+      expect(await screen.findByText("CMR 197 · Foil")).toBeVisible();
+      expect(screen.getByText("CMR 549 · Etched")).toBeVisible();
+    });
+
+    it.each(["List", "Stack"])("confirms a new printing from the real %s picker and reopens it", async (view) => {
+      const oracleId = commanderOracleIds.get(gandalf.name)!;
+      const pin = { scryfallId: commanderCatalog.get(oracleId)![0].id, setCode: "ltr", collectorNumber: "207" };
+      usePreferencesStore.getState().setArtOverride(oracleId, pin);
+      const mounted = await open(view, [gandalf]);
+      const [row] = rows();
+      const launcher = within(row).getByRole("button", { name: /choose art/i });
+      if (view === "List") fireEvent.click(launcher);
+      else {
+        fireEvent.contextMenu(row);
+        fireEvent.click(within(screen.getByRole("menu", { name: gandalf.name })).getByRole("menuitem", { name: /choose/i }));
+      }
+      const picker = await screen.findByRole("dialog", { name: "Choose Art" });
+      fireEvent.click((await within(picker).findByText("#322")).closest("button")!);
+      fireEvent.click(within(picker).getByRole("button", { name: "Foil" }));
+      expect(picker).not.toBeInTheDocument();
+      if (view === "List") await waitFor(() => expect(launcher).toHaveFocus());
+      expect(rows()[0]).toBe(row);
+      expect(within(row).getByText("LTR 322 · Foil")).toBeVisible();
+      expect(usePreferencesStore.getState().artOverrides).toEqual({ [oracleId]: pin });
+      await finish(row, gandalf.name, "Normal");
+      const saved = await save();
+      expect(saved.commander).toEqual([{ name: gandalf.name, sourcePrinting: { setCode: "ltr", collectorNumber: "322", selection: "explicit" } }]);
+      mounted.unmount();
+      const onCardHover = vi.fn();
+      mount(onCardHover);
+      const label = await screen.findByText("LTR 322");
+      fireEvent.pointerEnter(label.parentElement!, { pointerType: "mouse" });
+      await waitFor(() => expect(onCardHover).toHaveBeenLastCalledWith(expect.objectContaining({
+        scryfallId: commanderCatalog.get(oracleId)![1].id,
+      })));
+    });
+
+    it.each(["List", "Stack"])("resets only the selected commander copy from the %s picker", async (view) => {
+      const oracleId = commanderOracleIds.get(rograkh.name)!;
+      const pin = { scryfallId: commanderCatalog.get(oracleId)![1].id, setCode: "cmr", collectorNumber: "575" };
+      usePreferencesStore.getState().setArtOverride(oracleId, pin);
+      const marked = { ...rograkh, finishIntent: "foil" as const };
+      await open(view, [rograkh, marked]);
+      const row = rows().find((candidate) => within(candidate).queryByText("CMR 197 · Foil"))!;
+      fireEvent.click(within(row).getByRole("button", { name: /choose art/i }));
+      const picker = await screen.findByRole("dialog", { name: "Choose Art" });
+      fireEvent.click(within(picker).getByRole("button", { name: "Use Default" }));
+      expect(picker).not.toBeInTheDocument();
+      expect(usePreferencesStore.getState().artOverrides).toEqual({ [oracleId]: pin });
+      expect((await save()).commander).toEqual([rograkh, rograkh.name]);
+    });
+
+    it.each(["List", "Stack"])("preserves the surviving duplicate row and rejects stale actions in %s", async (view) => {
+      await open(view, [rograkh, rograkh]);
+      const [removed, survivor] = rows();
+      let replay!: () => void;
+      captureCommanderFinish = (action) => { replay = action; };
+      fireEvent.contextMenu(removed);
+      const menu = screen.getByRole("menu", { name: rograkh.name });
+      expect(await within(menu).findByRole("menuitemradio", { name: "Foil" })).toBeEnabled();
+      const stale = replay;
+      fireEvent.click(within(removed).getByRole("button", { name: /remove .* as commander/i }));
+      expect(menu).not.toBeInTheDocument();
+      expect(rows()).toEqual([survivor]);
+      act(stale);
+      const saved = await save();
+      expect(saved.commander).toEqual([rograkh]);
+      expect(saved.main).toEqual([...lands, { name: rograkh.name, count: 1, sourcePrinting: rograkh.sourcePrinting }]);
+      await finish(survivor, rograkh.name, "Foil");
+      expect(within(survivor).getByText("CMR 197 · Foil")).toBeVisible();
+    });
+
+    it.each(["List", "Stack"])("demotes only the visibly marked same-name copy in %s", async (view) => {
+      const foil = { ...rograkh, finishIntent: "foil" as const };
+      await open(view, [rograkh, foil]);
+      const [normal, marked] = rows();
+      expect(within(normal).getByText("CMR 197")).toBeVisible();
+      expect(within(marked).getByText("CMR 197 · Foil")).toBeVisible();
+      fireEvent.click(within(marked).getByRole("button", { name: /remove .* as commander/i }));
+      expect(rows()).toEqual([normal]);
+      const saved = await save();
+      expect(saved.commander).toEqual([rograkh]);
+      expect(saved.main).toEqual([...lands, { count: 1, ...foil }]);
+    });
+
+    it("shows the current sole finish as fixed on a real Commander row", async () => {
+      await open("List", [ardenn]);
+      fireEvent.contextMenu(rows()[0]);
+      const menu = screen.getByRole("menu", { name: ardenn.name });
+      const choice = await within(menu).findByRole("menuitemradio", { name: "Etched" });
+      expect(choice).toBeDisabled();
+      expect(choice).toHaveAttribute("aria-checked", "true");
+      expect(within(menu).getAllByRole("menuitemradio")).toEqual([choice]);
+    });
+
+    it.each(["Clone", "rename Save", "same-key Save", "same-key reopen", "first Save"])(
+      "handles a captured row action across %s",
+      async (transition) => {
+        const firstSave = transition === "first Save";
+        if (firstSave) {
+          mount();
+          fireEvent.click(screen.getByRole("button", { name: "Import" }));
+          fireEvent.change(screen.getByPlaceholderText(/paste deck list/i), {
+            target: { value: `Commander\n1 ${rograkh.name} (CMR) 197\nDeck\n99 Mountain` },
+          });
+          fireEvent.click(screen.getByRole("button", { name: "Parse" }));
+          await screen.findByText("CMR 197");
+          fireEvent.change(screen.getByRole("textbox", { name: "Deck name" }), { target: { value: title } });
+        } else await open("List", [rograkh]);
+        const [original] = rows();
+        let replay!: () => void;
+        captureCommanderFinish = (action) => { replay = action; };
+        fireEvent.contextMenu(original);
+        const menu = screen.getByRole("menu", { name: rograkh.name });
+        await within(menu).findByRole("menuitemradio", { name: "Foil" });
+        const stale = replay;
+        let savedName = title;
+        if (transition === "Clone") {
+          fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+          savedName = `${title} copy`;
+          await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(savedName));
+        } else if (transition === "same-key reopen") {
+          const saved = JSON.parse(localStorage.getItem(key)!);
+          localStorage.setItem(key, JSON.stringify({ ...saved, main: [{ name: "Forest", count: 98 }] }));
+          fireEvent.click(screen.getByRole("button", { name: "Load deck..." }));
+          fireEvent.click(await screen.findByRole("option", { name: title }));
+          await screen.findByText("Forest");
+        } else {
+          if (transition === "rename Save") {
+            savedName = "Renamed controls";
+            fireEvent.change(screen.getByRole("textbox", { name: "Deck name" }), { target: { value: savedName } });
+          }
+          fireEvent.click(screen.getByRole("button", { name: "Save" }));
+          await screen.findByRole("button", { name: /^Saved/ }, { timeout: 5000 });
+        }
+        expect(JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + savedName)!).commander).toEqual([rograkh]);
+        if (transition === "same-key Save") {
+          expect(rows()[0]).toBe(original);
+          act(stale);
+          expect(within(original).getByText("CMR 197 · Foil")).toBeVisible();
+        } else {
+          act(stale);
+          expect(within(rows()[0]).getByText("CMR 197")).toBeVisible();
+          await waitFor(() => expect(menu).not.toBeInTheDocument());
+          const [replacement] = rows();
+          expect(replacement).not.toBe(original);
+          await finish(replacement, rograkh.name, "Foil");
+          expect(within(replacement).getByText("CMR 197 · Foil")).toBeVisible();
+        }
+      },
+    );
+
+    it.each([
+      { format: ".dck", heading: "[Commander]" }, { format: "MTGA", heading: "Commander" },
+    ])("round-trips a reopened foil commander and supplementary registration through $format", async ({ format, heading }) => {
+      const sheet = "Playable Delusionary Hydra";
+      const registration = {
+        attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"], sticker_sheets: [sheet],
+      };
+      localStorage.setItem(key, JSON.stringify({
+        main: lands, sideboard: [], format: "Commander", ...registration,
+        commander: [{ name: gandalf.name, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } }],
+      }));
+      const mounted = mount();
+      await screen.findByText("LTR 322");
+      await finish(rows()[0], gandalf.name, "Foil");
+      const saved = await save();
+      expect(saved.commander).toEqual([{ ...gandalf, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } }]);
+      expect(saved).toMatchObject(registration);
+      mounted.unmount();
+      mount();
+      expect(await screen.findByText("LTR 322 · Foil")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Export deck" }));
+      const exporter = await screen.findByRole("dialog", { name: "Export Deck" });
+      fireEvent.click(within(exporter).getByRole("button", { name: format }));
+      const text = (within(exporter).getByRole("textbox") as HTMLTextAreaElement).value;
+      fireEvent.click(within(exporter).getAllByRole("button", { name: "Close" }).at(-1)!);
+      await waitFor(() => expect(exporter).not.toBeInTheDocument());
+      await finish(rows()[0], gandalf.name, "Normal");
+      expect(within(rows()[0]).queryByText("LTR 322 · Foil")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Supplementary decks" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "Section" }), { target: { value: "sticker_sheets" } });
+      fireEvent.click(screen.getByRole("button", { name: `Remove one ${sheet}` }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Import" }));
+      fireEvent.change(screen.getByPlaceholderText(/paste deck list/i), { target: { value: text } });
+      fireEvent.click(screen.getByRole("button", { name: "Parse" }));
+      // The button becomes "Parsing…" before the import applies.
+      await waitFor(() => expect(screen.queryByPlaceholderText(/paste deck list/i)).not.toBeInTheDocument());
+      expect(within(rows()[0]).getByText("LTR 322 · Foil")).toBeVisible();
+      expect(screen.getByRole("button", { name: `Remove one ${sheet}` })).toBeEnabled();
+      const reimported = await save();
+      expect(reimported.commander?.map((entry) => typeof entry === "string" ? entry : entry.name)).toEqual([gandalf.name]);
+      expect.soft(text, "literal Commander foil marker").toContain(`${heading}\n1 Gandalf the Grey (LTR) 322 *F*\n`);
+      expect(reimported.commander, "re-imported Commander finish").toEqual(saved.commander);
+      expect(reimported).toMatchObject(registration);
+    });
+
+    it.each(["Normal", "Remove", "Direct picker", "Menu picker"])("targets the saved second slot from the first Stack row for %s", async (action) => {
+      const marked = { ...rograkh, finishIntent: "foil" as const };
+      const mounted = await open("Stack", [ardenn, marked]);
+      const [row, first] = rows();
+      expect(row.dataset.cardName).toBe(rograkh.name.toLowerCase());
+      expect(first.dataset.cardName).toBe(ardenn.name.toLowerCase());
+      expect((JSON.parse(localStorage.getItem(key)!) as ParsedDeck).commander).toEqual([ardenn, marked]);
+      let expected: ParsedDeck["commander"] = [ardenn, rograkh];
+      if (action === "Normal") await finish(row, rograkh.name, "Normal");
+      else if (action === "Remove") {
+        fireEvent.click(within(row).getByRole("button", { name: /remove .* as commander/i }));
+        expected = [ardenn];
+      } else {
+        if (action === "Direct picker") fireEvent.click(within(row).getByRole("button", { name: /choose art/i }));
+        else {
+          fireEvent.contextMenu(row);
+          fireEvent.click(within(screen.getByRole("menu", { name: rograkh.name })).getByRole("menuitem", { name: /choose/i }));
+        }
+        const picker = await screen.findByRole("dialog", { name: "Choose Art" });
+        // CMR 575 is etched-only, so picking its art applies the finish too.
+        fireEvent.click((await within(picker).findByText("#575")).closest("button")!);
+        expect(picker).not.toBeInTheDocument();
+        expected = [ardenn, { ...rograkh, sourcePrinting: { setCode: "cmr", collectorNumber: "575", selection: "explicit" }, finishIntent: "etched" }];
+      }
+      const saved = await save();
+      expect(saved.commander).toEqual(expected);
+      expect(rows()).toContain(first);
+      if (action !== "Remove") expect(rows()[0]).toBe(row);
+      expect(saved.main).toEqual(action === "Remove" ? [...lands, { count: 1, ...marked }] : lands);
+      mounted.unmount();
+      mount();
+      expect(await screen.findByText("CMR 549 · Etched")).toBeVisible();
+      if (action !== "Remove") {
+        expect(screen.getByText(action === "Normal" ? "CMR 197" : "CMR 575 · Etched")).toBeVisible();
+      }
+    });
   });
 
   it("increments only the second Forest printing from the stack view", async () => {
@@ -948,6 +1384,231 @@ describe("DeckBuilder", () => {
       );
       expect(persisted.planar_deck).toEqual(["The Aether Flues", "Spatial Merging"]);
     });
+  });
+
+  describe("supplementary deck editor", () => {
+    const ordinary = { main: [{ name: "Island", count: 1 }], sideboard: [{ name: "Forest", count: 2 }] };
+    const seed = (name: string, registration: Partial<ParsedDeck> = {}) =>
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ ...ordinary, ...registration }));
+    const stored = (name: string): ParsedDeck => JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    const catalogue = (...names: string[]) => ({
+      total: names.length,
+      cards: names.map((name) => buildLocalSearchCard({ name, cmc: 0, colorIdentity: [], legalities: {} })),
+    });
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    type User = ReturnType<typeof userEvent.setup>;
+    const open = async (user: User, name: string) => {
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(name));
+      await user.click(screen.getByRole("button", { name: "Supplementary decks" }));
+    };
+    const section = () => screen.getByRole("combobox", { name: "Section" });
+    const add = () => screen.getByRole("button", { name: "Add" });
+    const choose = async (user: User, name: string) => {
+      const option = await screen.findByRole("option", { name });
+      await user.selectOptions(screen.getByRole("combobox", { name: "Choose an entry" }), option);
+      await user.click(add());
+    };
+    const save = async (user: User) => {
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+    };
+
+    afterEach(() => {
+      const { searchCards } = engineRuntime;
+      if (vi.isMockFunction(searchCards)) searchCards.mockRestore();
+    });
+
+    it("validates a sheet-only edit, ignores a late verdict and saves the partial registration", async () => {
+      const user = userEvent.setup();
+      const name = "Sheet-only eligibility";
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ main: [], sideboard: [] }));
+      const verdict = (reason: string) => ({
+        selected_format_compatible: false, selected_format_reasons: [reason],
+        color_distribution: [], color_identity: [], unknown_cards: [],
+        standard: { compatible: false, reasons: [] }, commander: { compatible: false, reasons: [] }, bo3_ready: false,
+      });
+      let finish!: (value: ReturnType<typeof verdict>) => void;
+      const first = new Promise<ReturnType<typeof verdict>>((resolve) => { finish = resolve; });
+      const check = vi.spyOn(getSharedAdapter(), "checkDeckCompatibility")
+        .mockReturnValueOnce(first).mockResolvedValue(verdict("Latest sheet verdict"));
+      try {
+        render(builder(name));
+        await open(user, name);
+        await user.selectOptions(section(), "sticker_sheets");
+        await choose(user, "Playable Delusionary Hydra");
+        await waitFor(() => expect(check).toHaveBeenCalledWith(expect.objectContaining({
+          main_deck: [], sticker_sheets: ["Playable Delusionary Hydra"], selected_format: "Standard",
+        })));
+        await choose(user, "Notorious Sliver War");
+        expect(await screen.findByText("Latest sheet verdict")).toBeInTheDocument();
+        await act(async () => { finish(verdict("Obsolete sheet verdict")); await first; });
+        expect(screen.getByText("Latest sheet verdict")).toBeInTheDocument();
+        expect(screen.queryByText("Obsolete sheet verdict")).not.toBeInTheDocument();
+        await save(user);
+        await waitFor(() => expect(stored(name).sticker_sheets).toEqual(["Playable Delusionary Hydra", "Notorious Sliver War"]));
+      } finally {
+        check.mockRestore();
+      }
+    });
+
+    it("edits all three sections in Standard, guards the dirty draft, saves and reopens four sheets", async () => {
+      const user = userEvent.setup();
+      seed("Standard deck");
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockImplementation(async ({ type }) =>
+        type === "Attraction" ? catalogue("Clown Extruder") : catalogue("Arms Depot"));
+      const view = render(builder("Standard deck"));
+      expect(lookup).not.toHaveBeenCalled();
+      await open(user, "Standard deck");
+      await choose(user, "Clown Extruder");
+      await user.click(screen.getByRole("button", { name: /Menu/ }));
+      expect(await screen.findByRole("button", { name: "Discard" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.selectOptions(section(), "contraption_deck");
+      expect(add()).toBeDisabled();
+      await choose(user, "Arms Depot");
+      await user.selectOptions(section(), "sticker_sheets");
+      const sheets = ["Playable Delusionary Hydra", "Notorious Sliver War", "Demonic Tourist Laser", "Night Brushwagg Ringmaster"];
+      for (const sheet of sheets) await choose(user, sheet);
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Standard deck")).toMatchObject({
+        ...ordinary, attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"], sticker_sheets: sheets,
+      }));
+      view.unmount();
+      render(builder("Standard deck"));
+      await open(user, "Standard deck");
+      expect(screen.getByRole("button", { name: "Remove one Clown Extruder" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "sticker_sheets");
+      expect(within(screen.getByRole("list", { name: "Sticker sheets" })).getAllByRole("listitem")).toHaveLength(4);
+      expect(screen.getByRole("button", { name: "Remove one Night Brushwagg Ringmaster" })).toBeEnabled();
+    });
+
+    it("removes the selected imported occurrence even when its catalogue fails, then refills an empty section", async () => {
+      const user = userEvent.setup();
+      seed("Imported", {
+        attraction_deck: ["Clown Extruder", "Balloon Stand", "Clown Extruder", "Unknown attraction"],
+        contraption_deck: ["Arms Depot"],
+      });
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(catalogue()).mockResolvedValue(catalogue("Clown Extruder"));
+      render(builder("Imported"));
+      await open(user, "Imported");
+      await screen.findByText("Search failed");
+      expect(add()).toBeDisabled();
+      const duplicates = screen.getAllByRole("button", { name: "Remove one Clown Extruder" });
+      expect(duplicates).toHaveLength(2);
+      await user.click(duplicates[1]);
+      await user.click(screen.getByRole("button", { name: "Remove one Unknown attraction" }));
+      await save(user);
+      await waitFor(() => expect(stored("Imported")).toMatchObject({
+        attraction_deck: ["Clown Extruder", "Balloon Stand"], contraption_deck: ["Arms Depot"],
+      }));
+      await user.click(screen.getByRole("button", { name: "Remove one Clown Extruder" }));
+      await user.click(screen.getByRole("button", { name: "Remove one Balloon Stand" }));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(lookup).toHaveBeenCalledWith({ type: "Contraption" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "attraction_deck");
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Imported").attraction_deck).toEqual(["Clown Extruder"]));
+    });
+
+    it("ignores a late subtype result and offers the entire active catalogue on the mobile stack", async () => {
+      const user = userEvent.setup();
+      vi.mocked(useIsMobile).mockReturnValue(true);
+      seed("Mobile", { attraction_deck: ["Balloon Stand"], sticker_sheets: ["Notorious Sliver War"] });
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      const lookup = vi.spyOn(engineRuntime, "searchCards")
+        .mockReturnValueOnce(new Promise((resolve) => { release = resolve; }))
+        .mockResolvedValueOnce({ ...catalogue("Accessories to Murder"), total: 2 })
+        .mockResolvedValueOnce(catalogue("Accessories to Murder", "Arms Depot"));
+      render(builder("Mobile"));
+      await user.click(screen.getByRole("tab", { name: /deck/i }));
+      await user.click(screen.getByRole("button", { name: "Stack view" }));
+      await open(user, "Mobile");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      await screen.findByRole("option", { name: "Arms Depot" });
+      await act(async () => release(catalogue("Clown Extruder")));
+      expect(screen.queryByRole("option", { name: "Clown Extruder" })).not.toBeInTheDocument();
+      await choose(user, "Arms Depot");
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }], [{ type: "Contraption", limit: 2 }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Mobile")).toMatchObject({
+        attraction_deck: ["Balloon Stand"], contraption_deck: ["Arms Depot"], sticker_sheets: ["Notorious Sliver War"],
+      }));
+    });
+
+    it("shows the newly loaded deck during a pending lookup and edits it only on Add", async () => {
+      const user = userEvent.setup();
+      seed("First", { attraction_deck: ["Balloon Stand"] });
+      seed("Legacy");
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      vi.spyOn(engineRuntime, "searchCards").mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+      const view = render(builder("First"));
+      await open(user, "First");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      view.rerender(builder("Legacy"));
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue("Legacy"));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await act(async () => release(catalogue("Clown Extruder")));
+      await screen.findByRole("option", { name: "Clown Extruder" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      expect(stored("Legacy")).toEqual(ordinary);
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Legacy").attraction_deck).toEqual(["Clown Extruder"]));
+      expect(stored("First").attraction_deck).toEqual(["Balloon Stand"]);
+    });
+  });
+
+  it("saves and reopens a partial supplementary registration and clears it when loading a legacy deck", async () => {
+    const user = userEvent.setup();
+    const registration = {
+      attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
+      sticker_sheets: ["Playable Delusionary Hydra", "Notorious Sliver War"],
+    };
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Registered", JSON.stringify({
+      main: [{ name: "Island", count: 1 }], sideboard: [], ...registration,
+    }));
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Legacy", JSON.stringify({
+      main: [{ name: "Forest", count: 1 }], sideboard: [],
+    }));
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    const { rerender } = render(builder("Registered"));
+    const input = await screen.findByRole("textbox", { name: "Deck name" });
+    const saveAs = async (name: string) => {
+      await user.clear(input);
+      await user.type(input, name);
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+      await waitFor(() => expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).not.toBeNull());
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    };
+    await waitFor(() => expect(input).toHaveValue("Registered"));
+    expect(await saveAs("Saved registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    rerender(builder("Saved registration"));
+    await waitFor(() => expect(input).toHaveValue("Saved registration"));
+    expect(await saveAs("Reopened registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    const legacy = await saveAs("Saved legacy");
+    expect(legacy.main).toEqual([{ name: "Forest", count: 1 }]);
+    for (const key of Object.keys(registration)) expect(legacy[key] ?? []).toEqual([]);
   });
 
   it("persists a signature spell only when saving as Oathbreaker", async () => {

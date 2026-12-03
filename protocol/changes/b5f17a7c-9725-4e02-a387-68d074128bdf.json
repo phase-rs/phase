@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerCondition::MinCoAttackers gains scope: CoAttackerScope (CR 506.6 'attacks a player alone'); older full-game and P2P peers would silently drop SameAttackTarget and mis-evaluate as CR 506.5 global attacks-alone."
+}

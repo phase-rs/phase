@@ -1,13 +1,16 @@
 //! #7968 — a per-seat projection carries deck-pool contents only while that player's own
 //! between-games sideboarding prompt is live (CR 100.4). Outside that prompt every pool's
-//! nine registration lists are blanked for every viewer, including the viewer's own. The
+//! private registration lists are blanked for every viewer, including the viewer's own. The
 //! bracket estimate computed from those lists stays with the pool's owner (CR 400.2).
 
 use std::io::Read;
 use std::sync::Arc;
 
 use engine::game::bracket_estimate::CommanderBracketTier;
-use engine::game::deck_loading::DeckEntry;
+use engine::game::deck_loading::{
+    create_attraction_deck_card, create_contraption_deck_card, DeckEntry,
+};
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::turn_control;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
@@ -73,6 +76,8 @@ fn blank_registration_lists(pool: &mut PlayerDeckPool) {
     pool.registered_planar_deck = Arc::new(Vec::new());
     pool.registered_scheme_deck = Arc::new(Vec::new());
     pool.current_scheme_deck = Arc::new(Vec::new());
+    pool.registered_attraction_deck = Arc::default();
+    pool.registered_contraption_deck = Arc::default();
 }
 
 #[test]
@@ -100,7 +105,7 @@ fn projection_drops_every_deck_list() {
             assert!(pool.registered_planar_deck.is_empty());
             assert!(pool.registered_scheme_deck.is_empty());
             assert!(pool.current_scheme_deck.is_empty());
-            // The blanking list is the nine registration lists above and nothing else.
+            // The blanking list is the private registration lists above and nothing else.
             // A commander is public information — CR 903.6 puts it face up in the command
             // zone at the start of the game — so its two lists sit outside that list
             // deliberately, as does the Oathbreaker signature-spell pair that mirrors them.
@@ -146,7 +151,7 @@ fn projection_sheds_the_viewers_own_pool_payload() {
             payload > 0,
             "the fixture carries an own-pool payload to shed"
         );
-        // `blank_registration_lists` clears exactly the nine lists the production loop
+        // `blank_registration_lists` clears exactly the private lists the production loop
         // clears, so `without_own_pool` is the projection: the whole payload goes, not
         // some fraction of it.
         assert_eq!(
@@ -270,6 +275,103 @@ fn sideboard_prompt_keeps_only_its_own_pool() {
     let other_view = derive_viewer_interaction(&state, &for_other, P0);
     assert!(!other_view.can_submit);
     assert!(other_view.opportunities.is_empty());
+}
+
+#[test]
+fn supplementary_registration_visibility_on_the_client_wire() {
+    let mut state = sideboarding_state(P0);
+    let fixtures = [
+        (
+            "Balloon Stand",
+            "Arms Depot",
+            "Playable Delusionary Hydra",
+            "Notorious Sliver War",
+        ),
+        (
+            "Clown Extruder",
+            "Auto-Key",
+            "Sassy Gremlin Blood",
+            "Giant Mana Cake",
+        ),
+    ];
+    for (seat, (attraction, contraption, chosen, reserve)) in fixtures.iter().copied().enumerate() {
+        let owner = PlayerId(seat as u8);
+        let attraction = entry(attraction, 1);
+        let contraption = entry(contraption, 1);
+        create_attraction_deck_card(&mut state, &attraction.card, owner);
+        create_contraption_deck_card(&mut state, &contraption.card, owner);
+        let pool = &mut state.deck_pools[seat];
+        pool.registered_attraction_deck = Arc::new(vec![attraction]);
+        pool.registered_contraption_deck = Arc::new(vec![contraption]);
+        pool.registered_sticker_sheets = Some(Arc::new(vec![chosen.into(), reserve.into()]));
+        state.players[seat].sticker_sheets = vec![chosen.into()];
+    }
+    state.active_player = P0;
+    state.turn_decision_controller = Some(P1);
+    assert_eq!(
+        turn_control::authorized_submitter_for_player(&state, P0),
+        P1
+    );
+    let prompt = state.waiting_for.clone();
+    for (rules, limited) in [
+        (FormatConfig::freeform(), false),
+        (FormatConfig::limited(), true),
+        (FormatConfig::commander_draft(), true),
+    ] {
+        state.format_config = rules;
+        for sideboarding in [false, true] {
+            state.waiting_for = if sideboarding {
+                prompt.clone()
+            } else {
+                WaitingFor::Priority { player: P0 }
+            };
+            for viewer in [Some(P0), Some(P1), None, Some(PlayerId(u8::MAX))] {
+                let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+                let encoded = wire.to_string();
+                for (seat, (attraction, contraption, chosen, reserve)) in
+                    fixtures.iter().copied().enumerate()
+                {
+                    let has_private_pool = sideboarding && viewer == Some(P0) && seat == 0;
+                    let pool = &wire["state"]["deck_pools"][seat];
+                    for (field, name) in [
+                        ("registered_attraction_deck", attraction),
+                        ("registered_contraption_deck", contraption),
+                    ] {
+                        assert_eq!(
+                            encoded.contains(name),
+                            has_private_pool,
+                            "{viewer:?} {name}"
+                        );
+                        if has_private_pool {
+                            assert_eq!(pool[field][0]["card"]["name"], name);
+                        } else {
+                            assert_eq!(pool[field], serde_json::json!([]));
+                        }
+                        assert!(!wire["state"]["objects"].to_string().contains(name));
+                    }
+                    assert_eq!(
+                        wire["state"]["players"][seat]["sticker_sheets"],
+                        serde_json::json!([chosen])
+                    );
+                    if !limited || has_private_pool {
+                        assert_eq!(
+                            pool["registered_sticker_sheets"],
+                            serde_json::json!([chosen, reserve])
+                        );
+                    } else {
+                        assert!(pool.get("registered_sticker_sheets").is_none());
+                        assert!(!encoded.contains(reserve));
+                    }
+                }
+            }
+        }
+    }
+    for (seat, (attraction, contraption, _, reserve)) in fixtures.iter().copied().enumerate() {
+        let pool = &state.deck_pools[seat];
+        assert_eq!(pool.registered_attraction_deck[0].card.name, attraction);
+        assert_eq!(pool.registered_contraption_deck[0].card.name, contraption);
+        assert_eq!(pool.registered_sticker_sheets.as_ref().unwrap()[1], reserve);
+    }
 }
 
 /// Whether `viewer`'s projection still carries `owner`'s registration lists.

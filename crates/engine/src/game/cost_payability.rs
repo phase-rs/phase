@@ -22,9 +22,10 @@
 
 use crate::types::ability::{
     is_variable_remove_counter_cost_count, AbilityCost, CardSelectionMode, Comparator,
-    CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant, PlayerFilter,
-    PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost, SharedQuality,
-    TapCreaturesAggregateStat, TapCreaturesRequirement, TargetFilter, TypedFilter, EXILE_COST_X,
+    CostObjectCount, CounterCostSelection, DiscardSelfScope, FilterProp, NinjutsuVariant,
+    PlayerFilter, PlayerRecipientCost, QuantityExpr, QuantityRef, SacrificeCost,
+    SacrificeRequirement, SharedQuality, TapCreaturesAggregateStat, TapCreaturesRequirement,
+    TargetFilter, TypedFilter, EXILE_COST_X,
 };
 use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -736,10 +737,18 @@ fn object_leg_demand_and_candidates(
                     &cost.target,
                 )
             };
-            let demand = match cost.requirement.fixed_count() {
-                // CR 107.3a: the X sentinel is announced later.
-                Some(count) if count != u32::MAX => ObjectLegDemand::Exactly(count as usize),
-                _ => ObjectLegDemand::Unmodeled,
+            let demand = match &cost.requirement {
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::Exactly { count },
+                } => ObjectLegDemand::Exactly(*count as usize),
+                // CR 107.3a: the X sentinel is announced later. The joint
+                // model also cannot reserve the surplus of a ranged payment.
+                SacrificeRequirement::Variable
+                | SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::AtLeast { .. },
+                }
+                | SacrificeRequirement::Aggregate { .. }
+                | SacrificeRequirement::All => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
         }
@@ -1672,7 +1681,10 @@ impl AbilityCostLegPayability for AbilityCost {
             // CR 601.2b: Sacrifice requires a choice of permanent; self-sacrifice
             // is always payable so long as the source exists on the battlefield.
             AbilityCost::Sacrifice(cost) => match &cost.requirement {
-                crate::types::ability::SacrificeRequirement::Count { count } => {
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::Exactly { .. },
+                }
+                | SacrificeRequirement::Variable => {
                     if matches!(cost.target, TargetFilter::SelfRef) {
                         return state
                             .objects
@@ -1689,11 +1701,32 @@ impl AbilityCostLegPayability for AbilityCost {
                         granting_object,
                         &cost.target,
                     );
-                    let (min_count, _) =
-                        super::casting::sacrifice_cost_bounds(*count, eligible.len());
+                    let (min_count, _) = super::casting::sacrifice_cost_bounds(
+                        &cost.requirement,
+                        eligible.len(),
+                        None,
+                    )
+                    .expect("exact and variable sacrifices have selection bounds");
                     eligible.len() >= min_count
                 }
-                crate::types::ability::SacrificeRequirement::Aggregate {
+                SacrificeRequirement::ObjectCount {
+                    bounds: bounds @ CostObjectCount::AtLeast { .. },
+                } => {
+                    if role != CostSourceRole::SpellBeingCast
+                        || matches!(cost.target, TargetFilter::SelfRef)
+                    {
+                        return false;
+                    }
+                    let eligible = super::casting::find_eligible_sacrifice_targets(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        &cost.target,
+                    );
+                    eligible.len() >= bounds.min_count()
+                }
+                SacrificeRequirement::Aggregate {
                     stat,
                     comparator,
                     value,
@@ -1716,7 +1749,7 @@ impl AbilityCostLegPayability for AbilityCost {
                     comparator.evaluate(total_positive_power, *value)
                 }
                 // CR 601.2g + CR 601.2h: membership and each member's permission are read when the cost is paid, after mana abilities may change them.
-                crate::types::ability::SacrificeRequirement::All => true,
+                SacrificeRequirement::All => true,
             },
             // CR 119.4 + CR 119.8 + CR 903.4: Life cost is payable iff life >= amount
             // and "can't lose life" locks do not apply. `amount` is a QuantityExpr
@@ -2730,6 +2763,32 @@ mod tests {
 
     const P0: PlayerId = PlayerId(0);
 
+    #[test]
+    fn exact_and_minimum_sacrifices_have_distinct_payment_roles() {
+        let mut scenario = GameScenario::new();
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Ability source", "")
+            .id();
+        scenario.add_creature(P0, "First creature", 1, 1);
+        let cost = |bounds| {
+            AbilityCost::Sacrifice(SacrificeCost::new(
+                TypedFilter::creature().into(),
+                SacrificeRequirement::ObjectCount { bounds },
+            ))
+        };
+        let exact = cost(CostObjectCount::exactly(2));
+        let minimum = cost(CostObjectCount::at_least(2));
+        assert!(!exact.is_payable_for_activation(&scenario.state, P0, source, None));
+        assert!(!exact.is_payable_for_spell(&scenario.state, P0, source));
+        assert!(!minimum.is_payable_for_spell(&scenario.state, P0, source));
+
+        scenario.add_creature(P0, "Second creature", 1, 1);
+        assert!(exact.is_payable_for_activation(&scenario.state, P0, source, None));
+        assert!(exact.is_payable_for_spell(&scenario.state, P0, source));
+        assert!(minimum.is_payable_for_spell(&scenario.state, P0, source));
+        assert!(!minimum.is_payable_for_activation(&scenario.state, P0, source, None));
+    }
+
     /// CR 701.20a: "Cards that share a color" needs one color common to EVERY
     /// revealed card. Blue-red + blue + red pairwise-overlap with the first card
     /// but share nothing as a set; and the payability probe finds a legal pair
@@ -3668,9 +3727,9 @@ mod tests {
     fn variable_sacrifice_cost_is_payable_with_zero_or_more_matches() {
         let mut scenario = GameScenario::new();
         let src = scenario.add_creature(P0, "Chatterfang", 3, 3).id();
-        let cost = AbilityCost::Sacrifice(SacrificeCost::count(
+        let cost = AbilityCost::Sacrifice(SacrificeCost::new(
             TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype("Squirrel".into()))),
-            u32::MAX,
+            SacrificeRequirement::Variable,
         ));
 
         assert!(

@@ -1337,6 +1337,9 @@ pub enum StaticMode {
     /// become suspected again": this prohibits the designation even while the
     /// permanent is NOT suspected.
     CantBecomeSuspected,
+    /// CR 506.3 + CR 508.1b/c: The affected permanent cannot be chosen
+    /// as a destination when attackers are declared.
+    CantBeAttacked,
     /// CR 508.1c: No more than `max` creatures can be declared as attackers
     /// each combat. `defender` scopes *which declarations* the cap restricts:
     /// `None` is a global per-combat cap (no more than `max` creatures can
@@ -2801,6 +2804,7 @@ pub enum StaticModeKind {
     CantBlock,
     CantAttackOrBlock,
     CantBecomeSuspected,
+    CantBeAttacked,
     MaxAttackersEachCombat,
     MaxBlockersEachCombat,
     CantBeTargeted,
@@ -2964,6 +2968,7 @@ impl StaticMode {
             StaticMode::CantBlock => StaticModeKind::CantBlock,
             StaticMode::CantAttackOrBlock => StaticModeKind::CantAttackOrBlock,
             StaticMode::CantBecomeSuspected => StaticModeKind::CantBecomeSuspected,
+            StaticMode::CantBeAttacked => StaticModeKind::CantBeAttacked,
             StaticMode::MaxAttackersEachCombat { .. } => StaticModeKind::MaxAttackersEachCombat,
             StaticMode::MaxBlockersEachCombat { .. } => StaticModeKind::MaxBlockersEachCombat,
             StaticMode::CantBeTargeted { .. } => StaticModeKind::CantBeTargeted,
@@ -3147,6 +3152,7 @@ impl StaticMode {
             | StaticMode::CantBlock
             | StaticMode::AttackOnlyNeighbor
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::MaxAttackersEachCombat { .. }
             | StaticMode::MaxBlockersEachCombat { .. }
             | StaticMode::CantBeTargeted { .. }
@@ -3536,6 +3542,7 @@ impl StaticMode {
             | StaticMode::CantAttackOrBlock
             | StaticMode::AttackOnlyNeighbor
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::MaxAttackersEachCombat { .. }
             | StaticMode::MaxBlockersEachCombat { .. }
             | StaticMode::CantBeTargeted { .. }
@@ -3667,6 +3674,7 @@ impl fmt::Display for StaticMode {
             StaticMode::CantAttackOrBlock => write!(f, "CantAttackOrBlock"),
             StaticMode::AttackOnlyNeighbor => write!(f, "AttackOnlyNeighbor"),
             StaticMode::CantBecomeSuspected => write!(f, "CantBecomeSuspected"),
+            StaticMode::CantBeAttacked => write!(f, "CantBeAttacked"),
             StaticMode::MaxAttackersEachCombat { max, defender } => match defender {
                 None => write!(f, "MaxAttackersEachCombat({max})"),
                 Some(AttackDefenderScope::Controller) => {
@@ -4177,6 +4185,7 @@ impl FromStr for StaticMode {
             "CantAttackOrBlock" => StaticMode::CantAttackOrBlock,
             "AttackOnlyNeighbor" => StaticMode::AttackOnlyNeighbor,
             "CantBecomeSuspected" => StaticMode::CantBecomeSuspected,
+            "CantBeAttacked" => StaticMode::CantBeAttacked,
             "LinkedCollectionCounterPlayPermission" => {
                 StaticMode::LinkedCollectionCounterPlayPermission
             }
