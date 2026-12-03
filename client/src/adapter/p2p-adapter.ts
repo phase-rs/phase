@@ -79,7 +79,6 @@ import type {
 import { readShareCopy } from "../services/customSleeves";
 import { createGameSleeveReceiver, type GameSleeveBindings } from "../services/gameSleeves";
 import { admitSharedSleeve, encodeSharedSleeve, projectSleeveImage, type SleeveImageWire } from "../services/sharedSleeveImage";
-import { usePreferencesStore } from "../stores/preferencesStore";
 import type { BrokerClient } from "../services/brokerClient";
 import type { FullSessionKey } from "../services/multiplayerSession";
 import type { FullTerminalDelivery } from "../services/fullTerminalResult";
@@ -6621,13 +6620,12 @@ export class P2PGuestAdapter implements EngineAdapter {
       || this.snapshot?.state.waiting_for?.type === "GameOver") return;
     this.endSleeveSession();
     this.sleeveSession = { session, uploadStarted: false };
-    this.stopSleevePreferenceWatch = usePreferencesStore.subscribe((current, previous) => {
-      if (current.receiveSharedSleeves === previous.receiveSharedSleeves) return;
-      if (!current.receiveSharedSleeves) this.sleeveReceiver.clear();
-      void this.send({ type: "sleeve_images_subscription", wanted: current.receiveSharedSleeves });
+    this.stopSleevePreferenceWatch = this.sleeveReceiver.onReceivingChange((wanted) => {
+      if (!wanted) this.sleeveReceiver.clear();
+      void this.send({ type: "sleeve_images_subscription", wanted });
     });
     this.uploadOwnSleeve();
-    void this.send({ type: "sleeve_images_subscription", wanted: usePreferencesStore.getState().receiveSharedSleeves });
+    void this.send({ type: "sleeve_images_subscription", wanted: this.sleeveReceiver.receiving() });
   }
 
   private endSleeveSession(): void {
@@ -7034,7 +7032,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       case "sleeve_image": {
         const gameId = this.ownSleeveSource?.gameId;
-        if (gameId !== undefined && this.sleeveSession && usePreferencesStore.getState().receiveSharedSleeves
+        if (gameId !== undefined && this.sleeveSession && this.sleeveReceiver.receiving()
           && this.acceptsSleeveSeat(msg.seat)) {
           this.sleeveReceiver.update(gameId, msg.seat, msg.image);
         }
@@ -7042,7 +7040,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "sleeve_images_snapshot": {
         const gameId = this.ownSleeveSource?.gameId;
-        if (gameId === undefined || !this.sleeveSession || !usePreferencesStore.getState().receiveSharedSleeves) break;
+        if (gameId === undefined || !this.sleeveSession || !this.sleeveReceiver.receiving()) break;
         const playerCount = this.snapshot?.state.players.length ?? 0;
         if (msg.images.length > playerCount || msg.images.some(({ seat, image }) =>
           seat >= playerCount || !admitSharedSleeve(image))) break;

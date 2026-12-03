@@ -84,6 +84,13 @@ export function createGameSleeveReceiver() {
 
   return {
     update,
+    /** The viewer's opt-in, read here so adapters stay free of store imports. */
+    receiving: () => usePreferencesStore.getState().receiveSharedSleeves,
+    onReceivingChange(listener: (receiving: boolean) => void): () => void {
+      return usePreferencesStore.subscribe((current, previous) => {
+        if (current.receiveSharedSleeves !== previous.receiveSharedSleeves) listener(current.receiveSharedSleeves);
+      });
+    },
     replace(gameId: string, images: readonly { seat: PlayerId; image: SleeveImageWire }[]) {
       const present = new Set(images.map(({ seat }) => seat));
       for (const seat of revisions.keys()) {
