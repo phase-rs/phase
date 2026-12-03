@@ -1727,8 +1727,9 @@ fn aethersnatch_mudhole_current_restore_preserves_actual_controller_and_subject(
                 .pending_replacement
                 .as_ref()
                 .unwrap()
-                .exile_duration,
-            duration,
+                .exile_duration
+                .as_deref(),
+            duration.as_ref(),
             "restoring the anchor never changes the captured duration"
         );
         for _ in lands {

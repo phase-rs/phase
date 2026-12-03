@@ -4479,8 +4479,27 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
 ///    target to `TargetFilter::LastCreated`. At delayed-trigger creation
 ///    time, `delayed_trigger::resolve` snapshots
 ///    `state.last_created_token_ids` into the delayed ability's targets.
+///
+/// A def whose `repeat_for` iterates a published population
+/// ([`QuantityExpr::iterates_published_population`]: "For each of those
+/// tokens, … attached to it") is skipped whole, its sub chain included: its
+/// object pronoun names the iteration's member, bound per iteration by the
+/// repeat driver, not the last token created (CR 608.2c). The skip is per def,
+/// so a def after the consumer is still rewritten.
 pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
     for i in 0..defs.len() {
+        // CR 608.2c: inside a "for each of <population>" instruction the object
+        // pronoun names the iteration's member, bound by the repeat driver, never
+        // the last token created; this pass exists for the `LastCreated` referent
+        // only, so a published-population consumer is left whole (its sub chain
+        // included).
+        if defs[i]
+            .repeat_for
+            .as_ref()
+            .is_some_and(QuantityExpr::iterates_published_population)
+        {
+            continue;
+        }
         let Some(nearest_creator) = defs[..i]
             .iter()
             .rev()
@@ -6711,8 +6730,13 @@ pub(super) fn probe_each_player_target_fanout(
     scratch.head_window = HeadWindowProbe::Armed;
     let (_, target_remainder) =
         parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
-    let clause = parse_effect_clause(&stripped, &mut scratch);
     let population = PlayerFilter::All;
+    let clause = parse_per_player_target_fanout_body(
+        &stripped,
+        &population,
+        &mut scratch,
+        super::DamageTargetContext::InheritedTargets,
+    );
     (is_per_player_target_fanout_clause(&clause, &population)
         && fully_parsed_fanout_target(target_remainder, &clause))
     .then_some(EachPlayerTargetFanoutAdmission {
@@ -6801,31 +6825,91 @@ fn parse_per_player_target_fanout_clause(
     let mut scoped_ctx = ctx.clone();
     scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
     let clause =
-        super::parse_effect_clause_with_damage_context(text, &mut scoped_ctx, damage_context);
+        parse_per_player_target_fanout_body(text, population, &mut scoped_ctx, damage_context);
     is_per_player_target_fanout_clause(&clause, population).then_some((clause, scoped_ctx))
+}
+
+fn parse_per_player_target_fanout_body(
+    text: &str,
+    population: &PlayerFilter,
+    ctx: &mut ParseContext,
+    damage_context: super::DamageTargetContext,
+) -> ParsedEffectClause {
+    if *population == PlayerFilter::All {
+        if let Some(target) = parse_per_player_graveyard_declaration(text, ctx) {
+            ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Stack);
+            return parsed_clause(Effect::TargetOnly { target });
+        }
+    }
+    super::parse_effect_clause_with_damage_context(text, ctx, damage_context)
+}
+
+/// CR 115.1a + CR 108.3: a printed choice in the paired player's graveyard
+/// announces a card target. Read the object restrictions through the shared
+/// target parser and bind the possessive zone suffix to its fanout seat.
+fn parse_per_player_graveyard_declaration(text: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    let ((), body) = nom_on_lower(text, &text.to_ascii_lowercase(), |input| {
+        value((), tag("choose ")).parse(input)
+    })?;
+    let (target_phrase, _) = strip_optional_target_prefix(body);
+    let lower = target_phrase.to_ascii_lowercase();
+    peek(parse_declared_target_prefix)
+        .parse(lower.as_str())
+        .ok()?;
+    let (object_phrase, (), _) = nom_primitives::scan_preceded(&lower, |input| {
+        all_consuming(value(
+            (),
+            (
+                alt((tag("in "), tag("from "))),
+                super::parse_paired_player_graveyard,
+                opt(tag(".")),
+                multispace0,
+            ),
+        ))
+        .parse(input)
+    })?;
+    let (mut target, remainder) = parse_target_with_ctx(
+        target_phrase[..object_phrase.len()].trim_end(),
+        &mut ctx.clone_throwaway(),
+    );
+    if !super::imperative::terminal_punctuation_only(remainder) {
+        return None;
+    }
+    super::add_target_filter_properties(
+        &mut target,
+        &[
+            FilterProp::Owned {
+                controller: ControllerRef::TargetPlayer,
+            },
+            FilterProp::InZone {
+                zone: Zone::Graveyard,
+            },
+        ],
+        Some(ControllerRef::TargetPlayer),
+    );
+    target_filter_is_explicit_target_player_graveyard_card(&target).then_some(target)
 }
 
 fn is_per_player_target_fanout_clause(
     clause: &ParsedEffectClause,
     population: &PlayerFilter,
 ) -> bool {
-    if matches!(
-        clause.effect,
-        Effect::Choose { .. } | Effect::ChooseCard { .. } | Effect::TargetOnly { .. }
-    ) {
-        return false;
-    }
+    let declaration_only = match clause.effect {
+        Effect::Choose { .. } | Effect::ChooseCard { .. } => return false,
+        Effect::TargetOnly { .. } if *population != PlayerFilter::All => return false,
+        Effect::TargetOnly { .. } => true,
+        _ => false,
+    };
     clause.effect.target_filter().is_some_and(|filter| {
         target_filter_controller_ref(filter) == Some(ControllerRef::TargetPlayer)
             && (target_filter_is_single_object_target(filter)
-                || (*population == PlayerFilter::Opponent
+                || ((*population == PlayerFilter::Opponent || declaration_only)
                     && target_filter_is_explicit_target_player_graveyard_card(filter)))
     })
 }
 
-/// CR 115.1a + CR 108.3: The per-opponent fanout normally targets battlefield
-/// objects. This is the sole nonbattlefield exception: an explicit typed card
-/// target in a paired opponent's graveyard. An `Or` is allowed only when every
+/// CR 115.1a + CR 108.3: Fanout can name a card in the paired player's
+/// graveyard through an explicit typed card filter. An `Or` is allowed only when every
 /// branch independently carries that complete binding; it must not inherit the
 /// controller, ownership, or zone restriction from a sibling. This keeps "that
 /// player's graveyard" tied to the immediately preceding player target instead
@@ -7778,9 +7862,33 @@ pub(super) fn rebind_decline_body_recipient(effect: &mut Effect) {
     }
 }
 
-/// CR 109.5: Walk a decline-body chain (`effect` + every `sub_ability`
-/// descendant) and apply `rebind` to each node's `effect`. Single shared
-/// walker; the per-quadrant mapping is supplied as the leaf rebinder.
+/// CR 608.2c + CR 608.2e: the continuation steps of one gated instruction —
+/// `head` and each following `ContinuationStep` descendant. Stops at the next
+/// printed instruction (`SequentialSibling`) and at a descendant with its own
+/// `player_scope` (a separate multi-player action whose subjects bind in its own
+/// iteration — the Valiant Batrider rule in `rewrite_player_scope_refs`).
+pub(super) fn for_each_continuation_step_mut(
+    head: Option<&mut AbilityDefinition>,
+    mut visit: impl FnMut(&mut AbilityDefinition),
+) {
+    let mut cursor = head;
+    while let Some(node) = cursor {
+        match node.sub_link {
+            SubAbilityLink::ContinuationStep => {}
+            SubAbilityLink::SequentialSibling => break,
+        }
+        if node.player_scope.is_some() {
+            break;
+        }
+        visit(node);
+        cursor = node.sub_ability.as_deref_mut();
+    }
+}
+
+/// CR 109.5: Walk a decline-body chain (`effect` + its continuation steps, per
+/// [`for_each_continuation_step_mut`]) and apply `rebind` to each node's
+/// `effect`. Single shared walker; the per-quadrant mapping is supplied as the
+/// leaf rebinder.
 ///
 /// Used by both the prepositional decline path
 /// (`rebind_decline_body_recipient`: `Controller → OriginalController`) and
@@ -7793,11 +7901,9 @@ pub(super) fn rebind_clause_recipients_with(
     rebind: impl Fn(&mut Effect),
 ) {
     rebind(&mut clause.effect);
-    let mut cursor = clause.sub_ability.as_deref_mut();
-    while let Some(node) = cursor {
-        rebind(&mut node.effect);
-        cursor = node.sub_ability.as_deref_mut();
-    }
+    for_each_continuation_step_mut(clause.sub_ability.as_deref_mut(), |node| {
+        rebind(&mut node.effect)
+    });
 }
 
 /// CR 109.5 + CR 101.3: Inside a subject-only "each <scope> who can't, <body>"
@@ -20017,6 +20123,8 @@ mod where_x_tests {
                                 enter_tapped: false,
                                 enters_attacking: false,
                                 source: DigSource::Library,
+                                enter_with_counters: vec![],
+                                second_keep: None,
                             },
                         ),
                     )),
@@ -20520,6 +20628,86 @@ mod token_anaphor_rewrite_tests {
             "reach guard: the rewrite ran"
         );
         assert_eq!(attack_destination, destination);
+    }
+
+    /// `Attach { SelfRef onto ParentTarget }`: "… attached to it".
+    fn attach_to_parent() -> AbilityDefinition {
+        use crate::types::ability::{AttachCardinality, AttachSelection};
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One,
+                },
+            },
+        )
+    }
+
+    fn attach_host(def: &AbilityDefinition) -> &TargetFilter {
+        match &*def.effect {
+            Effect::Attach { target, .. } => target,
+            other => panic!("expected Attach, got {other:?}"),
+        }
+    }
+
+    /// CR 608.2c: the post-token pass skips a def whose `repeat_for`
+    /// iterates a published population, sub chain included, and only that
+    /// def. Synthetic defs [Token, D1, D2]: D1 repeats over `repeat_for` with
+    /// an `Attach { SelfRef, ParentTarget }` sub, D2 is the same `Attach`
+    /// after it. The Token def is Liberated Livestock's Cat clause, parsed.
+    /// No printed card has a population consumer followed by
+    /// another token-anaphor def; the nearest printed cards are Liberated
+    /// Livestock and Dack Fayden, Helping Hand.
+    #[test]
+    fn population_consumer_survives_the_post_token_pass() {
+        let token = crate::parser::oracle_effect::parse_effect_chain(
+            "Create a 1/1 white Cat creature token with lifelink.",
+            AbilityKind::Spell,
+        );
+        assert!(matches!(&*token.effect, Effect::Token { .. }));
+        let run = |repeat_for: QuantityExpr| -> Vec<AbilityDefinition> {
+            let mut consumer = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::unimplemented("consumer", "the consumer's own effect"),
+            );
+            consumer.repeat_for = Some(repeat_for);
+            consumer.sub_ability = Some(Box::new(attach_to_parent()));
+            let mut defs = vec![token.clone(), consumer, attach_to_parent()];
+            resolve_populated_token_anaphors(&mut defs);
+            defs
+        };
+        let population = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::reveal_population_on_battlefield(
+                    crate::types::identifiers::TrackedSetId(0),
+                ),
+            },
+        };
+        let tracked_set_size = QuantityExpr::Ref {
+            qty: QuantityRef::TrackedSetSize,
+        };
+        for repeat_for in [population, tracked_set_size] {
+            let defs = run(repeat_for.clone());
+            assert_eq!(
+                attach_host(defs[1].sub_ability.as_deref().expect("the sub")),
+                &TargetFilter::ParentTarget,
+                "{repeat_for:?}: the consumer's member host survives"
+            );
+            assert_eq!(
+                attach_host(&defs[2]),
+                &TargetFilter::LastCreated,
+                "{repeat_for:?}: the def after the consumer is still rewritten"
+            );
+        }
+        // Reach guard: a fixed repeat is not a population, so the Attach arm
+        // rewrites the same shape.
+        let fixed = run(QuantityExpr::Fixed { value: 2 });
+        assert_eq!(
+            attach_host(fixed[1].sub_ability.as_deref().expect("the sub")),
+            &TargetFilter::LastCreated
+        );
     }
 }
 

@@ -1738,6 +1738,7 @@
       "labelConfirm": "Conferma ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Scegli da {{min}} a {{max}} permanenti da sacrificare",
       "title": "Sacrifica",
       "subtitle_one": "Scegli {{count}} permanente da sacrificare",
       "subtitle_other": "Scegli {{count}} permanenti da sacrificare"
@@ -1849,7 +1850,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordina le copie",
-      "subtitle": "Scegli la magia la cui copia va successivamente in pila"
+      "subtitle": "Scegli la magia o l’abilità la cui copia va successivamente in pila",
+      "unknownEntry": "Magia o abilità"
     },
     "memberOrder": {
       "title": "Ordina le carte",

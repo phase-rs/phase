@@ -68,6 +68,8 @@ const NON_VISUAL_EVENTS = new Set([
   // Engine bookkeeping with nothing on the board to show: the repetition's own events animate.
   "ResolutionHalted",
   "ShortcutRepetition",
+  // Placement adds a game-log entry after the mode choice.
+  "FaceDilemmaPlaced",
 ]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
@@ -76,7 +78,8 @@ const NON_VISUAL_EVENTS = new Set([
  *  field is supplied by the engine. */
 function isNonVisualEvent(event: GameEvent): boolean {
   return NON_VISUAL_EVENTS.has(event.type)
-    || (event.type === "AbilityActivated" && event.data.kind === "Mana");
+    || (event.type === "AbilityActivated" && event.data.kind === "Mana")
+    || (event.type === "PlayerPerformedAction" && event.data.action === "FaceDilemma");
 }
 
 /** Events that always begin a new step, regardless of context. */

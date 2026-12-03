@@ -12,6 +12,7 @@ use nom::Parser;
 use super::oracle_effect::imperative::{parse_discard_card_filter, parse_say_phrase_payment};
 use super::oracle_modal::split_short_label_prefix;
 use super::oracle_nom::bridge::nom_on_lower;
+use super::oracle_nom::context::ParseContext;
 use super::oracle_nom::error::{OracleError, OracleResult};
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_contains, split_once_on};
@@ -23,7 +24,7 @@ use super::oracle_nom::target::{
 use super::oracle_static::parse_dynamic_x_clause;
 use super::oracle_target::{
     distribute_shared_properties, fold_article_led_type_union, parse_shared_quality, parse_target,
-    parse_type_phrase_folding,
+    parse_target_with_syntax, parse_type_phrase_folding, target_filter_has_meaningful_content,
 };
 use super::oracle_util::parse_count_expr;
 use super::oracle_util::parse_creature_subtype;
@@ -33,10 +34,10 @@ use super::oracle_util::CountWord;
 use super::oracle_util::TextPair;
 use crate::types::ability::{
     AbilityCost, AggregateFunction, AttachmentReferent, BeholdCostAction, BlightCount, ChoiceType,
-    Comparator, ControllerRef, CostReduction, CounterCostSelection, FilterProp, ObjectProperty,
-    PlayerFilter, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, SacrificeCost,
-    SacrificeRequirement, TapCreaturesRequirement, TargetFilter, TypedFilter, EXILE_COST_X,
-    REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_ANY_NUMBER, REMOVE_COUNTER_COST_X,
+    Comparator, ControllerRef, CostObjectCount, CostReduction, CounterCostSelection, FilterProp,
+    ObjectProperty, PlayerFilter, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef,
+    SacrificeCost, SacrificeRequirement, TapCreaturesRequirement, TargetFilter, TypedFilter,
+    EXILE_COST_X, REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_ANY_NUMBER, REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::parse_counter_match;
 use crate::types::zones::Zone;
@@ -975,6 +976,37 @@ fn is_meaningful_tap_x_filter(filter: &TargetFilter) -> bool {
     }
 }
 
+pub(super) fn parse_minimum_sacrifice_quantifier(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        terminated(
+            alt((tag("one or more"), tag("at least one"))),
+            alt((space1, eof)),
+        ),
+    )
+    .parse(input)
+}
+
+/// Read the entire object phrase shared by a ranged sacrifice cost and its
+/// linked instructions. A selector or unparsed restriction cannot name the set.
+pub(super) fn parse_ranged_sacrifice_filter(filter_text: &str) -> Option<TargetFilter> {
+    let phrase = format!("target {filter_text}");
+    let mut ctx = ParseContext::default();
+    let (filter, remainder, _) = parse_target_with_syntax(&phrase, &mut ctx);
+    (take_until::<_, _, OracleError<'_>>(". ")
+        .parse(filter_text)
+        .is_err()
+        && remainder.trim().is_empty()
+        && ctx.diagnostics.is_empty()
+        && ctx.target_selection_mode.is_chosen()
+        && matches!(
+            &filter,
+            TargetFilter::Typed(_) | TargetFilter::Or { .. } | TargetFilter::And { .. }
+        )
+        && target_filter_has_meaningful_content(&filter))
+    .then_some(filter)
+}
+
 /// [`parse_single_cost`] for a cost leg written on an explicit [`CostChannel`].
 pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityCost {
     type E<'a> = super::oracle_nom::error::OracleError<'a>;
@@ -1070,7 +1102,10 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
             let target_phrase = format!("target {filter_text}");
             let (filter, remainder) = parse_target(&target_phrase);
             if remainder.trim().is_empty() {
-                return AbilityCost::Sacrifice(SacrificeCost::count(filter, u32::MAX));
+                return AbilityCost::Sacrifice(SacrificeCost::new(
+                    filter,
+                    SacrificeRequirement::Variable,
+                ));
             }
         }
         // CR 701.21a: only permanents the payer controls can be sacrificed, so "all <filter>" names every such permanent; no count is chosen.
@@ -1084,26 +1119,52 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 },
             };
         }
+        // CR 118.8 + CR 701.21a: this minimum belongs to a spell's additional
+        // cost. Refuse an unread filter before the legacy numeric fallback.
+        if channel == CostChannel::SpellAdditionalCost {
+            if let Some(((), filter_text)) =
+                nom_on_lower(rest, &rest_lower, parse_minimum_sacrifice_quantifier)
+            {
+                if let Some(filter) = parse_ranged_sacrifice_filter(filter_text) {
+                    return AbilityCost::Sacrifice(SacrificeCost::new(
+                        filter,
+                        SacrificeRequirement::ObjectCount {
+                            bounds: CostObjectCount::at_least(1),
+                        },
+                    ));
+                }
+                return AbilityCost::Unimplemented {
+                    description: text.to_string(),
+                };
+            }
+        }
+
         // Try to extract a numeric count: "sacrifice two creatures", "sacrifice three lands"
         // CR 107.3a: `X` in an activation or additional cost is chosen as part
         // of activating or casting, so preserve it as a variable cost marker.
-        let (use_count, filter_text) = if let Some(((), rest_after_x)) =
+        let (requirement, filter_text) = if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
-            (u32::MAX, rest_after_x.trim().to_string())
+            (
+                SacrificeRequirement::Variable,
+                rest_after_x.trim().to_string(),
+            )
         } else if let Some((count, rest_after_count)) = parse_number(&rest_lower) {
             if count > 1 {
                 // Parsed a count > 1 — use it and strip the count from the filter text
-                (count, rest_after_count.trim().to_string())
+                (
+                    SacrificeRequirement::count(count),
+                    rest_after_count.trim().to_string(),
+                )
             } else {
                 // Count was 1 — treat as single sacrifice with article stripping
                 let stripped = strip_article(rest, &rest_lower);
-                (1, stripped.to_string())
+                (SacrificeRequirement::default(), stripped.to_string())
             }
         } else {
             // No number found — strip article
             let stripped = strip_article(rest, &rest_lower);
-            (1, stripped.to_string())
+            (SacrificeRequirement::default(), stripped.to_string())
         };
         // CR 205.2a: a sacrifice cost's filter may be a TYPE UNION whose right
         // conjunct leads with a determiner — "Sacrifice another creature or an
@@ -1134,7 +1195,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 description: text.to_string(),
             };
         };
-        return AbilityCost::Sacrifice(SacrificeCost::count(filter, use_count));
+        return AbilityCost::Sacrifice(SacrificeCost::new(filter, requirement));
     }
 
     // "Pay N life" / "Pay life equal to <dynamic quantity>" / "N life"
@@ -3187,7 +3248,9 @@ mod tests {
             };
             assert_eq!(
                 *requirement,
-                SacrificeRequirement::Count { count: 1 },
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                },
                 "one permanent is sacrificed"
             );
             let TargetFilter::Or { filters } = target else {
@@ -3294,6 +3357,7 @@ mod tests {
         let AbilityCost::Sacrifice(SacrificeCost {
             target: plain_t,
             requirement,
+            ..
         }) = &plain
         else {
             panic!("expected a Sacrifice cost, got {plain:?}");
@@ -3782,7 +3846,10 @@ mod tests {
                 &costs[1],
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::Or { .. },
-                    requirement: SacrificeRequirement::Count { count: 1 },
+                    requirement: SacrificeRequirement::ObjectCount {
+                        bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                    },
+                    ..
                 })
             ),
             "the sacrifice leg must union artifact/creature at count 1, got {:?}",
@@ -3821,12 +3888,18 @@ mod tests {
             let AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter { type_filters, .. }),
                 requirement,
+                ..
             }) = leg
             else {
                 panic!("S6 leg must be a typed Sacrifice, got {leg:?}");
             };
             assert_eq!(type_filters, &[expected]);
-            assert_eq!(requirement, &SacrificeRequirement::Count { count: 1 });
+            assert_eq!(
+                requirement,
+                &SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                }
+            );
         }
     }
 
@@ -3903,7 +3976,7 @@ mod tests {
                     costs.iter().any(|c| matches!(
                         c,
                         AbilityCost::Sacrifice(sc)
-                            if matches!(sc.requirement, SacrificeRequirement::Count { count: 1 })
+                            if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } })
                                 && matches!(&sc.target, TargetFilter::Typed(t)
                                     if t.controller == Some(ControllerRef::You))
                     )),
@@ -3987,7 +4060,7 @@ mod tests {
                     costs.iter().any(|c| matches!(
                         c,
                         AbilityCost::Sacrifice(sc)
-                            if matches!(sc.requirement, SacrificeRequirement::Count { count: 2 })
+                            if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 2 } })
                                 && matches!(&sc.target, TargetFilter::Typed(t)
                                     if t.controller == Some(ControllerRef::You)
                                         && t.properties.contains(&FilterProp::Another))
@@ -4010,7 +4083,7 @@ mod tests {
                 assert!(costs.iter().all(|c| matches!(
                     c,
                     AbilityCost::Sacrifice(sc)
-                        if matches!(sc.requirement, SacrificeRequirement::Count { count: 1 })
+                        if matches!(sc.requirement, SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } })
                 )));
             }
             other => panic!("expected Composite, got {other:#?}"),
@@ -4465,6 +4538,7 @@ mod tests {
             matches!(&digger, AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(tf),
                 requirement,
+                ..
             }) if requirement.fixed_count() == Some(1)
                 && tf.type_filters == vec![TypeFilter::Land]
                 && !tf.properties.is_empty()),
@@ -4620,7 +4694,7 @@ mod tests {
             AbilityCost::Sacrifice(cost) => {
                 assert_eq!(
                     cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { count: u32::MAX }
+                    crate::types::ability::SacrificeRequirement::Variable
                 );
                 assert!(matches!(
                     cost.target,
@@ -4665,11 +4739,13 @@ mod tests {
         };
         assert_eq!(
             requirement("Sacrifice a creature"),
-            SacrificeRequirement::Count { count: 1 }
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+            }
         );
         assert_eq!(
             requirement("Sacrifice any number of creatures"),
-            SacrificeRequirement::Count { count: u32::MAX }
+            SacrificeRequirement::Variable
         );
         assert!(matches!(
             parse_single_cost("Sacrifice all creatures you control that are quantically entangled"),
@@ -4683,7 +4759,7 @@ mod tests {
             AbilityCost::Sacrifice(cost) => {
                 assert_eq!(
                     cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { count: u32::MAX }
+                    crate::types::ability::SacrificeRequirement::Variable
                 );
                 assert!(matches!(
                     cost.target,
@@ -7204,5 +7280,65 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod ranged_spell_sacrifice_tests {
+    use super::*;
+    use crate::types::ability::TypeFilter;
+
+    #[test]
+    fn spell_additional_sacrifice_quantifiers_keep_their_bounds_and_filter() {
+        for (quantifier, expected) in [
+            (
+                "one or more",
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::at_least(1),
+                },
+            ),
+            // Plumb the Forbidden uses "one or more". The alternate wording
+            // is synthetic and checks that the synonym retains the same bounds.
+            (
+                "at least one",
+                SacrificeRequirement::ObjectCount {
+                    bounds: CostObjectCount::at_least(1),
+                },
+            ),
+            ("any number of", SacrificeRequirement::Variable), // Torgaar, Famine Incarnate
+            ("x", SacrificeRequirement::Variable),             // Eliminate the Competition
+        ] {
+            let input = format!("sacrifice {quantifier} creatures");
+            let AbilityCost::Sacrifice(cost) =
+                parse_single_cost_in(&input, CostChannel::SpellAdditionalCost)
+            else {
+                panic!("expected sacrifice cost for {input}");
+            };
+            assert_eq!(cost.requirement, expected);
+            assert!(matches!(cost.target, TargetFilter::Typed(typed)
+                if typed.type_filters == [TypeFilter::Creature]));
+        }
+    }
+
+    #[test]
+    fn ranged_spell_sacrifice_refuses_unread_filters_and_full_sentence_tails() {
+        // Plumb the Forbidden supplies the complete printed operand, and its
+        // follow-up is parsed at the declaration layer. These malformed inputs
+        // isolate rejection of missing or partially read filters and ensure
+        // the cost operand parser never consumes a separate sentence.
+        for phrase in [
+            "sacrifice one or more",
+            "sacrifice one or more unknownings",
+            "sacrifice one or more creatures chosen at random",
+            "sacrifice one or more creatures. When you do, draw two cards",
+        ] {
+            assert!(
+                matches!(
+                    parse_single_cost_in(phrase, CostChannel::SpellAdditionalCost),
+                    AbilityCost::Unimplemented { .. }
+                ),
+                "{phrase}"
+            );
+        }
     }
 }

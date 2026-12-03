@@ -765,8 +765,10 @@ pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
         }
     }
 
-    // CR 700.2b (override) + CR 701.9b (analogous): "choose one at random" — the
-    // game, not the chooser, selects the mode(s). The "at random" qualifier is a
+    // CR 701.9b (analogous): "choose one at random" — the game draws the
+    // mode(s). Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters):
+    // "you choose a mode at random", so the controller is the mode chooser
+    // and the draw faces a dilemma. The qualifier is a
     // word-boundary phrase flag on the header sentence, not parsing dispatch.
     let selection = if nom_primitives::scan_contains(&header_lower, "at random") {
         TargetSelectionMode::Random

@@ -3087,13 +3087,19 @@ fn format_cumulative_upkeep_cost(cost: &AbilityCost) -> String {
         AbilityCost::Sacrifice(cost) => {
             let subject = format_sacrifice_subject(&cost.target);
             match &cost.requirement {
-                SacrificeRequirement::Count { count } => {
+                SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count },
+                } => {
                     if *count == 1 {
                         format!("Sacrifice a {subject}")
                     } else {
                         format!("Sacrifice {count} {subject}s")
                     }
                 }
+                SacrificeRequirement::ObjectCount {
+                    bounds: bounds @ crate::types::ability::CostObjectCount::AtLeast { .. },
+                } => format!("Sacrifice at least {} {subject}s", bounds.min_count()),
+                SacrificeRequirement::Variable => format!("Sacrifice any number of {subject}s"),
                 SacrificeRequirement::Aggregate { value, .. } => {
                     format!("Sacrifice {subject} with total power {value} or greater")
                 }

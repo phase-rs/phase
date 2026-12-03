@@ -1646,7 +1646,23 @@ pub struct AdditionalCostInstance {
     pub grant_source: Option<ObjectId>,
 }
 
+/// Identity of one additional cost within a cast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdditionalCostInstanceKey {
+    pub origin: AdditionalCostOrigin,
+    pub origin_ordinal: u32,
+    pub grant_source: Option<ObjectId>,
+}
+
 impl AdditionalCostInstance {
+    pub fn key(&self) -> AdditionalCostInstanceKey {
+        AdditionalCostInstanceKey {
+            origin: self.origin,
+            origin_ordinal: self.origin_ordinal,
+            grant_source: self.grant_source,
+        }
+    }
+
     pub fn new(origin: AdditionalCostOrigin, cost: AdditionalCost) -> Self {
         Self {
             origin,
@@ -1686,6 +1702,8 @@ pub struct AdditionalCostInstancePayment {
     pub origin_ordinal: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub objects_paid: u32,
     /// CR 702.153b: the `grant_source` of the instance this payment was made
     /// for, so a trigger reads the payment of its own instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1698,6 +1716,7 @@ impl AdditionalCostInstancePayment {
             origin,
             origin_ordinal: 0,
             count,
+            objects_paid: 0,
             grant_source: None,
         }
     }
@@ -1707,20 +1726,41 @@ impl AdditionalCostInstancePayment {
             origin,
             origin_ordinal,
             count,
+            objects_paid: 0,
             grant_source: None,
         }
     }
+}
+
+pub(crate) fn measure_additional_cost_payments(
+    payments: &[AdditionalCostInstancePayment],
+    origin: AdditionalCostOrigin,
+    ordinal: Option<u32>,
+    measure: AdditionalCostPaymentMeasure,
+) -> u32 {
+    payments
+        .iter()
+        .filter(|payment| {
+            payment.origin == origin
+                && ordinal.is_none_or(|ordinal| payment.origin_ordinal == ordinal)
+        })
+        .map(|payment| match measure {
+            AdditionalCostPaymentMeasure::Elections => payment.count,
+            AdditionalCostPaymentMeasure::ObjectsPaid => payment.objects_paid,
+        })
+        .sum()
 }
 
 pub(crate) fn additional_cost_instance_payment_count(
     payments: &[AdditionalCostInstancePayment],
     origin: AdditionalCostOrigin,
 ) -> u32 {
-    payments
-        .iter()
-        .filter(|payment| payment.origin == origin)
-        .map(|payment| payment.count)
-        .sum()
+    measure_additional_cost_payments(
+        payments,
+        origin,
+        None,
+        AdditionalCostPaymentMeasure::Elections,
+    )
 }
 
 pub(crate) fn additional_cost_instance_payment_count_for_ordinal(
@@ -1728,11 +1768,12 @@ pub(crate) fn additional_cost_instance_payment_count_for_ordinal(
     origin: AdditionalCostOrigin,
     origin_ordinal: u32,
 ) -> u32 {
-    payments
-        .iter()
-        .filter(|payment| payment.origin == origin && payment.origin_ordinal == origin_ordinal)
-        .map(|payment| payment.count)
-        .sum()
+    measure_additional_cost_payments(
+        payments,
+        origin,
+        Some(origin_ordinal),
+        AdditionalCostPaymentMeasure::Elections,
+    )
 }
 
 /// Boxed variant of `deserialize_ability_cost_compat` for use on fields
@@ -2367,6 +2408,22 @@ pub struct SpellContext {
     /// cast-latch channel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_modes: Vec<usize>,
+    /// CR 700.2a + CR 700.2e + CR 601.2b + CR 602.2b: the player who chose this
+    /// spell's or activated ability's modes, when that choice faced a dilemma
+    /// (`ability_utils::mode_choice_dilemma_chooser`). Latched at the mode choice
+    /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
+    /// also clears the copies stamped on the chain's branches) to record
+    /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// announcement that is undone records and narrates nothing). A copy of a spell is created
+    /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
+    /// A modal triggered ability latches it the same way. When its chosen mode
+    /// still needs a target, the dilemma observers are matched at the mode choice
+    /// (CR 603.2 + CR 603.3c) and the latch carries only the
+    /// history and log bookkeeping to the trigger finisher, which reads it once
+    /// (`Option::take`) as it puts the entry on the stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_chooser: Option<PlayerId>,
     /// Whether an optional "you may" effect was performed during resolution.
     /// Used by AbilityCondition::effect_performed() to gate dependent sub_abilities.
     #[serde(default)]
@@ -2599,6 +2656,25 @@ impl SpellContext {
                 count,
             )
         });
+    }
+
+    pub(crate) fn record_objects_paid_for_instance(
+        &mut self,
+        instance: AdditionalCostInstanceKey,
+        count: u32,
+    ) {
+        if let Some(payment) = self
+            .additional_cost_payments
+            .iter_mut()
+            .rev()
+            .find(|payment| {
+                payment.origin == instance.origin
+                    && payment.origin_ordinal == instance.origin_ordinal
+                    && payment.grant_source == instance.grant_source
+            })
+        {
+            payment.objects_paid = payment.objects_paid.saturating_add(count);
+        }
     }
 
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {
@@ -6436,6 +6512,19 @@ impl ResolvedAbility {
         }
     }
 
+    /// Consume the mode-chooser latch of
+    /// this ability and clear every copy `propagate_shared_cast_context` stamped on
+    /// its sub/else branches, so a placed spell or activation carries none into a
+    /// reflexive trigger that clones its context at resolution (one mode choice
+    /// faces one dilemma).
+    pub fn take_mode_chooser_recursive(&mut self) -> Option<PlayerId> {
+        let chooser = self.context.mode_chooser.take();
+        for (_, child) in self.child_links_mut() {
+            child.take_mode_chooser_recursive();
+        }
+        chooser
+    }
+
     /// Propagate a chosen X value to this ability and every sub/else branch.
     /// CR 107.1b: X is one value per cast — the same for all effects produced.
     pub fn set_chosen_x_recursive(&mut self, value: u32) {
@@ -7888,6 +7977,34 @@ mod tests {
         ));
         let cloned = state.clone();
         assert_eq!(cloned, state);
+    }
+
+    /// The chooser latch is consumed
+    /// once with every copy `propagate_shared_cast_context` stamped on the
+    /// branches, so Slight Malfunction's "When you do" reflexive (which clones a
+    /// branch's context at resolution) cannot face a second dilemma. A building-
+    /// block test on a hand-built chain; the printed-card row is
+    /// `a_modal_spell_with_a_reflexive_trigger_faces_one_dilemma` in
+    /// `face_a_dilemma.rs`.
+    #[test]
+    fn take_mode_chooser_recursive_clears_every_branch() {
+        let mut root = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        let mut child = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        child.context.mode_chooser = Some(PlayerId(0));
+        root.context.mode_chooser = Some(PlayerId(0));
+        root.sub_ability = Some(Box::new(child));
+
+        assert_eq!(root.take_mode_chooser_recursive(), Some(PlayerId(0)));
+        assert_eq!(root.context.mode_chooser, None);
+        assert_eq!(
+            root.sub_ability
+                .as_ref()
+                .expect("the branch exists")
+                .context
+                .mode_chooser,
+            None
+        );
+        assert_eq!(root.take_mode_chooser_recursive(), None, "consumed once");
     }
 
     #[test]

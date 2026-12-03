@@ -266,10 +266,18 @@ fn earlier_one_shot_death_redirect_survives_a_later_replacement_choice_and_resum
         runner.state().waiting_for,
         WaitingFor::ReplacementChoice { .. }
     ));
+    assert!(
+        runner.state().objects[&earlier]
+            .replacement_definitions
+            .as_slice()
+            .iter()
+            .any(|replacement| replacement.consume_on_apply && replacement.is_consumed),
+        "reach: the earlier approved event spent its one-shot redirect"
+    );
     assert_eq!(
         runner.state().objects[&earlier].zone,
-        Zone::Exile,
-        "an earlier consumed redirect must either be delivered or rolled back before a later pause"
+        Zone::Battlefield,
+        "CR 704.3 + CR 614.4: the approved redirect waits for the whole population"
     );
     runner
         .act(GameAction::ChooseReplacement { index: 0 })

@@ -19499,7 +19499,10 @@ fn graveyard_cast_permission_composite_gerund_pay_life_and_sacrifice() {
             &costs[1],
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Or { .. },
-                requirement: SacrificeRequirement::Count { count: 1 },
+                requirement: SacrificeRequirement::ObjectCount {
+                    bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                },
+                ..
             })
         ),
         "the sacrifice leg must union artifact/creature at count 1, got {:?}",
@@ -19588,7 +19591,8 @@ fn graveyard_cast_permission_maestros_cost_and_exile_rider() {
             cost,
             AbilityCost::Sacrifice(SacrificeCost {
                 target: TargetFilter::Typed(TypedFilter { type_filters, .. }),
-                requirement: SacrificeRequirement::Count { count: 1 },
+                requirement: SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 } },
+                ..
             }) if type_filters == &[TypeFilter::Creature]
         ),
         "expected an additional sacrifice-a-creature cost, got {cost:?}"
@@ -46267,4 +46271,73 @@ Krishna — Equip {3}"#,
             if matches!(&definition.cost, Some(crate::types::ability::AbilityCost::Mana { cost })
                 if *cost == crate::types::mana::ManaCost::generic(8))
     ));
+}
+
+/// Expected `affected` filter for Umbra Mystic: every Aura whose host is a
+/// permanent you control.
+fn auras_attached_to_permanents_you_control() -> TargetFilter {
+    TargetFilter::Typed(
+        TypedFilter::default()
+            .subtype("Aura".to_string())
+            .properties(vec![FilterProp::AttachedTo {
+                to: crate::types::ability::AttachmentReferent::Host {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::You),
+                    )),
+                },
+            }]),
+    )
+}
+
+/// CR 303.4b + CR 701.3a + CR 702.89a: Umbra Mystic grants umbra armor to
+/// every Aura attached to a permanent you control, under both the current
+/// "umbra armor" and the obsolete "totem armor" printing (CR 702.89b).
+#[test]
+fn auras_attached_to_host_class_grant_umbra_armor() {
+    for line in [
+        "Auras attached to permanents you control have umbra armor. (If an enchanted permanent you control would be destroyed, instead remove all damage from it and destroy an Aura attached to it.)",
+        "Auras attached to permanents you control have totem armor. (If an enchanted permanent you control would be destroyed, instead remove all damage from it and destroy an Aura attached to it.)",
+    ] {
+        let def = parse_static_line(&strip_reminder_text(line))
+            .unwrap_or_else(|| panic!("Umbra Mystic line must parse: {line}"));
+        assert_eq!(def.mode, StaticMode::Continuous, "{line}");
+        assert_eq!(
+            def.affected,
+            Some(auras_attached_to_permanents_you_control()),
+            "{line}"
+        );
+        assert_eq!(
+            def.modifications,
+            vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::TotemArmor,
+            }],
+            "{line}"
+        );
+    }
+}
+
+/// CR 303.4b + CR 701.3a: the attached-to subject grammar admits only the
+/// printed shape — bare "Auras" attached to a bare object class — and fails
+/// closed for every other subject, host, or article/determiner-led host.
+#[test]
+fn attached_to_host_subject_filter_fails_closed_off_the_printed_shape() {
+    assert_eq!(
+        parse_continuous_subject_filter("Auras attached to permanents you control"),
+        Some(auras_attached_to_permanents_you_control())
+    );
+    for subject in [
+        "Auras attached to it",
+        "Curses attached to players",
+        "Creatures attached to permanents you control",
+        "Auras attached to Hakim",
+        "Equipment attached to creatures you control",
+        "Auras you control attached to creatures you control",
+        "each Aura attached to a creature",
+    ] {
+        assert_eq!(
+            parse_continuous_subject_filter(subject),
+            None,
+            "{subject} must not parse as an attached-to subject"
+        );
+    }
 }

@@ -36,6 +36,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, DamageGuardReading, Effect, EffectKind, TargetFilter,
     TargetRef, TriggerDefinition,
@@ -5587,7 +5588,8 @@ fn nothing_happens_after_a_noncombat_portion_ends_the_game() {
 #[test]
 fn nothing_happens_after_a_noncombat_portion_ends_the_game_with_surviving_caster() {
     let mut scenario = rider_board();
-    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    scenario.add_real_card(P1, "Nefarious Lich", Zone::Battlefield, db);
     let rift = spell(&mut scenario, "Flame Rift", FLAME_RIFT, false);
     let mut runner = scenario.build();
 
@@ -5639,7 +5641,8 @@ fn nothing_happens_after_a_noncombat_portion_ends_the_game_with_surviving_caster
 #[test]
 fn earthquake_x_four_lich_loss_preserves_announced_x_and_paid_facts() {
     let mut scenario = rider_board();
-    scenario.add_enchantment_from_oracle(P1, "Nefarious Lich", NEFARIOUS_LICH);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    scenario.add_real_card(P1, "Nefarious Lich", Zone::Battlefield, db);
     let earthquake = scenario
         .add_spell_to_hand_from_oracle(P0, "Earthquake", false, EARTHQUAKE)
         .with_mana_cost(ManaCost::Cost {

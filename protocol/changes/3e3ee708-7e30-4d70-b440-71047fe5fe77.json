@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Double-keep digs (Wakanda Forever!) and dig entry counters (Elspeth Resplendent): DigChoice gains enter_with_counters, second_keep and prior_kept, carried through RevealRestPile and the mass-put-all completion; an older peer drops the second selection and the counters, misrouting the remainder pile"
+}
