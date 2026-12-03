@@ -24292,6 +24292,9 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 613.11: the old writer did not retain this emblem's relative order.
+    #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
+    AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
     /// CR 405.2 + CR 107.3a: a persisted state has a resolving stack entry but
     /// lacks the metadata (stack index, paid facts) needed to restore it at the
     /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
@@ -24433,6 +24436,17 @@ impl PreparedPersistedGameState {
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        // Check after rehydration and layer reconciliation, so only functioning
+        // hand-size sources compete. The recovery checkpoint is restored state
+        // too; its layer pass above supplies the same live-definition view.
+        crate::game::turns::validate_legacy_hand_size_order(&state)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            crate::game::turns::validate_legacy_hand_size_order(&checkpoint.state)?;
+        }
         Ok(state)
     }
 

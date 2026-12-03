@@ -1197,6 +1197,23 @@ pub(super) fn drain_pending_phase_transition_progress(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) {
+    let drain_start = events.len();
+    drain_pending_phase_transition_segment(state, events);
+    // CR 106.4 + CR 514.3a + CR 603.3b: a drain entering cleanup may pause once per
+    // player, and each answer is its own action whose buffer nothing else scans.
+    // Whatever this call appended before pausing belongs to cleanup's waiting
+    // batch, so park it here, at the one place every pause leaves through.
+    // Claims keep this idempotent with the callers' own deferral of a larger range.
+    if state
+        .pending_phase_transition_progress
+        .as_ref()
+        .is_some_and(|progress| progress.entering_cleanup)
+    {
+        defer_cleanup_observers(state, events, drain_start);
+    }
+}
+
+fn drain_pending_phase_transition_segment(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // The typed phase cursor is parked while an interactive substitute owns
     // resolution. A cursor's mere presence is not authority to drain it.
     if state
@@ -4566,6 +4583,49 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
     }
 }
 
+/// CR 613.11: an old emblem's zero timestamp cannot order competing hand-size
+/// effects. Refuse only when the unknown order changes a living player's result:
+/// compose every maximum once with such emblems oldest (as stored) and once with
+/// them newest, and compare. No wire version or field can recover chronology the
+/// old writer omitted, so an order-independent save still restores.
+pub(crate) fn validate_legacy_hand_size_order(
+    state: &GameState,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    let unordered: smallvec::SmallVec<[ObjectId; 2]> = state
+        .command_zone
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.is_emblem && object.timestamp == 0)
+        })
+        .collect();
+    let Some(&first) = unordered.first() else {
+        return Ok(());
+    };
+    let mut newest = state.clone();
+    for id in &unordered {
+        if let Some(object) = newest.objects.get_mut(id) {
+            object.timestamp = u64::MAX;
+        }
+    }
+    let order_matters = state
+        .players
+        .iter()
+        .filter(|player| !player.is_eliminated && !state.eliminated_players.contains(&player.id))
+        .any(|player| maximum_hand_size(state, player.id) != maximum_hand_size(&newest, player.id));
+    if order_matters {
+        return Err(
+            crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
+                emblem: first,
+            },
+        );
+    }
+    Ok(())
+}
+
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
 /// timestamp, then source identity and written definition order for ties.
 pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
@@ -4586,7 +4646,13 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
                     super::static_abilities::static_ability_match_applies(
                         state, &def.mode, context, obj, def,
                     )
-                    .then_some(((obj.timestamp, obj.id.0, index), obj, effect))
+                    .then(|| {
+                        (
+                            (obj.static_definition_timestamp(index), obj.id.0, index),
+                            obj,
+                            effect,
+                        )
+                    })
                 })
         })
         .collect::<smallvec::SmallVec<[_; 4]>>();

@@ -1015,6 +1015,22 @@ pub(crate) fn discard_as_cost(
     discard_as_cost_with_source(state, object_id, player, None, events)
 }
 
+/// Exercise the source-less discard entry point used by historical cleanup.
+/// The generic zone-change resume delivers this legacy pause without a
+/// PendingSingleDiscard; only the effect-caused sibling installs that record.
+#[cfg(feature = "test-support")]
+pub fn discard_as_cost_for_test(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Option<PlayerId> {
+    match discard_as_cost(state, object_id, player, events) {
+        DiscardOutcome::Complete => None,
+        DiscardOutcome::NeedsReplacementChoice(chooser) => Some(chooser),
+    }
+}
+
 pub(crate) fn discard_as_cost_with_source(
     state: &mut GameState,
     object_id: ObjectId,

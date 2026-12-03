@@ -1102,6 +1102,11 @@ pub struct GameObject {
     pub trigger_definitions: Definitions<TriggerEntry>,
     pub replacement_definitions: Definitions<ReplacementDefinition>,
     pub static_definitions: Definitions<StaticDefinition>,
+    /// CR 613.7a: timestamps of live grants, indexed by the installed static.
+    /// Derived during layer application, never persisted: the live granting
+    /// effects already carry the authoritative timestamps.
+    #[serde(skip)]
+    pub static_grant_timestamps: smallvec::SmallVec<[(usize, u64); 1]>,
     /// CR 702.148a-b + CR 612: When this object is a cleave spell, the alternate
     /// ability set produced by removing every square-bracketed span from its
     /// rules text. Projected from `CardFace::cleave_variant`. The casting flow
@@ -2120,6 +2125,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         trigger_definitions: _,
         replacement_definitions: _,
         static_definitions: _,
+        // Derived from the same layer inputs as static_definitions.
+        static_grant_timestamps: _,
         cleave_variant: _,
         color: _,
         printed_ref: _,
@@ -3513,6 +3520,7 @@ impl GameObject {
             trigger_definitions: Definitions::default(),
             replacement_definitions: Definitions::default(),
             static_definitions: Definitions::default(),
+            static_grant_timestamps: smallvec::SmallVec::new(),
             color: Vec::new(),
             printed_ref: None,
             printing: DisplayOnly::default(),
@@ -3989,6 +3997,7 @@ impl GameObject {
         self.materialize_base_trigger_definitions();
         self.base_static_definitions = text.statics;
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
+        self.static_grant_timestamps.clear();
     }
 
     /// CR 613.1a + CR 607.5: the copiable-value set that supplies this object's
@@ -4103,6 +4112,7 @@ impl GameObject {
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
+        self.static_grant_timestamps.clear();
         self.color = self.base_color.clone();
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
@@ -4113,6 +4123,62 @@ impl GameObject {
         // so a departed copy never carries its source's descriptor with no
         // marker flagging the overwrite.
         self.restore_token_art_baseline();
+    }
+
+    /// CR 613.7a: retain the grant's live timestamp when materializing a static.
+    /// A structurally deduplicated slot represents every identical grant, so
+    /// its latest contributor determines its timestamp. Ungranted definitions
+    /// continue to use the object's timestamp.
+    pub(crate) fn install_granted_static_definition(
+        &mut self,
+        definition: StaticDefinition,
+        timestamp: u64,
+    ) {
+        let existing = self
+            .static_definitions
+            .iter_all()
+            .position(|current| current == &definition);
+        let index = existing.unwrap_or_else(|| {
+            let index = self.static_definitions.len();
+            self.static_definitions.push(definition);
+            index
+        });
+        if let Some((_, current)) = self
+            .static_grant_timestamps
+            .iter_mut()
+            .find(|(slot, _)| *slot == index)
+        {
+            *current = (*current).max(timestamp);
+        } else {
+            self.static_grant_timestamps.push((index, timestamp));
+        }
+    }
+
+    /// CR 613.7a: a granted static uses the later recipient/grant timestamp.
+    pub(crate) fn static_definition_timestamp(&self, index: usize) -> u64 {
+        self.static_grant_timestamps
+            .iter()
+            .find(|(slot, _)| *slot == index)
+            .map_or(self.timestamp, |(_, grant)| self.timestamp.max(*grant))
+    }
+
+    /// Keep the timestamp slots aligned when ability removal compacts statics.
+    pub(crate) fn retain_resolution_static_definitions(&mut self) {
+        let definitions = &self.static_definitions;
+        self.static_grant_timestamps.retain_mut(|(index, _)| {
+            let old_index = *index;
+            if !definitions[old_index].is_resolution_installed() {
+                return false;
+            }
+            *index = definitions
+                .iter_all()
+                .take(old_index)
+                .filter(|definition| definition.is_resolution_installed())
+                .count();
+            true
+        });
+        self.static_definitions
+            .retain(|definition| definition.is_resolution_installed());
     }
 
     /// Derive this token's intrinsic art body from its printed (`base_*`)
@@ -6791,7 +6857,7 @@ mod tests {
     /// is classified, so a serde reconstruction cannot drop it silently.
     #[test]
     fn decoder_skipped_object_fields_are_carried_or_derived() {
-        const DERIVED: [&str; 10] = [
+        const DERIVED: [&str; 11] = [
             "unimplemented_mechanics",
             "has_summoning_sickness",
             "devotion",
@@ -6804,6 +6870,8 @@ mod tests {
             "protection_provenance",
             // CR 702.16p: rebuilt by every layer flush.
             "protection_start_grants",
+            // CR 613.7a: rebuilt from live granting effects by every layer flush.
+            "static_grant_timestamps",
         ];
         let source = crate::source_census::code_lines(include_str!("game_object.rs"));
         let body = source

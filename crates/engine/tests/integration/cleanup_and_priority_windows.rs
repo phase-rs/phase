@@ -12,11 +12,11 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    ActivePlayerControl, GameState, PendingSingleDiscard, PersistedGameState, PriorityPassingMode,
+    ActivePlayerControl, GameState, PersistedGameState, PriorityPassingMode,
     StagedBatchMemberState, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::match_config::{MatchConfig, MatchForfeitCause, MatchPhase, MatchType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -38,6 +38,8 @@ const GNAT: &str = "Each opponent's maximum hand size is reduced by one.";
 const OIL: &str = "This enchantment enters with seven hour counters on it.\nAt the beginning of your draw step, draw an additional card and remove two hour counters from this enchantment.\nYour maximum hand size is equal to the number of hour counters on this enchantment.\nWhenever you discard a card, you lose 1 life.";
 const RIP: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
 const MADNESS: &str = "Up to two target creatures each get +1/+0 and gain first strike until end of turn. (They deal combat damage before creatures without first strike.)\nMadness {1}{R} (If you discard this card, discard it into exile. When you do, cast it for its madness cost or put it into your graveyard.)";
+const NERD_RAGE: &str = "Enchant creature\nWhen this Aura enters, draw two cards.\nEnchanted creature has \"You have no maximum hand size\" and \"Whenever this creature attacks, if you have ten or more cards in hand, it gets +10/+10 until end of turn.\"";
+const SEA_GATE: &str = "Draw cards equal to the number of cards in your hand plus one. You have no maximum hand size for the rest of the game.";
 
 fn passing_mode(runner: &mut GameRunner, seat: PlayerId) {
     apply(
@@ -1230,6 +1232,105 @@ fn yurlok_cleanup_observers_survive_a_paused_mana_drain_and_checked_restore() {
 }
 
 #[test]
+fn yurlok_cleanup_observers_survive_two_pauses_of_one_mana_drain() {
+    // Horizon Stone: "If you would lose unspent mana, that mana becomes colorless instead."
+    // Omnath, Locus of All: "If you would lose unspent mana, that mana becomes black instead."
+    // Yurlok of Scorch Thrash: "A player losing unspent mana causes that player to lose that much life."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 514.3a + CR 603.3b: P0 and P2 each hold two competing mana
+    // replacements, so the cleanup-entry drain pauses once for each of them. P1's
+    // loss falls between the two pauses, in an answer action that ends at the
+    // second prompt; it must still wait for cleanup's single settlement.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 42);
+    sc.at_phase(Phase::End);
+    let first = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let blood = sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+    for retaining in [P0, P2] {
+        sc.add_real_card(retaining, "Horizon Stone", Zone::Battlefield, db);
+        sc.add_real_card(retaining, "Omnath, Locus of All", Zone::Battlefield, db);
+    }
+    let mut runner = full_control(sc.build());
+    for _ in 0..3 {
+        tap_plains(&mut runner);
+    }
+    runner.cast(first).resolve();
+    pass_cycle(runner.state_mut(), &SEATS);
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    runner.advance_until_stack_empty();
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    for player in &runner.state().players {
+        assert_eq!(player.mana_pool.total(), 3);
+    }
+    let turn = runner.state().turn_number;
+    let lives: Vec<_> = runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.life)
+        .collect();
+    pass_cycle(runner.state_mut(), &SEATS);
+    let mut prompts = Vec::new();
+    for _ in 0..8 {
+        let WaitingFor::ReplacementChoice { player, .. } = runner.state().waiting_for else {
+            break;
+        };
+        prompts.push(player);
+        // P1's loss happens in the answer to P0's prompt and ends at P2's prompt.
+        if player == P2 && prompts.len() == 2 {
+            assert_eq!(runner.state().players[1].life, lives[1] - 3);
+            assert_eq!(runner.state().players[3].life, lives[3]);
+        }
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap();
+    }
+    assert_eq!(prompts, vec![P0, P2]);
+    assert!(runner.state().pending_phase_transition_progress.is_none());
+    assert_eq!(
+        (runner.state().phase, runner.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+        assert_eq!(*player, P0);
+        let order = (0..triggers.len()).rev().collect();
+        runner.act(GameAction::OrderTriggers { order }).unwrap();
+    }
+    // Both opponents that lost mana (P1 before the second pause, P3 after it)
+    // are observed; the two players who kept theirs lose nothing.
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == blood)
+            .count(),
+        2
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().players[1].life, lives[1] - 3);
+    assert_eq!(runner.state().players[3].life, lives[3] - 3);
+    let p0_after_loss = runner.state().players[0].life;
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, p0_after_loss + 6);
+    assert_eq!(
+        (runner.state().phase, runner.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+}
+
+#[test]
 fn yurlok_mana_loss_triggers_exquisite_blood_in_the_first_cleanup() {
     // Yurlok: "{1}, {T}: Each player adds {B}{R}{G}."
     // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
@@ -1686,34 +1787,61 @@ fn legacy_interrupted_replacement_keeps_its_historical_incomplete_tail() {
         sc.add_enchantment_from_oracle(P2, "Rest in Peace", RIP);
     }
     let hand = islands(&mut sc, P0, 9);
-    islands(&mut sc, P1, 8);
+    let peer = islands(&mut sc, P1, 8);
     let mut runner = full_control(sc.build());
     pass_cycle(runner.state_mut(), &SEATS);
     let mut state = runner.state().clone();
-    // The old loop had no simultaneous owner. Recreate its singleton inner
-    // move and PendingSingleDiscard shape explicitly, without inventing tail debt.
+    let turn = state.turn_number;
+    // Historical cleanup called discard_as_cost with no source and installed
+    // no PendingSingleDiscard. Its local loop lost the remaining selections
+    // when the first inner move paused; do not invent that missing tail.
+    // F6: the previous fixture fails the None/source-less assertions below:
+    // it injected PendingSingleDiscard and used the card itself as the cause.
     state.pending_cleanup_discards = None;
     state.waiting_for = WaitingFor::Priority { player: P0 };
-    let pin = ObjectIncarnationRef::from_object(&state.objects[&hand[0]]);
+    let zones: Vec<_> = state
+        .objects
+        .iter()
+        .map(|(&id, object)| (id, object.zone))
+        .collect();
     let mut events = Vec::new();
-    let needs_choice = engine::game::zone_pipeline::move_object_for_test(
-        &mut state,
-        engine::game::zone_pipeline::ZoneMoveRequest::cost(hand[0], Zone::Graveyard, hand[0]),
-        &mut events,
+    assert_eq!(
+        engine::game::effects::discard::discard_as_cost_for_test(
+            &mut state,
+            hand[0],
+            P0,
+            &mut events,
+        ),
+        Some(P0)
     );
-    assert!(needs_choice);
-    state.pending_single_discard = Some(Box::new(PendingSingleDiscard {
-        paused_card: pin,
-        player: P0,
-        source_id: None,
-    }));
+    assert!(state.pending_single_discard.is_none());
+    assert!(matches!(
+        state.pending_replacement.as_ref().unwrap().proposed,
+        engine::types::proposed_event::ProposedEvent::ZoneChange {
+            object_id,
+            from: Zone::Hand,
+            to: Zone::Graveyard,
+            cause: None,
+            discard_frame: None,
+            ..
+        } if object_id == hand[0]
+    ));
     state.waiting_for = engine::game::replacement::replacement_choice_waiting_for(P0, &state);
     assert!(state.active_batch_delivery().is_none());
+    assert!(state.resolving_stack_entry.is_none());
+    assert_eq!(state.players[0].hand.len(), 9);
+    assert_eq!(state.players[1].hand.len(), 8);
+    assert!(events.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
     let mut value = wire(&state);
     value["state"]["resolution_state_version"] =
         LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION.into();
     let mut restored = decode(value).unwrap();
     assert!(restored.pending_cleanup_discards.is_none());
+    assert!(restored.pending_single_discard.is_none());
     apply(
         &mut restored,
         P0,
@@ -1724,6 +1852,40 @@ fn legacy_interrupted_replacement_keeps_its_historical_incomplete_tail() {
     assert_eq!(restored.players[0].hand.len(), 8);
     assert_eq!(restored.players[1].hand.len(), 8);
     assert!(restored.pending_cleanup_discards.is_none());
+    // Regression assertion: a broken legacy resume leaves hand[0] in hand or
+    // a replacement carrier live; the old synthetic fixture's carrier cannot
+    // mask that failure now. No single-discard record is needed for delivery.
+    assert!(restored.pending_single_discard.is_none());
+    assert!(restored.pending_replacement.is_none());
+    assert!(restored
+        .pending_zone_change_delivery_from_replacement()
+        .is_none());
+    assert!(restored.resolution_stack.is_empty());
+    for (id, zone) in zones {
+        assert_eq!(
+            restored.objects[&id].zone,
+            if id == hand[0] { Zone::Exile } else { zone },
+            "only the paused card moves"
+        );
+    }
+    assert!(restored.players[0]
+        .hand
+        .iter()
+        .copied()
+        .eq(hand[1..].iter().copied()));
+    assert!(restored.players[1]
+        .hand
+        .iter()
+        .copied()
+        .eq(peer.iter().copied()));
+    assert_eq!(restored.phase, Phase::Cleanup);
+    assert_eq!((restored.active_player, restored.turn_number), (P0, turn));
+    assert_eq!(restored.waiting_for, WaitingFor::Priority { player: P0 });
+    // The old loop skipped its tail. A fresh cleanup, reached by real passes,
+    // must independently offer both still-overfull hands.
+    pass_cycle(&mut restored, &SEATS);
+    choose_head(&mut restored, P0, &[P0, P1], P0);
+    check_discard(&restored, P0, &hand[1..], 1);
 }
 
 #[test]
@@ -2705,65 +2867,6 @@ fn maximum_setters_adjustments_and_cross_zone_timestamps_compose_in_order() {
             }
         }
     }
-    for emblem_first in [false, true] {
-        // GameScenario has no public from-state builder. Build Profusion in hand
-        // and cast it: both true creation orders use real zone-entry timestamps,
-        // never manually stamped timestamps or container reordering.
-        let mut sc = GameScenario::new();
-        sc.at_phase(Phase::PostCombatMain);
-        let profusion = sc
-            .add_enchantment_to_hand_from_oracle(P0, "Null Profusion", PROFUSION)
-            .with_mana_cost(ManaCost::zero())
-            .id();
-        let hand = islands(&mut sc, P0, 8);
-        let mut runner = full_control(sc.build());
-        let statics = engine::parser::oracle_static::parse_static_line_multi(
-            "You have no maximum hand size.",
-        );
-        assert_eq!(statics.len(), 1);
-        let mut emblem = None;
-        if emblem_first {
-            emblem = Some(engine::game::effects::create_emblem::grant_emblem(
-                runner.state_mut(),
-                P0,
-                statics.clone(),
-                vec![],
-                vec![],
-            ));
-        }
-        runner.cast(profusion).resolve();
-        if !emblem_first {
-            emblem = Some(engine::game::effects::create_emblem::grant_emblem(
-                runner.state_mut(),
-                P0,
-                statics,
-                vec![],
-                vec![],
-            ));
-        }
-        let emblem = emblem.unwrap();
-        assert!(runner.state().command_zone.contains(&emblem));
-        assert!(runner.state().battlefield.contains(&profusion));
-        assert!(
-            runner.state().objects[&emblem].timestamp > 0
-                && runner.state().objects[&profusion].timestamp > 0
-        );
-        assert_eq!(
-            runner.state().objects[&emblem].timestamp
-                < runner.state().objects[&profusion].timestamp,
-            emblem_first
-        );
-        pass_cycle(runner.state_mut(), &[P0, P1]);
-        pass_cycle(runner.state_mut(), &[P0, P1]);
-        if emblem_first {
-            check_discard(runner.state(), P0, &hand, 6);
-            discard(runner.state_mut(), P0, &hand[..6]);
-            assert_eq!(runner.state().players[0].hand.len(), 2);
-        } else {
-            assert_eq!(runner.state().players[0].hand.len(), 8);
-        }
-        assert_eq!(runner.state().active_player, P1);
-    }
 }
 
 #[test]
@@ -2978,4 +3081,428 @@ fn collected_owner_graveyard_order_survives_checked_team_save() {
         assert_eq!(state.players[1].hand.len(), 7);
         assert_eq!(state.active_player, P2);
     }
+}
+
+#[test]
+fn revealed_cleanup_pick_is_private_through_replacement_order_and_answer() {
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    for _ in 0..2 {
+        sc.add_enchantment_from_oracle(P1, "Rest in Peace", RIP);
+    }
+    let hand = islands(&mut sc, P0, 9);
+    let mut runner = full_control(sc.build());
+    // Durable public-reveal marker used by the engine's reveal journal. Unlike
+    // revealed_cards (the current action's reveal lease), this survives passes.
+    runner.state_mut().public_revealed_cards.insert(hand[0]);
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&hand[0]].name,
+        "Island"
+    );
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    check_discard(runner.state(), P0, &hand, 2);
+    discard(runner.state_mut(), P0, &hand[..2]);
+    let prompt = WaitingFor::ReplacementDecisionOrder {
+        player: P0,
+        objects: hand[..2].to_vec(),
+    };
+    assert_eq!(runner.state().waiting_for, prompt);
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P0).waiting_for,
+        prompt
+    );
+    // Reach guard: the opponent still knows the selected Island's identity.
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&hand[0]].name,
+        "Island"
+    );
+    for view in [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ] {
+        // F1: fails on old code: the revealed Island survives the identity-only
+        // filter even though its membership in the discard selection is private.
+        assert_eq!(
+            view.waiting_for,
+            WaitingFor::ReplacementDecisionOrder {
+                player: P0,
+                objects: vec![],
+            }
+        );
+        assert!(view.pending_cleanup_discards.is_none());
+        assert!(view.resolution_stack.is_empty());
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        prompt,
+        "authority retains real ids"
+    );
+    // Choose the second decision first; the chooser's projected ids round-trip.
+    discard(runner.state_mut(), P0, &hand[1..2]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    assert!(filter_state_for_viewer(runner.state(), P1)
+        .pending_replacement
+        .is_none());
+    finish_replacements(runner.state_mut());
+    assert_eq!(runner.state().objects[&hand[0]].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&hand[1]].zone, Zone::Exile);
+    assert_eq!(runner.state().players[0].hand.len(), 7);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+}
+
+#[test]
+fn nerd_rage_and_null_profusion_use_the_live_grants_timestamp_in_both_orders() {
+    let db = crate::support::shared_card_db().unwrap();
+    for rage_last in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PostCombatMain);
+        let elves = sc.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let profusion = sc
+            .add_enchantment_to_hand_from_oracle(P0, "Null Profusion", PROFUSION)
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{B}{B}"))
+            .id();
+        let rage = sc
+            .add_spell_to_hand(P0, "Nerd Rage", false)
+            .as_enchantment()
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{U}"))
+            .from_oracle_text_with_keywords(&["Enchant"], NERD_RAGE)
+            .id();
+        islands(&mut sc, P0, 8);
+        sc.with_library_top(P0, &["Island"; 32]);
+        sc.with_library_top(P1, &["Island"; 4]);
+        sc.with_mana_pool(
+            P0,
+            [
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ]
+            .map(|color| ManaUnit::new(color, elves, false, Vec::new()))
+            .to_vec(),
+        );
+        let mut runner = full_control(sc.build());
+        if rage_last {
+            runner.cast(profusion).resolve();
+            runner.cast(rage).target_object(elves).resolve();
+        } else {
+            runner.cast(rage).target_object(elves).resolve();
+            runner.cast(profusion).resolve();
+        }
+        assert_eq!(
+            runner.state().objects[&rage]
+                .attached_to
+                .as_ref()
+                .and_then(|host| host.as_object()),
+            Some(elves)
+        );
+        assert!(
+            runner.state().objects[&elves].timestamp < runner.state().objects[&profusion].timestamp
+        );
+        // Nerd Rage draws two; Profusion additionally draws one for Rage's
+        // cast exactly when Profusion was already on the battlefield.
+        let count = 10 + usize::from(rage_last);
+        assert_eq!(runner.state().players[0].hand.len(), count);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        // Also prove that grant provenance is rebuilt, not persisted.
+        let start = checked(runner.state());
+        for mut state in [runner.state().clone(), start] {
+            let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+            pass_cycle(&mut state, &[P0, P1]); // main -> end
+            pass_cycle(&mut state, &[P0, P1]); // end -> cleanup
+                                               // CR 613.7a + CR 613.11: the Aura's grant is later than its host.
+            if rage_last {
+                // F3: fails on old code: the older Elves timestamp incorrectly
+                // lets Profusion force a discard instead of ending the turn.
+                assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+                assert_eq!(state.players[0].hand.len(), count);
+            } else {
+                check_discard(&state, P0, &hand, count - 2);
+                discard(&mut state, P0, &hand[..count - 2]);
+                assert_eq!(state.players[0].hand.len(), 2);
+            }
+            assert_eq!(state.active_player, P1);
+        }
+    }
+}
+
+#[test]
+fn sea_gate_restoration_live_casts_order_emblems_and_refuse_ambiguous_old_saves() {
+    for sea_gate_first in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PostCombatMain);
+        let profusion = sc
+            .add_enchantment_to_hand_from_oracle(P0, "Null Profusion", PROFUSION)
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{B}{B}"))
+            .id();
+        let sea_gate = sc
+            .add_spell_to_hand_from_oracle(P0, "Sea Gate Restoration", false, SEA_GATE)
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{U}{U}{U}"))
+            .id();
+        islands(&mut sc, P0, 8);
+        sc.with_library_top(P0, &["Island"; 32]);
+        sc.with_library_top(P1, &["Island"; 4]);
+        sc.with_mana_pool(
+            P0,
+            std::iter::repeat_n(ManaType::Colorless, 8)
+                .chain([ManaType::Black; 2])
+                .chain([ManaType::Blue; 3])
+                .map(|color| ManaUnit::new(color, sea_gate, false, Vec::new()))
+                .collect(),
+        );
+        let mut runner = full_control(sc.build());
+        if sea_gate_first {
+            runner.cast(sea_gate).resolve();
+            runner.cast(profusion).resolve();
+        } else {
+            runner.cast(profusion).resolve();
+            runner.cast(sea_gate).resolve();
+        }
+        assert_eq!(runner.state().objects[&sea_gate].zone, Zone::Graveyard);
+        assert!(runner.state().battlefield.contains(&profusion));
+        let emblems: Vec<_> = runner
+            .state()
+            .command_zone
+            .iter()
+            .copied()
+            .filter(|id| runner.state().objects[id].is_emblem)
+            .collect();
+        assert_eq!(
+            emblems.len(),
+            1,
+            "the real sorcery created the persistent effect"
+        );
+        let emblem = emblems[0];
+        assert!(runner.state().objects[&emblem].timestamp > 0);
+        assert_eq!(
+            runner.state().objects[&emblem].timestamp
+                < runner.state().objects[&profusion].timestamp,
+            sea_gate_first
+        );
+        let count = if sea_gate_first { 18 } else { 19 };
+        assert_eq!(runner.state().players[0].hand.len(), count);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        let current = checked(runner.state());
+        let mut old = runner.state().clone();
+        old.objects.get_mut(&emblem).unwrap().timestamp = 0;
+        // F4: fails by assertion on old code: checked restore accepts this save
+        // despite having no evidence for the emblem/Profusion relative order.
+        let restored = decode(wire(&old));
+        assert!(
+            restored.is_err(),
+            "ambiguous old hand-size order must be refused"
+        );
+        let error = restored.err().unwrap();
+        assert!(
+            error.contains("old save")
+                && error.contains("relative hand-size order cannot be known")
+        );
+        for mut state in [runner.state().clone(), current] {
+            let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+            pass_cycle(&mut state, &[P0, P1]);
+            pass_cycle(&mut state, &[P0, P1]);
+            // CR 613.11: the last rule-changing setter wins across zones.
+            if sea_gate_first {
+                check_discard(&state, P0, &hand, count - 2);
+                discard(&mut state, P0, &hand[..count - 2]);
+                assert_eq!(state.players[0].hand.len(), 2);
+            } else {
+                assert_eq!(state.players[0].hand.len(), count);
+            }
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        }
+    }
+}
+
+#[test]
+fn old_sea_gate_emblem_without_a_competing_source_restores_unchanged() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    let sea_gate = sc
+        .add_spell_to_hand_from_oracle(P0, "Sea Gate Restoration", false, SEA_GATE)
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{U}{U}{U}"))
+        .id();
+    islands(&mut sc, P0, 8);
+    sc.with_library_top(P0, &["Island"; 32]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P0,
+        [ManaType::Colorless; 4]
+            .into_iter()
+            .chain([ManaType::Blue; 3])
+            .map(|color| ManaUnit::new(color, sea_gate, false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = full_control(sc.build());
+    runner.cast(sea_gate).resolve();
+    let emblem = *runner
+        .state()
+        .command_zone
+        .iter()
+        .find(|id| runner.state().objects[id].is_emblem)
+        .expect("Sea Gate Restoration created its emblem");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&emblem)
+        .unwrap()
+        .timestamp = 0;
+    let mut state = decode(wire(runner.state())).expect("no competing hand-size source");
+    assert_eq!(state.objects[&emblem].timestamp, 0);
+    assert_eq!(state.players[0].hand, runner.state().players[0].hand);
+    assert_eq!(state.players[0].hand.len(), 17);
+    pass_cycle(&mut state, &[P0, P1]);
+    pass_cycle(&mut state, &[P0, P1]);
+    assert_eq!(state.players[0].hand.len(), 17);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+}
+
+#[test]
+fn old_sea_gate_emblem_with_an_order_independent_source_restores_unchanged() {
+    // Reliquary Tower: "You have no maximum hand size." Both orders against the
+    // emblem's own "no maximum hand size" give no maximum, so nothing is ambiguous.
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    sc.add_land_from_oracle(P0, "Reliquary Tower", TOWER);
+    let sea_gate = sc
+        .add_spell_to_hand_from_oracle(P0, "Sea Gate Restoration", false, SEA_GATE)
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{U}{U}{U}"))
+        .id();
+    islands(&mut sc, P0, 8);
+    sc.with_library_top(P0, &["Island"; 32]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P0,
+        [ManaType::Colorless; 4]
+            .into_iter()
+            .chain([ManaType::Blue; 3])
+            .map(|color| ManaUnit::new(color, sea_gate, false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = full_control(sc.build());
+    runner.cast(sea_gate).resolve();
+    let emblem = *runner
+        .state()
+        .command_zone
+        .iter()
+        .find(|id| runner.state().objects[id].is_emblem)
+        .expect("Sea Gate Restoration created its emblem");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&emblem)
+        .unwrap()
+        .timestamp = 0;
+    let mut state = decode(wire(runner.state())).expect("order cannot change the result");
+    assert_eq!(state.objects[&emblem].timestamp, 0);
+    pass_cycle(&mut state, &[P0, P1]);
+    pass_cycle(&mut state, &[P0, P1]);
+    assert_eq!(state.players[0].hand.len(), 17);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+}
+
+#[test]
+fn revealed_self_replacement_source_does_not_disclose_a_cleanup_pick() {
+    use engine::game::visibility::filter_state_for_viewer;
+    let mut sc = GameScenario::new();
+    let madness = sc
+        .add_spell_to_hand_from_oracle(P0, "Abandon Reason", true, MADNESS)
+        .from_oracle_text_with_keywords(&["Madness"], MADNESS)
+        .id();
+    // Reuse the existing optional no-op fixture to make the printed madness
+    // replacement compete at the outer Discard boundary. A lowered hand move
+    // does not currently consult a Progenitus-class source in hand.
+    let (mut runner, hand) = synthetic_optional_discard_runner(sc, 8);
+    runner.state_mut().public_revealed_cards.insert(madness);
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    discard(runner.state_mut(), P0, &[madness, hand[0]]);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementDecisionOrder {
+            player: P0,
+            objects: vec![madness, hand[0]],
+        }
+    );
+    discard(runner.state_mut(), P0, &[madness]);
+    let owner_view = filter_state_for_viewer(runner.state(), P0);
+    let WaitingFor::ReplacementChoice { candidates, .. } = &owner_view.waiting_for else {
+        panic!("selected madness card has competing discard replacements");
+    };
+    let private_index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == madness)
+        .expect("the self-replacement is one of the offered sources");
+    let public_index = candidates
+        .iter()
+        .position(|candidate| candidate.source_name == "Synthetic optional discard consultation")
+        .expect("the existing public fixture supplies the competing replacement");
+    let opponent_view = filter_state_for_viewer(runner.state(), P1);
+    assert_eq!(opponent_view.objects[&madness].name, "Abandon Reason");
+    let WaitingFor::ReplacementChoice {
+        candidates,
+        remember_identity,
+        ..
+    } = &opponent_view.waiting_for
+    else {
+        panic!("opponent sees the redacted replacement prompt");
+    };
+    // F1 sibling: fails on old code because the previously revealed source id
+    // names the selected card. Its description must not identify it either.
+    assert_eq!(candidates[private_index].source_id, ObjectId(0));
+    assert_ne!(candidates[private_index].source_name, "Abandon Reason");
+    assert!(!candidates[private_index]
+        .description
+        .contains("Abandon Reason"));
+    assert_eq!(
+        candidates[public_index].source_name,
+        "Synthetic optional discard consultation"
+    );
+    assert!(remember_identity.is_none());
+    assert!(opponent_view.pending_replacement.is_none());
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseReplacement {
+            index: private_index,
+        },
+    )
+    .unwrap();
+    finish_replacements(runner.state_mut());
+    assert_eq!(runner.state().objects[&madness].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&hand[0]].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[0].hand.len(), 7);
+    assert!(runner.state().pending_cleanup_discards.is_none());
+    // The printed madness trigger, not an unretired replacement, owns the next
+    // cleanup priority window. Do not silently drive or decline its cast offer.
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == madness));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
 }
