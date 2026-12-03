@@ -4299,8 +4299,9 @@ pub(super) fn match_attached(
     };
     let attachment_id = *attachment_id;
 
-    // CR 603.2e: an external-attachment trigger with no declared host has no
-    // event to observe; only the source's own attachment may omit the host.
+    // Fail closed (engine convention, not a CR rule): a trigger whose subject is
+    // another object must name the host it watches (CR 701.3a); only the
+    // source's own attachment may omit it.
     if attachment_id != source_id && trigger.valid_target.is_none() {
         return false;
     }
