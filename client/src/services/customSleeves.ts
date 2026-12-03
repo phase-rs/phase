@@ -1,10 +1,12 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore } from "idb";
+import { MAX_SHARE_BYTES } from "./sharedSleeveImage";
+
+export { MAX_SHARE_BYTES } from "./sharedSleeveImage";
 
 export const CUSTOM_SLEEVE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 const MAX_DIMENSION = 4096;
 const MAX_IMAGES = 3;
-export const MAX_SHARE_BYTES = 300 * 1024;
 const SHARE_ASPECT = 488 / 680;
 const SHARE_QUALITIES = [0.85, 0.75, 0.65, 0.5] as const;
 const SHARE_STORE = "shares";

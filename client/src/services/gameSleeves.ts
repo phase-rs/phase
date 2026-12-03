@@ -82,6 +82,12 @@ export function activateGameSleeve(gameId: string, selection?: GameSleeveBinding
   refreshGameSleeve();
 }
 
+/** Return the binding used by the active host board, including legacy owner bindings. */
+export function activeHostedSleeveBindings(gameId: string): GameSleeveBindings | undefined {
+  if (useGameSleeveImage.getState().gameId !== gameId) return undefined;
+  return Array.isArray(activeBindings) ? { 0: activeBindings } : activeBindings;
+}
+
 function refreshGameSleeve(): void {
   const bindings = activeBindings;
   const request = {};

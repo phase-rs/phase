@@ -8,6 +8,7 @@ import type { CardPrinting, DeckPrinting } from "../types";
  * The WASM engine is mocked entirely — these tests verify adapter wiring,
  * not engine behavior (engine concede tests live in `crates/engine`).
  */
+import * as customSleeves from "../../services/customSleeves";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -993,7 +994,8 @@ function makeHost(
   playerCount: number,
   gracePeriodMs = 5_000,
   formatConfig?: FormatConfig,
-  persistence?: { gameId: string; roomCode: string },
+  persistence?: ConstructorParameters<typeof P2PHostAdapter>[10],
+  broker?: ConstructorParameters<typeof P2PHostAdapter>[7],
 ) {
   const { peer, onGuestConnected, emitConnection } = createFakePeer();
   const hostDeck = {
@@ -1009,9 +1011,9 @@ function makeHost(
     formatConfig,
     undefined,
     gracePeriodMs,
-    undefined,
-    true,
-    undefined,
+    broker,
+    false,
+    broker ? "BROKER" : undefined,
     persistence,
   );
   return { adapter, emitConnection };
@@ -1060,7 +1062,7 @@ function makeResumedHost(sessionOverrides: Partial<PersistedP2PHostSession> = {}
 
 function makeNativeHost(
   playerCount = 2,
-  persistence?: { gameId: string; roomCode: string },
+  persistence?: ConstructorParameters<typeof P2PHostAdapter>[10],
 ) {
   const { peer, onGuestConnected, emitConnection } = createFakePeer();
   const adapter = new P2PHostAdapter(
@@ -1085,6 +1087,7 @@ function makeNativeHost(
 }
 
 function makeNativeResumeHost(options: {
+  listing?: PersistedP2PHostSession["listing"];
   eliminatedSeats?: number[];
   kickedTokens?: string[];
   state?: GameState;
@@ -1102,6 +1105,7 @@ function makeNativeResumeHost(options: {
     roomCode: "ABCDE",
     sessionKey: "native-resume-session",
     useBroker: false,
+    listing: options.listing,
     playerTokens: { 0: "native-host-token", 1: "native-guest-token" },
     guestDecks: {},
     kickedTokens: options.kickedTokens ?? [],
@@ -1168,8 +1172,8 @@ const NATIVE_GUEST_ATTACHMENT = {
 async function joinGuest(
   emitConnection: (c: DataConnection) => void,
   msg:
-    | { type: "guest_deck"; deckData: unknown; displayName?: string; wireProtocolVersion?: number }
-    | { type: "reconnect"; playerToken: string; wireProtocolVersion?: number },
+    | { type: "guest_deck"; deckData: unknown; displayName?: string; wireProtocolVersion?: number; sleeveImages?: 1 }
+    | { type: "reconnect"; playerToken: string; wireProtocolVersion?: number; sleeveImages?: 1 },
 ): Promise<FakeOpenableConnection> {
   const conn = new FakeOpenableConnection();
   emitConnection(conn as unknown as DataConnection);
@@ -1178,6 +1182,398 @@ async function joinGuest(
   await conn.simulateData({ ...msg, wireProtocolVersion: "wireProtocolVersion" in msg ? msg.wireProtocolVersion : WIRE_PROTOCOL_VERSION });
   return conn;
 }
+
+function sleeveTestWireTypes(messages: unknown[]): string[] {
+  return messages.map((message) => (message as P2PMessage).type);
+}
+
+describe("P2P host sleeve sharing", () => {
+  const deckData = { player: { main_deck: ["Plains"], sideboard: [] } };
+  const image = {
+    mime: "image/jpeg",
+    data: btoa(String.fromCharCode(255, 216, 255, 192, 0, 11, 8, 0, 10, 0, 10, 1, 1, 17, 0)),
+  } as const;
+  const other = { ...image, data: image.data.slice(0, -4) + "AREB" };
+  const join = (connect: Parameters<typeof joinGuest>[0], capable = true) => joinGuest(connect, {
+    type: "guest_deck", deckData, ...(capable ? { sleeveImages: 1 } : {}),
+  });
+  const frames = async (conn: FakeOpenableConnection) =>
+    (await conn.getSentMessages() as P2PMessage[]).filter(({ type }) => type.startsWith("sleeve_image"));
+  const subscribe = (conn: FakeOpenableConnection, wanted = true) =>
+    conn.simulateData({ type: "sleeve_images_subscription", wanted });
+  const upload = (conn: FakeOpenableConnection, wire = image) =>
+    conn.simulateData({ type: "sleeve_image_upload", image: wire });
+
+  function sleeveBroker() {
+    return {
+      unregister: vi.fn(async () => undefined),
+      updateMetadata: vi.fn(),
+    } as unknown as NonNullable<ConstructorParameters<typeof P2PHostAdapter>[7]>;
+  }
+
+  it("advertises after setup and relays to subscribed capable peers only", async () => {
+    const { adapter, emitConnection } = makeHost(4, 5_000, undefined, {
+      gameId: "sleeve-game", roomCode: "ABCDE", listing: "unlisted",
+    }, sleeveBroker());
+    try {
+      await adapter.initialize();
+      const uploader = await join(emitConnection);
+      const receiver = await join(emitConnection);
+      const oldGuest = await join(emitConnection, false);
+      expect(await frames(uploader)).toEqual([]);
+      await adapter.initializeGame();
+      expect(persistenceMocks.saveP2PHostSession).toHaveBeenLastCalledWith(
+        "sleeve-game", expect.objectContaining({ listing: "unlisted", useBroker: true, gameStarted: true }),
+      );
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(1));
+      const types = sleeveTestWireTypes(await receiver.getSentMessages());
+      expect(types.indexOf("sleeve_images_ready")).toBeGreaterThan(types.indexOf("game_setup"));
+      expect(types).toContain("game_setup");
+
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
+      await receiver.simulateData({ type: "sleeve_image", seat: 1, image });
+      await subscribe(receiver, false);
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(3));
+      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+      await upload(uploader, { ...image, data: "AAAA" });
+      await uploader.simulateData({ type: "sleeve_image_upload", seat: 2, image });
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(4));
+      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 1, image });
+      await subscribe(uploader);
+      await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(2));
+      await upload(uploader, other);
+      await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(2));
+      expect((await frames(uploader)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+      expect(await frames(receiver)).toHaveLength(4);
+      expect(sleeveTestWireTypes(await oldGuest.getSentMessages())).toContain("game_setup");
+      expect(await frames(oldGuest)).toEqual([]);
+
+      await subscribe(receiver, false);
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(5));
+      expect((await frames(receiver)).at(-1)).toMatchObject({
+        type: "sleeve_images_snapshot", images: [{ seat: 1, image }],
+      });
+      await subscribe(receiver, false);
+      await adapter.kickPlayer(1);
+      await vi.waitFor(async () => expect(sleeveTestWireTypes(await receiver.getSentMessages())).toContain("player_kicked"));
+      expect(await frames(receiver)).toHaveLength(5);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("never sends ready when the setup send is refused", async () => {
+    const { adapter, emitConnection } = makeHost(2, 5_000, undefined, {
+      gameId: "sleeve-setup-refused", roomCode: "ABCDE", listing: "unlisted",
+    });
+    const encode = vi.mocked(encodeWireMessage);
+    const realEncode = encode.getMockImplementation()!;
+    let setupAttempts = 0;
+    encode.mockImplementation(async (message) => {
+      if (message.type === "game_setup") {
+        setupAttempts++;
+        throw new Error("setup refused");
+      }
+      return realEncode(message);
+    });
+    try {
+      await adapter.initialize();
+      const guest = await join(emitConnection);
+      await adapter.initializeGame();
+      await subscribe(guest);
+      expect(setupAttempts).toBe(1);
+      expect(await frames(guest)).toEqual([]);
+    } finally {
+      encode.mockImplementation(realEncode);
+      adapter.dispose();
+    }
+  });
+
+  it("keeps a capable public broker guest on pre-existing frames", async () => {
+    const { adapter, emitConnection } = makeHost(2, 5_000, undefined, {
+      gameId: "sleeve-public", roomCode: "ABCDE", listing: "public",
+    }, sleeveBroker());
+    try {
+      await adapter.initialize();
+      const guest = await join(emitConnection);
+      await adapter.initializeGame();
+      await subscribe(guest);
+      await upload(guest);
+      expect(sleeveTestWireTypes(await guest.getSentMessages())).toContain("game_setup");
+      expect(await frames(guest)).toEqual([]);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("seeds only the locally owned host and AI bindings, including a late share copy", async () => {
+    const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
+      gameId: "sleeve-seed", roomCode: "ABCDE", listing: "unlisted",
+    });
+    const deferredAi = deferred<Blob>();
+    const toBlob = (wire: typeof image) => new Blob([
+      Uint8Array.from(atob(wire.data), (char) => char.charCodeAt(0)),
+    ], { type: wire.mime });
+    const read = vi.spyOn(customSleeves, "readShareCopy").mockImplementation(async ([hash]) =>
+      hash === "ai-copy" ? deferredAi.promise : toBlob(image));
+    try {
+      await adapter.initialize();
+      const guest = await join(emitConnection);
+      const kind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } as const;
+      mocks.applySeatMutation.mockImplementationOnce(async (stateJson) => {
+        const state = JSON.parse(stateJson);
+        state.seats[2] = kind;
+        return {
+          state,
+          delta: {
+            mutatedSeats: [2],
+            invalidatedTokens: [],
+            removedAi: [],
+            newAi: [[2, "Medium", { main_deck: [], sideboard: [], commander: [] }]],
+            renumbering: null,
+            nowStarted: false,
+          },
+        };
+      });
+      await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 2, kind } });
+      await adapter.initializeGame();
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1));
+      await subscribe(guest);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(2));
+      const slots = adapter.getPlayerSlots();
+      const aiSeat = slots.find(({ kind }) => kind.type === "Ai")!.playerId;
+      const guestSeat = slots.find(({ kind }) => kind.type === "JoinedHuman")!.playerId;
+      adapter.setSleeveShareSources({ 0: ["host-copy"], [guestSeat]: ["guest-copy"], [aiSeat]: ["ai-copy"] });
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(3));
+      expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 0, image });
+      expect(read.mock.calls).toEqual([[["host-copy"]], [["ai-copy"]]]);
+      deferredAi.resolve(toBlob(other));
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(4));
+      expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_image", seat: aiSeat, image: other });
+    } finally {
+      read.mockRestore();
+      adapter.dispose();
+    }
+  });
+
+  it("gates cosmetics on buffered bytes and coalesces subscriptions over the snapshot budget", async () => {
+    vi.useFakeTimers();
+    const { adapter, emitConnection } = makeHost(2, 5_000, undefined, {
+      gameId: "sleeve-budget", roomCode: "ABCDE", listing: "unlisted",
+    });
+    const guest = new FakeOpenableConnection();
+    const channel = Object.assign(new EventTarget(), { readyState: "open", bufferedAmount: 1024 * 1024 });
+    Object.assign(guest, { dataChannel: channel });
+    try {
+      await adapter.initialize();
+      emitConnection(guest as unknown as DataConnection);
+      guest.fireOpen();
+      await guest.simulateData({
+        type: "guest_deck", deckData, sleeveImages: 1, wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      });
+      await adapter.initializeGame();
+      expect(sleeveTestWireTypes(await guest.getSentMessages())).toContain("game_setup");
+      expect(await frames(guest)).toEqual([]);
+      channel.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(50);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1));
+
+      const windowStart = Date.now();
+      for (let count = 1; count <= 3; count++) {
+        await subscribe(guest);
+        await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1 + count));
+        await subscribe(guest, false);
+      }
+
+      vi.setSystemTime(windowStart + 59_950);
+      await subscribe(guest);
+      await subscribe(guest, false);
+      await subscribe(guest);
+      await subscribe(guest);
+      await flushPromises();
+      expect(await frames(guest)).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(50);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(5));
+      expect((await frames(guest)).slice(1).every(({ type }) => type === "sleeve_images_snapshot")).toBe(true);
+    } finally {
+      adapter.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "committed concession", "continue without them", "rejected concession", "kick with rejected concession",
+  ] as const)(
+    "updates the relay cache after %s",
+    async (departure) => {
+      const { adapter, emitConnection } = makeHost(4, 5_000, undefined, {
+        gameId: "sleeve-retirement", roomCode: "ABCDE", listing: "unlisted",
+      });
+      try {
+        await adapter.initialize();
+        const uploader = await join(emitConnection);
+        const receiver = await join(emitConnection);
+        const late = await join(emitConnection);
+        await adapter.initializeGame();
+        await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(1));
+        await upload(uploader);
+        await subscribe(receiver);
+        await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
+        expect((await frames(receiver)).at(-1)).toMatchObject({
+          type: "sleeve_images_snapshot", images: [{ seat: 1, image }],
+        });
+
+        if (departure === "rejected concession" || departure === "kick with rejected concession") {
+          const rejection = {
+            code: "invalid_action" as const,
+            disposition: "invalid" as const,
+            message: "Concede was rejected",
+            related_object_ids: [],
+          };
+          mockSubmitAction.mockRejectedValueOnce(new AdapterError(
+            AdapterErrorCode.ACTION_REJECTED, rejection.message, true, undefined, rejection,
+          ));
+        }
+        if (departure === "kick with rejected concession") {
+          await adapter.kickPlayer(1);
+        } else if (departure === "continue without them") {
+          uploader.simulateClose();
+          await adapter.concedeDisconnected(1);
+        } else {
+          await uploader.simulateData({ type: "concede" });
+        }
+
+        expect(mockSubmitAction).toHaveBeenCalledWith({ type: "Concede", data: { player_id: 1 } }, 1);
+        const keepImage = departure === "rejected concession";
+        if (keepImage) {
+          expect(await frames(receiver)).toHaveLength(2);
+        } else {
+          await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(3));
+          expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 1, image: null });
+        }
+        expect(sleeveTestWireTypes(await receiver.getSentMessages())).not.toContain("player_kicked");
+        await subscribe(late);
+        await vi.waitFor(async () => expect(await frames(late)).toHaveLength(2));
+        expect((await frames(late)).at(-1)).toMatchObject({
+          type: "sleeve_images_snapshot", images: keepImage ? [{ seat: 1, image }] : [],
+        });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+  it("keeps a capable legacy-resume guest on pre-existing frames", async () => {
+    const { adapter, emitConnection } = makeResumedHost();
+    try {
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, {
+        type: "reconnect", playerToken: "guest-token", sleeveImages: 1,
+      });
+      await vi.waitFor(async () => expect(sleeveTestWireTypes(await guest.getSentMessages())).toContain("reconnect_ack"));
+      await subscribe(guest);
+      expect(await frames(guest)).toEqual([]);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("restores unlisted sharing on native host resume", async () => {
+    const state = { ...remoteState("live native resume"), waiting_for: { type: "Priority", data: { player: 0 } } } as GameState;
+    const { adapter, emitConnection } = makeNativeResumeHost({ listing: "unlisted", state });
+    try {
+      await adapter.initialize();
+      for (const [listener] of nativeWebSocketMocks.onEvent.mock.calls) {
+        (listener as (event: WsAdapterEvent) => void)({
+          type: "stateChanged",
+          snapshot: { state, legalResult: { actions: [], autoPassRecommended: false }, seq: 1 },
+          events: [],
+          serverRevision: 1,
+        });
+      }
+      const guest = await joinGuest(emitConnection, {
+        type: "reconnect", playerToken: "native-guest-token", sleeveImages: 1,
+      });
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1));
+      const types = sleeveTestWireTypes(await guest.getSentMessages());
+      expect(types).toContain("reconnect_ack");
+      expect(types.indexOf("sleeve_images_ready")).toBeGreaterThan(types.indexOf("reconnect_ack"));
+      await subscribe(guest);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(2));
+      expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("keeps cached art during grace but renegotiates subscriptions and uploads on redial", async () => {
+    const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
+      gameId: "sleeve-redial", roomCode: "ABCDE", listing: "unlisted",
+    });
+    try {
+      await adapter.initialize();
+      const original = await join(emitConnection);
+      const receiver = await join(emitConnection);
+      await adapter.initializeGame();
+      await vi.waitFor(async () => expect(await frames(original)).toHaveLength(1));
+      await upload(original);
+      await subscribe(original);
+      await vi.waitFor(async () => expect(await frames(original)).toHaveLength(2));
+      const setup = (await original.getSentMessages() as P2PMessage[]).find((msg) => msg.type === "game_setup");
+      expect(setup).toBeDefined();
+      original.simulateClose();
+
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
+      expect((await frames(receiver)).at(-1)).toMatchObject({
+        type: "sleeve_images_snapshot", images: [{ seat: 1, image }],
+      });
+
+      const replacement = await joinGuest(emitConnection, {
+        type: "reconnect", playerToken: setup!.playerToken, sleeveImages: 1,
+      });
+      await vi.waitFor(async () => expect(await frames(replacement)).toHaveLength(1));
+      await upload(receiver);
+      await upload(replacement, other);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(3));
+      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 1, image: other });
+      expect(await frames(replacement)).toHaveLength(1);
+      await subscribe(replacement);
+      await vi.waitFor(async () => expect(await frames(replacement)).toHaveLength(2));
+      expect((await frames(replacement)).at(-1)).toMatchObject({
+        type: "sleeve_images_snapshot", images: [{ seat: 2, image }],
+      });
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("advertises only after a capable unlisted reconnect is promoted", async () => {
+    const { adapter, emitConnection } = makeResumedHost({ listing: "unlisted" });
+    try {
+      await adapter.initialize();
+      const promotion = deferred<null>();
+      mocks.pendingTakeback.mockImplementationOnce(() => promotion.promise);
+      const guest = await joinGuest(emitConnection, {
+        type: "reconnect", playerToken: "guest-token", sleeveImages: 1,
+      });
+      await vi.waitFor(async () => expect(sleeveTestWireTypes(await guest.getSentMessages())).toContain("reconnect_ack"));
+      expect(await frames(guest)).toEqual([]);
+      promotion.resolve(null);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1));
+      const types = sleeveTestWireTypes(await guest.getSentMessages());
+      expect(types).toContain("reconnect_ack");
+      expect(types.indexOf("sleeve_images_ready")).toBeGreaterThan(types.indexOf("reconnect_ack"));
+      await subscribe(guest);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(2));
+      expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+    } finally {
+      adapter.dispose();
+    }
+  });
+});
 
 describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it("shares host-measured latency for both guests with every participant", async () => {
@@ -2293,7 +2689,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
 
   it("reattaches a seat suspended before its live native game ended to receive its final view", async () => {
-    const { adapter, emitConnection } = makeNativeHost(2);
+    const { adapter, emitConnection } = makeNativeHost(2, { gameId: "native-ready", roomCode: "ABCDE", listing: "unlisted" });
     nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
     nativeWebSocketMocks.initializePregame
       .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
@@ -2302,6 +2698,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await adapter.initialize();
     const guest = await joinGuest(emitConnection, {
       type: "guest_deck",
+      sleeveImages: 1,
       deckData: { player: { main_deck: ["Plains"], sideboard: [] } },
     });
     const start = adapter.initializeGame();
@@ -2327,6 +2724,12 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         && message !== null
         && (message as { type?: string }).type === "game_setup",
     );
+
+    await vi.waitFor(async () => {
+      const types = sleeveTestWireTypes(await guest.getSentMessages());
+      expect(types).toContain("game_setup");
+      expect(types.indexOf("sleeve_images_ready")).toBeGreaterThan(types.indexOf("game_setup"));
+    });
 
     guest.simulateClose();
     await vi.waitFor(() => expect(nativeWebSocketMocks.openSockets.has(1)).toBe(false));
@@ -3282,7 +3685,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     const committed = deferred<boolean>();
     terminalMocks.commitP2PTerminalResult.mockImplementationOnce(() => committed.promise);
-    const { adapter, emitConnection } = makeResumedHost();
+    const { adapter, emitConnection } = makeResumedHost({ listing: "unlisted" });
 
     const initialize = adapter.initialize();
     await vi.waitFor(() => expect(terminalMocks.commitP2PTerminalResult).toHaveBeenCalledOnce());
@@ -3296,6 +3699,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const receivedReconnect = reconnect.simulateData({
       type: "reconnect",
       playerToken: "guest-token",
+      sleeveImages: 1,
       wireProtocolVersion: WIRE_PROTOCOL_VERSION,
     });
     await flushPromises();

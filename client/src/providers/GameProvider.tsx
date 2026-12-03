@@ -1,4 +1,4 @@
-import { activateGameSleeve, activateOwnGameSleeve, type GameSleeveBindings } from "../services/gameSleeves";
+import { activateGameSleeve, activeHostedSleeveBindings, activateOwnGameSleeve, type GameSleeveBindings } from "../services/gameSleeves";
 import { createContext, useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -1370,6 +1370,7 @@ export function GameProvider({
               {
                 gameId,
                 roomCode: host.roomCode,
+                listing: isResume ? savedSession?.listing : useBroker ? "public" : "unlisted",
                 hostDisplayName: useMultiplayerStore.getState().displayName || undefined,
                 resumeData: isResume && savedSession
                   ? isNativeResume
@@ -1404,6 +1405,7 @@ export function GameProvider({
               saveActiveGame({ id: gameId, mode: "p2p-host", difficulty: "" });
             }
             signal.throwIfAborted();
+            adapter.setSleeveShareSources(activeHostedSleeveBindings(gameId));
             }
           } else {
             // p2p-join

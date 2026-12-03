@@ -18,6 +18,7 @@ vi.mock("../../services/scryfall", async (original) => ({
 
 type TestP2PHostAdapter = {
   constructorArgs: unknown[];
+  setSleeveShareSources: ReturnType<typeof vi.fn>;
   dispose: () => void;
   initialize: () => Promise<void>;
   onEvent: (listener: unknown) => () => void;
@@ -47,6 +48,7 @@ const {
     let disposed = false;
     const adapter: TestP2PHostAdapter = {
       constructorArgs,
+      setSleeveShareSources: vi.fn(),
       dispose: vi.fn(() => {
         disposed = true;
       }),
@@ -496,6 +498,15 @@ describe("GameProvider P2P host lifecycle", () => {
     expect(art.hostPayloads[1]).toMatchObject({ player: { printings: [
       { section: "main_deck", name: "Island", count: 1, printing: { set_code: "bbb", collector_number: "002" } },
     ] } });
+  });
+
+  it.each([false, true])("passes the fresh host listing policy through when useBroker is %s", async (useBroker) => {
+    loadGame.mockResolvedValue(null);
+    loadP2PHostSession.mockResolvedValue(null);
+    if (useBroker) multiplayerStore.openBroker.mockResolvedValueOnce(null);
+    render(<GameProvider gameId="fresh-listing" mode="p2p-host" useBroker={useBroker}><div /></GameProvider>);
+    await waitFor(() => expect(adapters[0]?.setSleeveShareSources).toHaveBeenCalledExactlyOnceWith(undefined));
+    expect(adapters[0].constructorArgs[10]).toMatchObject({ listing: useBroker ? "public" : "unlisted" });
   });
 
   it("V4b host fences the final peer acquisition and releases a late peer", async () => {

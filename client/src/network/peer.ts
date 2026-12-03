@@ -21,6 +21,7 @@ export interface PeerSession {
    * don't care about timing can ignore the promise.
    */
   send(msg: P2PMessage): Promise<boolean>;
+  bufferedBytes(): number;
   onMessage(handler: (msg: P2PMessage) => void | Promise<void>): () => void;
   onDisconnect(handler: (reason: string) => void): () => void;
   close(reason?: string): void;
@@ -440,6 +441,7 @@ export function createPeerSession(
   startKeepAlive();
 
   return {
+    bufferedBytes: () => dataChannel?.bufferedAmount ?? 0,
     send(msg) {
       return trySend(msg);
     },
