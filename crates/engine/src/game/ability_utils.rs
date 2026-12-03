@@ -2743,7 +2743,7 @@ fn chain_needs_announced_group_ends(ability: &ResolvedAbility) -> bool {
     chain_has_coin_branches(ability) && chain_has_multi_target_node(ability)
 }
 
-fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
     ability.multi_target.is_some()
         || ability
             .child_links()

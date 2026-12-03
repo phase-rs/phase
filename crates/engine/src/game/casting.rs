@@ -16254,6 +16254,35 @@ fn project_spell_on_stack(
 mod spell_pt_projection_tests {
     use super::*;
     use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::{mana::ManaUnit, phase::Phase};
+
+    #[test]
+    fn targetless_ponder_castability_does_not_project_spell() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ponder = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Ponder",
+                false,
+                "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        let runner = scenario.build();
+
+        assert!(combined_spell_ability_def(&runner.state().objects[&ponder]).is_some());
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now(runner.state(), P0, ponder));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+    }
 
     #[test]
     fn cost_snapshot_only_projects_when_a_matching_reducer_reads_spell_pt() {
@@ -23432,6 +23461,20 @@ fn spell_has_legal_targets_in_flushed_state(
     }
 
     if !is_aura && !obj.abilities.iter().any(|a| a.kind == AbilityKind::Spell) {
+        return true;
+    }
+
+    // CR 601.2c: A targetless spell needs no stack projection. A variable
+    // target count can produce zero slots in the origin zone and change
+    // after announcement, so still project those spells.
+    if !is_aura
+        && !matches!(obj.zone, Zone::Stack | Zone::Library)
+        && combined_spell_ability_def(obj).is_some_and(|ability_def| {
+            let resolved = build_resolved_from_def(&ability_def, obj.id, player);
+            !super::ability_utils::chain_has_multi_target_node(&resolved)
+                && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+        })
+    {
         return true;
     }
 
