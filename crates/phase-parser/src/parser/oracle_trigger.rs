@@ -2823,15 +2823,15 @@ pub(crate) fn reflexive_event_trigger(
 ) -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::WhenNextEvent {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::WhenNextEvent {
                 trigger: Box::new(event.clone()),
                 or_trigger: None,
                 lifetime: crate::types::ability::DelayedTriggerLifetime::Reflexive,
             },
-            effect: Box::new(body),
-            uses_tracked_set: false,
-        },
+            body,
+            None,
+        ),
     )
 }
 

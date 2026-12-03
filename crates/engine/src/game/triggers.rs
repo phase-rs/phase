@@ -8324,13 +8324,13 @@ fn collect_pending_triggers_with_collection(
                             min_count: 0,
                         },
                     );
-                    let decayed_effect = Effect::CreateDelayedTrigger {
-                        condition: DelayedTriggerCondition::AtNextPhase {
+                    let decayed_effect = Effect::create_delayed_trigger(
+                        DelayedTriggerCondition::AtNextPhase {
                             phase: Phase::EndCombat,
                         },
-                        effect: Box::new(delayed_sacrifice),
-                        uses_tracked_set: false,
-                    };
+                        delayed_sacrifice,
+                        None,
+                    );
                     let decayed_ability =
                         ResolvedAbility::new(decayed_effect, Vec::new(), obj_id, controller);
                     let decayed_trigger = TriggerDefinition::new(TriggerMode::Attacks)
@@ -10520,13 +10520,13 @@ fn ring_level_three_ability(
         },
     );
     let mut ability = ResolvedAbility::new(
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
             },
-            effect: Box::new(sacrifice),
-            uses_tracked_set: false,
-        },
+            sacrifice,
+            None,
+        ),
         vec![],
         source_id,
         controller,
@@ -52043,6 +52043,7 @@ pub mod tests {
                     origin: AdditionalCostOrigin::Replicate,
                     origin_ordinal: 0,
                     count: 1,
+                    objects_paid: 0,
                     grant_source: None,
                 },
             );
@@ -52426,6 +52427,7 @@ pub mod tests {
                     TargetFilter::Typed(TypedFilter::creature()),
                     1,
                 )),
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             });
             obj.keywords.push(Keyword::Casualty(2));

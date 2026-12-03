@@ -24280,7 +24280,10 @@ fn resolution_optional_payment_sacrifice_allowlist_fails_closed() {
         )),
         AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::Any, 1)),
         AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), 0)),
-        AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), u32::MAX)),
+        AbilityCost::Sacrifice(SacrificeCost::new(
+            typed.clone(),
+            SacrificeRequirement::Variable,
+        )),
         AbilityCost::Sacrifice(SacrificeCost::new(
             typed.clone(),
             SacrificeRequirement::Aggregate {

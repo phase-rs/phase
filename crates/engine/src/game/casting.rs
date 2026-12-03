@@ -772,34 +772,24 @@ pub(crate) fn begin_variable_speed_payment(
 /// CR 107.3a + CR 118.3: X in an activation/additional cost is chosen as part
 /// of activating or casting, bounded by the resources available to pay fully.
 ///
-/// `pub` as the single authority for the `u32::MAX` X-sentinel encoding, so a
-/// cast-time cost gate in `phase-ai` reads the engine's own minimum rather than
-/// re-spelling the sentinel. That is a *prospective* single-authority argument,
-/// not a measured divergence: for every `count < u32::MAX` this returns
-/// `(n, n)`, which a hand-rolled `count as usize` matches exactly. It becomes
-/// load-bearing the day a third bounds shape ("up to N") is added, at which
-/// point a copy would desynchronize with no compile error.
-pub fn sacrifice_cost_bounds(count: u32, eligible_len: usize) -> (usize, usize) {
-    if count == u32::MAX {
-        (0, eligible_len)
-    } else {
-        let exact = count as usize;
-        (exact, exact)
-    }
-}
-
-pub(crate) fn sacrifice_cost_bounds_with_chosen_x(
-    count: u32,
+pub fn sacrifice_cost_bounds(
+    requirement: &SacrificeRequirement,
     eligible_len: usize,
     chosen_x: Option<u32>,
-) -> (usize, usize) {
-    if count == u32::MAX {
-        if let Some(value) = chosen_x {
-            let exact = value as usize;
-            return (exact, exact);
-        }
+) -> Option<(usize, usize)> {
+    match requirement {
+        SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count },
+        } => Some((*count as usize, *count as usize)),
+        SacrificeRequirement::ObjectCount {
+            bounds: bounds @ CostObjectCount::AtLeast { .. },
+        } => Some((bounds.min_count(), eligible_len)),
+        SacrificeRequirement::Variable => Some(match chosen_x {
+            Some(value) => (value as usize, value as usize),
+            None => (0, eligible_len),
+        }),
+        SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => None,
     }
-    sacrifice_cost_bounds(count, eligible_len)
 }
 
 /// Emit `BecomesTarget` events for each target at target declaration.
@@ -22786,11 +22776,11 @@ fn continue_with_prepared(
             }
         }
 
-        // CR 601.2b: Casualty (optional sacrifice) must be declared before targets are
-        // chosen. Detect an effective Casualty cost and route through the deferred target
-        // selection path so the sacrifice prompt appears first.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return casting_costs::begin_keyword_queue_before_targets(
                 state,
@@ -23385,9 +23375,11 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     // targets the spell requires.
     let mut target_slots = build_target_slots(state, &resolved)?;
     if !target_slots.is_empty() {
-        // CR 601.2b: Casualty is an optional sacrifice declared before targets.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return Ok(Vec::new());
         }
@@ -32359,9 +32351,8 @@ pub(crate) fn activation_verdict(
                 Ok(TargetSlotBuildOutcome::RequiresChosenX) => {
                     ability_def.cost.as_ref().is_some_and(|cost| {
                         casting_costs::extract_x_mana_cost(cost).is_some()
-                            || find_non_self_sacrifice_cost(cost).is_some_and(|c| {
-                                c.requirement == SacrificeRequirement::count(u32::MAX)
-                            })
+                            || find_non_self_sacrifice_cost(cost)
+                                .is_some_and(|c| c.requirement == SacrificeRequirement::Variable)
                             || casting_costs::activation_cost_needs_x_choice(&resolved, cost)
                     })
                 }
