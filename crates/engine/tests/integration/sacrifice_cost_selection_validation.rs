@@ -8,8 +8,8 @@ use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, ControllerRef, Effect,
-    QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost, TargetFilter, TypeFilter,
-    TypedFilter,
+    QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost, SacrificeRequirement,
+    TargetFilter, TypeFilter, TypedFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
@@ -295,16 +295,24 @@ fn unselected_advertised_control_loss_keeps_lawful_full_selection() {
 
 #[test]
 fn selected_sacrifice_preserves_bound_zero_fixed_and_variable_counts() {
-    for count in [0, 1, 2, u32::MAX] {
+    for (requirement, exact_count) in [
+        (SacrificeRequirement::count(0), Some(0)),
+        (SacrificeRequirement::count(1), Some(1)),
+        (SacrificeRequirement::count(2), Some(2)),
+        (SacrificeRequirement::Variable, None),
+    ] {
         for selected in 0..=2usize {
-            if count != u32::MAX && selected != count as usize {
+            if exact_count.is_some_and(|count| selected != count) {
                 continue;
             }
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::PreCombatMain);
             let source = scenario
                 .add_enchantment_from_oracle(P0, "Source", "")
-                .with_ability_definition(payoff(sacrifice(TypedFilter::creature().into(), count)))
+                .with_ability_definition(payoff(AbilityCost::Sacrifice(SacrificeCost::new(
+                    TypedFilter::creature().into(),
+                    requirement.clone(),
+                ))))
                 .id();
             let a = scenario.add_creature(P0, "A", 2, 2).id();
             let b = scenario.add_creature(P0, "B", 2, 2).id();
@@ -316,13 +324,9 @@ fn selected_sacrifice_preserves_bound_zero_fixed_and_variable_counts() {
                     payment_mode: CastPaymentMode::Auto,
                 })
                 .unwrap();
-            let bounds = if count == u32::MAX {
-                (0, 2)
-            } else {
-                (count as usize, count as usize)
-            };
+            let bounds = exact_count.map_or((0, 2), |count| (count, count));
             assert_eq!(prompt(&runner, bounds), vec![a, b]);
-            if count > 0 && count != u32::MAX {
+            if let Some(count @ (1 | 2)) = exact_count {
                 refuse_unchanged(&mut runner, P0, vec![]);
                 if count == 2 {
                     refuse_unchanged(&mut runner, P0, vec![a]);
@@ -345,7 +349,7 @@ fn selected_sacrifice_preserves_bound_zero_fixed_and_variable_counts() {
                     cards: chosen.clone(),
                 })
                 .unwrap();
-            if count == u32::MAX {
+            if requirement == SacrificeRequirement::Variable {
                 assert_eq!(
                     runner
                         .state()
@@ -1093,9 +1097,8 @@ fn additional_variable_sacrifice_keeps_announced_bound_after_control_loss() {
                 generic: 0,
                 shards: vec![ManaCostShard::X],
             })
-            .with_additional_cost(AdditionalCost::Required(sacrifice(
-                filter.clone(),
-                u32::MAX,
+            .with_additional_cost(AdditionalCost::Required(AbilityCost::Sacrifice(
+                SacrificeCost::new(filter.clone(), SacrificeRequirement::Variable),
             )))
             .id();
         let retained = scenario.add_creature(P0, "Retained", 2, 2).id();

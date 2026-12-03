@@ -1725,6 +1725,7 @@
       "labelConfirm": "Confirmar ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Escolha de {{min}} a {{max}} permanentes para sacrificar",
       "title": "Sacrificar",
       "subtitle_one": "Escolha {{count}} permanente para sacrificar",
       "subtitle_other": "Escolha {{count}} permanentes para sacrificar"
@@ -1836,7 +1837,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar as cópias",
-      "subtitle": "Escolha a mágica cuja cópia vai para a pilha em seguida"
+      "subtitle": "Escolha a mágica ou habilidade cuja cópia vai para a pilha em seguida",
+      "unknownEntry": "Mágica ou habilidade"
     },
     "memberOrder": {
       "title": "Ordene os cards",

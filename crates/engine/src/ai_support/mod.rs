@@ -7566,6 +7566,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: vec![target],
+                repair: None,
             },
         };
 
@@ -7628,6 +7629,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: targets,
+                repair: None,
             },
         };
 
@@ -8062,6 +8064,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: Vec::new(),
+                repair: None,
             },
         };
 

@@ -53,6 +53,15 @@ fn count_creatures(count: u32) -> AbilityCost {
     ))
 }
 
+fn variable_creatures() -> AbilityCost {
+    AbilityCost::Sacrifice(SacrificeCost::new(
+        TypedFilter::creature()
+            .controller(ControllerRef::You)
+            .into(),
+        SacrificeRequirement::Variable,
+    ))
+}
+
 fn count_lands(count: u32) -> AbilityCost {
     AbilityCost::Sacrifice(SacrificeCost::count(
         TypedFilter::land().controller(ControllerRef::You).into(),
@@ -1788,7 +1797,7 @@ fn x_mana_unsupported_siblings_refuse_before_count_payment() {
                 amount: QuantityExpr::Fixed { value: 0 },
             },
         ),
-        ("unbounded sacrifice", count_creatures(u32::MAX)),
+        ("unbounded sacrifice", variable_creatures()),
         (
             "graveyard exile",
             AbilityCost::Exile {
@@ -2671,7 +2680,7 @@ fn x_mana_mixed_requirement_life_and_exile_shapes_refuse_atomically() {
             },
             1,
         ),
-        ("unbounded sacrifice", count_creatures(u32::MAX), 1),
+        ("unbounded sacrifice", variable_creatures(), 1),
         (
             "aggregate sacrifice",
             AbilityCost::Sacrifice(SacrificeCost::new(

@@ -45,7 +45,7 @@ function stubBracketOutcome(outcome: BracketEstimateOutcome): void {
 }
 
 vi.mock("../feedService", () => ({
-  feedDeckToParsedDeck: vi.fn((deck: { main: ParsedDeck["main"]; sideboard?: ParsedDeck["sideboard"]; commander?: string[] }) => ({
+  feedDeckToParsedDeck: vi.fn((deck: { main: ParsedDeck["main"]; sideboard?: ParsedDeck["sideboard"]; commander?: ParsedDeck["commander"] }) => ({
     main: deck.main,
     sideboard: deck.sideboard ?? [],
     commander: deck.commander,

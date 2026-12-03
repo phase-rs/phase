@@ -9191,28 +9191,15 @@ fn filter_names_only_permanent_type(filter: &TargetFilter) -> bool {
     )
 }
 
-/// CR 614.6: clear the tracked-set binding on every delayed trigger created in a
-/// replacement's consequent.
-///
-/// A replacement modifies ONE event, and a `Moved` event names exactly one
-/// object, so the consequent's "it" has no parent SET to bind. Left set, the
-/// flag makes `delayed_trigger::resolve` reach for whatever tracked set the game
-/// last published (`latest_tracked_set_id`) and re-target the trigger at
-/// unrelated objects. The parser emits the flag because the enclosing chain
-/// looks plural at parse time; the replacement seam is where that is known to be
-/// wrong.
-fn clear_consequent_tracked_set_binding(def: &mut AbilityDefinition) {
-    if let Effect::CreateDelayedTrigger {
-        uses_tracked_set,
-        effect,
-        ..
-    } = &mut *def.effect
-    {
-        *uses_tracked_set = false;
-        clear_consequent_tracked_set_binding(effect);
+/// CR 614.6: each redirected zone change supplies one event object. The
+/// consequent's contextual "it" therefore has no creating instruction's set.
+fn bind_consequent_delayed_referents(def: &mut AbilityDefinition) {
+    if let Effect::CreateDelayedTrigger { effect, .. } = &mut *def.effect {
+        bind_consequent_delayed_referents(effect);
+        def.effect.refresh_delayed_creation_demand(None);
     }
     if let Some(sub) = def.sub_ability.as_mut() {
-        clear_consequent_tracked_set_binding(sub);
+        bind_consequent_delayed_referents(sub);
     }
 }
 
@@ -9594,7 +9581,7 @@ fn parse_graveyard_redirect_replacement(
     let consequent = consequent.trim_start_matches(['.', ' ']).trim();
     let consequent = (!consequent.is_empty()).then(|| {
         let mut chain = parse_effect_chain(consequent, AbilityKind::Spell);
-        clear_consequent_tracked_set_binding(&mut chain);
+        bind_consequent_delayed_referents(&mut chain);
         chain
     });
 

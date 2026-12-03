@@ -251,6 +251,10 @@
 //! boxed; `GameState` then measures 16,784 B, under the unchanged 16,896
 //! ceiling.
 //!
+//! With destruction provenance and main's die-roll tracking merged, x86_64 Linux
+//! measured 16,912 B. Boxing the exile duration carried by a paused replacement
+//! brought `PendingReplacement` from 784 to 608 B and `GameState` to 16,736 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

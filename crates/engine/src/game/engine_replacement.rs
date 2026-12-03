@@ -37,7 +37,7 @@ use super::effects;
 use super::effects::deal_damage::{
     apply_damage_after_replacement, damage_context_for_pinned_incarnation, DamageResult,
 };
-use super::effects::destroy::apply_destroy_after_replacement;
+use super::effects::destroy::destroy_approved_outer;
 use super::effects::draw::{apply_draw_after_replacement, settle_draw_instruction};
 use super::effects::life::{
     drain_pending_life_total_assignment, settle_life_gain_after_choice,
@@ -700,6 +700,19 @@ fn resolve_pending_replacement(
     if effects::player_scope_sacrifice_consult_awaits_replacement_choice(state) {
         let action_event_start = events.len();
         let waiting_for = answer_player_scope_sacrifice_consult(state, events, operation)?;
+        return Ok(settle_replacement_choice_wait(
+            state,
+            events,
+            action_event_start,
+            waiting_for,
+        ));
+    }
+    // CR 400.6 + CR 616.1: A spell sacrifice consult also queues the
+    // approved move until the rest of its payment has been consulted.
+    if super::casting_costs::spell_sacrifice_consult_awaits_replacement_choice(state) {
+        let action_event_start = events.len();
+        let waiting_for =
+            super::casting_costs::answer_spell_sacrifice_consult(state, events, operation)?;
         return Ok(settle_replacement_choice_wait(
             state,
             events,
@@ -2029,6 +2042,14 @@ fn handle_replacement_choice_inner(
                 ProposedEvent::LifeGain { player_id, .. } => Some(player_id),
                 _ => None,
             });
+    // CR 609.3 + CR 614.6: whether this answer settles a token creation. Its
+    // replacements are settled before any of its batches is delivered, so a
+    // creation the answer prevents has delivered nothing; the Prevented arm
+    // publishes that, captured before `continue_replacement` consumes the record.
+    let parked_token_creation = state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::CreateToken { .. }));
     // CR 701.21a + CR 614.1: An inner graveyard move can have parked after a
     // sacrifice was accepted. The resumed payload is only a ZoneChange, so
     // capture the enclosing sacrifice before `continue_replacement` consumes
@@ -2038,6 +2059,12 @@ fn handle_replacement_choice_inner(
         .pending_replacement
         .as_ref()
         .and_then(|pending| pending.sacrifice_provenance);
+    // CR 701.8a + CR 702.89a: capture the approved nested destruction before
+    // continuation consumes its pending inner move.
+    let parked_destroy_provenance = state
+        .pending_replacement
+        .as_ref()
+        .and_then(|pending| pending.destroy_provenance);
     // CR 122.1 + CR 616.1f: the object whose counter placement this resume answers.
     // Captured here, with the file's other `parked_*` reads, because
     // `continue_replacement` below consumes the pending record. The Execute arm's
@@ -2142,6 +2169,13 @@ fn handle_replacement_choice_inner(
             )
         })
         .and_then(|pending| pending.damage_delivery_owner);
+    // CR 400.6: capture child admissions only for the exact owner selected
+    // above, before continuation consumes its parked boundary.
+    let outer_destructions = staged_consult_owner.map(|_| {
+        state
+            .replacement_destructions
+            .replace(crate::types::game_state::ReplacementDestructionConsult::default())
+    });
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
     let (result, viewed_choice) = if impossible_parked_draw {
@@ -2174,6 +2208,24 @@ fn handle_replacement_choice_inner(
             ),
         }
     };
+    if let Some(outer) = outer_destructions {
+        let output = std::mem::replace(&mut state.replacement_destructions, outer)
+            .expect("staged answer owns lexical admissions");
+        if !output.pending.is_empty() {
+            let (group, _) = staged_consult_owner.expect("captured owner");
+            let owner = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child_mut()
+                .filter(|owner| owner.logical_zone_change_group.logical_group_id == group)
+                .expect("answer retains its exact staged owner");
+            owner
+                .staged
+                .as_mut()
+                .expect("staged answer")
+                .replacement_destructions
+                .extend(output.pending);
+        }
+    }
     // CR 614.12a: an optional `MayCost` accept whose payment surfaced an
     // interactive sub-choice (e.g. Mox Diamond's "discard a land card" with
     // multiple eligible lands) re-parked the pending replacement with
@@ -2294,7 +2346,7 @@ fn handle_replacement_choice_inner(
                         crate::game::zone_pipeline::DeliveryCtx {
                             source_id: cause,
                             exile_links: crate::game::zone_pipeline::ExileLinkSpec {
-                                duration: parked_exile_duration,
+                                duration: parked_exile_duration.map(|duration| *duration),
                                 controller: parked_exile_controller,
                                 tracking: parked_exile_tracking,
                             },
@@ -2396,6 +2448,16 @@ fn handle_replacement_choice_inner(
                                     pending.sacrifice_provenance = Some(provenance);
                                 }
                             }
+                            if let (Some(provenance), Some(pending)) = (
+                                parked_destroy_provenance,
+                                state.pending_replacement.as_mut(),
+                            ) {
+                                if pending.proposed.affected_object_id()
+                                    == Some(provenance.object_id)
+                                {
+                                    pending.destroy_provenance = Some(provenance);
+                                }
+                            }
                             return Ok(state.waiting_for.clone());
                         }
                     }
@@ -2416,6 +2478,15 @@ fn handle_replacement_choice_inner(
                             events.push(GameEvent::PermanentSacrificed {
                                 object_id,
                                 player_id: provenance.player_id,
+                            });
+                        }
+                    }
+                    if let Some(provenance) = parked_destroy_provenance {
+                        if provenance.object_id == object_id {
+                            // CR 701.8a: terminal delivery owns the one report.
+                            events.push(GameEvent::CreatureDestroyed {
+                                object_id,
+                                source_id: provenance.source_id,
                             });
                         }
                     }
@@ -2987,7 +3058,12 @@ fn handle_replacement_choice_inner(
                 // triggers all compose naturally through the inner event. If the
                 // inner ZoneChange itself needs a choice, the helper sets
                 // `state.waiting_for` and we propagate it back below.
-                destroy @ ProposedEvent::Destroy { .. } => {
+                destroy @ ProposedEvent::Destroy {
+                    object_id,
+                    source,
+                    cant_regenerate,
+                    ..
+                } => {
                     if let Some((group, fresh)) = staged_destroy_approval_owner {
                         if !fresh {
                             return Ok(state.waiting_for.clone());
@@ -3020,7 +3096,23 @@ fn handle_replacement_choice_inner(
                             }
                         };
                     }
-                    if !apply_destroy_after_replacement(state, destroy, events) {
+                    // CR 614.5 + CR 616.1: an unowned outer answer is already
+                    // approved; admit its inner move without reconsulting outer.
+                    if super::replacement::zone_move_may_pause(state, object_id, Zone::Graveyard) {
+                        match crate::game::zone_pipeline::admit_staged_single_destroy_events_only(
+                            state,
+                            object_id,
+                            source,
+                            cant_regenerate,
+                            Some(destroy),
+                            events,
+                        ) {
+                            crate::game::zone_pipeline::StagedFamilyOutcome::Settled => {}
+                            crate::game::zone_pipeline::StagedFamilyOutcome::Paused => {
+                                return Ok(state.waiting_for.clone())
+                            }
+                        }
+                    } else if !destroy_approved_outer(state, destroy, events) {
                         return Ok(state.waiting_for.clone());
                     }
                 }
@@ -3226,6 +3318,11 @@ fn handle_replacement_choice_inner(
                         pending.sacrifice_provenance = Some(provenance);
                     }
                 }
+                if let Some(provenance) = parked_destroy_provenance {
+                    if pending.proposed.affected_object_id() == Some(provenance.object_id) {
+                        pending.destroy_provenance = Some(provenance);
+                    }
+                }
                 // CR 616.1f + CR 614.12a: one same-event carry-forward retains
                 // the owner's original boundary, even when an outer Destroy's
                 // current proposal has become a ZoneChange.
@@ -3298,6 +3395,13 @@ fn handle_replacement_choice_inner(
             // while the clause is actually installed.
             if state.pending_simultaneous_token_clause.is_some() {
                 super::replacement::abort_simultaneous_token_clause(state);
+            } else if parked_token_creation {
+                // CR 609.3: nothing was created, so the previous result must not read as this one's.
+                // Mirrors the synchronous Prevented arm of the token resolver
+                // (`token::resolve_with_host_override`). Reached today when Esix, Fractal Bloom's
+                // offer is accepted with no other creature to copy (an engine path; that offer
+                // itself is a known defect, #11498).
+                state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute
             // can keep the combat batch parked, but the gain has no answer
@@ -3365,6 +3469,16 @@ fn handle_replacement_choice_inner(
                     crate::types::game_state::ZoneMoveCompletion::Prevented,
                 );
                 effects::settle_replaced_forwarded_zone_delivery(state, paused.member, &[]);
+            }
+            if let Some(provenance) = parked_destroy_provenance {
+                if parked_zone_change_object_id == Some(provenance.object_id) {
+                    // Compatibility: an inner prevention after outer approval
+                    // has the same report as synchronous inner prevention.
+                    events.push(GameEvent::CreatureDestroyed {
+                        object_id: provenance.object_id,
+                        source_id: provenance.source_id,
+                    });
+                }
             }
             // CR 120.3f + CR 120.4b + CR 120.4c + CR 614.6: a prevented poison
             // (or life-loss) result replaced only that result; the damage was
@@ -6152,7 +6266,8 @@ pub(super) fn replay_deferred_entry_events(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(Some(state.waiting_for.clone()));
     }
-    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state, events)?
+    {
         return Ok(Some(waiting_for));
     }
     Ok(None)
@@ -6392,6 +6507,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -6562,6 +6678,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -7008,6 +7125,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::Cycled { .. }
             | GameEvent::PlayerPerformedAction { .. }
             | GameEvent::CardPredicateGuessMade { .. }
+            | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
@@ -7492,6 +7610,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::Cycled { .. }
             | GameEvent::PlayerPerformedAction { .. }
             | GameEvent::CardPredicateGuessMade { .. }
+            | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
@@ -7656,6 +7775,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -9855,6 +9975,7 @@ mod tests {
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: candidate,
                 index: 0,
@@ -10557,6 +10678,7 @@ mod tests {
                 applied: std::collections::HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: bear,
                 index: 0,

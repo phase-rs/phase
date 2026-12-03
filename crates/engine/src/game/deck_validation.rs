@@ -9,7 +9,8 @@ use crate::game::ante::face_uses_ante;
 use crate::game::companion::{
     companion_starting_deck_from_decklist, is_eligible_companion_with_min_deck_size,
 };
-use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry};
+use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry, PlayerDeckList};
+use crate::game::stickers::canonical_sheet_name;
 use crate::parser::oracle::{compute_deck_copy_limit_from_text, oracle_text_allows_commander};
 use crate::types::card::{CardFace, CardRules, PrintedCardRef};
 use crate::types::card_type::{CoreType, Supertype};
@@ -40,6 +41,12 @@ pub struct DeckCompatibilityRequest {
     pub planar_deck: Vec<String>,
     #[serde(default)]
     pub scheme_deck: Vec<String>,
+    #[serde(default)]
+    pub attraction_deck: Vec<String>,
+    #[serde(default)]
+    pub contraption_deck: Vec<String>,
+    #[serde(default)]
+    pub sticker_sheets: Vec<String>,
     /// Oathbreaker RC: the signature spell card name. Empty for all non-Oathbreaker
     /// formats. Included in `all_deck_cards` so copy-count and identity checks are
     /// accurate regardless of which validation path is active.
@@ -100,6 +107,9 @@ impl DeckCompatibilityRequest {
             && self.planar_deck.is_empty()
             && self.scheme_deck.is_empty()
             && self.signature_spell.is_empty()
+            && self.attraction_deck.is_empty()
+            && self.contraption_deck.is_empty()
+            && self.sticker_sheets.is_empty()
     }
 
     /// CR 100.2b + CR 702.139b: the minimum deck size a "minimum deck size"
@@ -385,6 +395,25 @@ pub struct CompatibilityCheck {
     pub reasons: Vec<String>,
 }
 
+impl CompatibilityCheck {
+    fn with_supplementary_decks(
+        mut self,
+        db: &CardDatabase,
+        request: &DeckCompatibilityRequest,
+        rules: &FormatConfig,
+    ) -> Self {
+        self.reasons.extend(supplementary_deck_violations(
+            db,
+            rules,
+            &request.attraction_deck,
+            &request.contraption_deck,
+            &request.sticker_sheets,
+        ));
+        self.compatible &= self.reasons.is_empty();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeckColorDistributionEntry {
     pub color: ManaColor,
@@ -623,7 +652,7 @@ pub fn validate_deck_for_format(
         return Ok(());
     }
     // The AUTHORITATIVE game-creation gate: this function is what
-    // `validate_name_deck_for_format_full` runs, and that is called at the real
+    // `validate_player_deck_for_format` runs, and that is called at the real
     // `CreateGameWithSettings` / `initialize_game` boundaries
     // (`phase-server/src/main.rs`, `engine-wasm/src/lib.rs`). It therefore fails
     // closed *on its own* whenever the selected format cannot resolve real
@@ -635,7 +664,7 @@ pub fn validate_deck_for_format(
     // deliberately downgrades this exact sentinel to "no opinion") can never
     // reopen this gate by accident. Once `rules()` succeeds — as it always
     // does for a trusted `Resolved` Custom config, e.g. one built by
-    // `validate_name_deck_for_format_full` itself — this guard steps aside and
+    // `validate_player_deck_for_format` itself — this guard steps aside and
     // `evaluate_selected_format`'s own `evaluate_custom_format` arm decides on
     // the real, resolved rules. Same shared wording as every other
     // unresolvable-format rejection, so the two paths agree on one sentence —
@@ -798,7 +827,7 @@ pub fn validate_name_deck_for_format_full(
     selected_match_type: Option<MatchType>,
     player_count: usize,
 ) -> Result<(), Vec<String>> {
-    let request = DeckCompatibilityRequest {
+    let deck = PlayerDeckList {
         main_deck: main_deck.to_vec(),
         sideboard: sideboard.to_vec(),
         commander: commander.to_vec(),
@@ -806,6 +835,37 @@ pub fn validate_name_deck_for_format_full(
         planar_deck: planar_deck.to_vec(),
         scheme_deck: scheme_deck.to_vec(),
         signature_spell: signature_spell.to_vec(),
+        ..Default::default()
+    };
+    validate_player_deck_for_format(
+        db,
+        deck,
+        draft_set_codes,
+        format_config,
+        selected_match_type,
+        player_count,
+    )
+}
+
+pub fn validate_player_deck_for_format(
+    db: &CardDatabase,
+    deck: PlayerDeckList,
+    draft_set_codes: &[String],
+    format_config: &FormatConfig,
+    selected_match_type: Option<MatchType>,
+    player_count: usize,
+) -> Result<(), Vec<String>> {
+    let request = DeckCompatibilityRequest {
+        main_deck: deck.main_deck,
+        sideboard: deck.sideboard,
+        commander: deck.commander,
+        companion: deck.companion,
+        planar_deck: deck.planar_deck,
+        scheme_deck: deck.scheme_deck,
+        signature_spell: deck.signature_spell,
+        attraction_deck: deck.attraction_deck,
+        contraption_deck: deck.contraption_deck,
+        sticker_sheets: deck.sticker_sheets,
         // The sole production construction site of `SelectedFormat::Resolved`
         // (Wire-Inertness Invariant clause (2) on `SelectedFormat`) — trusted
         // Rust handing off the `&FormatConfig` it already holds.
@@ -818,6 +878,128 @@ pub fn validate_name_deck_for_format_full(
         draft_set_codes: draft_set_codes.to_vec(),
     };
     validate_deck_for_format(db, &request)
+}
+
+/// Check a Horde seat that receives its challenge library from the engine.
+/// Accept both submitted names and resolved card entries.
+pub fn validate_supplied_horde_seat_supplementary_decks<T>(
+    attractions: &[T],
+    contraptions: &[T],
+    sheets: &[String],
+) -> Result<(), Vec<String>> {
+    if attractions.is_empty() && contraptions.is_empty() && sheets.is_empty() {
+        return Ok(());
+    }
+    Err(vec![
+        "Horde challenge seats do not use submitted Attraction decks, Contraption decks, or sticker sheets"
+            .into(),
+    ])
+}
+
+/// Check only the optional supplementary registrations of one submitted seat.
+pub fn supplementary_deck_violations(
+    db: &CardDatabase,
+    rules: &FormatConfig,
+    attractions: &[String],
+    contraptions: &[String],
+    sheets: &[String],
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let limited = rules.format.uses_limited_construction();
+    if !attractions.is_empty() || !contraptions.is_empty() {
+        let declared;
+        let pool = if matches!(rules.format, GameFormat::Custom(_)) {
+            match custom_format_pool(db, rules) {
+                Ok(pool) => {
+                    declared = pool;
+                    Some(CardPoolAuthority::Declared(&declared))
+                }
+                Err(reason) => {
+                    reasons.push(reason);
+                    None
+                }
+            }
+        } else {
+            Some(CardPoolAuthority::for_format(rules.format))
+        };
+        // CR 717.2a and CR 717.2b: constructed Attractions have distinct
+        // English names. Unstable applies its own 15-card constructed minimum
+        // to Contraptions and permits any number from a Limited pool.
+        for (names, subtype, minimum) in [
+            (attractions, "Attraction", if limited { 3 } else { 10 }),
+            (contraptions, "Contraption", if limited { 1 } else { 15 }),
+        ] {
+            if !names.is_empty() && names.len() < minimum {
+                reasons.push(format!("{subtype} deck requires at least {minimum} cards"));
+            }
+            let mut seen = HashSet::new();
+            for name in names {
+                let Some(face) = db.get_face_by_name(name) else {
+                    reasons.push(format!("{subtype} deck: unknown card {name}"));
+                    continue;
+                };
+                if !face
+                    .card_type
+                    .subtypes
+                    .iter()
+                    .any(|kind| kind.eq_ignore_ascii_case(subtype))
+                {
+                    reasons.push(format!(
+                        "{subtype} deck: {} has the wrong subtype",
+                        face.name
+                    ));
+                    continue;
+                }
+                let Some(pool) = pool else { continue };
+                let status = pool.status(db, &face.name);
+                if !matches!(
+                    status,
+                    Some(LegalityStatus::Legal | LegalityStatus::Restricted)
+                ) || (rules.format == GameFormat::TinyLeaders
+                    && tiny_leaders_category_banned(face))
+                {
+                    reasons.push(format!(
+                        "{subtype} deck: {} is not legal in {}",
+                        face.name,
+                        rules.format.label()
+                    ));
+                }
+                if (!limited || status == Some(LegalityStatus::Restricted))
+                    && !seen.insert(face.name.to_ascii_lowercase())
+                {
+                    reasons.push(format!("{subtype} deck: duplicate card {}", face.name));
+                }
+            }
+        }
+    }
+    // CR 123.2, CR 123.2a and CR 123.2b: numbered inserts have their own
+    // identities. Limited players can choose multiple copies they opened.
+    if !sheets.is_empty() {
+        if limited && sheets.len() > 3 {
+            reasons.push("Sticker sheets: choose at most 3 in Limited play".into());
+        } else if !limited && sheets.len() < 10 {
+            reasons.push("Sticker sheets: register at least 10 in constructed play".into());
+        }
+        let mut seen = HashSet::new();
+        for name in sheets {
+            match canonical_sheet_name(name) {
+                None => reasons.push(format!("Sticker sheets: unknown sheet {name}")),
+                Some(canonical) if !limited && !seen.insert(canonical) => {
+                    reasons.push(format!("Sticker sheets: duplicate sheet {name}"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if rules.format.supplies_fixed_deck()
+        && (!attractions.is_empty() || !contraptions.is_empty() || !sheets.is_empty())
+    {
+        reasons.push(format!(
+            "{} does not use Attraction decks, Contraption decks, or sticker sheets",
+            rules.format.label()
+        ));
+    }
+    reasons
 }
 
 /// Format-INDEPENDENT reference column — `evaluate_deck_compatibility:222` is
@@ -835,14 +1017,16 @@ fn evaluate_standard(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::standard();
     evaluate_constructed(
         db,
         request,
         unknown_cards,
-        &FormatConfig::standard(),
+        &rules,
         CardPoolAuthority::LegalityTable(LegalityFormat::Standard),
         "Standard",
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 /// Where a constructed-shaped evaluation's per-card legality verdict comes
@@ -1655,13 +1839,15 @@ fn evaluate_commander(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::commander();
     evaluate_commander_with_format(
         db,
         request,
         unknown_cards,
         CommanderVariantRules::commander(),
-        &FormatConfig::commander(),
+        &rules,
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 struct CommanderVariantRules {
@@ -3315,6 +3501,13 @@ fn evaluate_selected_format_summary(
         ));
     }
 
+    reasons.extend(supplementary_deck_violations(
+        db,
+        &format_rules,
+        &request.attraction_deck,
+        &request.contraption_deck,
+        &request.sticker_sheets,
+    ));
     (Some(reasons.is_empty()), reasons, result.unknown_cards)
 }
 
@@ -3696,28 +3889,32 @@ fn evaluate_selected_format(
         return (Some(false), vec![CUSTOM_FORMAT_UNRESOLVED.to_string()]);
     };
 
+    let supplementary = supplementary_deck_violations(
+        db,
+        &format_rules,
+        &request.attraction_deck,
+        &request.contraption_deck,
+        &request.sticker_sheets,
+    );
+    let mut reasons = Vec::new();
     if format_rules.companion_slot() == CompanionSlot::SideboardOnly
         && !request.companion.is_empty()
     {
-        return (
-            Some(false),
-            vec![format!(
-                "{} does not use a dedicated companion slot",
-                format.label()
-            )],
-        );
+        reasons.push(format!(
+            "{} does not use a dedicated companion slot",
+            format.label()
+        ));
+    } else if format != GameFormat::Oathbreaker && !request.signature_spell.is_empty() {
+        reasons.push(format!(
+            "{} does not use a signature spell slot",
+            format.label()
+        ));
     }
-    if format != GameFormat::Oathbreaker && !request.signature_spell.is_empty() {
-        return (
-            Some(false),
-            vec![format!(
-                "{} does not use a signature spell slot",
-                format.label()
-            )],
-        );
+    if !reasons.is_empty() {
+        reasons.extend(supplementary);
+        return (Some(false), reasons);
     }
 
-    let mut reasons = Vec::new();
     let mut compatible = match format {
         GameFormat::Standard => {
             let check = evaluate_constructed(
@@ -3963,6 +4160,8 @@ fn evaluate_selected_format(
         reasons.push("BO3 requires a sideboard".to_string());
     }
 
+    compatible &= supplementary.is_empty();
+    reasons.extend(supplementary);
     (Some(compatible), reasons)
 }
 
@@ -4056,7 +4255,15 @@ fn evaluate_format_legality(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
 ) -> BTreeMap<String, String> {
-    let unique_names: HashSet<&str> = all_deck_cards(request).collect();
+    let unique_names: HashSet<&str> = all_deck_cards(request)
+        .chain(
+            request
+                .attraction_deck
+                .iter()
+                .chain(&request.contraption_deck)
+                .map(String::as_str),
+        )
+        .collect();
     let mut result = BTreeMap::new();
 
     for format in LegalityFormat::ALL {
@@ -4072,7 +4279,6 @@ fn evaluate_format_legality(
                 }
                 LegalityStatus::NotLegal => {
                     worst = LegalityStatus::NotLegal;
-                    break; // Deck is already illegal — no need to scan further
                 }
                 LegalityStatus::Restricted | LegalityStatus::Legal => {}
             }
@@ -6138,6 +6344,7 @@ mod tests {
             player_count,
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -6189,6 +6396,7 @@ mod tests {
             player_count: 4,
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -6548,6 +6756,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6578,6 +6787,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6791,6 +7001,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let counts = combined_copy_counts(&db, &request, CommandZoneNetting::NetAgainstMainDeck);
@@ -6863,6 +7074,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unknown: Vec<String> = collect_unknown_cards(&db, &request).into_iter().collect();
@@ -6902,6 +7114,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -6928,6 +7141,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -7234,6 +7448,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: true,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7264,6 +7479,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7322,6 +7538,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7367,6 +7584,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -7410,6 +7628,7 @@ mod tests {
             min_deck_size: session_minimum,
             draft_set_codes: Vec::new(),
             selected_challenge_deck: None,
+            ..Default::default()
         }
     }
 
@@ -7568,6 +7787,7 @@ mod tests {
             draft_set_codes: Vec::new(),
             selected_challenge_deck: None,
             min_deck_size: None,
+            ..Default::default()
         };
 
         let candidates = companion_candidates(&db, &request);
@@ -7609,6 +7829,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7643,6 +7864,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let with_sideboard = DeckCompatibilityRequest {
             sideboard: vec!["Legal Standard".to_string()],
@@ -7679,6 +7901,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7710,6 +7933,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -7826,7 +8050,7 @@ mod tests {
     }
 
     /// The production constructor path enforces the per-deck survivor shape:
-    /// `validate_name_deck_for_format_full` builds its request with
+    /// `validate_player_deck_for_format` builds its request with
     /// `selected_challenge_deck: None` and a resolved Sauron `FormatConfig`,
     /// so the Commander checks must come from the resolved ruleset — a valid
     /// 100-card EDH deck passes and a 60-card constructed deck is rejected.
@@ -8142,6 +8366,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -8181,6 +8406,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8209,6 +8435,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8241,6 +8468,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8283,6 +8511,7 @@ mod tests {
             player_count: 4,
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -8403,6 +8632,7 @@ mod tests {
             player_count: 4,
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -8533,6 +8763,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8611,6 +8842,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8688,6 +8920,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8720,6 +8953,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8749,6 +8983,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let thg_request = DeckCompatibilityRequest {
             signature_spell: Vec::new(),
@@ -8786,6 +9021,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let commander_request = DeckCompatibilityRequest {
             main_deck: expand("Legal Standard", 99),
@@ -8802,6 +9038,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let standard_result = evaluate_deck_compatibility(&db, &standard_request);
@@ -8843,6 +9080,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &legal_request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -8866,6 +9104,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8891,6 +9130,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8920,6 +9160,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -8950,6 +9191,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &commander_request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8973,6 +9215,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &oversize_sideboard);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -8998,6 +9241,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &copy_limit);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9093,6 +9337,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -9172,6 +9417,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &illegal_request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9201,6 +9447,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let check = evaluate_constructed(
             &db,
@@ -9256,6 +9503,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: true,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         const GUARD: &str = "Brawl decks require exactly 1 commander";
 
@@ -9359,6 +9607,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         // Fixture A — 0 commanders. Pins the Standard column to `NoCommander`
@@ -9588,6 +9837,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -9611,6 +9861,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -9634,6 +9885,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9664,6 +9916,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9691,6 +9944,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9718,6 +9972,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -9745,6 +10000,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9788,6 +10044,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9821,6 +10078,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -9855,6 +10113,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10525,6 +10784,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = validate_deck_for_format(&db, &request);
         assert!(result.is_err());
@@ -10561,6 +10821,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10583,6 +10844,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let full = evaluate_deck_compatibility(&db, &request);
@@ -10624,6 +10886,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10646,6 +10909,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -10683,6 +10947,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         assert!(validate_deck_for_format(&db, &request).is_ok());
     }
@@ -10708,6 +10973,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -10736,6 +11002,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10766,6 +11033,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10794,6 +11062,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10823,6 +11092,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -10879,6 +11149,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(true));
@@ -10908,6 +11179,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(!result.commander.compatible);
@@ -10938,6 +11210,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let result = evaluate_deck_compatibility(&db, &request);
@@ -11005,6 +11278,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11071,6 +11345,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11102,6 +11377,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -11133,6 +11409,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let err = validate_deck_for_format(&db, &request)
             .expect_err("16-card sideboard must be rejected at registration");
@@ -11160,6 +11437,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &no_sideboard);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -11194,6 +11472,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = validate_deck_for_format(&db, &request);
         assert!(result.is_err());
@@ -11301,6 +11580,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11330,6 +11610,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11359,6 +11640,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11392,6 +11674,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert!(
@@ -11457,6 +11740,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(
@@ -11491,6 +11775,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
@@ -11529,6 +11814,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -11557,6 +11843,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -12142,6 +12429,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unthreaded =
@@ -12201,6 +12489,7 @@ mod tests {
             player_count: default_player_count(),
             summary_only: false,
             draft_set_codes: Vec::new(),
+            ..Default::default()
         };
 
         let unthreaded =

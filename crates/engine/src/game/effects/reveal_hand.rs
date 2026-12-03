@@ -498,6 +498,7 @@ mod tests {
     fn numbered_reveal_hand_uses_its_slot_before_local_player() {
         use crate::game::ability_utils::build_resolved_from_def;
         use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
         use crate::parser::oracle::parse_oracle_text;
         use crate::types::ability::ChosenTargetSlots;
         use crate::types::format::FormatConfig;
@@ -512,32 +513,21 @@ mod tests {
             &["Human".to_string(), "Hero".to_string()],
         );
         let definition = parsed.triggers[0].execute.as_deref().expect("Cloak ETB");
+        let db = crate::test_support::load_fixture();
         let dana = PlayerId(2);
         for public in [true, false] {
             for slot_case in 0..4 {
                 let mut scenario =
                     GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 11479);
-                let source = scenario
-                    .add_creature(P0, "Cloak and Dagger, Entwined", 2, 2)
-                    .from_oracle_text(CLOAK)
-                    .id();
-                let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-                let correct = scenario
-                    .add_spell_to_hand_from_oracle(
-                        P1,
-                        "Lightning Bolt",
-                        true,
-                        "Lightning Bolt deals 3 damage to any target.",
-                    )
-                    .id();
-                let stale = scenario
-                    .add_spell_to_hand_from_oracle(
-                        dana,
-                        "Lightning Bolt",
-                        true,
-                        "Lightning Bolt deals 3 damage to any target.",
-                    )
-                    .id();
+                let source = scenario.add_real_card(
+                    P0,
+                    "Cloak and Dagger, Entwined",
+                    Zone::Battlefield,
+                    &db,
+                );
+                let creature = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+                let correct = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, &db);
+                let stale = scenario.add_real_card(dana, "Lightning Bolt", Zone::Hand, &db);
                 let mut runner = scenario.build();
                 let state = runner.state_mut();
                 let mut root = build_resolved_from_def(definition, source, P0);

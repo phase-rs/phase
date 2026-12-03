@@ -104,7 +104,10 @@ describe("deck-library membership planner", () => {
   });
 
   it("collects every expanded deck slot from saved, feed, precon, and bundled cEDH candidates", async () => {
+    const attractionId = "55555555-abcd-4555-8555-555555555555";
+    const contraptionId = "66666666-abcd-4666-8666-666666666666";
     state.oracleIds = new Map([
+      ["Clown Extruder", attractionId], ["Arms Depot", contraptionId],
       ["Main", BOLT], ["Side", GIANT], ["Commander", SOLO], ["Planar", OUTSIDE],
       ["Scheme", BOLT], ["Sticker", GIANT], ["Signature", SOLO], ["Companion", OUTSIDE],
     ]);
@@ -113,14 +116,15 @@ describe("deck-library membership planner", () => {
       candidate("feed", { type: "feed", feedId: "weekly" }, deck({ sideboard: [{ count: 1, name: "Side" }] })),
       candidate("precon", { type: "precon", deckId: "precon", code: "abc" }, deck({ commander: ["Commander"], planar_deck: ["Planar"] })),
       candidate("cedh", { type: "precon", deckId: "BundledCedh", code: "cedh" }, deck({
-        scheme_deck: ["Scheme"], sticker_sheets: ["Sticker"], signature_spell: ["Signature"], companion: "Companion",
+        attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"],
+        scheme_deck: ["Scheme"], sticker_sheets: ["Sticker", "Unknown sheet"], signature_spell: ["Signature"], companion: "Companion",
       })),
     ];
 
     await planDeckLibraryPack(PACK);
 
     expect(buildDeckCatalog).toHaveBeenCalledWith();
-    expect(plannedInput().includedOracleIds).toEqual(new Set([BOLT, GIANT, SOLO, OUTSIDE]));
+    expect(plannedInput().includedOracleIds).toEqual(new Set([BOLT, GIANT, SOLO, OUTSIDE, attractionId, contraptionId]));
   });
 
   it("is deterministic across candidate ordering, skips unresolved names, and excludes cards outside the catalog", async () => {
@@ -162,6 +166,20 @@ describe("deck-library membership planner", () => {
         { oracleId: GIANT, source: { setCode: "M20", collectorNumber: "1" } },
       ],
     });
+  });
+
+  it("includes The Wandering Minstrel FIN 403 from a saved commander slot", async () => {
+    const name = "The Wandering Minstrel";
+    state.oracleIds.set(name, "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc");
+    state.catalog = [candidate("saved", { type: "saved" }, detectAndParseDeck(
+      `Commander\n1 ${name} (FIN) 403 *F*\nDeck\n50 Forest\n49 Island`,
+    ))];
+
+    await planDeckLibraryPack(PACK);
+
+    expect(plannedInput().deckPrintings).toEqual([{
+      oracleId: state.oracleIds.get(name), source: { setCode: "fin", collectorNumber: "403" },
+    }]);
   });
 
   it("forwards all printings of one imported card", async () => {

@@ -17,7 +17,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::zones::Zone;
 use rand::Rng;
 
@@ -53,6 +53,7 @@ fn setup(creatures: usize, lands: usize) -> (GameRunner, ObjectId, Vec<ObjectId>
     scenario.at_phase(Phase::PreCombatMain);
     let portal = scenario
         .add_artifact_from_oracle(P0, "Negative Zone Portal", PORTAL_ORACLE)
+        .with_mana_cost(ManaCost::generic(2))
         .id();
     let mut stocked = Vec::new();
     for i in 0..creatures {

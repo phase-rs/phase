@@ -558,17 +558,6 @@ export async function buildLocalAiDeckList(
   if (formatConfig && formatConfig.format === "Horde") {
     const { aiSeats, cedhMode } = usePreferencesStore.getState();
     const opponentCount = Math.max(1, playerCount - 1);
-    const emptySeat = (): ExpandedDeckWithTier => ({
-      main_deck: [],
-      sideboard: [],
-      commander: [],
-      planar_deck: [],
-      scheme_deck: [],
-      signature_spell: [],
-      companion: [],
-      sticker_sheets: [],
-      bracket_tier: null,
-    });
     // One catalog fetch serves the human Random fallback AND the AI survivor
     // seats: no format tag (the pool is unrestricted), but the picked
     // challenge deck, so the engine validates each candidate against the

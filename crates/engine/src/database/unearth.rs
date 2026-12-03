@@ -155,15 +155,12 @@ fn grant_haste_step() -> AbilityDefinition {
 fn delayed_exile_step() -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
+        Effect::create_delayed_trigger(
             // CR 513: "the beginning of the next end step."
-            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            effect: Box::new(AbilityDefinition::new(
-                AbilityKind::Spell,
-                exile_self_from_battlefield_effect(),
-            )),
-            uses_tracked_set: false,
-        },
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            AbilityDefinition::new(AbilityKind::Spell, exile_self_from_battlefield_effect()),
+            None,
+        ),
     )
     .description("Exile it at the beginning of the next end step.".to_string())
 }
