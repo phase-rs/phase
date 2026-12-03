@@ -2655,6 +2655,8 @@ fn terminal_cleanup_loss_batches_later_sba_deaths_and_delayed_triggers() {
     let state = board.runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert!(state.stack.is_empty());
+    assert!(state.pending_trigger_order.is_none());
+    assert!(state.deferred_triggers.is_empty());
     assert_eq!(
         state.objects[&board.withengar].counters[&CounterType::Plus1Plus1],
         13
@@ -2793,6 +2795,124 @@ fn terminal_cleanup_loss_parks_the_exact_sba_batch_for_the_commander_answer() {
         );
         assert!(state.stack.is_empty());
         assert!(state.deferred_triggers.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    }
+}
+
+#[test]
+fn cleanup_expiry_commander_choice_keeps_the_discard_and_death_batch_for_its_answer() {
+    let db = shared_card_db().expect("card db");
+    for hand_size in [0, 8] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        let grenzo = sc.add_real_card(P0, "Grenzo, Dungeon Warden", Zone::Battlefield, db);
+        let reaper = sc.add_real_card(P0, "Midnight Reaper", Zone::Battlefield, db);
+        let konrad = sc.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+        let growth = sc.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let scars = [
+            sc.add_real_card(P0, "Scar", Zone::Hand, db),
+            sc.add_real_card(P0, "Scar", Zone::Hand, db),
+        ];
+        let hand: Vec<_> = (0..hand_size)
+            .map(|_| sc.add_real_card(P0, "Grizzly Bears", Zone::Hand, db))
+            .collect();
+        for _ in 0..4 {
+            sc.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        let mut mana = pool(1, ManaType::Green);
+        mana.extend(pool(2, ManaType::Black));
+        sc.with_mana_pool(P0, mana);
+        let mut runner = start(sc, LoopDetectionMode::Off);
+        make_commander(&mut runner, grenzo);
+        for spell in [growth, scars[0], scars[1]] {
+            runner.cast(spell).target_object(grenzo).resolve();
+        }
+        assert_eq!(runner.state().objects[&grenzo].toughness, Some(3));
+        let turn = runner.state().turn_number;
+        for _ in 0..2 {
+            runner.act(GameAction::PassPriority).expect("enter cleanup");
+        }
+        if !hand.is_empty() {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::DiscardToHandSize {
+                    player: P0,
+                    count: 1,
+                    ..
+                }
+            ));
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![hand[0]],
+                })
+                .expect("discard the excess creature before expiry");
+        }
+        let state = runner.state();
+        assert_eq!((state.phase, state.turn_number), (Phase::Cleanup, turn));
+        // CR 514.3a + CR 903.9a: the commander SBA choice precedes all placement.
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player: P0, commander_id, current_zone: Zone::Graveyard,
+            } if commander_id == grenzo
+        ));
+        assert!(state.stack.is_empty());
+        assert!(state.pending_trigger_order.is_none());
+        assert!(state.pending_cleanup_discards.is_none());
+        let mut sources: Vec<_> = state
+            .deferred_triggers
+            .iter()
+            .map(|context| {
+                assert_eq!(
+                    serde_json::to_value(context).expect("parked cleanup context")["batch_origin"],
+                    "StateBasedActionChoice"
+                );
+                context.pending.source_id
+            })
+            .collect();
+        let mut expected = vec![reaper, konrad];
+        if !hand.is_empty() {
+            expected.push(konrad);
+            assert_eq!(state.objects[&hand[0]].zone, Zone::Graveyard);
+        }
+        sources.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(sources, expected);
+        // Syr Konrad also observes the commander's card leaving our graveyard.
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("put Grenzo into the command zone");
+        let WaitingFor::OrderTriggers {
+            player: P0,
+            triggers,
+        } = &runner.state().waiting_for
+        else {
+            panic!("the commander answer must order the whole cleanup batch");
+        };
+        let mut sources: Vec<_> = triggers.iter().map(|trigger| trigger.source_id).collect();
+        expected.push(konrad);
+        sources.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(sources, expected);
+        let order = (0..triggers.len()).rev().collect();
+        let life_before = life(&runner, P0);
+        let opponent_before = life(&runner, P1);
+        let hand_before = runner.state().players[0].hand.len();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("order cleanup triggers");
+        pass_stack_to_choice(&mut runner);
+        let state = runner.state();
+        assert_eq!(state.objects[&grenzo].zone, Zone::Command);
+        assert_eq!(life(&runner, P0), life_before - 1);
+        assert_eq!(
+            life(&runner, P1),
+            opponent_before - if hand.is_empty() { 2 } else { 3 }
+        );
+        assert_eq!(state.players[0].hand.len(), hand_before + 1);
+        assert_eq!((state.phase, state.turn_number), (Phase::Cleanup, turn));
+        assert!(state.stack.is_empty() && state.deferred_triggers.is_empty());
+        assert!(state.pending_trigger_order.is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 }

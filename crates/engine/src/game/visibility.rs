@@ -1903,6 +1903,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // ID of a card still in a hand (a hidden zone), and Library of Leng can
     // send it to another hidden zone. Server-only for every viewer.
     filtered.pending_single_discard = None;
+    filtered.pending_cleanup_discards = None;
     // CR 101.4 + CR 101.4a: the picks earlier players have already made for a
     // simultaneous instruction stay unrevealed until it is delivered, so no
     // viewer — a later chooser above all — receives them. The projected
@@ -5154,7 +5155,8 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 ///
 /// Not carriers because no viewer receives them: `pending_cost_move_resume`,
 /// `pending_deferred_life_cost_resume`, `pending_triggered_mana_resume`,
-/// `pending_discard_batch`, `pending_single_discard`, `resolution_stack` and the other private resume cursors
+/// `pending_discard_batch`, `pending_single_discard`, `pending_cleanup_discards`,
+/// `resolution_stack` and the other private resume cursors
 /// cleared above, `payment_transaction` (`None` in every projection); not serialized:
 /// `pending_discard_for_cost`, `resolving_player_scope_tail`,
 /// `resolving_created_token_seats`;
@@ -9333,6 +9335,23 @@ mod tests {
                 }
             ));
         }
+        let mut state = fixture.state.clone();
+        state.pending_cleanup_discards = Some(Box::default());
+        let authoritative = serde_json::to_value(&state).expect("authoritative state serializes");
+        assert!(authoritative.get("pending_cleanup_discards").is_some());
+        for view in state
+            .players
+            .iter()
+            .map(|p| filter_state_for_viewer(&state, p.id))
+            .chain(std::iter::once(filter_state_for_unseated_viewer(&state)))
+        {
+            assert!(view.pending_cleanup_discards.is_none());
+            assert!(serde_json::to_value(&view)
+                .unwrap()
+                .get("pending_cleanup_discards")
+                .is_none());
+        }
+        assert_eq!(serde_json::to_value(&state).unwrap(), authoritative);
     }
 
     /// CR 702.50a + CR 707.10 + CR 400.2: an in-flight Epic upkeep copy names its

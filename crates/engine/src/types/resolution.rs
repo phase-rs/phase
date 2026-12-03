@@ -6312,10 +6312,16 @@ impl ResolutionStack {
 /// Version 19 retains destruction `approved_outer`, optional SBA source,
 /// `DestroyEventsOnlySettled`, `StateBasedDestroyPopulationSettled`, and nested
 /// `PendingReplacement::destroy_provenance`. Version 19 also retains
-/// member-owned armor admissions and inherited request keys. Declared v1–18 and
+/// member-owned armor admissions and inherited request keys. Declared v1-18 and
 /// undeclared raw pauses without recorded destruction or sacrifice authority are
 /// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 19;
+/// Version 20 retains cleanup's choose-all discard cohort and staged settlement.
+/// Legacy pre-pick counts migrate explicitly; interrupted legacy deliveries keep
+/// their historical continuation without reconstructing missing tail work.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 20;
+
+/// Last resolution wire version that predates the cleanup discard cohort.
+pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 19;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7755,6 +7761,7 @@ impl ResolutionStateWire {
             | 16
             | 17
             | 18
+            | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8191,7 +8198,22 @@ impl ResolutionStateWire {
             }
         })();
         decoded
-            .and_then(|wire: Self| {
+            .and_then(|mut wire: Self| {
+                let terminal = wire.state.game_end.is_some()
+                    || wire.state.match_phase != crate::types::match_config::MatchPhase::InGame
+                    || matches!(
+                        wire.state.waiting_for,
+                        crate::types::game_state::WaitingFor::GameOver { .. }
+                    );
+                if version <= LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    crate::game::turns::restore_legacy_cleanup_choices(&mut wire.state)?;
+                }
+                crate::game::turns::validate_cleanup_prompt(&wire.state)?;
+                if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
+                    || wire.state.pending_cleanup_discards.is_some()
+                {
+                    crate::game::turns::validate_cleanup_ownership(&wire.state)?;
+                }
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
@@ -14332,20 +14354,22 @@ mod tests {
     }
 
     #[test]
-    fn the_current_wire_declares_19_and_v17_still_decodes() {
+    fn current_wire_version_and_supported_predecessors() {
         let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 19);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 20);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        let mut legacy = wire.clone();
-        legacy["resolution_state_version"] = Value::from(17);
-        serde_json::from_value::<ResolutionStateWire>(legacy)
-            .expect("a declared-17 payload still decodes");
+        for version in [16, 17, 18, LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION] {
+            let mut legacy = wire.clone();
+            legacy["resolution_state_version"] = Value::from(version);
+            serde_json::from_value::<ResolutionStateWire>(legacy)
+                .expect("a supported predecessor still decodes");
+        }
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)
