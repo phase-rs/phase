@@ -12284,99 +12284,12 @@ mod tests {
         /// session, each classifier call copies at most the run it returns and one entry more.
         #[test]
         fn the_inert_classifier_copies_its_run_and_one_entry_more() {
-            use crate::analysis::decision_template::IterationCount;
-            use crate::analysis::loop_check::ShortcutResponse;
+            use super::super::cannonade_flood::{board, saprolings, TAKE};
             use crate::game::engine::apply;
-            use crate::game::scenario::GameRunner;
             use crate::types::actions::GameAction;
             use crate::types::game_state::WaitingFor;
 
-            const TAKE: u32 = 20;
-            let saprolings = |state: &GameState| -> Vec<ObjectId> {
-                state
-                    .battlefield
-                    .iter()
-                    .copied()
-                    .filter(|id| state.objects[id].name == "Saproling")
-                    .collect()
-            };
-            let named = |state: &GameState, name: &str| {
-                state
-                    .battlefield
-                    .iter()
-                    .copied()
-                    .find(|id| state.objects[id].name == name)
-            };
-            let plant = |state: &mut GameState, name: &str, zone: Zone| {
-                let face = crate::test_support::shared_card_db()
-                    .get_face_by_name(name)
-                    .unwrap_or_else(|| panic!("{name} in the card data"));
-                let id = crate::game::deck_loading::create_object_from_card_face(
-                    state,
-                    face,
-                    PlayerId(0),
-                );
-                crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
-                crate::game::zones::add_to_zone(state, id, zone, PlayerId(0));
-                state.objects.get_mut(&id).expect("planted").zone = zone;
-                id
-            };
-
-            // CR 702.51a: Sprout Swarm, convoking the newest untapped Saproling, until offered.
-            let mut state =
-                crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump();
-            for _ in 0..8 {
-                if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
-                    break;
-                }
-                let fodder = saprolings(&state)
-                    .into_iter()
-                    .filter(|id| !state.objects[id].tapped)
-                    .max_by_key(|id| id.0)
-                    .expect("an untapped Saproling");
-                state = GameRunner::from_state(state)
-                    .cast(ObjectId(70))
-                    .accept_optional()
-                    .convoke_with(&[fodder])
-                    .commit()
-                    .resolve()
-                    .state()
-                    .clone();
-            }
-            apply(
-                &mut state,
-                PlayerId(0),
-                GameAction::DeclareShortcut {
-                    count: IterationCount::Fixed(TAKE),
-                    template: None,
-                },
-            )
-            .expect("the declaration is accepted");
-            while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
-                apply(
-                    &mut state,
-                    player,
-                    GameAction::RespondToShortcut {
-                        response: ShortcutResponse::Accept,
-                    },
-                )
-                .expect("the response is accepted");
-            }
-            assert_eq!(
-                saprolings(&state).len(),
-                TAKE as usize + 3,
-                "reach: the take"
-            );
-
-            let cauldron = named(&state, "Cauldron of Essence").expect("Cauldron");
-            crate::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
-            plant(&mut state, "Blood Artist", Zone::Battlefield);
-            let cannonade = plant(&mut state, "Fiery Cannonade", Zone::Hand);
-            let mut state = GameRunner::from_state(state)
-                .cast(cannonade)
-                .commit()
-                .state()
-                .clone();
+            let mut state = board();
             let lives = |state: &GameState| -> Vec<i32> {
                 state.players.iter().map(|player| player.life).collect()
             };
@@ -19537,5 +19450,104 @@ mod stack_entry_edit_tests {
             Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch)
         );
         assert_eq!(state.stack.len(), 1, "a refused removal leaves the entry");
+    }
+}
+
+/// R1's flood board, shared by the stack classifier and zone-change latch rows.
+#[cfg(test)]
+pub(crate) mod cannonade_flood {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::loop_check::ShortcutResponse;
+    use crate::game::engine::apply;
+    use crate::game::scenario::GameRunner;
+    use crate::types::actions::GameAction;
+    use crate::types::game_state::{GameState, WaitingFor};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+    use crate::types::zones::Zone;
+
+    pub(crate) const TAKE: u32 = 20;
+
+    pub(crate) fn saprolings(state: &GameState) -> Vec<ObjectId> {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id].name == "Saproling")
+            .collect()
+    }
+
+    pub(crate) fn plant(state: &mut GameState, name: &str, zone: Zone) -> ObjectId {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} in the card data"));
+        let id = crate::game::deck_loading::create_object_from_card_face(state, face, PlayerId(0));
+        crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
+        crate::game::zones::add_to_zone(state, id, zone, PlayerId(0));
+        state.objects.get_mut(&id).expect("planted").zone = zone;
+        id
+    }
+
+    /// The mill dump after a take of `TAKE`, with Cauldron of Essence exiled, Blood Artist planted
+    /// and Fiery Cannonade cast: `TAKE` + 3 Saprolings wait for its 2 damage.
+    pub(crate) fn board() -> GameState {
+        let mut state = crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump();
+        for _ in 0..8 {
+            if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+                break;
+            }
+            let fodder = saprolings(&state)
+                .into_iter()
+                .filter(|id| !state.objects[id].tapped)
+                .max_by_key(|id| id.0)
+                .expect("an untapped Saproling");
+            state = GameRunner::from_state(state)
+                .cast(ObjectId(70))
+                .accept_optional()
+                .convoke_with(&[fodder])
+                .commit()
+                .resolve()
+                .state()
+                .clone();
+        }
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(TAKE),
+                template: None,
+            },
+        )
+        .expect("the declaration is accepted");
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+            apply(
+                &mut state,
+                player,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            )
+            .expect("the response is accepted");
+        }
+        let cauldron = state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == "Cauldron of Essence")
+            .expect("Cauldron");
+        crate::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
+        plant(&mut state, "Blood Artist", Zone::Battlefield);
+        let cannonade = plant(&mut state, "Fiery Cannonade", Zone::Hand);
+        let state = GameRunner::from_state(state)
+            .cast(cannonade)
+            .commit()
+            .state()
+            .clone();
+        assert_eq!(
+            saprolings(&state).len(),
+            TAKE as usize + 3,
+            "reach: the take"
+        );
+        state
     }
 }

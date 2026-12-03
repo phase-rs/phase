@@ -3630,54 +3630,8 @@ fn latch_logical_zone_change_group_immediately_before(
     state: &GameState,
     group: &mut LogicalZoneChangeGroup,
 ) {
-    let mut batched_triggers = Vec::new();
-    for zone in [
-        Zone::Battlefield,
-        Zone::Graveyard,
-        Zone::Exile,
-        Zone::Stack,
-        Zone::Command,
-    ] {
-        for source_id in trigger_source_ids_for_zone(state, zone) {
-            let Some(source) = state.objects.get(&source_id) else {
-                continue;
-            };
-            let source_context = trigger_source_context_for_latch(state, source);
-            for active in super::functioning_abilities::active_trigger_definitions(state, source) {
-                if groups_simultaneous_occurrences(active.definition)
-                    && trigger_definition_functions_in_zone(active.definition, zone)
-                {
-                    batched_triggers.push(LatchedBatchedTrigger::new(
-                        active.definition_ref,
-                        active.definition.clone(),
-                        TriggerObservationTime::ImmediatelyBefore,
-                        source_context.clone(),
-                    ));
-                }
-            }
-        }
-    }
-
-    let suppress_triggers = super::functioning_abilities::battlefield_active_statics(state)
-        .filter_map(|(source, definition)| {
-            let StaticMode::SuppressTriggers {
-                source_filter,
-                trigger_source_filter,
-                events,
-            } = &definition.mode
-            else {
-                return None;
-            };
-            Some(LatchedSuppressTrigger {
-                source_context: trigger_source_context_for_latch(state, source),
-                source_filter: source_filter.clone(),
-                trigger_source_filter: trigger_source_filter.clone(),
-                events: events.clone(),
-                completed_occurrences_only: None,
-            })
-        })
-        .collect();
-
+    let (batched_triggers, suppress_triggers) =
+        zone_change_latch_authority(state, TriggerObservationTime::ImmediatelyBefore, |_| true);
     group
         .latch_immediately_before(batched_triggers, suppress_triggers)
         .expect("a new logical zone-change group is latched exactly once");
@@ -3822,37 +3776,62 @@ fn immediately_after_authority(
     state: &GameState,
     observes_retained_event: impl Fn(&TriggerDefinition) -> bool,
 ) -> (Vec<LatchedBatchedTrigger>, Vec<LatchedSuppressTrigger>) {
+    zone_change_latch_authority(
+        state,
+        TriggerObservationTime::ImmediatelyAfter,
+        observes_retained_event,
+    )
+}
+
+/// CR 603.10 + CR 603.10a: the batched definitions functioning in their zone that `admits`
+/// accepts, each with its source's context at `observation`, and every trigger-suppression
+/// static. The source zones mirror the collector's scope.
+fn zone_change_latch_authority(
+    state: &GameState,
+    observation: TriggerObservationTime,
+    admits: impl Fn(&TriggerDefinition) -> bool,
+) -> (Vec<LatchedBatchedTrigger>, Vec<LatchedSuppressTrigger>) {
     let mut batched_triggers = Vec::new();
-    for zone in [
-        Zone::Battlefield,
-        Zone::Graveyard,
-        Zone::Exile,
-        Zone::Stack,
-        Zone::Command,
-    ] {
-        for source_id in trigger_source_ids_for_zone(state, zone) {
-            let Some(source) = state.objects.get(&source_id) else {
-                continue;
-            };
-            let source_context = trigger_source_context_for_latch(state, source);
-            for active in super::functioning_abilities::active_trigger_definitions(state, source) {
-                if groups_simultaneous_occurrences(active.definition)
-                    && trigger_definition_functions_in_zone(active.definition, zone)
-                    && observes_retained_event(active.definition)
+    // CR 113.6b: the graveyard and exile scans read one unchanged state, so they share one
+    // keyword gather.
+    crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
+        for zone in [
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Stack,
+            Zone::Command,
+        ] {
+            for source_id in trigger_source_ids_for_zone(state, zone) {
+                let Some(source) = state.objects.get(&source_id) else {
+                    continue;
+                };
+                // Projected only for a source that latches a definition.
+                let mut source_context = None;
+                for active in
+                    super::functioning_abilities::active_trigger_definitions(state, source)
                 {
-                    batched_triggers.push(LatchedBatchedTrigger::new(
-                        active.definition_ref,
-                        active.definition.clone(),
-                        TriggerObservationTime::ImmediatelyAfter,
-                        source_context.clone(),
-                    ));
+                    if groups_simultaneous_occurrences(active.definition)
+                        && trigger_definition_functions_in_zone(active.definition, zone)
+                        && admits(active.definition)
+                    {
+                        batched_triggers.push(LatchedBatchedTrigger::new(
+                            active.definition_ref,
+                            active.definition.clone(),
+                            observation,
+                            source_context
+                                .get_or_insert_with(|| {
+                                    trigger_source_context_for_latch(state, source)
+                                })
+                                .clone(),
+                        ));
+                    }
                 }
             }
         }
-    }
-
-    // Ordinary settlement observers use the same post-event suppressor latch
-    // as batched definitions. In particular, a permanent that entered with
+    });
+    // Ordinary settlement observers use the same suppressor latch as batched
+    // definitions. In particular, a permanent that entered with
     // this logical owner can suppress ETB triggers even when no batched
     // definition exists to make that latch nonempty.
     let suppress_triggers = super::functioning_abilities::battlefield_active_statics(state)
@@ -8208,22 +8187,25 @@ fn collect_latched_batched_zone_triggers(
 /// The non-battlefield zones whose objects can source triggers, with each
 /// zone's current trigger sources (graveyard, exile, stack and command zone).
 fn off_zone_trigger_source_caches(state: &GameState) -> Vec<OffZoneTriggerSourceCache> {
-    [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
-        .into_iter()
-        .map(|zone| {
-            let source_ids = trigger_source_ids_for_zone(state, zone);
-            let source_ids = source_ids
-                .into_iter()
-                .filter_map(|object_id| {
-                    state
-                        .objects
-                        .get(&object_id)
-                        .map(ObjectIncarnationRef::from_object)
-                })
-                .collect();
-            OffZoneTriggerSourceCache { zone, source_ids }
-        })
-        .collect()
+    // CR 113.6b: one keyword gather serves every zone's scan of this unchanged state.
+    crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
+        [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
+            .into_iter()
+            .map(|zone| {
+                let source_ids = trigger_source_ids_for_zone(state, zone);
+                let source_ids = source_ids
+                    .into_iter()
+                    .filter_map(|object_id| {
+                        state
+                            .objects
+                            .get(&object_id)
+                            .map(ObjectIncarnationRef::from_object)
+                    })
+                    .collect();
+                OffZoneTriggerSourceCache { zone, source_ids }
+            })
+            .collect()
+    })
 }
 
 /// CR 603.2 + CR 603.3b: the production event-trigger collector run over one
@@ -69463,5 +69445,143 @@ mod resolved_trigger_collection_appliers {
         assert!(replayed.lki_by_incarnation[&bear].contains_key(&carded.incarnation));
         assert_eq!(replayed.lki_cache[&bear], death);
         assert_eq!(state.lki_cache[&bear], death);
+    }
+}
+
+#[cfg(test)]
+mod zone_change_latch_cut_tests {
+    use super::*;
+    use crate::game::engine::apply;
+    use crate::game::stack::cannonade_flood::{board, plant, saprolings};
+    use crate::game::turn_control::authorized_submitter_for_player;
+    use crate::types::actions::GameAction;
+
+    /// `zone_change_latch_authority`'s eager form: every trigger source is projected.
+    fn eager_authority(
+        state: &GameState,
+        observation: TriggerObservationTime,
+    ) -> (Vec<LatchedBatchedTrigger>, Vec<LatchedSuppressTrigger>) {
+        let mut batched = Vec::new();
+        for zone in [
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Exile,
+            Zone::Stack,
+            Zone::Command,
+        ] {
+            for source_id in trigger_source_ids_for_zone(state, zone) {
+                let source = &state.objects[&source_id];
+                let context = trigger_source_context_for_latch(state, source);
+                for active in
+                    super::super::functioning_abilities::active_trigger_definitions(state, source)
+                {
+                    if groups_simultaneous_occurrences(active.definition)
+                        && trigger_definition_functions_in_zone(active.definition, zone)
+                    {
+                        batched.push(LatchedBatchedTrigger::new(
+                            active.definition_ref,
+                            active.definition.clone(),
+                            observation,
+                            context.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        let suppress = super::super::functioning_abilities::battlefield_active_statics(state)
+            .filter_map(|(source, definition)| match &definition.mode {
+                StaticMode::SuppressTriggers {
+                    source_filter,
+                    trigger_source_filter,
+                    events,
+                } => Some(LatchedSuppressTrigger {
+                    source_context: trigger_source_context_for_latch(state, source),
+                    source_filter: source_filter.clone(),
+                    trigger_source_filter: trigger_source_filter.clone(),
+                    events: events.clone(),
+                    completed_occurrences_only: None,
+                }),
+                _ => None,
+            })
+            .collect();
+        (batched, suppress)
+    }
+
+    /// CR 603.10 + CR 603.10a + CR 113.6b: on R1's flood with Desecrated Tomb ("Whenever one or
+    /// more creature cards leave your graveyard, ...") and Torpor Orb ("Creatures entering don't
+    /// cause abilities to trigger.") planted, each latch equals its eager form, projects no
+    /// Saproling, and each read-only pass gathers off-zone keywords at most once; the Cannonade's
+    /// resolution kills every Saproling and projects none of them.
+    #[test]
+    fn the_cut_latches_equal_the_eager_latches_and_gather_once_per_pass() {
+        use crate::game::off_zone_characteristics::{
+            off_zone_keyword_scope_counts, reset_off_zone_keyword_scope_counts,
+        };
+        let mut board = board();
+        for name in ["Desecrated Tomb", "Torpor Orb"] {
+            plant(&mut board, name, Zone::Battlefield);
+        }
+        let board = board;
+        let saps: HashSet<ObjectId> = saprolings(&board).into_iter().collect();
+        let pass = |label: &str, f: &mut dyn FnMut()| -> Vec<(ObjectId, Zone)> {
+            reset_off_zone_keyword_scope_counts();
+            let visits = trigger_source_latch_visits_during(f);
+            let counts = off_zone_keyword_scope_counts();
+            assert!(counts.matched > 0, "reach: {label} reads off-zone keywords");
+            assert!(counts.fills + counts.unmatched <= 1, "{label}: {counts:?}");
+            assert!(
+                !visits.iter().any(|(id, _)| saps.contains(id)),
+                "{label} projected a Saproling"
+            );
+            visits
+        };
+
+        let mut group = board.clone().allocate_logical_zone_change_group(&[]);
+        let visits = pass("before", &mut || {
+            latch_logical_zone_change_group_immediately_before(&board, &mut group)
+        });
+        let eager = eager_authority(&board, TriggerObservationTime::ImmediatelyBefore);
+        assert!(
+            !eager.0.is_empty() && !eager.1.is_empty() && !visits.is_empty(),
+            "reach: the Tomb and the Orb latch"
+        );
+        assert_eq!(
+            (
+                group.immediately_before_batched_triggers,
+                group.immediately_before_suppress_triggers
+            ),
+            eager
+        );
+
+        let mut after = (Vec::new(), Vec::new());
+        pass("after", &mut || {
+            after = immediately_after_authority(&board, |_| true)
+        });
+        assert_eq!(
+            after,
+            eager_authority(&board, TriggerObservationTime::ImmediatelyAfter)
+        );
+
+        let mut reconciled = board.clone();
+        pass("reconcile", &mut || {
+            reconcile_off_zone_keyword_triggers(&mut reconciled)
+        });
+        pass("discovery", &mut || {
+            off_zone_trigger_source_caches(&board);
+        });
+
+        let mut state = board.clone();
+        let cannonade = state.stack.last().expect("the Cannonade").id;
+        let visits = trigger_source_latch_visits_during(|| {
+            while state.stack.iter().any(|entry| entry.id == cannonade) {
+                let WaitingFor::Priority { player } = state.waiting_for else {
+                    break;
+                };
+                let actor = authorized_submitter_for_player(&state, player);
+                apply(&mut state, actor, GameAction::PassPriority).expect("the pass");
+            }
+        });
+        assert!(saprolings(&state).is_empty(), "reach: every Saproling died");
+        assert!(!visits.iter().any(|(id, _)| saps.contains(id)));
     }
 }
