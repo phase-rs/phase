@@ -1103,12 +1103,10 @@ fn leading_duration_merge_cards_unchanged() {
         types: &'static [&'static str],
         subtypes: &'static [&'static str],
         keywords: &'static [&'static str],
-        /// `Effect::Unimplemented` count at BASE_SHA, asserted UNCHANGED. Zero for
-        /// every row but Kitesail Larcenist, whose granted activated ability
-        /// (`"{T}, Sacrifice this artifact: Add one mana of any color"`) is a
-        /// PRE-EXISTING honest-red residual this PR neither repairs nor worsens.
-        /// Asserted as an exact count rather than waived, so an over-splitting
-        /// regression that ADDED a placeholder here would still turn the row red.
+        /// Exact `Effect::Unimplemented` count. Zero for every row (Kitesail
+        /// Larcenist's per-player target declaration now parses), asserted as an
+        /// exact count rather than waived, so an over-splitting regression that
+        /// ADDED a placeholder here would still turn the row red.
         unimplemented: usize,
         /// Exact chain-link count. THIS is the row's anti-over-splitting assertion:
         /// severing a merged conjunct necessarily ADDS a link, so a regression in
@@ -1128,7 +1126,7 @@ fn leading_duration_merge_cards_unchanged() {
         Row { name: "Titanic Ultimatum", text: "Until end of turn, creatures you control get +5/+5 and gain first strike, trample, and lifelink.", types: &["Sorcery"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 5 },
         Row { name: "Embiggen", text: "Until end of turn, target non-Brushwagg creature gets +1/+1 for each supertype, card type, and subtype it has.", types: &["Instant"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 0 },
         Row { name: "Sylvan Awakening", text: "Until your next turn, all lands you control become 2/2 Elemental creatures with reach, indestructible, and haste. They're still lands.", types: &["Sorcery"], subtypes: &[], keywords: &["Indestructible"], unimplemented: 0, links: 2, mods: 9 },
-        Row { name: "Kitesail Larcenist", text: "Flying, ward {1}\nWhen this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with \"{T}, Sacrifice this artifact: Add one mana of any color\" and lose all other abilities.", types: &["Creature"], subtypes: &["Human", "Pirate"], keywords: &["Flying", "Ward"], unimplemented: 1, links: 2, mods: 5 },
+        Row { name: "Kitesail Larcenist", text: "Flying, ward {1}\nWhen this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with \"{T}, Sacrifice this artifact: Add one mana of any color\" and lose all other abilities.", types: &["Creature"], subtypes: &["Human", "Pirate"], keywords: &["Flying", "Ward"], unimplemented: 0, links: 2, mods: 5 },
         Row { name: "Dominaria's Judgment", text: "Until end of turn, creatures you control gain protection from white if you control a Plains, from blue if you control an Island, from black if you control a Swamp, from red if you control a Mountain, and from green if you control a Forest.", types: &["Instant"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 5 },
         Row { name: "Arm the Cathars", text: "Until end of turn, target creature gets +3/+3, up to one other target creature gets +2/+2, and up to one other target creature gets +1/+1. Those creatures gain vigilance until end of turn.", types: &["Sorcery"], subtypes: &[], keywords: &[], unimplemented: 0, links: 4, mods: 1 },
     ];

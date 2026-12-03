@@ -514,3 +514,30 @@ test("Archidekt marks its Etched modifier as etched and its Foil modifier as foi
     "[Main]", "1 Brainstorm (STA) 76 *E*", "1 Big Score (SOA) 168 *F*", "1 Arcane Signet (LTC) 273", "",
   ].join("\n"));
 });
+
+test("Archidekt preserves supplementary registrations and respects ordinary reserved categories", async () => {
+  const entry = (name, quantity, categories) => ({ quantity, categories, card: { oracleCard: { name } } });
+  const categories = ["Attraction", "Contraption", "Stickers"].map((name) => ({ name, includedInDeck: false }));
+  const cards = [
+    entry("Foam Weapons Kiosk", 2, ["Attraction"]),
+    entry("Bee-Bee Gun", 1, ["Contraption"]),
+    entry("Narrow-Minded Baloney Fireworks", 1, ["Stickers"]),
+    entry("Sundering Fork", 1, ["Contraption", "Maybeboard"]),
+    entry("Arms Depot", 1, ["Contraption", "Sideboard"]),
+    entry("Command Performance", 1, ["Sticker"]),
+    entry("Island", 1, ["Attraction Synergy"]),
+  ];
+  mockUpstream({ cards, categories });
+  const mixed = await call("https://archidekt.com/decks/123");
+  assert.equal(mixed.status, 200);
+  assert.equal(await mixed.text(), [
+    "[Main]", "1 Command Performance", "1 Island", "[Sideboard]", "1 Arms Depot",
+    "[Attraction Deck]", "2 Foam Weapons Kiosk", "[Contraption Deck]", "1 Bee-Bee Gun",
+    "[Sticker Sheets]", "1 Narrow-Minded Baloney Fireworks", "",
+  ].join("\n"));
+
+  mockUpstream({ cards: [cards[2]], categories });
+  const onlySheet = await call("https://archidekt.com/decks/123");
+  assert.equal(onlySheet.status, 200);
+  assert.equal(await onlySheet.text(), "[Sticker Sheets]\n1 Narrow-Minded Baloney Fireworks\n");
+});

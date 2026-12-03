@@ -83,6 +83,9 @@ pub fn resolve(
         selectable_cards: cards.clone(),
         cards,
         keep_count,
+        // CR 701.20e + CR 608.2h: every candidate is selectable, so the
+        // authoritative count is already public — carry it through.
+        public_keep_count: Some(keep_count),
         up_to: false,
         kept_destination: None,
         rest_destination: None,
@@ -98,6 +101,9 @@ pub fn resolve(
         source_id: Some(ability.source_id),
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
 
     events.push(GameEvent::EffectResolved {

@@ -43,6 +43,13 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({ canonicalCardNames: mocks.canonicalCardNames }),
 }));
 
+const supplementaryText = "Attractions\n2 Clown Extruder\nContraptions\n1 Arms Depot\nSticker Sheets\n1 Playable Delusionary Hydra";
+const registeredSections = {
+  attraction_deck: ["Clown Extruder", "Clown Extruder"],
+  contraption_deck: ["Arms Depot"],
+  sticker_sheets: ["Playable Delusionary Hydra"],
+};
+
 describe("ImportDeckModal", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -85,7 +92,7 @@ describe("ImportDeckModal", () => {
     const user = userEvent.setup();
     const onImported = vi.fn();
     mocks.fetchDeckFromUrl.mockResolvedValue(
-      "Name: URL Deck\n[Main]\n1 Sol Ring\n",
+      `Name: URL Deck\n[Main]\n1 Sol Ring\n${supplementaryText}`,
     );
     render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
 
@@ -95,7 +102,27 @@ describe("ImportDeckModal", () => {
 
     await waitFor(() => expect(onImported).toHaveBeenCalledWith("URL Deck", ["URL Deck"], "open"));
     expect(mocks.fetchDeckFromUrl).toHaveBeenCalledWith("https://moxfield.com/decks/abc");
-    expect(localStorage.getItem(STORAGE_KEY_PREFIX + "URL Deck")).not.toBeNull();
+    expect(loadSavedDeck("URL Deck")).toMatchObject(registeredSections);
+  });
+
+  it("shows the localized import error and preserves the saved deck when a URL section exceeds the limit", async () => {
+    const user = userEvent.setup();
+    const onImported = vi.fn();
+    const saved = JSON.stringify({ main: [{ name: "Plains", count: 60 }], sideboard: [] });
+    localStorage.setItem(STORAGE_KEY_PREFIX + "URL Deck", saved);
+    mocks.fetchDeckFromUrl.mockResolvedValue(
+      "Name: URL Deck\n[Main]\n1 Sol Ring\nAttractions\n201 Clown Extruder",
+    );
+    render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
+
+    await user.click(screen.getByRole("button", { name: "From URL" }));
+    await user.type(screen.getByPlaceholderText(/moxfield\.com\/decks/i), "https://moxfield.com/decks/abc");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+
+    expect(await screen.findByText("Failed to import deck.")).toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + "URL Deck")).toBe(saved);
+    expect(listSavedDeckNames()).toEqual(["URL Deck"]);
+    expect(onImported).not.toHaveBeenCalled();
   });
 
   it("saves and reopens the Archidekt Minstrel printing and finish", async () => {
@@ -253,7 +280,7 @@ describe("ImportDeckModal", () => {
     const user = userEvent.setup();
     const onImported = vi.fn();
     class OfflineFileReader {
-      result = "Name: File Deck\n[Main]\n1 Sol Ring\n";
+      result = `Name: File Deck\n[Main]\n1 Sol Ring\n${supplementaryText}`;
       onload: (() => void) | null = null;
 
       readAsText() {
@@ -264,7 +291,8 @@ describe("ImportDeckModal", () => {
     useConnectivityStore.getState().setForcedOffline(true);
     render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
 
-    await user.type(screen.getByPlaceholderText(/Paste deck list here/i), "Name: Paste Deck\n[Main]\n1 Sol Ring");
+    await user.click(screen.getByPlaceholderText(/Paste deck list here/i));
+    await user.paste(`Name: Paste Deck\n[Main]\n1 Sol Ring\n${supplementaryText}`);
     await user.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(onImported).toHaveBeenCalledWith("Paste Deck", ["Paste Deck"], "open"));
 
@@ -275,6 +303,8 @@ describe("ImportDeckModal", () => {
     await user.upload(fileInput, new File([""], "file-deck.txt", { type: "text/plain" }));
 
     await waitFor(() => expect(onImported).toHaveBeenCalledWith("File Deck", ["File Deck", "Paste Deck"], "open"));
+    expect(loadSavedDeck("Paste Deck")).toMatchObject(registeredSections);
+    expect(loadSavedDeck("File Deck")).toMatchObject(registeredSections);
     expect(mocks.fetchDeckFromUrl).not.toHaveBeenCalled();
   });
 
@@ -609,7 +639,7 @@ Deck
     it("a file import dismissed while its read is pending leaves the reopened modal open", async () => {
       const readers: Array<{ onload: (() => void) | null; result: string }> = [];
       class DeferredReader {
-        result = "Name: File Deck\n[Main]\n1 Sol Ring\n";
+        result = `Name: File Deck\n[Main]\n1 Sol Ring\n${supplementaryText}`;
         onload: (() => void) | null = null;
         readAsText() {
           readers.push(this);

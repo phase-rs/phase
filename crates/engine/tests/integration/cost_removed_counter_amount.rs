@@ -28,6 +28,7 @@ use engine::game::casting::ActivationCostGuardSite;
 use engine::game::effects::attach::attach_to;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction,
     CardSelectionMode, ChosenAttribute, Comparator, ControllerRef, CounterCostSelection,
@@ -5614,5 +5615,104 @@ fn for_each_group_of_n_never_reads_the_bare_count() {
     assert!(
         !abilities.contains("Unimplemented") && !abilities.contains("DivideRounded"),
         "ONE_LIFE parses as before: {abilities}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// One announcement-completion settlement: the typed loyalty-activation root.
+// ---------------------------------------------------------------------------
+
+/// H1 (CR 602.2b + CR 616.1 + CR 117.3c + CR 603.3b): P0 (non-active) activates
+/// The Wandering Emperor's [−1] loyalty ability. Her printed "As long as The
+/// Wandering Emperor entered this turn, you may activate her loyalty abilities
+/// any time you could cast an instant" (CR 604.1) is the real route that makes
+/// the non-active activation rules-legal (CR 606.3 otherwise confines loyalty
+/// abilities to the active player's main phase). The counter removal pauses on
+/// the optional replacement (CR 616.1), and the completion then queues Ajani
+/// Unrelenting's "Whenever you activate a loyalty ability" trigger. The
+/// epilogue completes the activation, the pass places Ajani's trigger, and the
+/// growth exit would hand priority to active P1; the settlement carrying the
+/// announcer is what keeps P0's seat.
+#[test]
+fn h1_a_loyalty_activation_paused_on_its_counter_replacement_owes_the_non_active_player() {
+    let db = crate::support::shared_card_db().expect("printed planeswalker fixtures");
+    let mut scenario = replacement_board();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ajani = scenario.add_real_card(P0, "Ajani Unrelenting", Zone::Battlefield, db);
+    let emperor = scenario.add_real_card(P0, "The Wandering Emperor", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    {
+        // CR 604.1: her ActivateAsInstant permission is conditioned on having
+        // entered this turn, and the fixture builder models a pre-existing
+        // permanent, so stamp the current turn explicitly.
+        let turn = runner.state().turn_number;
+        let obj = runner.state_mut().objects.get_mut(&emperor).unwrap();
+        obj.entered_battlefield_turn = Some(turn);
+    }
+    assert!(
+        !runner.state().objects[&ajani]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Ajani's loyalty-activation trigger parsed from its Oracle text"
+    );
+    install_optional_counter_removal_replacement(&mut runner);
+    engine::game::layers::evaluate_layers(runner.state_mut());
+
+    // P0 announces while P1 is the active player. The Wandering Emperor's
+    // printed static lifts the loyalty ability's sorcery timing (CR 604.1).
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+
+    let minus_one = runner.state().objects[&emperor]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -1 })))
+        .expect("The Wandering Emperor's parsed −1 loyalty ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: emperor,
+            ability_index: minus_one,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 announces The Wandering Emperor's [−1] loyalty activation");
+    assert_optional_replacement_prompt(&runner);
+    assert!(
+        matches!(
+            &runner.state().pending_cost_move_resume,
+            Some(PendingCostMoveResume::LoyaltyActivation { player, .. }) if *player == P0
+        ),
+        "REACH: the typed loyalty-activation root owns the paused cost: {:?}",
+        runner.state().pending_cost_move_resume
+    );
+
+    choose_replacement(&mut runner, DECLINE);
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player } if *player == P0
+        ),
+        "CR 117.3c: the non-active announcer keeps the priority its activation earned, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == emperor
+                && matches!(&entry.kind, StackEntryKind::ActivatedAbility { .. })
+        }),
+        "the completed activation is on the stack: {:?}",
+        runner.state().stack
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == ajani
+                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+        }),
+        "CR 603.3b: the completion's loyalty activation places Ajani's trigger above it: {:?}",
+        runner.state().stack
     );
 }
