@@ -376,3 +376,57 @@ describe("ChoiceModal held-key suppression for the focus handoff", () => {
     expect(onChoose).toHaveBeenCalledWith("0");
   });
 });
+
+describe("ChoiceModal leftover press state never rejects a deliberate confirmation", () => {
+  it("accepts an assistive-technology click after a press that was released off the row", () => {
+    const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });
+    option.getBoundingClientRect = () =>
+      ({ left: 10, right: 20, top: 10, bottom: 20, width: 10, height: 10 }) as DOMRect;
+
+    // Press on the row and let go well outside it: no click is sent to the row.
+    fireEvent.pointerDown(option, { clientX: 15, clientY: 15 });
+    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 300, clientY: 300 }));
+
+    // A screen reader's click inside the window carries no pointer evidence of
+    // its own; the abandoned press must not make it look like one.
+    fireEvent.click(option, { detail: 0 });
+
+    expect(onChoose).toHaveBeenCalledTimes(1);
+    expect(onChoose).toHaveBeenCalledWith("0");
+  });
+
+  it("still treats a press released on the row as a pointer click inside the window", () => {
+    const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });
+    option.getBoundingClientRect = () =>
+      ({ left: 10, right: 20, top: 10, bottom: 20, width: 10, height: 10 }) as DOMRect;
+
+    fireEvent.pointerDown(option, { clientX: 15, clientY: 15 });
+    window.dispatchEvent(new MouseEvent("pointerup", { clientX: 15, clientY: 15 }));
+    fireEvent.click(option, { detail: 0 });
+
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("confirms on a fresh Enter while a different key (Space) is held and repeating", () => {
+    const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });
+
+    fireEvent.keyDown(option, { key: " ", code: "Space" });
+    fireEvent.keyDown(option, { key: " ", code: "Space", repeat: true });
+    // Enter goes down with Space still held: Enter's own click is deliberate.
+    fireEvent.keyDown(option, { key: "Enter", code: "Enter" });
+    fireEvent.click(option, { detail: 0 });
+
+    expect(onChoose).toHaveBeenCalledTimes(1);
+    expect(onChoose).toHaveBeenCalledWith("0");
+  });
+
+  it("still drops the held Space's own click", () => {
+    const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });
+
+    fireEvent.keyDown(option, { key: " ", code: "Space" });
+    fireEvent.keyDown(option, { key: " ", code: "Space", repeat: true });
+    fireEvent.click(option, { detail: 0 });
+
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+});

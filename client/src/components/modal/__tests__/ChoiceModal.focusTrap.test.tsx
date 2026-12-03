@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -186,5 +186,82 @@ describe("ChoiceModal focus trap", () => {
     fireEvent.click(hiddenRow, { detail: 0 });
     expect(onChoose).toHaveBeenCalledTimes(1);
     expect(onChoose).toHaveBeenCalledWith("one");
+  });
+});
+
+describe("ChoiceModal return focus through peek and a vanished opener", () => {
+  const PEEK_LABEL = "Move dialog out of the way";
+
+  it("returns to the opener after peek, Restore and close", async () => {
+    useGameStore.setState({
+      waitingFor: { type: "ModeChoice", data: { player: 0 } } as never,
+    });
+    const onClose = vi.fn();
+    const harness = (open: boolean) => (
+      <>
+        <button type="button">{BACKGROUND_LABEL}</button>
+        <DialogHost>{open ? chooser(onClose) : null}</DialogHost>
+      </>
+    );
+    const view = render(harness(false));
+    const opener = screen.getByRole("button", { name: BACKGROUND_LABEL });
+    opener.focus();
+    view.rerender(harness(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: PEEK_LABEL }));
+    const restore = screen.getByRole("button", { name: "Restore dialog" });
+    restore.focus();
+    fireEvent.click(restore);
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.rerender(harness(false));
+
+    // Not the body, and not the (now removed) Restore button.
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("falls back to the page's focus fallback when the opener left as the chooser opened", async () => {
+    const harness = (stage: "closed" | "open") => (
+      <div data-focus-fallback="" tabIndex={-1}>
+        {stage === "closed" ? <button type="button">{BACKGROUND_LABEL}</button> : null}
+        {stage === "open" ? chooser() : null}
+      </div>
+    );
+    const view = render(harness("closed"));
+    const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+    screen.getByRole("button", { name: BACKGROUND_LABEL }).focus();
+
+    // The opener is removed in the same commit that opens the chooser (a hand
+    // drawer or zone viewer that closes as it launches the prompt).
+    view.rerender(harness("open"));
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    view.rerender(harness("closed"));
+    await waitFor(() => expect(fallback).toHaveFocus());
+  });
+});
+
+describe("DialogHost resets peek for a new chooser prompt", () => {
+  it("shows the chooser again when another prompt opens while one is peeked", async () => {
+    const actions = [{ type: "ActivateAbility", data: { source_id: 1, ability_index: 0 } }] as never;
+    useUiStore.getState().setPendingAbilityChoice({ objectId: 1, actions });
+    render(<DialogHost>{chooser()}</DialogHost>);
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Move dialog out of the way" }),
+    );
+    expect(screen.getByRole("button", { name: "Restore dialog" })).toBeInTheDocument();
+
+    // Same permanent again: the store still holds a chooser, but it is a new one.
+    act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 1, actions }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Restore dialog" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: OPTION_ONE }).closest("[inert]")).toBeNull();
   });
 });

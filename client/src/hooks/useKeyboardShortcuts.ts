@@ -129,8 +129,13 @@ export function useKeyboardShortcuts({
       // keys must neither pass priority nor toggle auto-pass behind it.
       // Escape still falls through to its own handling below. The capture-phase
       // recorder below already marks these keys, so this branch is the second
-      // line of defence if that recorder is bypassed.
-      if (uiState.pendingAbilityChoice != null && (e.key === " " || e.key === "Enter")) {
+      // line of defence if that recorder is bypassed. A peeked chooser is slid
+      // off-screen and owns nothing: the page behind it keeps its keys.
+      if (
+        uiState.pendingAbilityChoice != null
+        && !uiState.abilityChoicePeeked
+        && (e.key === " " || e.key === "Enter")
+      ) {
         // Remember the physical key: if it is still down when the chooser
         // closes, its repeats must stay inert.
         suppressedKeys.add(e.code || e.key);
@@ -291,10 +296,14 @@ export function useKeyboardShortcuts({
 
     // Capture held activation keys before native button activation.
     const captureHeldKeyHandler = (e: KeyboardEvent) => {
-      const choosing = useUiStore.getState().pendingAbilityChoice != null;
+      const ui = useUiStore.getState();
+      // A chooser peeked off-screen is not in front of the player: it owns no
+      // keys, so controls and dialogs on the visible page keep theirs.
+      const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;
       // Text fields keep their own Space/Enter, and the peek restore tab (which
       // renders beside the dialog, not inside it) must stay keyboard-activatable.
       const target = e.target instanceof Element ? e.target : null;
+      const inChooser = target !== null && target.closest("[data-trapped-dialog]") !== null;
       const ownsActivationKeys = target !== null && (
         target.closest("[data-peek-restore]") !== null
         || target.matches("input, textarea, select")
@@ -302,16 +311,23 @@ export function useKeyboardShortcuts({
       );
       if (!ownsActivationKeys && (e.key === " " || e.key === "Enter" || e.key === "Spacebar")) {
         const key = e.code || e.key;
-        const inDialog = e.target instanceof Element
-          && e.target.closest("dialog, [role=dialog]") !== null;
-        if (suppressedKeys.has(key) || (choosing && (e.repeat || !inDialog))) {
+        if (suppressedKeys.has(key)) {
+          // A press the chooser already took, still held. Beyond cancelling its
+          // native activation, keep it from custom key handlers (the control
+          // focus returns to may open the chooser again). Inside the open
+          // chooser the repeat must still reach its own row handler.
+          e.preventDefault();
+          if (!(choosing && inChooser)) e.stopPropagation();
+        } else if (choosing && (e.repeat || !inChooser)) {
           e.preventDefault();
         }
         if (choosing) suppressedKeys.add(key);
       }
-      if (!choosing) return;
-      // FocusScope owns bubbling keys, but plain Z must still reach the
-      // existing undo authority (including its input and remote-mode gates).
+      if (!choosing || !inChooser) return;
+      // FocusScope owns bubbling keys, but plain Z typed in the chooser must
+      // still reach the existing undo authority (including its input and
+      // remote-mode gates). Z anywhere else (Preferences, say) is not the
+      // chooser's.
       if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
         handler(e);
         if (e.defaultPrevented) e.stopPropagation();

@@ -103,8 +103,30 @@ vi.mock("../../components/hud/HUD", () => ({
   HUD: () => null,
 }));
 
-vi.mock("../../components/board/GameBoard", () => ({
-  GameBoard: () => null,
+// The board is replaced by the two real command-zone controls the keyboard and
+// activation tests drive: the commander button and the emblem chip.
+vi.mock("../../components/board/GameBoard", async () => {
+  const { CommanderCardZone } = await import("../../components/zone/CommanderCardZone");
+  const { CommandZone } = await import("../../components/zone/CommandZone");
+  return {
+    GameBoard: () => (
+      <>
+        <CommanderCardZone playerId={0} />
+        <CommandZone playerId={0} />
+      </>
+    ),
+  };
+});
+
+// Art resolution is a leaf beside the keyboard path; no network in these tests.
+vi.mock("../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({
+    src: null,
+    isLoading: false,
+    rungs: undefined,
+    advanceFailedSource: () => undefined,
+    ownerFace: undefined,
+  }),
 }));
 
 vi.mock("../../components/hand/PlayerHand", () => ({
@@ -286,7 +308,8 @@ afterEach(() => {
 });
 
 describe("GamePage — ability chooser keyboard handoff", () => {
-  it("guards the named commander ninjutsu row and dispatches it on a fresh Enter", async () => {
+  /** The commander in the command zone, with one legal ninjutsu to return one attacker. */
+  function seedCommanderNinjutsu() {
     const commander = gameObjectFactory
       .commander()
       .withId(ENGINE_ID)
@@ -304,15 +327,39 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       .withObjects(commander, attacker)
       .priority(0)
       .build({ command_zone: [commander.id] });
-    setGameStoreForTest({ gameState, dispatch: dispatchMock });
-    useUiStore.getState().setPendingAbilityChoice({ objectId: commander.id, actions: [action] });
+    setGameStoreForTest({
+      gameState,
+      waitingFor: gameState.waiting_for,
+      legalActionsByObject: { [String(commander.id)]: [action] },
+      dispatch: dispatchMock,
+    });
+    return { commander, action };
+  }
+
+  function commanderControl(): HTMLElement {
+    const control = document.querySelector<HTMLElement>(`button[data-object-id="${ENGINE_ID}"]`);
+    expect(control, "the real commander control must be rendered").not.toBeNull();
+    return control as HTMLElement;
+  }
+
+  it("opens the commander ninjutsu chooser from the real commander control, guards it, and dispatches on a fresh Enter", async () => {
+    const { action } = seedCommanderNinjutsu();
     usePreferencesStore.setState({ confirmActivations: true });
 
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       const user = userEvent.setup();
       render(gamePageElement());
-      const option = screen.getByRole("button", { name: /Ninjutsu — return Test Unblocked Attacker/ });
+      // The lone ninjutsu is not dispatched: pressing the control opens the chooser.
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      fireEvent.click(commanderControl());
+      expect(dispatchActionMock).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+        objectId: ENGINE_ID,
+        actions: [action],
+      });
+
+      const option = await screen.findByRole("button", { name: /Ninjutsu — return Test Unblocked Attacker/ });
       await waitFor(() => expect(option).toHaveFocus());
 
       fireEvent.click(option, { detail: 1 });
@@ -325,6 +372,106 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("dispatches the lone commander ninjutsu at once with the setting off", () => {
+    const { action } = seedCommanderNinjutsu();
+    render(gamePageElement());
+
+    fireEvent.click(commanderControl());
+
+    expect(dispatchActionMock).toHaveBeenCalledWith(action);
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+  });
+
+  it("starts a fresh guard when the same commander is chosen again while its chooser is open", async () => {
+    seedCommanderNinjutsu();
+    usePreferencesStore.setState({ confirmActivations: true });
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      render(gamePageElement());
+      fireEvent.click(commanderControl());
+      const first = await screen.findByRole("button", { name: /Ninjutsu — return Test Unblocked Attacker/ });
+      await waitFor(() => expect(first).toHaveFocus());
+
+      // The first guard has long run out when the same permanent is chosen again.
+      now = 2_000;
+      fireEvent.click(commanderControl());
+      const second = await screen.findByRole("button", { name: /Ninjutsu — return Test Unblocked Attacker/ });
+      fireEvent.click(second, { detail: 1 });
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      now = 2_000 + 600;
+      fireEvent.click(second, { detail: 1 });
+      expect(dispatchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not reopen a dismissed chooser from the emblem while its Space is still held", async () => {
+    const emblem = gameObjectFactory
+      .creature()
+      .withId(ENGINE_ID + 10)
+      .named("Emblem")
+      .build({
+        zone: "Command",
+        is_emblem: true,
+        controller: 0,
+        owner: 0,
+        card_types: { supertypes: [], core_types: [], subtypes: [] },
+        abilities: [
+          {
+            kind: "Activated",
+            cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 1 } },
+            description: "{X}, Discard a card: Create a token.",
+            effect: { type: "Draw" },
+          },
+        ],
+      });
+    const emblemAction: ObjectAction = {
+      type: "ActivateAbility",
+      data: { source_id: emblem.id, ability_index: 0 },
+    };
+    const gameState = gameStateFactory
+      .withPlayers(0, 1)
+      .withObjects(emblem)
+      .priority(0)
+      .build({ command_zone: [emblem.id] });
+    setGameStoreForTest({
+      gameState,
+      waitingFor: gameState.waiting_for,
+      legalActionsByObject: { [String(emblem.id)]: [emblemAction] },
+      dispatch: dispatchMock,
+    });
+    usePreferencesStore.setState({ confirmActivations: true });
+    render(gamePageElement());
+
+    const chip = screen.getByTestId("emblem-card");
+    chip.focus();
+    // Space goes down on the focused emblem: it opens the chooser.
+    fireEvent.keyDown(chip, { key: " ", code: "Space" });
+    const option = within(await screen.findByRole("dialog")).getByRole("button", { name: /Create a token/ });
+    await waitFor(() => expect(option).toHaveFocus());
+    expect(useUiStore.getState().pendingAbilityChoice).not.toBeNull();
+
+    // Still held: the repeat lands in the chooser, then Escape closes it.
+    fireEvent.keyDown(option, { key: " ", code: "Space", repeat: true });
+    fireEvent.keyDown(option, { key: "Escape" });
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    await waitFor(() => expect(chip).toHaveFocus());
+    const promptsBefore = useUiStore.getState().abilityChoicePromptSeq;
+
+    // The next repeat reaches the emblem, whose own key handler must not run.
+    expect(fireEvent.keyDown(chip, { key: " ", code: "Space", repeat: true })).toBe(false);
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    expect(useUiStore.getState().abilityChoicePromptSeq).toBe(promptsBefore);
+
+    // After release a fresh press opens it again.
+    fireEvent.keyUp(chip, { key: " ", code: "Space" });
+    fireEvent.keyDown(chip, { key: " ", code: "Space" });
+    expect(useUiStore.getState().pendingAbilityChoice).not.toBeNull();
   });
 
   it("focuses the first option and confirms it with a fresh Enter without passing priority or arming auto-pass", async () => {
@@ -480,29 +627,38 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it("keeps Tab and Shift+Tab inside the chooser instead of reaching the real Pass Priority button", async () => {
+  it("lands Tab and Shift+Tab on each chooser control in turn, wrapping, never on the board's Pass", async () => {
     seedChooser();
     // The real, enabled board pass control must be a possible focus escape,
     // not a disabled stand-in that could never pass priority.
     const state = useGameStore.getState().gameState!;
     act(() => useGameStore.setState({ gameState: { ...state, active_player: 1 } }));
     render(gamePageElement());
-    await focusedChooserOption();
+    const option = await focusedChooserOption();
 
     const passPriority = screen.getByRole("button", { name: "Pass" });
     expect(passPriority).toBeEnabled();
     const dialog = screen.getByRole("dialog");
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    const peek = within(dialog).getByRole("button", { name: "Move dialog out of the way" });
+    // Document order inside the dialog: the close control, the row, the peek tab.
+    const order = [close, option, peek];
+    expect(within(dialog).getAllByRole("button")).toEqual(order);
 
-    // One more pass than there are tab stops proves the cycle wraps both ways
-    // without stepping onto the board control behind the dialog.
-    const stops = within(dialog).getAllByRole("button").length;
-    for (const shiftKey of [false, true]) {
-      for (let press = 0; press < stops + 1; press += 1) {
-        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", shiftKey });
-        expect(dialog.contains(document.activeElement as Node)).toBe(true);
-        expect(passPriority).not.toHaveFocus();
-      }
-    }
+    const press = (shiftKey: boolean) => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", shiftKey });
+      return document.activeElement;
+    };
+    // Forward from the row: peek, then wrap to close, row, peek again.
+    expect(press(false)).toBe(peek);
+    expect(press(false)).toBe(close);
+    expect(press(false)).toBe(option);
+    expect(press(false)).toBe(peek);
+    // Backward: row, close, then wrap to peek.
+    expect(press(true)).toBe(option);
+    expect(press(true)).toBe(close);
+    expect(press(true)).toBe(peek);
+    expect(passPriority).not.toHaveFocus();
   });
 
   it.each(["Enter", "Space"] as const)(

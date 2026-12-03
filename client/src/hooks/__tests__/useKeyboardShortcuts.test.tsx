@@ -2,7 +2,8 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
+import { keepActivationKeysLocal, useKeyboardShortcuts } from "../useKeyboardShortcuts";
+import { undoLastAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import {
@@ -13,6 +14,11 @@ import {
   buildTriggerTargetSelectionWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import type { GameAction, GameEvent } from "../../adapter/types";
+
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  undoLastAction: vi.fn(),
+}));
 
 function KeyboardHarness() {
   useKeyboardShortcuts();
@@ -298,5 +304,75 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
     const { search } = mountOutsideControls();
     expect(keydownOn(search, " ")).toBe(true);
     expect(keydownOn(search, "Enter")).toBe(true);
+  });
+
+  describe("with the chooser peeked away", () => {
+    function peekChooser(peeked: boolean) {
+      act(() => useUiStore.setState({ abilityChoicePeeked: peeked }));
+    }
+
+    afterEach(() => {
+      act(() => useUiStore.setState({ abilityChoicePeeked: false }));
+      vi.mocked(undoLastAction).mockClear();
+    });
+
+    function mountDismiss() {
+      const gameState = buildGameState();
+      act(() => {
+        useGameStore.setState({
+          gameState,
+          waitingFor: gameState.waiting_for,
+          dispatch: vi.fn().mockResolvedValue([]),
+          stateHistory: [],
+        });
+        useUiStore.setState({ pendingAbilityChoice: { objectId: 1, actions: [] } });
+      });
+      // The restored-automation notice's Dismiss: a plain button, not in a
+      // dialog, that keeps Enter/Space local with the shared handler.
+      const view = render(
+        <>
+          <KeyboardHarness />
+          <button type="button" onKeyDown={keepActivationKeysLocal}>Dismiss</button>
+        </>,
+      );
+      return view.getByRole("button", { name: "Dismiss" });
+    }
+
+    it("leaves Enter and Space on the visible page's controls to them", () => {
+      const dismiss = mountDismiss();
+      peekChooser(true);
+      expect(keydownOn(dismiss, "Enter")).toBe(true);
+      expect(keydownOn(dismiss, " ")).toBe(true);
+    });
+
+    it("still cancels them on that control while the chooser is in front", () => {
+      const dismiss = mountDismiss();
+      peekChooser(false);
+      expect(keydownOn(dismiss, "Enter")).toBe(false);
+      expect(keydownOn(dismiss, " ")).toBe(false);
+    });
+
+    function dialogWithButton(trapped: boolean) {
+      const dialog = document.body.appendChild(document.createElement("div"));
+      dialog.setAttribute("role", "dialog");
+      if (trapped) dialog.setAttribute("data-trapped-dialog", "");
+      // Stand-in for the dialog's focus scope, which owns bubbling keys.
+      dialog.addEventListener("keydown", (event) => event.stopPropagation());
+      return dialog.appendChild(document.createElement("button"));
+    }
+
+    it("does not undo on Z typed in another dialog (Preferences) over a peeked chooser", () => {
+      mountDismiss();
+      peekChooser(true);
+      keydownOn(dialogWithButton(false), "z");
+      expect(undoLastAction).not.toHaveBeenCalled();
+    });
+
+    it("still undoes on Z typed in the visible chooser", () => {
+      mountDismiss();
+      peekChooser(false);
+      keydownOn(dialogWithButton(true), "z");
+      expect(undoLastAction).toHaveBeenCalledTimes(1);
+    });
   });
 });

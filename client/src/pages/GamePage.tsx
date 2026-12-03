@@ -1610,7 +1610,11 @@ function GamePageContent({
     >
       <div
         ref={containerRef}
-        className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint"
+        // Where focus lands when an ability chooser closes and the control that
+        // opened it is gone (a drawer or viewer that closed as it opened it).
+        data-focus-fallback=""
+        tabIndex={-1}
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         style={gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -3592,6 +3596,7 @@ function AbilityChoiceModal() {
     pending ? s.gameState?.objects[pending.objectId] : undefined,
   );
   const hasGameState = useGameStore((s) => s.gameState != null);
+  const promptSeq = useUiStore((s) => s.abilityChoicePromptSeq);
   const localized = useLocalizedCardContent(obj?.name ?? null);
   const objects = useGameStore((s) => s.gameState?.objects);
   const webSlingingCosts = useGameStore(
@@ -3658,8 +3663,10 @@ function AbilityChoiceModal() {
   return (
     <ChoiceModal
       // A new prompt remounts the chooser, so its pointer-guard window starts
-      // over rather than inheriting the previous prompt's.
-      key={pending.objectId}
+      // over rather than inheriting the previous prompt's. The prompt's own
+      // sequence is the identity: choosing the same permanent again is a new
+      // prompt too.
+      key={promptSeq}
       title={localized?.name || obj.name}
       // The opening click must not accept any ability chooser.
       pointerGuardMs={CONFIRM_ACTIVATION_GUARD_MS}

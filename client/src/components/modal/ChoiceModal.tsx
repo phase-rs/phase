@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CardType, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { isFocusTargetAvailable } from "../ui/focusTarget.ts";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
@@ -149,7 +150,14 @@ export function ChoiceModal({
   // held. Only a keyup of that same key or blur clears it. Fed by the focus
   // handoff as well as the pointer guard.
   const repeatKey = useRef<string | null>(null);
+  // The key whose press last targeted an option (set on every Enter/Space
+  // keydown). The click a keyboard press produces is judged against THIS key,
+  // so a held Space cannot veto a fresh Enter.
+  const activationKey = useRef<string | null>(null);
+  // True from a press on an option until its click, or until that press is
+  // released away from the option (then no click follows).
   const pointerActivation = useRef(false);
+  const releasePointerWatch = useRef<(() => void) | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   // Focus trap landing target: the first offered row, matching the handoff
   // below. Read by `FocusScope` when the trap activates (mount, and again when
@@ -168,6 +176,38 @@ export function ChoiceModal({
   // A trapped chooser that is peeked away is hidden and inert; a stray
   // activation (assistive tech, a host that ignores `inert`) must not commit.
   const hiddenByPeek = useOptionalDialogPeek()?.peeked === true && trapFocus;
+
+  // The control that had focus when the chooser opened, kept for as long as the
+  // prompt is up: the focus scope's own record of it is spent when a peek
+  // releases the trap, and the restored scope would capture the Restore button.
+  // Read during the first render, before the handoff below moves focus. Focus
+  // inside another dialog is not an opener.
+  const opener = useRef<HTMLElement | null | undefined>(undefined);
+  if (opener.current === undefined) {
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    opener.current =
+      active instanceof HTMLElement
+      && active !== document.body
+      && active.closest("[role=dialog]") === null
+        ? active
+        : null;
+  }
+  // Resolved when the chooser closes: the opener while it is still on screen,
+  // else the page's fallback (a drawer or viewer that closed as it opened this).
+  const returnFocusRef = useMemo(
+    () => ({
+      get current(): HTMLElement | null {
+        return isFocusTargetAvailable(opener.current)
+          ? opener.current
+          : document.querySelector<HTMLElement>("[data-focus-fallback]");
+      },
+    }),
+    [],
+  );
+
+  // A press that ends away from its option sends no click, so its flag must not
+  // outlive it and make a later assistive-technology click look like a pointer.
+  useEffect(() => () => releasePointerWatch.current?.(), []);
 
   useEffect(() => {
     if (!autoFocusFirstOption || autoFocused.current) return;
@@ -202,11 +242,27 @@ export function ChoiceModal({
         optionRefs.current[index] = element;
         if (index === firstEnabledOptionIndex) firstOptionRef.current = element;
       }}
-      onPointerDown={() => {
+      onPointerDown={(event) => {
         pointerActivation.current = true;
+        releasePointerWatch.current?.();
+        const row = event.currentTarget;
+        const onRelease = (up: PointerEvent) => {
+          releasePointerWatch.current?.();
+          const bounds = row.getBoundingClientRect();
+          const onRow =
+            up.clientX >= bounds.left && up.clientX <= bounds.right
+            && up.clientY >= bounds.top && up.clientY <= bounds.bottom;
+          if (!onRow) pointerActivation.current = false;
+        };
+        window.addEventListener("pointerup", onRelease, true);
+        releasePointerWatch.current = () => {
+          window.removeEventListener("pointerup", onRelease, true);
+          releasePointerWatch.current = null;
+        };
       }}
       onPointerCancel={() => {
         pointerActivation.current = false;
+        releasePointerWatch.current?.();
       }}
       // Losing focus means a held key's keyup will not land here; forget the
       // repeat so a later click is not misclassified.
@@ -222,6 +278,7 @@ export function ChoiceModal({
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           pointerActivation.current = false;
+          activationKey.current = event.key;
         }
         if (
           suppressHeldKeyRepeat
@@ -256,7 +313,15 @@ export function ChoiceModal({
         pointerActivation.current = false;
         if (opt.disabled || hiddenByPeek) return;
         // A pointer activation is independent of any held keyboard key.
-        if (suppressHeldKeyRepeat && repeatKey.current !== null && !fromPointer) return;
+        // Only the held key's own click is vetoed; another key's press is fresh.
+        if (
+          suppressHeldKeyRepeat
+          && repeatKey.current !== null
+          && activationKey.current === repeatKey.current
+          && !fromPointer
+        ) {
+          return;
+        }
         if (
           fromPointer
           && pointerGuardMs > 0
@@ -298,6 +363,7 @@ export function ChoiceModal({
       previewObjectId={previewObjectId}
       trapFocus={trapFocus}
       initialFocusRef={firstOptionRef}
+      returnFocusRef={returnFocusRef}
     >
       <div className={styles.body}>
         {preview && (

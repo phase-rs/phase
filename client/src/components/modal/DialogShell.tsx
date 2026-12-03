@@ -47,6 +47,9 @@ interface DialogShellProps {
   /** First element the focus trap lands on (the chooser's first row). Read at
    * activation time, so it also re-focuses the dialog when peek is restored. */
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /** Where focus goes when the trap closes. Read at close time, so it can name
+   * an opener that is still on screen and fall back when that opener is gone. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // The overlay's gutter, which the card sits inside at rest; a drag by the
@@ -112,6 +115,7 @@ export function DialogShell({
   previewObjectId,
   trapFocus = false,
   initialFocusRef,
+  returnFocusRef,
 }: DialogShellProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
@@ -180,6 +184,9 @@ export function DialogShell({
           ref={dialogRef}
           className={wrapperClass}
           role="dialog"
+          // Marks the focus-trapped chooser for the keyboard hook, which must
+          // tell it from any other dialog (Preferences) on the page.
+          data-trapped-dialog={trapFocus ? "" : undefined}
           aria-labelledby={titleId}
           initial={{ scale: 0.95, opacity: 0, y: 10 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -237,6 +244,7 @@ export function DialogShell({
       containerRef={dialogRef}
       ownerRef={constraintsRef}
       initialFocusRef={initialFocusRef}
+      returnFocusRef={returnFocusRef}
       onEscape={() => onClose?.()}
     >
       {({ onKeyDown }) => overlay(onKeyDown)}
