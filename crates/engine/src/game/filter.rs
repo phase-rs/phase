@@ -5886,7 +5886,7 @@ impl BattlefieldEntrantProjection {
         controller_override: Option<PlayerId>,
         enter_transformed: bool,
     ) -> Option<Self> {
-        let (scratch, origin) = Self::place(
+        let (scratch, origin, _) = Self::place(
             state,
             entrant,
             &EntrantStaging {
@@ -5942,7 +5942,7 @@ impl BattlefieldEntrantProjection {
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
-        let (scratch, origin) = Self::place(
+        let (scratch, origin, _) = Self::place(
             &pre_event,
             *object_id,
             &EntrantStaging {
@@ -6047,13 +6047,13 @@ impl BattlefieldEntrantProjection {
 
     /// Place the entrant onto a scratch copy of `state` the way delivery does: the face-down
     /// preflight, the move, the characteristics its event installs, the back face, then the
-    /// controller. Returns the scratch and the entrant's origin zone, or `None` when it can't be
-    /// placed.
+    /// controller. Returns the scratch, the entrant's origin zone and the placement events, or
+    /// `None` when it can't be placed.
     fn place(
         state: &GameState,
         entrant: ObjectId,
         staging: &EntrantStaging<'_>,
-    ) -> Option<(GameState, Zone)> {
+    ) -> Option<(GameState, Zone, Vec<crate::types::events::GameEvent>)> {
         let origin = state.entering_or_live_object(entrant)?.zone;
         if state.liminal_entries.contains_key(&entrant) {
             return None;
@@ -6111,7 +6111,38 @@ impl BattlefieldEntrantProjection {
                 controller,
             );
         }
-        Some((scratch, origin))
+        Some((scratch, origin, events))
+    }
+
+    /// CR 603.6a + CR 603.10 + CR 611.3c + CR 613.1 + CR 608.3a + CR 110.2b: the board
+    /// immediately after `entrant` enters the battlefield from where it is now under
+    /// `controller` (for a resolving permanent spell, its spell's controller: the move
+    /// primitive resets the controller to the owner, so it is applied explicitly, as
+    /// resolution's `controller_override` does), with every continuous effect that exists
+    /// applied to it as it enters (full layer pass), and the events its placement emitted.
+    /// The move removes the entrant's own stack entry from the scratch stack, so the board
+    /// is exactly the post-entry board. Unlike [`Self::new`], no pre-entry population
+    /// condition is pinned: trigger collection reads the realized battlefield. A detached
+    /// scratch: nothing reaches the live game. `None` when the entrant can't be placed (see
+    /// [`Self::new`]).
+    pub(crate) fn realized_entry_board(
+        state: &GameState,
+        entrant: ObjectId,
+        controller: PlayerId,
+    ) -> Option<(GameState, Vec<crate::types::events::GameEvent>)> {
+        let (scratch, _origin, events) = Self::place(
+            state,
+            entrant,
+            &EntrantStaging {
+                controller_override: Some(controller),
+                face: EntryFace::Front,
+                face_down_profile: None,
+                chain_referent: crate::types::zones::ChainReferentIntent::Silent,
+                enter_with_choices: None,
+                enter_as_copy: None,
+            },
+        )?;
+        Some((Self::finish(scratch, None, entrant, None).scratch, events))
     }
 
     /// CR 614.12 + CR 111.1 + CR 111.2: a not-yet-committed liminal token entrant, placed on
@@ -16452,7 +16483,7 @@ mod tests {
             enter_as_copy: None,
         };
 
-        let (scratch, origin) =
+        let (scratch, origin, _) =
             BattlefieldEntrantProjection::place(&state, bolt, &staging(Some(&profile)))
                 .expect("a face-down instant card is placed");
         assert_eq!(origin, Zone::Graveyard);

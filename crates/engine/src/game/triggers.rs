@@ -22741,6 +22741,40 @@ pub fn hypothetical_trigger_fireable(
     super::ability_utils::execute_targets_satisfiable(state, source, execute)
 }
 
+/// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
+/// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
+/// entered the battlefield now, under its spell's controller (the `controller` of its own
+/// `StackEntryKind::Spell` entry). Read-only: the entry is placed on a detached scratch
+/// ([`super::filter::BattlefieldEntrantProjection::realized_entry_board`]), where an
+/// ability-removing effect that already exists strips the ability as it enters (Dress
+/// Down, Humility), and the live trigger collection then runs on the entry's own events,
+/// so every enters-trigger suppression applies with its own source and trigger-source
+/// filters (Torpor Orb; an opponent's Elesh Norn, Mother of Machines, but not its
+/// controller's own). One element per instance that triggers. Empty when `entrant` is not
+/// a permanent spell on the stack, or can't be placed.
+pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<ResolvedAbility> {
+    let Some(controller) = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == entrant && matches!(entry.kind, StackEntryKind::Spell { .. }))
+        .map(|entry| entry.controller)
+    else {
+        return Vec::new();
+    };
+    let Some((mut board, events)) =
+        super::filter::BattlefieldEntrantProjection::realized_entry_board(
+            state, entrant, controller,
+        )
+    else {
+        return Vec::new();
+    };
+    collect_pending_triggers(&mut board, &events)
+        .into_iter()
+        .filter(|context| context.pending.source_id == entrant)
+        .map(|context| *context.pending.ability)
+        .collect()
+}
+
 /// Evaluates the cast-payment facts carried either by the event subject or by
 /// the exact trigger source. Keeping this value-level avoids a source-id
 /// fallback that could bind a later incarnation during an intervening-if

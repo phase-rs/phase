@@ -91,6 +91,37 @@ enum Payoff {
     LabManiacExiled,
     /// Laboratory Maniac on the battlefield.
     LabManiacInPlay,
+    /// Thassa's Oracle on the stack while P1's Dress Down ("Creatures lose all
+    /// abilities.") is on the battlefield: the Oracle would enter without its
+    /// enters trigger (CR 611.3c).
+    OracleUnderDressDown,
+    /// Thassa's Oracle on the stack while P1 controls Elesh Norn, Mother of
+    /// Machines ("Permanents entering don't cause abilities of permanents your
+    /// opponents control to trigger."), which stops the Oracle's trigger.
+    OracleUnderOpposingEleshNorn,
+    /// Thassa's Oracle on the stack while P0 controls Elesh Norn, Mother of
+    /// Machines, which stops only P1's permanents' triggers.
+    OracleUnderOwnEleshNorn,
+    /// Thassa's Oracle's enters trigger on the stack with P1's Time Stop
+    /// ("End the turn.") on top of it.
+    OracleTriggerUnderTimeStop,
+    /// P0's upkeep: Phyrexian Arena's trigger ("you draw a card and lose 1
+    /// life") on the stack and Laboratory Maniac on the battlefield.
+    LabManiacInUpkeep,
+    /// [`Payoff::LabManiacInUpkeep`], with Laboratory Maniac phased out by P0's
+    /// own Slip Out the Back in response to the Arena trigger.
+    LabManiacPhasedOutInUpkeep,
+}
+
+impl Payoff {
+    /// The position starts in P0's upkeep with Phyrexian Arena's trigger on
+    /// the stack, rather than in P0's main phase.
+    fn in_arena_upkeep(self) -> bool {
+        matches!(
+            self,
+            Payoff::LabManiacInUpkeep | Payoff::LabManiacPhasedOutInUpkeep
+        )
+    }
 }
 
 /// P0 in its main phase with Demonic Consultation in hand, mana for it (and
@@ -122,43 +153,71 @@ fn consultation_board_with(
             | Payoff::OracleTriggerUnderPlatinumAngel
             | Payoff::OracleUnderTorporOrb
             | Payoff::OracleBounced
+            | Payoff::OracleUnderDressDown
+            | Payoff::OracleUnderOpposingEleshNorn
+            | Payoff::OracleUnderOwnEleshNorn
+            | Payoff::OracleTriggerUnderTimeStop
     )
     .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
-    // P1's response to the payoff, cast once the payoff is in place.
+    // P1's response to the payoff, cast once the payoff is in place, and
+    // whether it targets the payoff.
     let response = match payoff {
-        Payoff::OracleCountered => Some("Counterspell"),
-        Payoff::OracleBounced => Some("Unsubstantiate"),
-        Payoff::LabManiacExiled => Some("Swords to Plowshares"),
+        Payoff::OracleCountered => Some(("Counterspell", true)),
+        Payoff::OracleBounced => Some(("Unsubstantiate", true)),
+        Payoff::LabManiacExiled => Some(("Swords to Plowshares", true)),
+        Payoff::OracleTriggerUnderTimeStop => Some(("Time Stop", false)),
         _ => None,
     }
-    .map(|name| scenario.add_real_card(P1, name, Zone::Hand, &db));
-    if payoff == Payoff::OracleUnderTorporOrb {
-        scenario.add_real_card(P1, "Torpor Orb", Zone::Battlefield, &db);
+    .map(|(name, targets)| (scenario.add_real_card(P1, name, Zone::Hand, &db), targets));
+    // Permanents already on the battlefield, by controller.
+    let resident = match payoff {
+        Payoff::OracleUnderTorporOrb => Some((P1, "Torpor Orb")),
+        Payoff::OracleTriggerUnderPlatinumAngel => Some((P1, "Platinum Angel")),
+        Payoff::OracleUnderDressDown => Some((P1, "Dress Down")),
+        Payoff::OracleUnderOpposingEleshNorn => Some((P1, "Elesh Norn, Mother of Machines")),
+        Payoff::OracleUnderOwnEleshNorn => Some((P0, "Elesh Norn, Mother of Machines")),
+        Payoff::LabManiacInUpkeep | Payoff::LabManiacPhasedOutInUpkeep => {
+            Some((P0, "Phyrexian Arena"))
+        }
+        _ => None,
+    };
+    if let Some((controller, name)) = resident {
+        scenario.add_real_card(controller, name, Zone::Battlefield, &db);
     }
-    if payoff == Payoff::OracleTriggerUnderPlatinumAngel {
-        scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, &db);
-    }
-    let slip = (payoff == Payoff::LabManiacPhasedOut)
-        .then(|| scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, &db));
+    let slip = matches!(
+        payoff,
+        Payoff::LabManiacPhasedOut | Payoff::LabManiacPhasedOutInUpkeep
+    )
+    .then(|| scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, &db));
     let fblthp = (payoff == Payoff::FblthpOnStack)
         .then(|| scenario.add_real_card(P0, FBLTHP, Zone::Hand, &db));
     let lab_maniac = matches!(
         payoff,
-        Payoff::LabManiacInPlay | Payoff::LabManiacPhasedOut | Payoff::LabManiacExiled
+        Payoff::LabManiacInPlay
+            | Payoff::LabManiacPhasedOut
+            | Payoff::LabManiacExiled
+            | Payoff::LabManiacInUpkeep
+            | Payoff::LabManiacPhasedOutInUpkeep
     )
     .then(|| scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db));
-    scenario.with_mana_pool(
-        P0,
+    let p0_mana = || {
         [ManaType::Black, ManaType::Blue, ManaType::Blue]
             .into_iter()
             .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
-            .collect(),
-    );
+    };
+    scenario.with_mana_pool(P0, p0_mana().collect());
     if response.is_some() {
+        // Time Stop costs {4}{U}{U}; the other responses fit in {U}{U}{W}.
+        let extra_generic = if payoff == Payoff::OracleTriggerUnderTimeStop {
+            4
+        } else {
+            0
+        };
         scenario.with_mana_pool(
             P1,
             [ManaType::Blue, ManaType::Blue, ManaType::White]
                 .into_iter()
+                .chain(std::iter::repeat_n(ManaType::Colorless, extra_generic))
                 .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
                 .collect(),
         );
@@ -194,6 +253,35 @@ fn consultation_board_with(
         .collect::<Vec<_>>()
         .into();
     }
+    if payoff.in_arena_upkeep() {
+        // Start P0's turn: the untap step passes and Phyrexian Arena's upkeep
+        // trigger goes on the stack (CR 503.1). Mana empties between steps, so
+        // P0's pool is refilled in the upkeep.
+        {
+            let state = runner.state_mut();
+            state.turn_number = 2;
+            state.phase = Phase::Untap;
+            state.waiting_for = WaitingFor::Priority { player: P0 };
+        }
+        runner.advance_to_upkeep();
+        let state = runner.state_mut();
+        for unit in p0_mana() {
+            let _ = state.add_mana_to_pool(P0, unit);
+        }
+        assert!(
+            state.phase == Phase::Upkeep
+                && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+                && matches!(
+                    state.stack.last(),
+                    Some(entry) if entry.controller == P0
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                ),
+            "reach: P0 holds priority in its upkeep over Phyrexian Arena's trigger, got {:?} {:?} {:?}",
+            state.phase,
+            state.waiting_for,
+            state.stack
+        );
+    }
     if let Some(oracle) = oracle {
         runner.cast(oracle).commit();
         assert_eq!(
@@ -204,7 +292,9 @@ fn consultation_board_with(
     }
     if matches!(
         payoff,
-        Payoff::OracleTriggerOnStack | Payoff::OracleTriggerUnderPlatinumAngel
+        Payoff::OracleTriggerOnStack
+            | Payoff::OracleTriggerUnderPlatinumAngel
+            | Payoff::OracleTriggerUnderTimeStop
     ) {
         // Both players pass: the Oracle resolves and its enters trigger goes on
         // the stack, with P0 (the active player) receiving priority first.
@@ -224,15 +314,26 @@ fn consultation_board_with(
         );
     }
     if let (Some(slip), Some(lab_maniac)) = (slip, lab_maniac) {
-        runner.cast(slip).target_object(lab_maniac).resolve();
+        // Both players pass once: only Slip Out the Back resolves, and anything
+        // below it (Phyrexian Arena's trigger) stays on the stack.
+        let stack_below = runner.state().stack.len();
+        runner.cast(slip).target_object(lab_maniac).commit();
+        for _ in 0..2 {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority is legal");
+        }
+        let state = runner.state();
         assert!(
-            runner.state().objects[&lab_maniac]
-                .phase_status
-                .is_phased_out(),
-            "reach: Slip Out the Back phased Laboratory Maniac out"
+            state.objects[&lab_maniac].phase_status.is_phased_out()
+                && state.stack.len() == stack_below
+                && matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "reach: Slip Out the Back phased Laboratory Maniac out and P0 holds priority, got {:?} {:?}",
+            state.waiting_for,
+            state.stack
         );
     }
-    if let Some(response) = response {
+    if let Some((response, targets)) = response {
         let target = oracle
             .or(lab_maniac)
             .expect("a response needs a payoff to answer");
@@ -242,7 +343,12 @@ fn consultation_board_with(
         runner
             .act(GameAction::PassPriority)
             .expect("passing priority is legal");
-        runner.cast(response).target_object(target).commit();
+        let cast = runner.cast(response);
+        if targets {
+            cast.target_object(target).commit();
+        } else {
+            cast.commit();
+        }
         runner
             .act(GameAction::PassPriority)
             .expect("passing priority is legal");
@@ -268,6 +374,19 @@ fn consultation_board_with(
             runner.state().stack.len(),
             1,
             "reach: Fblthp waits on the stack"
+        );
+    }
+    if payoff == Payoff::OracleUnderDressDown {
+        // Dress Down is a battlefield resident, not a response: no opposing
+        // entry is on the stack, so only the engine's entry read can hold.
+        let state = runner.state();
+        assert!(
+            state.stack.len() == 1
+                && state.stack.iter().all(|entry| entry.controller == P0
+                    && Some(entry.source_id) == oracle
+                    && matches!(entry.kind, StackEntryKind::Spell { .. })),
+            "reach: the stack holds exactly P0's Thassa's Oracle spell, got {:?}",
+            state.stack
         );
     }
     (runner, consult, extra)
@@ -670,9 +789,15 @@ fn commit_gate_vetoes_every_blocked_payoff_and_allows_every_live_one() {
         (Payoff::OracleUnderTorporOrb, true),
         (Payoff::OracleBounced, true),
         (Payoff::LabManiacExiled, true),
+        (Payoff::OracleUnderDressDown, true),
+        (Payoff::OracleUnderOpposingEleshNorn, true),
+        (Payoff::OracleTriggerUnderTimeStop, true),
+        (Payoff::LabManiacPhasedOutInUpkeep, true),
         (Payoff::OracleOnStack, false),
         (Payoff::OracleTriggerOnStack, false),
         (Payoff::LabManiacInPlay, false),
+        (Payoff::OracleUnderOwnEleshNorn, false),
+        (Payoff::LabManiacInUpkeep, false),
     ]
     .into_iter()
     .filter(|&(payoff, vetoed)| is_reject(&commit_gate_verdict(payoff)) != vetoed)
@@ -714,6 +839,7 @@ fn name_scores_prefer_a_miss_only_when_the_library_win_is_set_up() {
         Payoff::OracleOnStack,
         Payoff::OracleTriggerOnStack,
         Payoff::LabManiacInPlay,
+        Payoff::OracleUnderOwnEleshNorn,
     ] {
         let combo = consultation_name_prompt(payoff);
         assert!(
@@ -753,5 +879,265 @@ fn thassas_oracle_line_wins_after_the_ai_names_its_card() {
         ),
         "the Thassa's Oracle + Demonic Consultation line must win for P0, ended at {:?}",
         runner.state().waiting_for
+    );
+}
+
+// ─── Re-review: payoffs the engine says won't trigger, and anything above ───
+
+#[test]
+fn consultation_is_held_under_a_resolved_dress_down() {
+    // CR 611.3c: Dress Down's "Creatures lose all abilities." applies as the
+    // Oracle enters, so it enters without its enters trigger.
+    let (action, consult) = priority_action(Payoff::OracleUnderDressDown);
+    assert!(
+        !casts(&action, consult),
+        "under Dress Down the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_under_an_opponents_elesh_norn() {
+    // Elesh Norn, Mother of Machines stops the triggers of its controller's
+    // opponents' permanents as they enter: the Oracle is one of them.
+    let (action, consult) = priority_action(Payoff::OracleUnderOpposingEleshNorn);
+    assert!(
+        !casts(&action, consult),
+        "under an opponent's Elesh Norn the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_cast_under_its_own_elesh_norn() {
+    // The AI's own Elesh Norn stops only its opponents' permanents' triggers,
+    // so the Oracle still triggers.
+    let (action, consult) = priority_action(Payoff::OracleUnderOwnEleshNorn);
+    assert!(
+        casts(&action, consult),
+        "with its own Elesh Norn in play the AI must respond to Thassa's Oracle with \
+         Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_when_time_stop_is_above_the_oracle_trigger() {
+    // CR 724.1b: Time Stop resolves after Consultation and exiles the trigger.
+    let (action, consult) = priority_action(Payoff::OracleTriggerUnderTimeStop);
+    assert!(
+        !casts(&action, consult),
+        "with Time Stop above Thassa's Oracle's trigger the AI must hold Demonic \
+         Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_cast_in_the_arena_upkeep_with_laboratory_maniac() {
+    // Phyrexian Arena's trigger draws after Consultation empties the library,
+    // and Laboratory Maniac turns that draw into a win (CR 614.1a).
+    let (action, consult) = priority_action(Payoff::LabManiacInUpkeep);
+    assert!(
+        casts(&action, consult),
+        "with Laboratory Maniac in play and Phyrexian Arena's draw pending the AI must \
+         cast Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_in_the_arena_upkeep_with_laboratory_maniac_phased_out() {
+    // CR 702.26b: phased out, the Maniac's replacement doesn't apply to the
+    // Arena's draw, so an empty library loses.
+    let (action, consult) = priority_action(Payoff::LabManiacPhasedOutInUpkeep);
+    assert!(
+        !casts(&action, consult),
+        "with Laboratory Maniac phased out the AI must hold Demonic Consultation in the \
+         Arena upkeep, chose {action:?}"
+    );
+}
+
+#[test]
+fn name_scores_prefer_a_hit_when_the_payoff_will_not_win() {
+    // The name prompt under a payoff that won't win scores like a tutor.
+    for payoff in [
+        Payoff::OracleUnderDressDown,
+        Payoff::OracleTriggerUnderTimeStop,
+        Payoff::OracleUnderOpposingEleshNorn,
+    ] {
+        let state = consultation_name_prompt(payoff);
+        assert!(
+            name_score(&state, "Swamp") > name_score(&state, "Lightning Bolt"),
+            "{payoff:?}: the payoff won't win, so a name in the library must outscore an \
+             absent one"
+        );
+    }
+}
+
+// ─── A cast copy is not a deck card, in both deck-knowledge loops ───────────
+
+const SPOILS: &str = "Spoils of the Vault";
+
+/// Copies of Spoils of the Vault that each deck-knowledge loop leaves in P0's
+/// library: `(known remaining counts, unknown hidden pool)`.
+fn spoils_left_by_both_loops(state: &GameState) -> (u32, usize) {
+    let known = crate::policies::reveal_until_name_choice::remaining_copies(state, P0, SPOILS);
+    let hidden =
+        crate::deck_knowledge::unknown_hidden_pool(state, P0, &std::collections::HashSet::new())
+            .iter()
+            .filter(|face| face.name == SPOILS)
+            .count();
+    (known, hidden)
+}
+
+#[test]
+fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
+    // Two Spoils of the Vault in the decklist: one in the graveyard, one in the
+    // library. Mizzix's Mastery ("Exile target card that's an instant or
+    // sorcery from your graveyard. For each card exiled this way, copy it, and
+    // you may cast the copy without paying its mana cost.") exiles the first
+    // and casts a copy of it (CR 707.12): a nontoken copy that is no card from
+    // the deck. Both loops must still count the library copy, while the copy
+    // waits on the stack and while it resolves at its card-name prompt.
+    let db = integration_card_db();
+    let mut scenario = GameScenario::new_n_player(2, 0x15_0c4);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &[SPOILS, "Swamp", "Swamp", "Swamp"]);
+    let mizzix = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, &db);
+    let spoils = {
+        let mut builder = scenario.add_spell_to_graveyard(P0, SPOILS, true);
+        builder.from_oracle_text(SPOILS_OF_THE_VAULT_ORACLE);
+        builder.id()
+    };
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.deck_pools.push(PlayerDeckPool {
+            player: P0,
+            current_main: Arc::new(vec![
+                deck_entry(&db, SPOILS, 2),
+                deck_entry(&db, "Swamp", 3),
+            ]),
+            ..Default::default()
+        });
+        state.all_card_names = [SPOILS, "Swamp"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+            .into();
+    }
+
+    // Keying positive control: the deck lists two, the graveyard Spoils is
+    // public and the library Spoils is hidden, so both loops leave exactly one.
+    // This proves the graveyard card keys match the deck entry.
+    assert_eq!(
+        spoils_left_by_both_loops(runner.state()),
+        (1, 1),
+        "reach: before the cast, both loops subtract the graveyard Spoils from the deck's two"
+    );
+
+    let card_id = runner.state().objects[&mizzix].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mizzix,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("reach: Mizzix's Mastery can be cast");
+    // Target the graveyard Spoils, let Mastery resolve, and cast the copy.
+    let copy_on_stack = |state: &GameState| {
+        state.stack.iter().find_map(|entry| {
+            matches!(entry.kind, StackEntryKind::Spell { .. })
+                .then_some(entry.source_id)
+                .filter(|id| state.objects[id].is_copy)
+        })
+    };
+    let mut copy = None;
+    for _ in 0..20 {
+        let state = runner.state();
+        if let Some(found) = copy_on_stack(state) {
+            if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                copy = Some(found);
+                break;
+            }
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Object(spoils)),
+            },
+            // Accept casting the copy: pick the offered Spoils of the Vault.
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => GameAction::SelectCards {
+                cards: cards
+                    .iter()
+                    .copied()
+                    .filter(|id| state.objects[id].name == SPOILS)
+                    .collect(),
+            },
+            // Mizzix's Mastery cast for its printed cost, not overloaded.
+            WaitingFor::CastingVariantChoice { options, .. } => GameAction::ChooseCastingVariant {
+                index: options
+                    .iter()
+                    .position(|option| {
+                        option.variant == engine::types::game_state::CastingVariant::Normal
+                    })
+                    .expect("reach: the printed cast is offered"),
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("reach: unexpected prompt while casting the copy: {other:?}"),
+        };
+        runner.act(action).expect("reach: the step is legal");
+    }
+    let copy = copy.expect("reach: a cast copy of Spoils of the Vault waits on the stack");
+    let state = runner.state();
+    assert!(
+        state.objects[&spoils].zone == Zone::Exile
+            && !state.objects[&copy].is_token
+            && state.objects[&copy].is_copy,
+        "reach: the graveyard Spoils is exiled and its nontoken copy is on the stack"
+    );
+    assert_eq!(
+        spoils_left_by_both_loops(runner.state()),
+        (1, 1),
+        "the copy waiting on the stack must not use up the library copy's slot"
+    );
+
+    // Both players pass: the copy resolves up to its card-name prompt, its
+    // entry parked in `resolving_stack_entry` (CR 608.2n).
+    for _ in 0..2 {
+        if matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority is legal");
+    }
+    let state = runner.state();
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ) && state
+            .resolving_stack_entry
+            .as_ref()
+            .is_some_and(|entry| entry.source_id == copy),
+        "reach: the copy is resolving at its card-name prompt, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        spoils_left_by_both_loops(state),
+        (1, 1),
+        "the resolving copy must not use up the library copy's slot"
     );
 }

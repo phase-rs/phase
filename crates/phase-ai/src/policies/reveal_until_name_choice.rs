@@ -36,15 +36,22 @@
 //! "Empty-library win set up" (`empty_library_win_ready`) is read from typed
 //! card data, not card names:
 //!
-//! - a creature spell the AI controls on the stack whose own enters trigger
-//!   wins the game under a condition on its controller's library count
-//!   (Thassa's Oracle), or that trigger itself on the stack (CR 608.2c: it
-//!   compares devotion with the library as it resolves); a library-count win
-//!   on any other trigger (Fblthp, Impossibly Lost's combat-damage trigger)
-//!   does not count, because emptying the library now does not fire it; or
+//! - a spell the AI controls on the stack whose own triggered ability the
+//!   engine says triggers as it enters under the AI's control, and wins the
+//!   game under a condition on its controller's library count (Thassa's
+//!   Oracle). It does not count under a resolved Dress Down, Torpor Orb or an
+//!   opponent's Elesh Norn, Mother of Machines; it does under the AI's own
+//!   Elesh Norn. Fblthp, Impossibly Lost's combat-damage trigger does not fire
+//!   on entry, so Fblthp does not count;
+//! - any triggered ability the AI controls on the stack that wins under such
+//!   a condition (Thassa's Oracle's trigger — CR 608.2c: it compares devotion
+//!   with the library as it resolves; also Fblthp's once it has triggered); or
 //! - a permanent the AI controls with a draw replacement that wins the game
 //!   while the AI's library is empty (Laboratory Maniac, Jace, Wielder of
 //!   Mysteries — CR 614.1a).
+//!
+//! No payoff counts while the AI can't win the game (CR 104.2b), or while an
+//! opposing spell or ability on the stack resolves before it (CR 405.5).
 //!
 //! The reveal stops at the first card with the chosen name; if none is found,
 //! every card left in the library is revealed and exiled (Demonic
@@ -53,12 +60,13 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use engine::game::functioning_abilities::{active_replacements, battlefield_active_statics};
+use engine::game::functioning_abilities::active_replacements;
 use engine::game::game_object::GameObject;
 use engine::game::static_abilities::player_has_cant_win;
+use engine::game::triggers::own_triggers_on_entry;
 use engine::types::ability::{
     AbilityCondition, AbilityDefinition, ChoiceType, CountScope, Effect, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, TargetFilter, ZoneRef,
+    ReplacementCondition, ReplacementDefinition, ResolvedAbility, TargetFilter, ZoneRef,
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::GameAction;
@@ -66,18 +74,14 @@ use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
-use engine::types::statics::{StaticMode, SuppressedTriggerEvent};
-use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::cast_facts::is_cast_family_action;
 use crate::deck_knowledge::remaining_deck_view;
 use crate::features::DeckFeatures;
 
-use super::chalice_avoidance::spell_can_be_countered;
 use super::context::{collect_ability_effects, collect_resolved_abilities, PolicyContext};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
-use super::stack_awareness::{removal_steps_acting_on, RemovalStep};
 
 pub struct RevealUntilNameChoicePolicy;
 
@@ -270,95 +274,88 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
     if player_has_cant_win(state, player) {
         return false;
     }
-    let on_stack = state.stack.iter().any(|entry| {
+    // The opposing-entry walk runs before the engine read, so the projection
+    // runs only for an unopposed spell.
+    let on_stack = state.stack.iter().enumerate().any(|(index, entry)| {
         entry.controller == player
+            && !opposing_entry_resolves_first(state, index + 1, player)
             && match &entry.kind {
                 StackEntryKind::Spell { .. } => {
-                    state
-                        .objects
-                        .get(&entry.source_id)
-                        .is_some_and(has_self_etb_library_count_win)
-                        && !enters_triggers_suppressed(state)
+                    enters_with_library_count_win(state, entry.source_id)
                 }
                 StackEntryKind::TriggeredAbility { ability, .. } => {
-                    collect_resolved_abilities(ability).into_iter().any(|node| {
-                        matches!(node.effect, Effect::WinTheGame { .. })
-                            && node.condition.as_ref().is_some_and(reads_own_library_count)
-                    })
+                    resolved_wins_on_library_count(ability)
                 }
                 StackEntryKind::ActivatedAbility { .. }
                 | StackEntryKind::KeywordAction { .. }
                 | StackEntryKind::CombatDamage { .. } => false,
             }
-            && !threatened_by_opposing_removal(state, entry.id, player)
     });
     // CR 702.26b + CR 614.1a: only a functioning draw replacement wins; the
-    // engine's own replacement authority drops phased-out permanents.
+    // engine's own replacement authority drops phased-out permanents. The win
+    // waits on a draw, so every opposing entry on the stack resolves first.
     on_stack
-        || active_replacements(state).any(|(_, object, replacement)| {
-            object.zone == Zone::Battlefield
-                && object.controller == player
-                && is_empty_library_draw_win(replacement)
-                && !threatened_by_opposing_removal(state, object.id, player)
-        })
+        || (!opposing_entry_resolves_first(state, 0, player)
+            && active_replacements(state).any(|(_, object, replacement)| {
+                object.zone == Zone::Battlefield
+                    && object.controller == player
+                    && is_empty_library_draw_win(replacement)
+            }))
 }
 
-/// An opposing stack node that acts on the payoff to remove it: a counter that
-/// can counter it (CR 701.6a: Counterspell on a cast Thassa's Oracle, Stifle on
-/// its trigger), or destruction, a bounce, a zone move or damage (Unsubstantiate
-/// on the Oracle spell, Swords to Plowshares on Laboratory Maniac). That node
-/// resolves after the reveal, so the payoff never wins and the library must not
-/// be emptied under it. Damage is counted without judging lethality: holding
-/// the card one more priority pass costs less than a wrong empty library.
-/// Reuses `stack_awareness`'s single "which nodes remove this object" walk.
-fn threatened_by_opposing_removal(state: &GameState, payoff: ObjectId, player: PlayerId) -> bool {
-    removal_steps_acting_on(state, payoff)
-        .into_iter()
-        .any(|(step, reach)| {
-            reach.node.controller != player
-                && match step {
-                    // CR 101.2: a spell that can't be countered is not threatened.
-                    RemovalStep::Counter => spell_can_be_countered(state, payoff),
-                    RemovalStep::Destroy
-                    | RemovalStep::Bounce
-                    | RemovalStep::ChangeZone { .. }
-                    | RemovalStep::Damage => true,
-                }
-        })
+/// CR 405.5 + CR 117.4: an opposing spell or ability among the stack entries
+/// from index `first_above` up (back is top) resolves before the payoff does.
+/// Whatever it does — counter the payoff (Counterspell, CR 701.6a), return or
+/// exile it (Unsubstantiate, Swords to Plowshares), or end the turn and exile
+/// the stack (Time Stop, CR 724.1b) — it acts after the reveal has emptied the
+/// library. Any such entry counts, without reading what it does: if the payoff
+/// survives it, the AI can still cast after it resolves, while a wrong empty
+/// library loses the game. For Laboratory Maniac the win waits on a draw, so
+/// the whole stack is read (`first_above` 0).
+fn opposing_entry_resolves_first(state: &GameState, first_above: usize, player: PlayerId) -> bool {
+    state
+        .stack
+        .iter()
+        .skip(first_above)
+        .any(|entry| entry.controller != player)
 }
 
-/// CR 603.6a: a functioning static that stops permanents entering
-/// from causing abilities to trigger (Torpor Orb, Hushbringer). A cast Thassa's
-/// Oracle's enters trigger would never trigger, so the spell is no payoff. Read
-/// conservatively — any such static, whatever its source or trigger-source
-/// filter — through the engine's own functioning-statics authority; holding
-/// Consultation where the trigger would in fact fire costs a turn, a wrong miss
-/// costs the game.
-fn enters_triggers_suppressed(state: &GameState) -> bool {
-    battlefield_active_statics(state).any(|(_, definition)| {
-        matches!(
-            &definition.mode,
-            StaticMode::SuppressTriggers { events, .. }
-                if events.contains(&SuppressedTriggerEvent::EntersBattlefield)
-        )
-    })
+/// CR 603.6a + CR 611.3c + CR 608.3a: the spell `spell` enters under its
+/// spell's controller with one of its own triggered abilities triggering, and
+/// that ability wins the game under a condition on its controller's library
+/// count (Thassa's Oracle). The engine decides whether it triggers
+/// (`own_triggers_on_entry`): not under a resolved Dress Down (its abilities
+/// are removed as it enters), Torpor Orb or an opponent's Elesh Norn, Mother of
+/// Machines; yes under the AI's own Elesh Norn.
+fn enters_with_library_count_win(state: &GameState, spell: ObjectId) -> bool {
+    state
+        .objects
+        .get(&spell)
+        .is_some_and(has_library_count_win_trigger)
+        && own_triggers_on_entry(state, spell)
+            .iter()
+            .any(resolved_wins_on_library_count)
 }
 
-/// CR 603.6a: an enters trigger of the card itself ("When ~ enters") whose
-/// resolution wins the game under a condition on its controller's library
-/// size (Thassa's Oracle). Only this trigger fires because the spell resolves.
-fn has_self_etb_library_count_win(object: &GameObject) -> bool {
+/// A cheap structural pre-filter only: the object carries some triggered
+/// ability whose resolution can win the game under a condition on its
+/// controller's library count. It never decides that a win fires; the engine
+/// read in [`enters_with_library_count_win`] does.
+fn has_library_count_win_trigger(object: &GameObject) -> bool {
     object
         .trigger_definitions
         .iter_unchecked()
-        .map(|entry| &entry.definition)
-        .filter(|trigger| {
-            trigger.mode == TriggerMode::ChangesZone
-                && trigger.destination == Some(Zone::Battlefield)
-                && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
-        })
-        .filter_map(|trigger| trigger.execute.as_deref())
+        .filter_map(|entry| entry.definition.execute.as_deref())
         .any(chain_wins_on_library_count)
+}
+
+/// The resolved ability, or a node of its chain, wins the game under a
+/// condition on its controller's library count.
+fn resolved_wins_on_library_count(ability: &ResolvedAbility) -> bool {
+    collect_resolved_abilities(ability).into_iter().any(|node| {
+        matches!(node.effect, Effect::WinTheGame { .. })
+            && node.condition.as_ref().is_some_and(reads_own_library_count)
+    })
 }
 
 fn chain_wins_on_library_count(def: &AbilityDefinition) -> bool {

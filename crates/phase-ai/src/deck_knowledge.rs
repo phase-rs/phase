@@ -491,12 +491,22 @@ mod tests {
         let (mut resolving, copy) = imprinted_copy_board();
         resolving.resolving_stack_entry = Some(spell_entry(ObjectId(70), copy, CardId(42)));
         assert_eq!(spoils_left(&resolving), 1, "resolving copy");
+        assert_eq!(hidden_spoils(&resolving), 1, "resolving copy, hidden pool");
 
         let (mut waiting, copy) = imprinted_copy_board();
         waiting
             .stack
             .push_back(spell_entry(ObjectId(70), copy, CardId(42)));
         assert_eq!(spoils_left(&waiting), 1, "copy on the stack");
+        assert_eq!(hidden_spoils(&waiting), 1, "copy on the stack, hidden pool");
+    }
+
+    /// Spoils faces `unknown_hidden_pool` leaves for P0, the second subtraction loop.
+    fn hidden_spoils(state: &GameState) -> usize {
+        unknown_hidden_pool(state, PlayerId(0), &HashSet::new())
+            .iter()
+            .filter(|face| face.name == "Spoils")
+            .count()
     }
 
     #[test]
