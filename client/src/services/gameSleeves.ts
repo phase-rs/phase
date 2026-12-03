@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { PlayerId } from "../adapter/types";
 import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "./customSleeves";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { createSharedSleeveDecoder, type SleeveImageWire } from "./sharedSleeveImage";
+import { createSharedSleeveDecoder, projectSleeveImage, type SleeveImageWire } from "./sharedSleeveImage";
 import { isCustomSleeve } from "./sleeves";
 
 const BINDINGS_KEY = "phase-local-game-sleeves";
@@ -66,7 +66,7 @@ export function createGameSleeveReceiver() {
       return;
     }
     if (!usePreferencesStore.getState().receiveSharedSleeves || useGameSleeveImage.getState().gameId !== gameId) return;
-    void decoder.decode(seat, image).then((blob) => {
+    void decoder.decode(seat, projectSleeveImage(image)).then((blob) => {
       if (generation !== sessionGen || revision !== revisions.get(seat) || game !== gameGeneration
         || !usePreferencesStore.getState().receiveSharedSleeves || useGameSleeveImage.getState().gameId !== gameId) return;
       if (!blob) {
@@ -121,7 +121,7 @@ export function createHostedSleeveDisplay(gameId: string) {
         if (current.gameId === gameId) replay();
         else receiver.clear();
       });
-      if (image) images.set(seat, image);
+      if (image) images.set(seat, projectSleeveImage(image));
       else images.delete(seat);
       receiver.update(gameId, seat, image);
     },

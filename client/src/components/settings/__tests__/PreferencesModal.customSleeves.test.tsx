@@ -152,7 +152,7 @@ it("offers a separate, persisted opt-in below the opponent sleeves checkbox", as
   const user = userEvent.setup();
   render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
   const opponents = screen.getByRole("checkbox", { name: "Show opponents' sleeves" });
-  const shared = screen.getByRole("checkbox", { name: "Show other players' custom sleeve images in private P2P games" });
+  const shared = screen.getByRole("checkbox", { name: "Show other players' custom sleeve images in private P2P games from the multiplayer lobby" });
   expect(opponents.compareDocumentPosition(shared) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(shared).not.toBeChecked();
   await user.click(shared);
@@ -180,7 +180,7 @@ it("explains who sees shared copies and flags a legacy image when mount backfill
   render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
   const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
   expect(section.getByText(
-    "Custom images are shared only in private P2P games, and only with players who turned on “Show other players' custom sleeve images”.",
+    "Only players who opt in receive shared images in private P2P games from the multiplayer lobby. Draft matches are excluded.",
   )).toBeInTheDocument();
   const note = "This image can't be shared with other players from this browser. They'll see your pattern and color.";
   const legacy = (await section.findByRole("textbox", { name: "Rename Legacy sleeve" })).closest("li")!;

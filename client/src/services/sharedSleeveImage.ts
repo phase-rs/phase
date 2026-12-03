@@ -18,6 +18,11 @@ export function isSleeveImageWire(value: unknown): value is SleeveImageWire {
     && !/\s/.test(data);
 }
 
+/** Keep only the fields used by the sleeve protocol and display. */
+export function projectSleeveImage({ mime, data }: SleeveImageWire): SleeveImageWire {
+  return { mime, data };
+}
+
 function validDimensions(width: number, height: number): boolean {
   return width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE
     && width * height <= MAX_SIDE * MAX_SIDE;

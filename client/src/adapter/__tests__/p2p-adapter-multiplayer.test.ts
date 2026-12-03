@@ -8,7 +8,7 @@ import type { CardPrinting, DeckPrinting } from "../types";
  * The WASM engine is mocked entirely — these tests verify adapter wiring,
  * not engine behavior (engine concede tests live in `crates/engine`).
  */
-import { activateGameSleeve, gameSleeveImageForSeat, useGameSleeveImage } from "../../services/gameSleeves";
+import { activateGameSleeve, createHostedSleeveDisplay, gameSleeveImageForSeat, useGameSleeveImage } from "../../services/gameSleeves";
 import { libraryBack, resolveBack, sleeveAsset } from "../../services/sleeves";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import * as customSleeves from "../../services/customSleeves";
@@ -1374,6 +1374,46 @@ describe("P2P guest sleeve sharing", () => {
     }
   });
 
+  it("drops a late-bound upload still encoding when the guest redials", async () => {
+    vi.useFakeTimers();
+    const { peer } = createFakePeer();
+    const conn = new FakeDataConnection();
+    const replacement = new FakeOpenableConnection();
+    const connect = vi.fn(() => replacement as unknown as DataConnection);
+    const guest = new P2PGuestAdapter({}, { ...peer, connect } as unknown as Peer,
+      "host", conn as unknown as DataConnection, "seat-token");
+    const bytes = deferred<ArrayBuffer>();
+    const blob = new Blob([jpeg], { type: image.mime });
+    const encodeRead = vi.spyOn(blob, "arrayBuffer").mockReturnValue(bytes.promise);
+    const read = vi.spyOn(customSleeves, "readShareCopy").mockResolvedValueOnce(blob).mockResolvedValue(undefined);
+    try {
+      await guest.initialize();
+      await conn.simulateData({ type: "reconnect_ack", ...setup });
+      await guest.initializeGame();
+      await conn.simulateData(ready);
+      guest.setOwnSleeveShareSource(gameId, 1, ["own-copy"]);
+      await vi.waitFor(() => expect(encodeRead).toHaveBeenCalledOnce());
+
+      conn.simulateClose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(connect).toHaveBeenCalledOnce();
+      replacement.fireOpen();
+      await flushPromises(20);
+      await replacement.simulateData({ type: "reconnect_ack", ...setup });
+      await replacement.simulateData(ready);
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+      bytes.resolve(jpeg.buffer);
+      await flushPromises(20);
+      expect(await sleeveFrames(replacement)).toStrictEqual([
+        { type: "sleeve_images_subscription", wanted: true },
+      ]);
+    } finally {
+      guest.dispose();
+      read.mockRestore();
+    }
+  });
+
   it("orders snapshots, updates and tombstones across opt-out, retirement and dispose", async () => {
     const conn = new FakeDataConnection();
     const guest = new P2PGuestAdapter({}, createFakePeer().peer as unknown as Peer,
@@ -1519,9 +1559,11 @@ describe("P2P host sleeve sharing", () => {
       await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(3));
       expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
       await upload(uploader, { ...image, data: "AAAA" });
-      await uploader.simulateData({ type: "sleeve_image_upload", seat: 2, image });
+      await uploader.simulateData({ type: "sleeve_image_upload", seat: 2, image: { ...image, extra: "discard" } });
       await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(4));
-      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 1, image });
+      const relay = (await frames(receiver)).at(-1);
+      expect(relay).toMatchObject({ type: "sleeve_image", seat: 1 });
+      expect.soft(relay?.type === "sleeve_image" && relay.image).toStrictEqual(image);
       await subscribe(uploader);
       await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(2));
       await upload(uploader, other);
@@ -1534,9 +1576,8 @@ describe("P2P host sleeve sharing", () => {
       await subscribe(receiver, false);
       await subscribe(receiver);
       await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(5));
-      expect((await frames(receiver)).at(-1)).toMatchObject({
-        type: "sleeve_images_snapshot", images: [{ seat: 1, image }],
-      });
+      const snapshot = (await frames(receiver)).at(-1);
+      expect(snapshot?.type === "sleeve_images_snapshot" && snapshot.images).toStrictEqual([{ seat: 1, image }]);
       await subscribe(receiver, false);
       await adapter.kickPlayer(1);
       await vi.waitFor(async () => expect(sleeveTestWireTypes(await receiver.getSentMessages())).toContain("player_kicked"));
@@ -1545,6 +1586,150 @@ describe("P2P host sleeve sharing", () => {
       adapter.dispose();
     }
   });
+
+  it.each(["pending commit", "failed commit", "native AI fault", "a sideboard break"] as const)(
+    "handles a backpressured sleeve snapshot with %s",
+    async (ending) => {
+      vi.useFakeTimers();
+      const gameId = "sleeve-terminal";
+      activateGameSleeve(gameId);
+      const previousPreference = usePreferencesStore.getState().receiveSharedSleeves;
+      usePreferencesStore.getState().setReceiveSharedSleeves(true);
+      vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+        createObjectURL: vi.fn(() => "blob:terminal-sleeve"),
+        revokeObjectURL: vi.fn(),
+      }));
+      vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 10, height: 10, close: vi.fn() })));
+      const native = ending === "native AI fault";
+      const betweenGames = ending === "a sideboard break";
+      const persistence = {
+        gameId, roomCode: "ABCDE", listing: "unlisted" as const, ...createHostedSleeveDisplay(gameId),
+      };
+      const { adapter, emitConnection } = native ? makeNativeHost(2, persistence) : makeHost(2, 5_000, undefined, persistence);
+      const commit = deferred<boolean>();
+      const saveNativeFault = deferred<undefined>();
+      let action: Promise<unknown> | undefined;
+      const events: P2PAdapterEvent[] = [];
+      adapter.onEvent((event) => events.push(event));
+      const snapshot: EngineSnapshot = {
+        state: remoteState("sleeve terminal"),
+        legalResult: { actions: [], autoPassRecommended: false },
+        seq: 1,
+      };
+      const channel = Object.assign(new EventTarget(), { readyState: "open", bufferedAmount: 0 });
+      const guest = new FakeOpenableConnection();
+      Object.assign(guest, { dataChannel: channel });
+
+      try {
+        if (native) {
+          nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
+          nativeWebSocketMocks.initializePregame
+            .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
+            .mockResolvedValueOnce(NATIVE_GUEST_ATTACHMENT);
+        }
+        await adapter.initialize();
+        emitConnection(guest as unknown as DataConnection);
+        guest.fireOpen();
+        await guest.simulateData({
+          type: "guest_deck", deckData, sleeveImages: 1, wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        });
+        const start = adapter.initializeGame();
+        if (native) {
+          await vi.waitFor(() => expect(nativeWebSocketMocks.sendSeatMutation).toHaveBeenCalledWith({ type: "Start" }));
+          for (const [listener] of nativeWebSocketMocks.onEvent.mock.calls) {
+            (listener as (event: WsAdapterEvent) => void)({
+              type: "stateChanged", snapshot, events: [], serverRevision: 1,
+            });
+          }
+        }
+        await start;
+        await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(1));
+        await upload(guest);
+        await vi.waitFor(() => expect(useGameSleeveImage.getState().shared).toEqual({ 1: "blob:terminal-sleeve" }));
+        channel.bufferedAmount = 1024 * 1024;
+        await subscribe(guest);
+        expect(await frames(guest)).toHaveLength(1);
+
+        if (native) {
+          const [listener] = nativeWebSocketMocks.onEvent.mock.calls[0];
+          (listener as (event: WsAdapterEvent) => void)({
+            type: "aiDriverFault", id: 7, revision: 2, message: "Native AI stopped",
+          });
+          // Keep revision 2 behind the native delivery barrier until after checking the sleeve outbox.
+        } else {
+          const winner = { winner: 0 };
+          snapshot.state = {
+            ...snapshot.state,
+            waiting_for: betweenGames ? {
+              type: "BetweenGamesSideboard",
+              data: {
+                player: 0, game_number: 2, score: { p0_wins: 1, p1_wins: 0, draws: 0 },
+                min_main_deck_size: 60, max_sideboard_size: 15,
+              },
+            } : { type: "GameOver", data: winner },
+          };
+          mockGetSnapshot.mockResolvedValueOnce(snapshot);
+          (mockGetViewerSnapshot as unknown as AsyncMockWithResolvedValueOnce).mockResolvedValueOnce({
+            state: { ...snapshot.state, filteredFor: 1 },
+            actions: [],
+            autoPassRecommended: false,
+          });
+          (mockSubmitAction as unknown as AsyncMockWithResolvedValueOnce).mockResolvedValueOnce({
+            events: [{ type: "GameOver", data: winner }],
+          });
+          if (!betweenGames) terminalMocks.commitP2PTerminalResult.mockReturnValueOnce(commit.promise);
+          action = adapter.submitAction({ type: "PassPriority" }, 0);
+          if (betweenGames) {
+            await action;
+            expect(terminalMocks.commitP2PTerminalResult).not.toHaveBeenCalled();
+          } else {
+            await vi.waitFor(() => expect(terminalMocks.commitP2PTerminalResult).toHaveBeenCalledOnce());
+          }
+          if (ending === "failed commit") {
+            commit.resolve(false);
+            await action;
+            expect(events).toContainEqual(expect.objectContaining({ type: "terminalUnavailable" }));
+          }
+        }
+        channel.bufferedAmount = 0;
+        await vi.advanceTimersByTimeAsync(50);
+        if (betweenGames) {
+          expect(await frames(guest)).toMatchObject([
+            { type: "sleeve_images_ready" }, { type: "sleeve_images_snapshot", images: [] },
+          ]);
+          expect(useGameSleeveImage.getState().shared).toEqual({ 1: "blob:terminal-sleeve" });
+          return;
+        }
+        expect(await frames(guest)).toStrictEqual([expect.objectContaining({ type: "sleeve_images_ready" })]);
+        expect(useGameSleeveImage.getState().shared).toEqual({});
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:terminal-sleeve");
+
+        if (native) {
+          persistenceMocks.saveP2PHostSession.mockReturnValueOnce(saveNativeFault.promise);
+          for (const [listener] of nativeWebSocketMocks.onEvent.mock.calls) {
+            (listener as (event: WsAdapterEvent) => void)({
+              type: "stateChanged", snapshot, events: [], serverRevision: 2,
+            });
+          }
+          await vi.waitFor(async () => expect(sleeveTestWireTypes(await guest.getSentMessages())).toContain("ai_driver_fault"));
+          expect(persistenceMocks.saveP2PHostSession).toHaveBeenLastCalledWith(gameId, expect.objectContaining({
+            nativeAiDriverFault: { id: 7, revision: 2, message: "Native AI stopped" },
+          }));
+          expect(persistenceMocks.saveP2PHostSession.mock.results.at(-1)?.value).toBe(saveNativeFault.promise);
+          expect(await frames(guest)).toHaveLength(1);
+        }
+      } finally {
+        commit.resolve(false);
+        saveNativeFault.resolve(undefined);
+        await action;
+        adapter.dispose();
+        activateGameSleeve("after-sleeve-test");
+        usePreferencesStore.getState().setReceiveSharedSleeves(previousPreference);
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("never sends ready when the setup send is refused", async () => {
     const { adapter, emitConnection } = makeHost(2, 5_000, undefined, {
