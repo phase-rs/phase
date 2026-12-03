@@ -11686,14 +11686,63 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
 /// Two consumers share it so they cannot drift: the parser's clause-timing
 /// classifier (`oracle_effect::lower::target_choice_timing_for_clause`, deciding
 /// whether a printed described-host Attach chooses its host while resolving) and
-/// the runtime described-host gate
-/// (`effects::attach::prompt_described_host_choice`).
+/// the runtime described-host gates
+/// (`effects::attach::prompt_described_host_choice` and the runtime host
+/// resolver `effects::change_zone::untargeted_pick_attach_host`).
 pub fn attach_host_filter_needs_target_slot(filter: &TargetFilter) -> bool {
     !filter.is_context_ref()
         && !matches!(
             filter,
             TargetFilter::LastCreated | TargetFilter::LastRevealed | TargetFilter::LastZoneChanged
         )
+        // CR 303.4b + CR 301.5f + CR 115.10a: a host named by the source's own
+        // attachment ('enchanted creature', 'equipped creature') is defined by
+        // that relation and is not a target, so it claims no slot. Other
+        // untargeted described hosts ('a creature you control', One Last Job)
+        // still claim a slot here; that is a known gap tracked separately.
+        && !filter.contains_source_attachment_host()
+}
+
+#[cfg(test)]
+mod attach_host_slot_authority_tests {
+    use super::*;
+
+    fn creature_with(properties: Vec<FilterProp>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(properties))
+    }
+
+    /// CR 115.10a: Mantle of the Ancients' "attached to enchanted creature"
+    /// (and the "equipped creature" counterpart) names the source's own host,
+    /// which is not a target, so it claims no slot.
+    #[test]
+    fn source_attachment_host_claims_no_slot() {
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EnchantedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EquippedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&TargetFilter::And {
+            filters: vec![
+                creature_with(vec![]),
+                creature_with(vec![FilterProp::EnchantedBy]),
+            ],
+        }));
+    }
+
+    /// A described host that is not the source's attachment still claims a
+    /// slot: a plain creature host, and Kjeldoran Pride's "{2}{U}: Attach this
+    /// Aura to target creature other than enchanted creature." host
+    /// (`Not { EnchantedBy }`).
+    #[test]
+    fn other_described_hosts_still_claim_a_slot() {
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![])));
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::Not {
+                prop: Box::new(FilterProp::EnchantedBy),
+            }
+        ])));
+    }
 }
 
 /// Which player relation of a `TypedFilter` a player-binding walk reads.
