@@ -15708,78 +15708,38 @@ fn dispatch_pending_trigger_context_core(
                 );
                 return TriggerDispatchDisposition::DroppedNoLegalMode;
             }
-            // CR 603.3c + CR 603.3d: a triggered modal's mode choice is announced as
-            // the ability is put on the stack, by the same process as casting a spell
-            // (CR 601.2c-d). The triggering event must be live for the ENTIRE choice,
-            // including the "choose up to X" dynamic cap resolved by
-            // modal_choice_for_player -- push the event window BEFORE cap resolution,
-            // not just around target-legality filtering, so event-context quantity
-            // refs (e.g. EventContextSourceModesChosen, Riku of Many Paths) resolve
-            // against the triggering spell rather than an unset event.
-            let context_snapshot = push_trigger_event_context(
-                state,
-                trigger.trigger_event.as_ref(),
-                &trigger_events,
-                trigger.subject_match_count,
-            );
-            let modal_for_player = super::ability_utils::modal_choice_for_player(
-                state,
-                trigger.controller,
-                trigger.source_id,
-                modal_ref,
-                &crate::types::ability::SpellContext::default(),
-            );
-            let mut unavailable_modes = super::ability_utils::compute_unavailable_modes(
-                state,
-                trigger.modal_history_source(state),
-                &modal_for_player,
-            );
-            super::ability_utils::filter_modes_by_target_legality(
-                state,
-                trigger.source_id,
-                trigger.controller,
-                &trigger.mode_abilities,
-                &modal_for_player,
-                &mut unavailable_modes,
-            );
-            restore_trigger_event_context(state, context_snapshot);
-            let Some(modal_for_player) =
-                super::ability_utils::modal_choice_with_target_assignment_limit(
+            let (modal_for_player, unavailable_modes) =
+                match super::ability_utils::prepare_trigger_modal(
                     state,
-                    trigger.source_id,
-                    trigger.controller,
-                    &modal_for_player,
-                    &trigger.mode_abilities,
-                    &unavailable_modes,
-                )
-            else {
-                // CR 603.2 + CR 603.3c + CR 700.2b: no mode can be chosen, so the
-                // ability is removed before its push; it triggered, so it emits.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            };
-            if unavailable_modes.len() >= modal_for_player.mode_count {
-                // CR 603.3c: No legal mode; drop the trigger entirely.
-                // CR 603.2 + CR 700.2b: it triggered, so it emits before the drop.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            }
+                    &trigger,
+                    &trigger_events,
+                    modal_ref,
+                ) {
+                    Ok(offer) => offer,
+                    Err(reason) => {
+                        // CR 603.2 + CR 603.3c: it triggered even when no mode can be chosen.
+                        emit_ability_triggered(
+                            state,
+                            events_out,
+                            None,
+                            trigger.source_id,
+                            trigger.controller,
+                            firing,
+                            causes,
+                        );
+                        return match reason {
+                            super::ability_utils::ModalPlacementFailure::NoLegalTarget => {
+                                super::stack::report_unplaced_trigger_without_legal_target(
+                                    state, events_out,
+                                );
+                                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                            }
+                            super::ability_utils::ModalPlacementFailure::NoLegalMode => {
+                                TriggerDispatchDisposition::DroppedNoLegalMode
+                            }
+                        };
+                    }
+                };
             let mode_abilities = trigger.mode_abilities.clone();
             let controller = trigger.controller;
             let source_id = trigger.source_id;
@@ -39610,14 +39570,9 @@ pub mod tests {
         );
     }
 
-    /// Builds and dispatches a "choose one — deal 3 to target creature; or deal
-    /// 3 to target creature" modal trigger from `source`, returning the live
-    /// dispatch disposition.
-    fn dispatch_two_mode_creature_target_modal(
-        state: &mut GameState,
-        source: ObjectId,
-        controller: PlayerId,
-    ) -> TriggerDispatchDisposition {
+    /// Builds a "choose one — deal 3 to target creature; or deal
+    /// 3 to target creature" modal trigger from `source`.
+    fn two_mode_creature_target_trigger(source: ObjectId, controller: PlayerId) -> PendingTrigger {
         let mode = || {
             AbilityDefinition::new(
                 AbilityKind::Database,
@@ -39631,7 +39586,7 @@ pub mod tests {
                 },
             )
         };
-        let pending = PendingTrigger {
+        PendingTrigger {
             source_id: source,
             controller,
             condition: None,
@@ -39667,16 +39622,12 @@ pub mod tests {
             subject_match_count: None,
             die_result: None,
             provenance: None,
-        };
-        let context = PendingTriggerContext::single(pending);
-        let mut events_out = Vec::new();
-        dispatch_pending_trigger_context(state, context, &mut events_out)
+        }
     }
 
     /// CR 603.3c: a required modal trigger whose every mode needs a target and
     /// none is available on an empty board is dropped at dispatch
-    /// (`DroppedNoLegalMode`) — the live contract the AI payoff preflight
-    /// (`execute_targets_satisfiable`) mirrors.
+    /// as a required-target removal. The AI payoff preflight also treats it as nonactionable.
     #[test]
     fn modal_trigger_all_target_required_modes_no_targets_is_dropped() {
         let mut state = GameState::new_two_player(42);
@@ -39688,9 +39639,16 @@ pub mod tests {
             "Modal Engine".to_string(),
             Zone::Battlefield,
         );
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
+        );
         assert!(
-            matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
+            matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+            ),
             "all-target-required modal with no legal target must drop, got {disposition:?}"
         );
     }
@@ -39710,7 +39668,11 @@ pub mod tests {
             Zone::Battlefield,
         );
         let _creature = make_creature(&mut state, PlayerId(1), "Bear", 2, 2);
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
+        );
         assert!(
             !matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
             "a legal target makes a mode choosable — must not drop, got {disposition:?}"
@@ -39730,6 +39692,277 @@ pub mod tests {
     /// definition, and `build_chained_resolved` returns `Err` after the push.
     /// The modal has no target constraints, so the pre-push assignment limit
     /// cannot short-circuit before the `StackPushed` reach guard.
+    /// CR 603.3c-d: choosing zero and lacking a binding for X are different
+    /// from a proven absence of required targets. The latter two invariants
+    /// vary the existing two-mode fixture at the ordinary placement dispatcher.
+    #[test]
+    fn optional_and_indeterminate_modal_drops_have_no_target_receipt() {
+        for (minimum, unresolved_modes) in [(0, 0), (1, 1), (1, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            pending.modal.as_mut().unwrap().min_choices = minimum;
+            for mode in pending.mode_abilities.iter_mut().take(unresolved_modes) {
+                mode.multi_target = Some(crate::types::ability::MultiTargetSpec::up_to(
+                    QuantityExpr::Ref {
+                        qty: crate::types::ability::QuantityRef::Variable { name: "X".into() },
+                    },
+                ));
+                let ability =
+                    super::super::ability_utils::build_resolved_from_def(mode, source, player);
+                assert!(
+                    super::super::ability_utils::build_trigger_target_slots(&state, &ability)
+                        .is_err()
+                );
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            assert!(matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalMode
+            ));
+            assert!(state.pending_trigger_entry.is_none());
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::StackResolved { .. } | GameEvent::StackPushed { .. }
+            )));
+        }
+    }
+
+    /// CR 700.2f: Vindictive Lich allows one or more opponent-targeted modes,
+    /// each targeting a different player. The stricter two-mode minimum here
+    /// exercises combined absence at placement; the printed duel cap is one.
+    #[test]
+    fn modal_placement_distinguishes_combined_target_absence_from_exhausted_history() {
+        use crate::types::ability::ModalSelectionConstraint;
+        for (players, history) in [(2, false), (3, false), (3, true)] {
+            let mut state =
+                GameState::new(crate::types::format::FormatConfig::commander(), players, 42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            let pin = pending.modal_history_source(&state);
+            let modal = pending.modal.as_mut().unwrap();
+            modal.min_choices = 2;
+            modal.max_choices = 2;
+            modal.mode_count = 3;
+            modal.constraints = vec![
+                ModalSelectionConstraint::DifferentTargetPlayers,
+                ModalSelectionConstraint::NoRepeatThisGame,
+            ];
+            pending.mode_abilities = vec![
+                AbilityDefinition::new(
+                    AbilityKind::Database,
+                    Effect::LoseLife {
+                        amount: QuantityExpr::Fixed { value: 5 },
+                        target: Some(TargetFilter::Typed(
+                            TypedFilter::default().controller(ControllerRef::Opponent)
+                        ))
+                    }
+                );
+                3
+            ];
+            if history {
+                for index in 0..3 {
+                    state.modal_modes_chosen_this_game.insert((pin, index));
+                }
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { outcome, .. } => Some(*outcome),
+                    _ => None,
+                })
+                .collect();
+            if players == 2 {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                ));
+                assert_eq!(
+                    reports,
+                    [crate::types::events::StackResolutionOutcome::NoLegalTarget]
+                );
+            } else if history {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalMode
+                ));
+                assert!(reports.is_empty());
+            } else {
+                assert!(disposition.paused());
+                assert!(
+                    matches!(&state.waiting_for, WaitingFor::AbilityModeChoice { modal, unavailable_modes, .. } if modal.max_choices == 2 && unavailable_modes.is_empty())
+                );
+                assert!(reports.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn modal_trigger_keeps_its_occurrence_for_filtering_and_the_outer_cap_window() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::ModalSelectionConstraint;
+        // Internal context invariant: the per-mode filter sees the triggering
+        // player, while the existing constrained-cap evaluator sees its caller.
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let mut pending = two_mode_creature_target_trigger(source, P0);
+        let mut state = scenario.build().state().clone();
+        pending.trigger_event = Some(GameEvent::CrimeCommitted { player_id: P0 });
+        let modal = pending.modal.as_mut().unwrap();
+        modal.max_choices = 2;
+        modal
+            .constraints
+            .push(ModalSelectionConstraint::DifferentTargetPlayers);
+        pending.mode_abilities[1] = AbilityDefinition::new(
+            AbilityKind::Database,
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::TriggeringPlayer),
+                ),
+                cant_regenerate: false,
+            },
+        );
+        for (outer, expected_cap) in [(P0, 2), (P1, 1)] {
+            let event = GameEvent::CrimeCommitted { player_id: outer };
+            state.current_trigger_event = Some(event.clone());
+            state.current_trigger_events = vec![event.clone()];
+            let (offer, disabled) = super::super::ability_utils::prepare_trigger_modal(
+                &mut state,
+                &pending,
+                &[],
+                pending.modal.as_ref().unwrap(),
+            )
+            .unwrap_or_else(|_| panic!("at least the first creature target is legal"));
+            assert_eq!(offer.max_choices, expected_cap);
+            assert!(
+                disabled.is_empty(),
+                "both modes were individually legal for P0"
+            );
+            assert_eq!(state.current_trigger_event, Some(event.clone()));
+            assert_eq!(state.current_trigger_events, vec![event]);
+        }
+    }
+
+    // Revalidation is an internal placement boundary, not a priority window.
+    #[test]
+    fn modal_trigger_revalidation_only_reports_an_entry_it_actually_pops() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        let source = scenario.add_creature_to_hand_from_oracle(
+            P0, "Damage Control Crew", 3, 3,
+            "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."
+        ).id();
+        let artifact = scenario
+            .add_artifact_from_oracle(P1, "Darksteel Relic", "Indestructible")
+            .id();
+        let mut state = scenario.build().state().clone();
+        let mut input = Vec::new();
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+        let mut output = Vec::new();
+        process_triggers_observing(&mut state, &input, None, &mut output);
+        let entry = state
+            .pending_trigger_entry
+            .expect("legal Impound pushed this modal trigger");
+        assert!(output
+            .iter()
+            .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
+        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // construction without a failed-target decision. Neither owns that receipt.
+        for departing in [Some(P0), Some(PlayerId(2)), None] {
+            let mut cleanup = state.clone();
+            let mut suffix = Vec::new();
+            if let Some(seat) = departing {
+                let _ = crate::game::elimination::concede(&mut cleanup, seat, &mut suffix);
+            } else {
+                let end = ResolvedAbility::new(Effect::EndTheTurn, vec![], ObjectId(99_999), P1);
+                crate::game::effects::end_the_turn::resolve(&mut cleanup, &end, &mut suffix)
+                    .unwrap();
+            }
+            if departing == Some(PlayerId(2)) {
+                assert_eq!(
+                    cleanup.pending_trigger_entry,
+                    Some(entry),
+                    "unaffected trigger remains"
+                );
+            } else {
+                assert!(cleanup.pending_trigger_entry.is_none());
+                assert!(
+                    super::super::engine::remove_mid_construction_pending_trigger(&mut cleanup)
+                        .is_none()
+                );
+            }
+            assert!(!suffix.iter().any(|event| matches!(event,
+                GameEvent::StackResolved { object_id, .. } if *object_id == entry)));
+        }
+        move_to_zone(&mut state, artifact, Zone::Exile, &mut Vec::new());
+        for mismatched in [false, true] {
+            let mut state = state.clone();
+            if mismatched {
+                // A different construction cursor has no authority over this top.
+                state.pending_trigger_entry = Some(ObjectId(state.next_object_id));
+            }
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                assert!(
+                    super::super::engine::begin_pending_trigger_target_selection(
+                        &mut state,
+                        &mut events
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+            assert!(state.pending_trigger_entry.is_none());
+            assert_eq!(
+                state.stack.back().map(|e| e.id),
+                mismatched.then_some(entry)
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+                    _ => None,
+                })
+                .collect();
+            if mismatched {
+                assert!(reports.is_empty());
+            } else {
+                assert_eq!(
+                    reports,
+                    [(
+                        entry,
+                        crate::types::events::StackResolutionOutcome::NoLegalTarget
+                    )]
+                );
+            }
+        }
+    }
+
     #[test]
     fn random_modal_dispatch_error_after_push_drops_through_the_authority() {
         let mut state = setup();
@@ -39793,6 +40026,9 @@ pub mod tests {
             &mut events_out,
         );
 
+        assert!(!events_out
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
         // Reach guard: the entry was pushed before construction failed.
         assert!(
             events_out
@@ -66829,47 +67065,12 @@ pub mod tests {
         );
     }
     #[test]
-    fn placement_removal_survives_observing_dispatch_output() {
-        use crate::game::scenario::{GameScenario, P0};
-        let mut s = GameScenario::new();
-        let vandal = s
-            .add_creature_to_hand_from_oracle(
-                P0,
-                "Manic Vandal",
-                2,
-                2,
-                "When this creature enters, destroy target artifact.",
-            )
-            .id();
-        let mut state = s.build().state().clone();
-        let mut input = Vec::new();
-        move_to_zone(&mut state, vandal, Zone::Battlefield, &mut input);
-        assert!(input.iter().any(|event| matches!(event,
-            GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Battlefield, .. } if *object_id == vandal)));
-        let mut output = Vec::new();
-        process_triggers_observing(&mut state, &input, None, &mut output);
-        let removed: Vec<_> = output
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::StackResolved {
-                    object_id,
-                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
-                } => Some(*object_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(removed.len(), 1);
-        assert_ne!(removed[0], vandal);
-        assert!(state.stack.is_empty() && state.pending_trigger.is_none());
-        assert!(!output.iter().any(|event| matches!(
-            event,
-            GameEvent::AbilityTriggered { .. } | GameEvent::StackPushed { .. }
-        )));
-    }
-
-    #[test]
     fn ordered_placement_removal_reaches_the_answer_buffer() {
         use crate::game::scenario::{GameScenario, P0, P1};
+        for (name, power, toughness, oracle) in [
+            ("Manic Vandal", 2, 2, "When this creature enters, destroy target artifact."),
+            ("Damage Control Crew", 3, 3, "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."),
+        ] {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
         let kavu = s
@@ -66881,19 +67082,11 @@ pub mod tests {
                 "When this creature enters, it deals 4 damage to target creature.",
             )
             .id();
-        let vandal = s
-            .add_creature_to_hand_from_oracle(
-                P0,
-                "Manic Vandal",
-                2,
-                2,
-                "When this creature enters, destroy target artifact.",
-            )
-            .id();
+        let removed_source = s.add_creature_to_hand_from_oracle(P0, name, power, toughness, oracle).id();
         let angel = s.add_creature(P1, "Serra Angel", 4, 4).id();
         let mut r = s.build();
         let mut input = Vec::new();
-        for entrant in [kavu, vandal] {
+        for entrant in [kavu, removed_source] {
             move_to_zone(r.state_mut(), entrant, Zone::Battlefield, &mut input);
         }
         let mut output = Vec::new();
@@ -66923,7 +67116,7 @@ pub mod tests {
             })
             .collect();
         assert_eq!(removed.len(), 1);
-        assert_ne!(removed[0], vandal);
+        assert_ne!(removed[0], removed_source);
         assert!(matches!(
             answer.waiting_for,
             WaitingFor::TriggerTargetSelection { .. }
@@ -66942,6 +67135,7 @@ pub mod tests {
             GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
         assert!(!done.events.iter().any(|event| matches!(event,
             GameEvent::StackResolved { object_id, .. } if *object_id == removed[0])));
+        }
     }
 }
 

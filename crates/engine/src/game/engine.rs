@@ -46,7 +46,7 @@ use crate::types::zones::Zone;
 
 use super::ability_utils::{
     self, begin_target_selection_for_ability, build_target_slots, cap_distribution_target_slots,
-    compute_unavailable_modes, has_legal_target_assignment_for_ability, modal_choice_for_player,
+    has_legal_target_assignment_for_ability,
 };
 use super::casting;
 use super::casting_costs;
@@ -19269,100 +19269,44 @@ pub(super) fn begin_pending_trigger_target_selection(
     // CR 700.2b: Modal trigger — prompt for mode selection before stack.
     if let Some(ref modal) = trigger.modal {
         if !trigger.mode_abilities.is_empty() {
-            let player = trigger.controller;
-            let source_id = trigger.source_id;
-            // CR 400.7 + CR 603.10a: read the history of the incarnation the
-            // trigger came from, before any `&mut state` borrow.
-            let modal_history_source = trigger.modal_history_source(state);
-            let mode_abilities = trigger.mode_abilities.clone();
-            let trigger_event = trigger.trigger_event.clone();
-            // Clone optional-gate fields before any `&mut state` borrow so the
-            // `pending_trigger` imm borrow from `trigger` does not overlap.
-            let ability_optional = trigger.ability.optional;
-            let may_trigger_origin = trigger.may_trigger_origin.clone();
-            let trigger_description = trigger.description.clone();
+            let trigger = trigger.clone();
             let trigger_events = if state.pending_trigger_event_batch.is_empty() {
-                trigger_event.iter().cloned().collect::<Vec<_>>()
+                trigger.trigger_event.iter().cloned().collect::<Vec<_>>()
             } else {
                 state.pending_trigger_event_batch.clone()
             };
-            let subject_match_count = trigger.subject_match_count;
-            let modal = modal.clone();
-            // CR 603.3c + CR 603.3d: a triggered modal's mode choice is announced as
-            // the ability is put on the stack, by the same process as casting a spell
-            // (CR 601.2c-d). The triggering event must be live for the ENTIRE choice,
-            // including the "choose up to X" dynamic cap resolved by
-            // modal_choice_for_player -- push the event window BEFORE cap resolution,
-            // not just around target-legality filtering, so event-context quantity
-            // refs (e.g. EventContextSourceModesChosen, Riku of Many Paths) resolve
-            // against the triggering spell rather than an unset event.
-            let context_snapshot = super::triggers::push_trigger_event_context(
+            let requested_modal = modal.clone();
+            let offer = super::ability_utils::prepare_trigger_modal(
                 state,
-                trigger_event.as_ref(),
+                &trigger,
                 &trigger_events,
-                subject_match_count,
+                &requested_modal,
             );
-            let modal = modal_choice_for_player(
-                state,
-                player,
-                source_id,
-                &modal,
-                &crate::types::ability::SpellContext::default(),
-            );
-            let mut unavailable_modes =
-                compute_unavailable_modes(state, modal_history_source, &modal);
-            super::ability_utils::filter_modes_by_target_legality(
-                state,
-                source_id,
-                player,
-                &mode_abilities,
-                &modal,
-                &mut unavailable_modes,
-            );
-            super::triggers::restore_trigger_event_context(state, context_snapshot);
-            let Some(modal) = super::ability_utils::modal_choice_with_target_assignment_limit(
-                state,
-                source_id,
-                player,
-                &modal,
-                &mode_abilities,
-                &unavailable_modes,
-            ) else {
+            // Random triggers are chosen inline by the original dispatcher. This
+            // defensive path cannot ask the controller to choose them again.
+            if requested_modal.selection.is_random() {
+                debug_assert!(offer.is_err(), "random modal trigger bypassed dispatch");
                 drop_mid_construction_pending_trigger(state);
                 return Ok(None);
+            }
+            let (modal, unavailable_modes) = match offer {
+                Ok(offer) => offer,
+                Err(reason) => {
+                    let removed = remove_mid_construction_pending_trigger(state);
+                    if let Some(removed) = removed.filter(|_| {
+                        reason == super::ability_utils::ModalPlacementFailure::NoLegalTarget
+                    }) {
+                        super::stack::report_trigger_without_legal_target(removed, events);
+                    }
+                    return Ok(None);
+                }
             };
-
-            // CR 700.2b (override) + CR 701.9b (analogous): "choose ... at
-            // random" modal triggers (Cult of Skaro) are resolved inline by
-            // `dispatch_pending_trigger_context` via `state.rng` — they clear
-            // `modal` before this re-entry surfaces a `WaitingFor`, so reaching
-            // here with a `Random` selection means the dispatcher was bypassed.
-            // This router cannot thread `events` into the random resolver, so
-            // emitting `AbilityModeChoice` would (wrongly) prompt the controller.
-            // Drop the trigger defensively instead of prompting incorrectly.
-            debug_assert!(
-                !modal.selection.is_random(),
-                "random modal trigger reached begin_pending_trigger_target_selection; \
-                 dispatch_pending_trigger_context must resolve it inline",
-            );
-            if modal.selection.is_random() {
-                drop_mid_construction_pending_trigger(state);
-                return Ok(None);
-            }
-
-            // CR 700.2b + CR 603.3c: All modes unavailable (previously chosen
-            // OR no legal targets) — ability cannot remain on the stack.
-            // Under the "push first, choose second" contract, the entry may
-            // already have been pushed by `dispatch_pending_trigger_context`;
-            // remove it before clearing the cursor. The new flow filters this
-            // case BEFORE pushing in the modal branch, so this is normally a
-            // dead branch — kept as a defensive cleanup for any
-            // delayed-revalidation paths.
-            if unavailable_modes.len() >= modal.mode_count {
-                drop_mid_construction_pending_trigger(state);
-                return Ok(None);
-            }
-
+            let player = trigger.controller;
+            let source_id = trigger.source_id;
+            let mode_abilities = trigger.mode_abilities;
+            let ability_optional = trigger.ability.optional;
+            let may_trigger_origin = trigger.may_trigger_origin;
+            let trigger_description = trigger.description;
             // CR 608.2c: "you may choose N" (Shadrix Silverquill) — modes are
             // chosen as the triggered ability is put on the stack (CR 700.2b +
             // CR 603.3d). Offer the decline first so accepting still requires

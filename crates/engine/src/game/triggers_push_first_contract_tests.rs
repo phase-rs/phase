@@ -241,6 +241,8 @@ fn push_first_no_legal_targets_reports_removal_without_an_actionable_push() {
     let mut state = scenario.build().state().clone();
     let mut input = Vec::new();
     crate::game::zones::move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+    assert!(input.iter().any(|event| matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Battlefield, .. } if *object_id == source)));
     let mut output = Vec::new();
     super::process_triggers_observing(&mut state, &input, None, &mut output);
     let removed: Vec<_> = output
@@ -364,7 +366,7 @@ fn push_first_reflexive_when_you_do_pushes_to_stack_during_prompt() {
 /// that is otherwise structurally unverified by the non-modal Err-branch
 /// tests.
 #[test]
-fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
+fn push_first_no_legal_modes_due_to_targets_reports_one_placement_removal() {
     use crate::types::ability::{ModalChoice, PlayerFilter};
 
     let mut state = setup();
@@ -449,6 +451,20 @@ fn push_first_no_legal_modes_modal_trigger_dropped_silently() {
     )
     .paused();
 
+    let reports: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        reports.as_slice(),
+        [(
+            _,
+            crate::types::events::StackResolutionOutcome::NoLegalTarget
+        )]
+    ));
     // CR 603.3c "If no mode can be chosen, the ability is removed from
     // the stack": dispatcher reports no pause; nothing pushed; no cursor.
     assert!(

@@ -2074,3 +2074,283 @@ fn mindbreak_trap_exiles_a_spell_without_countering_it() {
     assert!(reports(done.events(), bolt).is_empty());
     assert_eq!(reports(done.events(), trap), [Resolved]);
 }
+
+fn damage_control_crew(s: &mut GameScenario) -> ObjectId {
+    s.add_creature_to_hand_from_oracle(
+        P0, "Damage Control Crew", 3, 3,
+        "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment.",
+    )
+    .with_subtypes(vec!["Human", "Citizen"])
+    .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::Green], generic: 3 })
+    .id()
+}
+
+fn strict_proctor(s: &mut GameScenario) {
+    s.add_creature_from_oracle(
+        P1, "Strict Proctor", 1, 3,
+        "Flying\nWhenever a permanent entering causes a triggered ability to trigger, counter that ability unless its controller pays {2}.",
+    );
+}
+
+#[test]
+fn damage_control_crew_without_legal_modes_reports_placement_removal() {
+    use engine::game::engine_resolve_batch::{
+        resolve_all_fast_forward, ResolveAllCallbackDecision,
+    };
+    for observed in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        if observed {
+            strict_proctor(&mut s);
+        }
+        let crew = damage_control_crew(&mut s);
+        s.with_mana_pool(P0, mana(4, ManaType::Green));
+        let mut r = s.build();
+        let mut events = r.cast(crew).commit().events().to_vec();
+        let settled = resolve_all_fast_forward(r.state_mut(), P0, 0, |_, _| {
+            ResolveAllCallbackDecision::Action(GameAction::PassPriority)
+        })
+        .unwrap();
+        events.extend(settled.events);
+        if !observed {
+            assert_eq!(settled.items_resolved, 1);
+        }
+        if observed {
+            // Strict Proctor's own trigger still resolves: respond to its real
+            // payment prompt even though the observed Crew trigger never pushed.
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::UnlessPayment { player: P0, .. }
+            ));
+            events.extend(
+                r.act(GameAction::PayUnlessCost { pay: false })
+                    .unwrap()
+                    .events,
+            );
+        }
+        assert_eq!(r.state().objects[&crew].zone, Zone::Battlefield);
+        assert_eq!(reports(&events, crew), [Resolved]);
+        assert!(
+            r.state().stack.is_empty() && r.state().pending_trigger.is_none(),
+            "{:?}",
+            r.state().waiting_for
+        );
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        let removals: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, event)| match event {
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: NoLegalTarget,
+                } => Some((idx, *object_id)),
+                _ => None,
+            })
+            .collect();
+        let [(removal_index, removed)] = removals.as_slice() else {
+            panic!("expected one targetless placement removal, got {removals:?}");
+        };
+        assert_ne!(*removed, crew);
+        assert_eq!(reports(&events, *removed), [NoLegalTarget]);
+        assert!(!events.iter().any(
+            |event| matches!(event, GameEvent::StackPushed {object_id} if object_id == removed)
+        ));
+        let occurrences: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| match event {
+                GameEvent::AbilityTriggered { source_id, stack_entry, causes, .. } if *source_id == crew => {
+                    assert_eq!(*stack_entry, None);
+                    assert!(causes.iter().any(|cause| matches!(
+                        cause,
+                        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Battlefield, .. }
+                            if *object_id == crew
+                    )));
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        if observed {
+            assert_eq!(occurrences.len(), 1);
+            assert!(occurrences[0] < *removal_index);
+        } else {
+            assert!(occurrences.is_empty());
+        }
+    }
+}
+
+#[test]
+fn damage_control_crew_with_a_legal_mode_can_impound_ornithopter() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let crew = damage_control_crew(&mut s);
+    let artifact = s.add_real_card(P1, "Ornithopter", Zone::Battlefield, db());
+    s.with_mana_pool(P0, mana(4, ManaType::Green));
+    let mut r = s.build();
+    let mut events = r.cast(crew).commit().events().to_vec();
+    for _ in 0..2 {
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_eq!(r.state().objects[&crew].zone, Zone::Battlefield);
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::AbilityModeChoice { .. }),
+        "{:?}",
+        r.state().waiting_for
+    );
+    events.extend(
+        r.act(GameAction::SelectModes { indices: vec![1] })
+            .unwrap()
+            .events,
+    );
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+    ) {
+        events.extend(
+            r.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(artifact)),
+            })
+            .unwrap()
+            .events,
+        );
+    }
+    let trigger = r
+        .state()
+        .stack
+        .back()
+        .expect("Impound trigger on the stack")
+        .id;
+    assert_ne!(trigger, crew);
+    for _ in 0..2 {
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_eq!(r.state().objects[&artifact].zone, Zone::Exile);
+    assert_eq!(reports(&events, crew), [Resolved]);
+    assert_eq!(reports(&events, trigger), [Resolved]);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        GameEvent::StackResolved {
+            outcome: NoLegalTarget,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn demonic_pact_exhausted_modes_drop_without_a_target_absence_report() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let pact = s.add_real_card(P0, "Demonic Pact", Zone::Battlefield, db());
+    strict_proctor(&mut s);
+    s.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let stifle = s.add_real_card(P0, "Stifle", Zone::Hand, db());
+    for player in [P0, P1] {
+        s.with_library_top(player, &["Island"; 12]);
+    }
+    let mut r = s.build();
+    let mut modes = 0;
+    let mut countered_last = false;
+    let mut last_entry = None;
+    // Four successive upkeeps consume the four modes. Stifle counters "You lose
+    // the game" after placement, so its selection still counts (CR 603.3c).
+    for _ in 0..500 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::AbilityModeChoice { source_id, .. } => {
+                assert_eq!(*source_id, pact);
+                assert!(modes < 4);
+                let mode = modes;
+                modes += 1;
+                GameAction::SelectModes {
+                    indices: vec![mode],
+                }
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            WaitingFor::DiscardChoice { cards, count, .. }
+            | WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                cards: cards.iter().take(*count).copied().collect(),
+            },
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::Priority { player } => {
+                if modes == 4 && last_entry.is_none() && *player == P0 {
+                    let entry = r.state().stack.back().expect("fourth Pact trigger placed");
+                    assert_eq!(entry.source_id, pact);
+                    let entry_id = entry.id;
+                    last_entry = Some(entry_id);
+                    r.cast(stifle).target_object(entry_id).commit();
+                    continue;
+                }
+                GameAction::PassPriority
+            }
+            wait => panic!("unexpected prompt at Pact mode {modes}: {wait:?}"),
+        };
+        let step = r.act(action).unwrap();
+        if let Some(last) = last_entry {
+            countered_last |= step.events.iter().any(|event| matches!(event,
+                GameEvent::SpellCountered {object_id,countered_by,..} if *object_id==last && *countered_by==stifle));
+        }
+        let upkeep_causes: Vec<_> = step
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::AbilityTriggered {
+                    source_id,
+                    stack_entry: None,
+                    causes,
+                    ..
+                } if *source_id == pact => Some(causes),
+                _ => None,
+            })
+            .collect();
+        if let Some(causes) = upkeep_causes.first() {
+            assert_eq!(modes, 4);
+            assert!(countered_last);
+            assert_eq!(upkeep_causes.len(), 1);
+            assert!(step.events.iter().any(|event| matches!(
+                event,
+                GameEvent::PhaseChanged {
+                    phase: Phase::Upkeep
+                }
+            )));
+            assert!(causes.iter().any(|cause| matches!(
+                cause,
+                GameEvent::PhaseChangedFor {
+                    phase: Phase::Upkeep,
+                    player: P0
+                } | GameEvent::PhaseChanged {
+                    phase: Phase::Upkeep
+                }
+            )));
+            assert!(r.state().stack.is_empty() && r.state().pending_trigger.is_none());
+            assert!(r.state().game_end.is_none());
+            assert!(
+                (0..4).all(|idx| r.state().modal_modes_chosen_this_game.contains(&(
+                    engine::types::identifiers::ObjectIncarnationRef {
+                        object_id: pact,
+                        incarnation: r.state().objects[&pact].incarnation
+                    },
+                    idx
+                )))
+            );
+            assert!(!step.events.iter().any(|event| matches!(
+                event,
+                GameEvent::StackResolved {
+                    outcome: NoLegalTarget,
+                    ..
+                } | GameEvent::StackPushed { .. }
+            )));
+            return;
+        }
+    }
+    panic!("did not observe fifth Pact upkeep after {modes} choices");
+}
