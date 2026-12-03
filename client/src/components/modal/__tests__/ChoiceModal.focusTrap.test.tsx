@@ -1,0 +1,190 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { ChoiceModal } from "../ChoiceModal.tsx";
+import { DialogHost } from "../DialogHost.tsx";
+
+/**
+ * The ability chooser is a keyboard-owned prompt: while it is up, Tab and
+ * Shift+Tab must cycle its own controls instead of reaching the board's Pass
+ * Priority button behind it. Focus belongs to the chooser until it closes, and
+ * then returns to whatever had it when it opened. Peeking is the deliberate
+ * exception — a dialog the player slid away must not cycle focus over hidden
+ * controls, and its peek/restore control must stay tab-reachable.
+ *
+ * The dialog title/options are fictional: this is the shared `ChoiceModal`
+ * focus contract, not a card ability.
+ */
+
+const BACKGROUND_LABEL = "Pass Priority";
+const OPTION_ONE = "Activate Test Focus Row One";
+const OPTION_TWO = "Activate Test Focus Row Two";
+
+function chooser(onClose: () => void = vi.fn(), onChoose: (id: string) => void = vi.fn()) {
+  return (
+    <ChoiceModal
+      title="Test Focus Chooser"
+      options={[
+        { id: "one", label: OPTION_ONE },
+        { id: "two", label: OPTION_TWO },
+      ]}
+      onChoose={onChoose}
+      onClose={onClose}
+      autoFocusFirstOption
+      trapFocus
+    />
+  );
+}
+
+// DialogHost subscribes to the real stores. A minimal non-null game state lets
+// `useCanActForWaitingState` treat the local seat (0) as the actor so a
+// `WaitingFor` genuinely anchors the host and makes it peekable.
+const stubGameState = { turn_decision_controller: 0, active_player: 0 } as never;
+
+beforeEach(() => {
+  useGameStore.setState({ gameState: stubGameState });
+  useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null });
+});
+
+afterEach(() => {
+  cleanup();
+  useGameStore.setState({ gameState: null, waitingFor: null });
+  useUiStore.setState({ pendingAbilityChoice: null, enchantmentsDialogPlayer: null });
+});
+
+describe("ChoiceModal focus trap", () => {
+  it("cycles Tab and Shift+Tab through only the chooser's controls", async () => {
+    render(
+      <>
+        <button type="button">{BACKGROUND_LABEL}</button>
+        {chooser()}
+      </>,
+    );
+
+    const background = screen.getByRole("button", { name: BACKGROUND_LABEL });
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    // One more pass than there are tab stops proves the cycle wraps in both
+    // directions rather than merely stopping at an edge.
+    const stops = within(dialog).getAllByRole("button").length;
+    const visited = new Set<HTMLElement>();
+    for (const shiftKey of [false, true]) {
+      for (let press = 0; press < stops + 1; press += 1) {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab", shiftKey });
+        const active = document.activeElement as HTMLElement;
+        expect(dialog.contains(active)).toBe(true);
+        expect(background).not.toHaveFocus();
+        visited.add(active);
+      }
+    }
+
+    // Every in-dialog control was actually reached — a trap that pinned focus
+    // to one row and never moved would also satisfy "never leaves".
+    expect(visited.size).toBe(stops);
+  });
+
+  it("returns focus to the opener when the chooser closes", async () => {
+    const onClose = vi.fn();
+    const harness = (open: boolean) => (
+      <>
+        <button type="button">{BACKGROUND_LABEL}</button>
+        {open ? chooser(onClose) : null}
+      </>
+    );
+
+    const view = render(harness(false));
+    const opener = screen.getByRole("button", { name: BACKGROUND_LABEL });
+    opener.focus();
+
+    view.rerender(harness(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    // Escape is the dialog's own dismissal path: the focus scope owns it while
+    // focus is inside, and the chooser closes through `onClose`.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    view.rerender(harness(false));
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("keeps the peek control in the tab cycle, and releases the trap while peeked", async () => {
+    useGameStore.setState({
+      waitingFor: { type: "ModeChoice", data: { player: 0 } } as never,
+    });
+    render(<DialogHost>{chooser()}</DialogHost>);
+
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    const peek = within(dialog).getByRole("button", {
+      name: "Move dialog out of the way",
+    });
+    const stops = within(dialog).getAllByRole("button").length;
+    for (let press = 0; press < stops && document.activeElement !== peek; press += 1) {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab" });
+    }
+    expect(peek).toHaveFocus();
+
+    fireEvent.click(peek);
+
+    const restore = screen.getByRole("button", { name: "Restore dialog" });
+    expect(restore).toBeInTheDocument();
+
+    // The chooser is slid off-screen: its card is inert, so its controls are
+    // out of the tab order and cannot be activated; Tab is no longer trapped.
+    const hiddenRow = screen.getByRole("button", { name: OPTION_ONE });
+    expect(hiddenRow.closest("[inert]")).not.toBeNull();
+    expect(restore.closest("[inert]")).toBeNull();
+    expect(fireEvent.keyDown(hiddenRow, { key: "Tab" })).toBe(true);
+
+    // The restore control remains usable and brings the chooser back, whose
+    // trap re-lands focus on its first row (the restore tab itself unmounts).
+    restore.focus();
+    expect(restore).toHaveFocus();
+    fireEvent.click(restore);
+    expect(
+      screen.queryByRole("button", { name: "Restore dialog" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(hiddenRow).toHaveFocus());
+  });
+
+  it("cannot commit a hidden row by keyboard while peeked, and can after Restore", async () => {
+    const onChoose = vi.fn();
+    useGameStore.setState({
+      waitingFor: { type: "ModeChoice", data: { player: 0 } } as never,
+    });
+    render(<DialogHost>{chooser(vi.fn(), onChoose)}</DialogHost>);
+    await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Move dialog out of the way" }),
+    );
+    const restore = screen.getByRole("button", { name: "Restore dialog" });
+
+    const hiddenRow = screen.getByRole("button", { name: OPTION_ONE });
+    expect(hiddenRow.closest("[inert]")).not.toBeNull();
+    hiddenRow.focus();
+    fireEvent.keyDown(hiddenRow, { key: "Enter" });
+    fireEvent.keyUp(hiddenRow, { key: "Enter" });
+    // A keyboard click (detail 0) is what Enter on a focused button produces.
+    fireEvent.click(hiddenRow, { detail: 0 });
+    expect(onChoose).not.toHaveBeenCalled();
+
+    // The restore control stays reachable and works.
+    expect(restore.closest("[inert]")).toBeNull();
+    restore.focus();
+    expect(restore).toHaveFocus();
+    fireEvent.click(restore);
+
+    await waitFor(() => expect(hiddenRow).toHaveFocus());
+    expect(hiddenRow.closest("[inert]")).toBeNull();
+    fireEvent.click(hiddenRow, { detail: 0 });
+    expect(onChoose).toHaveBeenCalledTimes(1);
+    expect(onChoose).toHaveBeenCalledWith("one");
+  });
+});

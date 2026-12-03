@@ -262,6 +262,7 @@ export function PeekRestoreTab({
   return (
     <motion.button
       type="button"
+      data-peek-restore=""
       onClick={onClick}
       onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}

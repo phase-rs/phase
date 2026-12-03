@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { CardType, ObjectId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
+import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { DialogShell } from "./DialogShell.tsx";
 
 export interface ChoiceOption {
@@ -95,6 +96,34 @@ interface ChoiceModalProps {
   footer?: ReactNode;
   /** Defaults to `stacked`. */
   layout?: ChoiceModalLayout;
+  /**
+   * When > 0, pointer clicks/taps are ignored for this many ms after mount.
+   * Pointer events identify touch even when its click count is zero. Keyboard
+   * and assistive activation remain immediate; held Enter/Space is suppressed.
+   * Close/Escape/backdrop dismissal is never delayed. 0 (default) leaves
+   * pointer interaction unchanged.
+   */
+  pointerGuardMs?: number;
+  /**
+   * Move keyboard focus to the first offered (non-disabled) option when the
+   * modal mounts. Defaults to false: callers keep their own focus owner unless
+   * the chooser is the prompt the player is already answering.
+   *
+   * Enabling this also enables held-key repeat suppression, so the Enter/Space
+   * that opened the chooser cannot auto-repeat onto the newly focused row.
+   * Every ability chooser autofocuses; this is independent of `pointerGuardMs`.
+   */
+  autoFocusFirstOption?: boolean;
+  /**
+   * Contain Tab/Shift+Tab inside the dialog (shared `FocusScope`) and restore
+   * focus to the opener on close. Opt-in: the ability chooser is the prompt
+   * that owns the keyboard, so only it traps focus; every other `ChoiceModal`
+   * keeps its existing behaviour.
+   *
+   * The trap releases while the dialog is peeked away and re-lands on the
+   * first offered row when it is restored.
+   */
+  trapFocus?: boolean;
 }
 
 export function ChoiceModal({
@@ -108,8 +137,48 @@ export function ChoiceModal({
   previewObjectId,
   footer,
   layout = "stacked",
+  pointerGuardMs = 0,
+  autoFocusFirstOption = false,
+  trapFocus = false,
 }: ChoiceModalProps) {
   const { t } = useTranslation("game");
+  // Guard state for the confirm step. `mountedAt` is per mount, so the caller
+  // keying the modal on the pending object resets the window for a new prompt.
+  const mountedAt = useRef(performance.now());
+  // Set to the `key` of an auto-repeating Enter/Space keydown that is still
+  // held. Only a keyup of that same key or blur clears it. Fed by the focus
+  // handoff as well as the pointer guard.
+  const repeatKey = useRef<string | null>(null);
+  const pointerActivation = useRef(false);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // Focus trap landing target: the first offered row, matching the handoff
+  // below. Read by `FocusScope` when the trap activates (mount, and again when
+  // a peeked dialog is restored).
+  const firstEnabledOptionIndex = options.findIndex((option) => !option.disabled);
+  const firstOptionRef = useRef<HTMLButtonElement | null>(null);
+  // The focus handoff runs once per mount, so a later re-render (a store
+  // update, say) never steals focus back from where the player moved it.
+  const autoFocused = useRef(false);
+  // Held-key repeat suppression accompanies the focus handoff. Every ability
+  // chooser autofocuses its first option, so the Enter/Space that opened the
+  // chooser would otherwise auto-repeat straight into the newly focused row.
+  // This is not the pointer guard window: that window comes only from
+  // `pointerGuardMs`.
+  const suppressHeldKeyRepeat = autoFocusFirstOption || pointerGuardMs > 0;
+  // A trapped chooser that is peeked away is hidden and inert; a stray
+  // activation (assistive tech, a host that ignores `inert`) must not commit.
+  const hiddenByPeek = useOptionalDialogPeek()?.peeked === true && trapFocus;
+
+  useEffect(() => {
+    if (!autoFocusFirstOption || autoFocused.current) return;
+    const firstEnabled = options.findIndex((option) => !option.disabled);
+    if (firstEnabled < 0) return;
+    const firstOption = optionRefs.current[firstEnabled];
+    if (!firstOption) return;
+    firstOption.focus();
+    autoFocused.current = true;
+  }, [autoFocusFirstOption, options]);
+
   const ownerPrinting = useGameStore((s) =>
     previewObjectId == null ? undefined : s.gameState?.objects[previewObjectId]?.printing,
   );
@@ -125,12 +194,77 @@ export function ChoiceModal({
       ownerPrintedRef={ownerPrintedRef}
     />
   ) : null;
-  const optionButtons = options.map((opt) => (
+  const optionButtons = options.map((opt, index) => (
     <button
       key={opt.id}
       aria-disabled={opt.disabled || undefined}
-      onClick={() => {
-        if (!opt.disabled) onChoose(opt.id);
+      ref={(element) => {
+        optionRefs.current[index] = element;
+        if (index === firstEnabledOptionIndex) firstOptionRef.current = element;
+      }}
+      onPointerDown={() => {
+        pointerActivation.current = true;
+      }}
+      onPointerCancel={() => {
+        pointerActivation.current = false;
+      }}
+      // Losing focus means a held key's keyup will not land here; forget the
+      // repeat so a later click is not misclassified.
+      onBlur={() => {
+        repeatKey.current = null;
+        pointerActivation.current = false;
+      }}
+      // Only a held Enter/Space may re-activate the option. Preventing its
+      // auto-repeat keydown stops the browser's repeat click whenever the
+      // chooser holds focus (every autofocused ability chooser, and a guarded
+      // confirm step); an unrelated repeating key (e.g. holding `a`) leaves
+      // activation untouched.
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          pointerActivation.current = false;
+        }
+        if (
+          suppressHeldKeyRepeat
+          && event.repeat
+          && (event.key === "Enter" || event.key === " ")
+        ) {
+          event.preventDefault();
+          repeatKey.current = event.key;
+        }
+      }}
+      onKeyUp={(event) => {
+        // Only the release of the held key ends repeat suppression; an
+        // unrelated keyup must not re-enable the option under a held Enter.
+        if (repeatKey.current !== null && event.key === repeatKey.current) {
+          // A held Space activates on keyup; preventing it cancels that click.
+          if (suppressHeldKeyRepeat) event.preventDefault();
+          repeatKey.current = null;
+        }
+      }}
+      onClick={(event) => {
+        const pointerType = "pointerType" in event.nativeEvent
+          ? event.nativeEvent.pointerType
+          : undefined;
+        // Keyboard clicks are PointerEvents too. Only a recognized pointer
+        // type proves pointer input; user-event serializes an absent type as
+        // "undefined", while browsers use an empty type for keyboard clicks.
+        const fromPointer = pointerActivation.current
+          || event.detail > 0
+          || pointerType === "mouse"
+          || pointerType === "touch"
+          || pointerType === "pen";
+        pointerActivation.current = false;
+        if (opt.disabled || hiddenByPeek) return;
+        // A pointer activation is independent of any held keyboard key.
+        if (suppressHeldKeyRepeat && repeatKey.current !== null && !fromPointer) return;
+        if (
+          fromPointer
+          && pointerGuardMs > 0
+          && performance.now() - mountedAt.current < pointerGuardMs
+        ) {
+          return;
+        }
+        onChoose(opt.id);
       }}
       className={
         opt.disabled
@@ -162,6 +296,8 @@ export function ChoiceModal({
       size={styles.dialogSize}
       onClose={onClose}
       previewObjectId={previewObjectId}
+      trapFocus={trapFocus}
+      initialFocusRef={firstOptionRef}
     >
       <div className={styles.body}>
         {preview && (

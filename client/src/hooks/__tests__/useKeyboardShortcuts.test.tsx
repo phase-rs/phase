@@ -246,3 +246,57 @@ describe("useKeyboardShortcuts", () => {
     expect(useUiStore.getState().debugInteractionMode).toBe(true);
   });
 });
+
+describe("useKeyboardShortcuts while an ability chooser is pending", () => {
+  afterEach(() => {
+    cleanup();
+    act(() => useUiStore.setState({ pendingAbilityChoice: null }));
+  });
+
+  function keydownOn(target: HTMLElement, key: string): boolean {
+    let notPrevented = true;
+    act(() => {
+      notPrevented = target.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+    return notPrevented;
+  }
+
+  function mountOutsideControls() {
+    const gameState = buildGameState();
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch: vi.fn().mockResolvedValue([]),
+        stateHistory: [],
+      });
+      useUiStore.setState({ pendingAbilityChoice: { objectId: 1, actions: [] } });
+    });
+    render(<KeyboardHarness />);
+    const board = document.body.appendChild(document.createElement("div"));
+    const restoreTab = document.body.appendChild(document.createElement("button"));
+    restoreTab.setAttribute("data-peek-restore", "");
+    const search = document.body.appendChild(document.createElement("input"));
+    return { board, restoreTab, search };
+  }
+
+  it("cancels Enter and Space aimed at the board behind the chooser", () => {
+    const { board } = mountOutsideControls();
+    expect(keydownOn(board, "Enter")).toBe(false);
+    expect(keydownOn(board, " ")).toBe(false);
+  });
+
+  it("leaves Enter and Space to the peek restore tab so it works from the keyboard", () => {
+    const { restoreTab } = mountOutsideControls();
+    expect(keydownOn(restoreTab, "Enter")).toBe(true);
+    expect(keydownOn(restoreTab, " ")).toBe(true);
+  });
+
+  it("leaves Enter and Space to a text field outside the chooser", () => {
+    const { search } = mountOutsideControls();
+    expect(keydownOn(search, " ")).toBe(true);
+    expect(keydownOn(search, "Enter")).toBe(true);
+  });
+});

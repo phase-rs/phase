@@ -197,7 +197,7 @@ import {
   seatSource,
   useGameStore,
 } from "../stores/gameStore.ts";
-import { PLAYER_ID } from "../constants/game";
+import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import {
@@ -3591,6 +3591,7 @@ function AbilityChoiceModal() {
   const obj = useGameStore((s) =>
     pending ? s.gameState?.objects[pending.objectId] : undefined,
   );
+  const hasGameState = useGameStore((s) => s.gameState != null);
   const localized = useLocalizedCardContent(obj?.name ?? null);
   const objects = useGameStore((s) => s.gameState?.objects);
   const webSlingingCosts = useGameStore(
@@ -3612,6 +3613,15 @@ function AbilityChoiceModal() {
   // page for a display-only feature. Mirrors `legalResultState`'s own
   // `result.activationBlockReasons ?? {}` default.
   const activationBlockReasons = useGameStore((s) => s.activationBlockReasons) ?? {};
+
+  // The prompt names an object the board no longer has (an undo or restore
+  // replaced the game underneath it). Drop it: an open prompt makes the
+  // keyboard shortcuts leave Enter/Space alone, so a stale one would leave
+  // them dead with no chooser on screen.
+  const sourceGone = pending != null && obj == null && hasGameState;
+  useEffect(() => {
+    if (sourceGone) setPending(null);
+  }, [sourceGone, setPending]);
 
   if (!pending || !obj) return null;
 
@@ -3647,7 +3657,14 @@ function AbilityChoiceModal() {
 
   return (
     <ChoiceModal
+      // A new prompt remounts the chooser, so its pointer-guard window starts
+      // over rather than inheriting the previous prompt's.
+      key={pending.objectId}
       title={localized?.name || obj.name}
+      // The opening click must not accept any ability chooser.
+      pointerGuardMs={CONFIRM_ACTIVATION_GUARD_MS}
+      autoFocusFirstOption
+      trapFocus
       footer={<CardTextReference text={localized?.oracle_text} />}
       subtitle={subtitle}
       previewCardName={obj.name}
@@ -3674,6 +3691,9 @@ function AbilityChoiceModal() {
           action.type === "ActivateAbility"
             ? obj.abilities[action.data.ability_index]
             : undefined;
+        // A lone runtime-granted action with no published ability entry still
+        // dispatches directly. In a mixed bucket, use the engine-authored label
+        // above without inferring a kind or cost.
         const badge = loyaltyBadge(ability?.cost);
         if (badge) {
           return {

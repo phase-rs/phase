@@ -3,13 +3,16 @@ import {
   useEffect,
   useId,
   useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 
@@ -30,6 +33,20 @@ interface DialogShellProps {
    * the referenced game object. Use this for dialogs that represent a single
    * card subject (cast prompts, face choices, miracle reveal, etc.). */
   previewObjectId?: ObjectId;
+  /**
+   * Contain Tab/Shift+Tab inside this dialog with the shared `FocusScope`
+   * authority, and restore focus to whatever had it when the dialog closes.
+   * Off by default: only the ability chooser opts in, so every other dialog
+   * keeps its existing (uncontained) keyboard behaviour.
+   *
+   * Containment releases while the dialog is peeked away, so Tab is never
+   * trapped on content the player has deliberately hidden — the peek/restore
+   * tabs stay reachable.
+   */
+  trapFocus?: boolean;
+  /** First element the focus trap lands on (the chooser's first row). Read at
+   * activation time, so it also re-focuses the dialog when peek is restored. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
 // The overlay's gutter, which the card sits inside at rest; a drag by the
@@ -93,6 +110,8 @@ export function DialogShell({
   footer,
   onClose,
   previewObjectId,
+  trapFocus = false,
+  initialFocusRef,
 }: DialogShellProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
@@ -111,6 +130,11 @@ export function DialogShell({
   const dragControls = useDragControls();
   const constraintsRef = useRef<HTMLDivElement>(null);
   const startHeaderDrag = (event: ReactPointerEvent) => dragControls.start(event);
+  // The wrapper (card + peek tab) is the focus container; the overlay is the
+  // owner, so the backdrop cannot hold focus either.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Release containment while peeked; restore focus to the first row on return.
+  const focusTrapped = trapFocus && peek?.peeked !== true;
 
   // Esc-to-close: standard modal contract. Only attach when the dialog is
   // dismissable (consumers like ChoiceOverlay that omit `onClose` have a
@@ -132,7 +156,9 @@ export function DialogShell({
   // the top instead of spilling off both edges.
   const wrapperClass = ["relative z-10 m-auto w-full", SIZE_CLASS[size]].join(" ");
 
-  return (
+  const overlay = (
+    onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
+  ) => (
     <AnimatePresence>
       <motion.div
         ref={constraintsRef}
@@ -142,6 +168,7 @@ export function DialogShell({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.2 }}
+        onKeyDown={onKeyDown}
       >
         <div
           className="absolute inset-0 bg-black/60"
@@ -150,6 +177,7 @@ export function DialogShell({
         />
 
         <motion.div
+          ref={dialogRef}
           className={wrapperClass}
           role="dialog"
           aria-labelledby={titleId}
@@ -164,7 +192,14 @@ export function DialogShell({
           dragElastic={0.05}
           dragConstraints={constraintsRef}
         >
-          <div {...cardHoverProps} className={CARD_CLASS}>
+          <div
+            {...cardHoverProps}
+            className={CARD_CLASS}
+            // Slid off-screen, the card's controls are unseen: `inert` removes
+            // them from the tab order and from activation. The PeekTab is a
+            // sibling of the card, so it stays reachable.
+            inert={trapFocus && peek?.peeked === true}
+          >
             <DialogHeader
               eyebrow={resolvedEyebrow}
               eyebrowClassName={eyebrowClassName}
@@ -190,6 +225,22 @@ export function DialogShell({
         </motion.div>
       </motion.div>
     </AnimatePresence>
+  );
+
+  // Containment is opt-in: every other dialog keeps the exact tree it had
+  // before, with no shared focus manager in its subtree.
+  if (!trapFocus) return overlay();
+
+  return (
+    <FocusScope
+      active={focusTrapped}
+      containerRef={dialogRef}
+      ownerRef={constraintsRef}
+      initialFocusRef={initialFocusRef}
+      onEscape={() => onClose?.()}
+    >
+      {({ onKeyDown }) => overlay(onKeyDown)}
+    </FocusScope>
   );
 }
 
