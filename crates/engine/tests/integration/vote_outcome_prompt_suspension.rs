@@ -29,6 +29,7 @@
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::{ContinuousModification, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
@@ -1154,6 +1155,102 @@ fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control
     assert_eq!(
         state.objects[&p2_perm].controller, P0,
         "P0 gained control of P2's permanent"
+    );
+    assert_eq!(
+        state.objects[&expropriate].zone,
+        Zone::Exile,
+        "Expropriate exiles itself as it resolves"
+    );
+    assert_no_object_on_stack(&runner);
+    assert_resolved_and_turn_advances(&mut runner, P0);
+}
+
+/// CR 104.3a + CR 800.4a + CR 608.2d + CR 609.3: the voter conceding while
+/// Expropriate's controller chooses a permanent for their money vote takes
+/// every permanent they own out of the game, so that ballot can choose
+/// nothing. It settles with no selection, and the controller is asked for the
+/// next money ballot (P2's) right away: no priority window opens in between
+/// (CR 117.2e). P0 then gains control of P2's chosen permanent and Expropriate
+/// finishes resolving.
+#[test]
+fn expropriate_voter_conceding_at_their_money_prompt_settles_that_ballot_and_continues() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let expropriate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Expropriate", false, EXPROPRIATE)
+        .id();
+    let p0_perm = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let p1_perm = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p2_perm = scenario.add_creature(P2, "Hill Giant", 3, 3).id();
+    stock_seats(&mut scenario, &[P0, P1, P2], 0);
+    let mut runner = scenario.build();
+
+    let tally_events = cast_and_vote(
+        &mut runner,
+        expropriate,
+        &[(P0, "time"), (P1, "money"), (P2, "money")],
+    );
+    assert_vote_resolved(&tally_events, "time", 1);
+    assert_vote_resolved(&tally_events, "money", 2);
+
+    // First money ballot (P1): P0 is choosing among P1's permanents.
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0, "Expropriate's controller chooses");
+            assert_eq!(cards, &vec![p1_perm], "P1's ballot offers P1's permanent");
+        }
+        other => panic!("expected the first Expropriate money prompt, got {other:?}"),
+    }
+
+    // P1 concedes at that prompt: their permanent leaves the game, so their
+    // ballot has no permanent left to choose.
+    concede(&mut runner, P1);
+    assert_all_in_exile(&runner, &[p1_perm], "P1's permanent");
+
+    // Second money ballot (P2): P0 is asked next, with no priority in between.
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(
+                *player, P0,
+                "Expropriate's controller chooses for P2's ballot"
+            );
+            assert_eq!(
+                cards,
+                &vec![p2_perm],
+                "only P2's permanent is offered for P2's money vote"
+            );
+        }
+        other => panic!("expected the second Expropriate money prompt, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![p2_perm],
+        })
+        .expect("P0 selects P2's permanent");
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&p2_perm].controller, P0,
+        "P0 gained control of P2's permanent"
+    );
+    assert_eq!(state.objects[&p0_perm].controller, P0);
+    // CR 608.2d + CR 609.3: P1's emptied ballot chose nothing, so it gained
+    // control of nothing; only P2's ballot installed a control effect.
+    let control_effects: Vec<_> = state
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.source_id == expropriate
+                && effect
+                    .modifications
+                    .contains(&ContinuousModification::ChangeController)
+        })
+        .map(|effect| effect.affected.clone())
+        .collect();
+    assert_eq!(
+        control_effects,
+        vec![TargetFilter::SpecificObject { id: p2_perm }],
+        "the emptied ballot gains control of nothing"
     );
     assert_eq!(
         state.objects[&expropriate].zone,

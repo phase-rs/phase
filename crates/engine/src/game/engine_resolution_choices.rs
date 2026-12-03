@@ -919,6 +919,108 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: after a player leaves, bring
+/// an open zone choice (`ChooseFromZoneChoice`) whose chooser is still in the
+/// game back in line with the objects still in the game (Expropriate's "For
+/// each money vote, choose a permanent owned by the voter and gain control of
+/// it", when the voter leaves while their ballot's choice is open). Its
+/// candidates were stored when it was raised; every one this departure moved
+/// out of its zone (an object its departed owner took out of the game, or one
+/// the departed player still controlled and that was exiled) is a new object
+/// and can't be chosen.
+///
+/// - Some candidates are left: the prompt is re-offered with them, asking for
+///   no more than remain (CR 609.3), as when it is first raised.
+/// - None is left: the choice is impossible, so nothing is chosen. The prompt
+///   is answered with no selection through its own handler, so the resolution
+///   goes on exactly as after an answer, such as with the next ballot of a vote.
+///
+/// Other families own their prompts and are left to their own settlements: a
+/// per-player or per-category iteration, a reciprocal pair, and a
+/// resolution-time object choice (see
+/// [`settle_resolution_object_choice_after_departure`]). Reports whether it
+/// settled, so a departed controller's spell it continued is not retired as
+/// eliminated. `departure_sweep` is the span of `events` the departure's own
+/// CR 800.4a object sweep produced, so an object an earlier settlement moved
+/// and then offered in a new prompt stays choosable.
+pub(crate) fn settle_zone_choice_candidates_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        reciprocal_role: None,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    // A resolution-time object choice ("choose a creature you control") parks
+    // its own head, which `settle_resolution_object_choice_after_departure`
+    // re-runs against the live objects; an empty answer here would bind
+    // nothing to that head instead.
+    if !super::players::is_alive(state, *player)
+        || state.active_per_player_zone_choice().is_some()
+        || state.active_per_category_zone_choice().is_some()
+        || state
+            .active_ability_continuation()
+            .is_some_and(|continuation| {
+                effects::awaits_resolution_object_choice(&continuation.chain)
+            })
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 400.7: an offered object this departure moved is a new object in its
+    // new zone, no longer one the choice can name.
+    let departed: HashSet<ObjectId> = events[departure_sweep]
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    let live: Vec<ObjectId> = cards
+        .iter()
+        .copied()
+        .filter(|id| !departed.contains(id))
+        .collect();
+    if live.len() == cards.len() {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let none_left = live.is_empty();
+    if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = &mut state.waiting_for {
+        // CR 609.3: the choice asks for no more than remains to choose.
+        *count = (*count).min(live.len());
+        *cards = live;
+    }
+    if !none_left {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 608.2d + CR 609.3: nothing is left to choose, so nothing is chosen;
+    // the empty answer continues the resolution.
+    let waiting_for = state.waiting_for.clone();
+    let event_start = events.len();
+    let outcome = handle_resolution_choice(
+        state,
+        waiting_for,
+        GameAction::SelectCards { cards: Vec::new() },
+        events,
+    )?;
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(
+            &outcome,
+            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority { .. })
+        )
+    {
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
+    }
+    adopt_departure_choice_outcome(state, events, outcome, event_start);
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a: run the instructions a departure's settlement resumed, and
 /// collect the triggers their events produce (a concession is not scanned by
 /// the post-action pipeline).

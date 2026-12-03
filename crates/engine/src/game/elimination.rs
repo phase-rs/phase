@@ -779,6 +779,9 @@ pub(crate) fn eliminate_players(
         // effect ends and nothing leaves the stack or the battlefield.
         ObjectDeparture::StayWhereTheGameEnded => {}
     }
+    // CR 800.4a: the departure's own object sweep ends here; the settlements
+    // below can resume instructions that move objects of their own.
+    let sweep_end = events.len();
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -1162,6 +1165,29 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice whose
+        // chooser is still in the game (Expropriate's money ballot whose voter
+        // left) loses the candidates this departure moved out of their zone. It
+        // is re-offered with the rest, or, with none left, answered with nothing
+        // chosen so the resolution goes on (the next ballot). Placed with the
+        // departed-seat settlements above, for the same reasons.
+        let zone_choice_candidates =
+            match super::engine_resolution_choices::settle_zone_choice_candidates_after_departure(
+                state,
+                events,
+                first_event..sweep_end,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "zone choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "zone choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
 
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
@@ -1446,6 +1472,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    zone_choice_candidates,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     scoped_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1520,6 +1550,7 @@ pub(crate) fn eliminate_players(
                 resolution_player_choice,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
+                zone_choice_candidates,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
