@@ -66,6 +66,7 @@ mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
 mod dig_announced_target_preservation;
 mod dig_impossible_keep_count;
+mod dig_private_prompt_redaction;
 mod dig_rest_pile_stranding_on_etb_pause;
 mod dihada_graveyard_treasure_count_8159;
 mod dilemma_history_readers;

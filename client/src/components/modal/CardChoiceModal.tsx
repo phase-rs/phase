@@ -247,7 +247,18 @@ export function CardChoiceModal() {
       return <DieKeepModal data={waitingFor.data} />;
     case "DigChoice":
       if (!canActForWaitingState) return null;
-      return <DigModal data={waitingFor.data} />;
+      // Prompt-identity key, same as `DigRestSplitChoice` below: the modal
+      // seeds its selection from `data` at mount, so two consecutive dig
+      // prompts (a double-keep dig's first and second selection) must
+      // REMOUNT it rather than re-render with the first prompt's stale ids
+      // still selected. Destination + count join the card list so prompts
+      // over overlapping piles still differ.
+      return (
+        <DigModal
+          key={`${waitingFor.data.player}:${waitingFor.data.kept_destination}:${waitingFor.data.keep_count}:${waitingFor.data.cards.join(",")}`}
+          data={waitingFor.data}
+        />
+      );
     case "DigRestSplitChoice":
       if (!canActForWaitingState) return null;
       // Prompt-identity key, same as `RippleBottomOrder` above: the modal
