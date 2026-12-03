@@ -7479,6 +7479,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: ObjectId(7),
                 index: 0,

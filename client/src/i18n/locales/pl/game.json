@@ -1850,7 +1850,8 @@
     },
     "spellCopyOrder": {
       "title": "Ustal kolejność kopii",
-      "subtitle": "Wybierz czar, którego kopia trafi teraz na stos"
+      "subtitle": "Wybierz czar lub zdolność, której kopia trafi teraz na stos",
+      "unknownEntry": "Czar lub zdolność"
     },
     "memberOrder": {
       "title": "Ustal kolejność kart",

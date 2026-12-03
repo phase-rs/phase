@@ -601,6 +601,7 @@ mod power_up_keyword;
 mod pr65_growing_cascade_win;
 mod pr7_trigger_ordering;
 mod prahv_conditional_restrictions;
+mod pre_announcement_completion_settlement;
 mod pre_spend_echo_resume;
 mod precast_copy_shortcut;
 mod predators_hour_quoted_duration;

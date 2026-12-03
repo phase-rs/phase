@@ -3485,7 +3485,23 @@ fn entered_object_perturbs_quantity_ref(
         // `Or` contributes 4). The upgrade is a plain `=> true` if either divergence
         // case becomes reachable.
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
-            matches_target_filter(state, entered.id, filter, ctx)
+            // CR 611.3a + CR 613.4c: a population relative to the RECIPIENT's
+            // characteristics ("each other creature that shares a creature type
+            // with it" — Coat of Arms) is read per recipient, so the source-only
+            // `ctx` cannot answer whether the entrant joins it. The entrant
+            // perturbs the magnitude iff it matches the filter for SOME existing
+            // recipient; probing each battlefield object as the recipient is a
+            // safe over-approximation (a non-recipient that happens to match only
+            // schedules a full pass) that never under-escalates. Population-identity
+            // reads (`Another`) and recipient-independent filters keep the direct
+            // probe, which already answers correctly for them.
+            if filter_recipient_read(filter) == RecipientRead::Characteristics {
+                state.battlefield.iter().any(|&recipient| {
+                    matches_target_filter(state, entered.id, filter, &ctx.with_recipient(recipient))
+                })
+            } else {
+                matches_target_filter(state, entered.id, filter, ctx)
+            }
         }
         QuantityRef::DistinctCardTypes { source }
         | QuantityRef::SharedCardTypes { source }
@@ -5235,6 +5251,9 @@ pub(crate) fn object_count_matching_ids(
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
+    if filter.is_stack_exclusive() {
+        return crate::game::filter::matching_pending_stack_entry_ids(state, filter, filter_ctx);
+    }
     object_count_matching_candidate_ids(
         state,
         matching_object_ids_in_filter_universe(state, filter, filter_ctx),

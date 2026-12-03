@@ -1183,7 +1183,7 @@ fn issue_1243_end_step_may_pay_trigger_decline_places_no_counter() {
 }
 
 #[test]
-fn spell_cast_trigger_syncs_priority_to_active_player() {
+fn spell_cast_trigger_returns_priority_to_the_caster() {
     let mut state = new_game(42);
     state.turn_number = 2;
     state.phase = Phase::PreCombatMain;
@@ -1241,11 +1241,14 @@ fn spell_cast_trigger_syncs_priority_to_active_player() {
             );
     }
 
+    // Synthetic, deliberately fictional: a targetless instant standing in for
+    // "any instant P1 casts". It is not the printed Searing Spear (which has a
+    // target), so the cast announces no target prompt.
     let searing_spear = create_object(
         &mut state,
         CardId(302),
         PlayerId(1),
-        "Searing Spear".to_string(),
+        "Synthetic Targetless Instant".to_string(),
         Zone::Hand,
     );
     state
@@ -1268,25 +1271,30 @@ fn spell_cast_trigger_syncs_priority_to_active_player() {
     )
     .unwrap();
 
+    // CR 117.3c + CR 601.2i: P1 had priority when casting the instant, so the
+    // completion hands P1 priority even though P1's own targetless `SpellCast`
+    // trigger grew the stack in the settlement pass.
     assert!(matches!(
         result.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     ));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     ));
-    assert_eq!(state.priority_player, PlayerId(0));
+    assert_eq!(state.priority_player, PlayerId(1));
 
+    // CR 117.3d: after P1 passes, the next holder in turn order is the active
+    // player P0.
     let pass_result = apply_as_current(&mut state, GameAction::PassPriority).unwrap();
     assert!(matches!(
         pass_result.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(1)
+            player: PlayerId(0)
         }
     ));
 }
