@@ -27548,7 +27548,7 @@ struct PlayCardSubject {
 /// CR 601.1a + CR 701.18b: Parse "whenever/when you play a card" — the
 /// play-a-card trigger subject. A player "plays a card" by playing a land or
 /// casting a spell, so a single `PlayCard` trigger mode covers both events
-/// (Recycle, Null Profusion, Jinxed Ring).
+/// (Recycle, Null Profusion).
 ///
 /// The explicit "play a land or cast a spell" form shares the unlinked
 /// second-person parser, including its played-card and zone qualifiers.
