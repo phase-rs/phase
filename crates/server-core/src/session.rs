@@ -1004,21 +1004,22 @@ impl GameSession {
     /// pairing), and those seats must ALL be AI: the survivors are the
     /// humans. There is deliberately no lowest-AI-seat fallback — anchoring
     /// a partial run would load the challenge library onto a human seat.
-    /// The same rule runs on the P2P path (client-side start); both reject
-    /// the layout instead of reassigning a human seat.
+    /// Delegates to the engine (`FormatConfig::horde_anchor`), the single
+    /// authority the P2P host and the lobby display also resolve through;
+    /// every path rejects the layout instead of reassigning a human seat.
     fn horde_anchor(&self, player_count: u8) -> Option<PlayerId> {
-        let horde_seat_count = self
-            .state
+        self.state
             .format_config
-            .horde_ruleset
-            .as_ref()
-            .map_or(1, |r| r.horde_decks().len()) as u8;
+            .horde_anchor(&self.ai_seat_layout(player_count))
+    }
+
+    /// Seat `i` is AI-piloted iff entry `i` is true — the layout shape the
+    /// engine's Horde seating rule (`FormatConfig::horde_anchor` /
+    /// `horde_seating`) consumes.
+    fn ai_seat_layout(&self, player_count: u8) -> Vec<bool> {
         (0..player_count)
-            .find(|&s| {
-                (0..horde_seat_count)
-                    .all(|offset| self.ai_seats.contains(&PlayerId(s.saturating_add(offset))))
-            })
-            .map(PlayerId)
+            .map(|s| self.ai_seats.contains(&PlayerId(s)))
+            .collect()
     }
 
     fn rebuild_pregame_state(&mut self, player_count: u8) {
@@ -1380,17 +1381,14 @@ impl GameSession {
         // Towers at [human, AI, human]) is rejected here, before the rebuild
         // — designating it would load the challenge library onto a human
         // seat. Same rule as the P2P path's client-side start.
-        if self.state.format_config.format == GameFormat::Horde
-            && self.horde_anchor(self.player_count).is_none()
+        if let Some(seating) = self
+            .state
+            .format_config
+            .horde_seating(&self.ai_seat_layout(self.player_count))
+            .filter(|seating| seating.anchor.is_none())
         {
-            let horde_seat_count = self
-                .state
-                .format_config
-                .horde_ruleset
-                .as_ref()
-                .map_or(1, |r| r.horde_decks().len()) as u8;
             return Err(StartGameError::HordeSeatsNotAi {
-                horde_seat_count,
+                horde_seat_count: seating.roster_size,
                 player_count: self.player_count,
             });
         }

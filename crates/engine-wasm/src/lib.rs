@@ -1816,6 +1816,26 @@ pub fn sideboard_policy_for_format(format_config: JsValue) -> Result<JsValue, Js
     Ok(to_js(&format_config.sideboard_policy))
 }
 
+/// Horde Magic pregame seating for a lobby: the roster size, its survivor
+/// floor, the seats a hosted lobby reserves as AI, and — given the current
+/// layout (`is_ai[i]` is true iff seat `i` is AI-piloted) — the seats the
+/// start path would designate as the Horde. `null` for non-Horde formats.
+///
+/// Stateless: the lobby asks before any game exists. The engine is the
+/// single authority for the Horde seating rule; the frontend only renders
+/// what this reports.
+#[wasm_bindgen(js_name = hordeSeatingForFormat)]
+pub fn horde_seating_for_format(
+    format_config: JsValue,
+    is_ai: JsValue,
+) -> Result<JsValue, JsValue> {
+    let format_config: FormatConfig = serde_wasm_bindgen::from_value(format_config)
+        .map_err(|e| JsValue::from_str(&format!("Invalid FormatConfig: {e}")))?;
+    let is_ai: Vec<bool> = serde_wasm_bindgen::from_value(is_ai)
+        .map_err(|e| JsValue::from_str(&format!("Invalid AI-seat layout: {e}")))?;
+    Ok(to_js(&format_config.horde_seating(&is_ai)))
+}
+
 /// Return the authoritative list of user-selectable formats as a typed array.
 /// The frontend treats this as the single source of truth for rendering
 /// format pickers, badges, and default configs — no hand-maintained mirrors.

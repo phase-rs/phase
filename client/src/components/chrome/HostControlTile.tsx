@@ -19,6 +19,7 @@ import {
 } from "../../services/aiDeckCatalog";
 import { applyPoolSelection, withCatalogSavedNames } from "../../services/randomPoolSelection";
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
+import { useHordeSeating } from "../../hooks/useHordeSeating";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { formatJoinShare } from "../../services/serverDetection";
 import { expandParsedDeck } from "../../services/deckParser";
@@ -396,40 +397,27 @@ export function HostControlTile() {
   const waitingSeats = playerSlots.filter((slot) => slot.kind.type === "WaitingHuman");
   const occupiedSeats = playerSlots.length - waitingSeats.length;
   const canEditSeats = hostingStatus === "waiting";
-  // Horde Magic: the roster (primary + one seat per co-Horde deck) must sit
-  // on one contiguous run of AI seats — the same rule as server-core's
-  // `horde_anchor` and the P2P path's `hordeAnchorSeat`, which both refuse
-  // to start a table with no such run rather than reassigning a human seat.
-  // The host form reserves those seats, but a Discord-seeded room, an older
-  // client, or flipping a Horde seat back to human can still land here, so
-  // warn instead of letting Start fail unexplained.
-  const hordeRosterSize =
-    hostSession?.formatConfig.format === "Horde"
-      ? 1 + (hostSession.formatConfig.horde_ruleset?.co_horde_decks?.length ?? 0)
-      : 0;
-  // The seats Start would designate as the Horde under the live layout: the
-  // lowest AI run covering the roster, or empty when there is none. Doubles
-  // as the no-run warning's predicate and as the per-row Horde badge, so the
-  // occupied Horde seats read as taken rather than as filler AI.
-  const hordeSeatIds: ReadonlySet<number> = (() => {
-    if (hordeRosterSize === 0) return new Set<number>();
-    const anchor = playerSlots.findIndex((_, s) =>
-      Array.from(
-        { length: hordeRosterSize },
-        (_, o) => playerSlots[s + o]?.kind.type === "Ai",
-      ).every(Boolean),
-    );
-    if (anchor < 0) return new Set<number>();
-    // The predicate above verified every offset holds an AI seat, so each
-    // maps to a real player id.
-    const ids = new Set<number>();
-    for (let o = 0; o < hordeRosterSize; o += 1) {
-      const slot = playerSlots[anchor + o];
-      if (slot) ids.add(slot.playerId);
-    }
-    return ids;
-  })();
-  const hordeHasAiRun = hordeRosterSize === 0 || hordeSeatIds.size > 0;
+  // Horde Magic: the roster must sit on one contiguous run of AI seats, and
+  // both start paths refuse a table with no such run rather than reassigning
+  // a human seat. The host form reserves those seats, but a Discord-seeded
+  // room, an older client, or flipping a Horde seat back to human can still
+  // land here, so warn instead of letting Start fail unexplained. The engine
+  // resolves which seats Start would designate under the live layout
+  // (`FormatConfig::horde_seating`); `null` outside Horde or while pending.
+  const hordeSeating = useHordeSeating(
+    hostSession?.formatConfig,
+    playerSlots.map((slot) => slot.kind.type === "Ai"),
+  );
+  // The designated seats as player ids — the per-row Horde badge, so the
+  // occupied Horde seats read as taken rather than as filler AI. The engine
+  // reports seat positions; each maps to its slot's player id.
+  const hordeSeatIds: ReadonlySet<number> = new Set(
+    (hordeSeating?.designated_seats ?? []).flatMap((seat) => {
+      const slot = playerSlots[seat];
+      return slot ? [slot.playerId] : [];
+    }),
+  );
+  const hordeNeedsAiRun = hordeSeating !== null && hordeSeating.anchor === null;
   // Live room with open seats → glow the panel to advertise it's waiting for the
   // table to fill. Drops the moment the room is full (or while still connecting).
   const awaitingPlayers = hostingStatus === "waiting" && waitingSeats.length > 0;
@@ -690,7 +678,7 @@ export function HostControlTile() {
                 {t("menu:randomPool.emptyWarning", { total: deckChoices.length })}
               </div>
             )}
-            {hordeRosterSize > 0 && !hordeHasAiRun && (
+            {hordeNeedsAiRun && (
               <div
                 role="status"
                 className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200"

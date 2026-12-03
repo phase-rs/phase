@@ -32,6 +32,7 @@ import { refreshServerDirectory, type DirectorySource } from "../../services/ser
 import type { HostSeed } from "../../pages/multiplayerPageState";
 import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../../config/multiplayerServer";
 import { submitCandidateSeatDeck, useAiDeckCatalog } from "../../services/aiDeckCatalog";
+import { useHordeSeating } from "../../hooks/useHordeSeating";
 import {
   cedhSeatProblem,
   pickAiSeatDecks,
@@ -193,26 +194,14 @@ function hostRejection(listing: DirectorySource | null): string | null {
  * scales linearly. The ceiling here matches the engine's Free-for-All maximum
  * (`format.rs` `free_for_all`, max_players 6) rather than a transport limit. */
 const P2P_MAX_PEERS = 6;
+/** The AI layout the lobby asks `useHordeSeating` with: its reservation never depends on it. */
+const NO_AI_LAYOUT: readonly boolean[] = [];
 
 /** Status message per reason a cEDH table's AI seats cannot be served. */
 const CEDH_SEAT_PROBLEM_KEYS = {
   NoCedhDeckForRandom: "menu:aiOpponent.cedhPoolEmpty",
   PinnedDeckNotCedh: "menu:aiOpponent.cedhToggle.hint",
 } as const satisfies Record<CedhSeatProblem, string>;
-
-/**
- * Horde Magic: seats the Horde roster needs inside the room's seat count —
- * the primary plus one seat per co-Horde deck (the LOTR two-Horde pairing),
- * read off the LIVE ruleset so a remembered Two Towers config reserves two.
- * Zero for non-Horde formats. Both transports refuse to start a Horde table
- * with no contiguous AI run covering these seats (`horde_anchor` on the
- * server, `hordeAnchorSeat` on P2P), so the seat panel reserves exactly this
- * many of the first seats after the host as the AI Horde.
- */
-function hordeRosterSeatCount(config: FormatConfig): number {
-  if (config.format !== "Horde") return 0;
-  return 1 + (config.horde_ruleset?.co_horde_decks?.length ?? 0);
-}
 
 /** Uppercase field label + optional hint wrapper (mirrors the design mockup's
  *  Host-setup `Field`). Pure presentation. */
@@ -510,13 +499,9 @@ export function HostSetup({
   );
   const [formatConfig, setLocalFormatConfig] =
     useState<FormatConfig>(initialFormatConfig);
-  // Horde: one survivor plus the roster (a remembered count from an older
-  // client, or a Two Towers config inherited from single-player, can sit
-  // below it — the picker floor below holds it from then on).
-  const initialMinPlayers =
-    initialFormatConfig.format === "Horde"
-      ? Math.max(initialFormatConfig.min_players, hordeRosterSeatCount(initialFormatConfig) + 1)
-      : initialFormatConfig.min_players;
+  // Horde raises the count to the engine's seating floor once that answer
+  // arrives (the `hordeSeating` effect below).
+  const initialMinPlayers = initialFormatConfig.min_players;
   const [playerCount, setPlayerCount] = useState(
     seedPlayers ?? Math.min(Math.max(remembered?.playerCount ?? initialMinPlayers, initialMinPlayers), seatCeiling),
   );
@@ -596,45 +581,43 @@ export function HostSetup({
   // players, and an all-AI table would never register the requested code.
   const aiSeatsSupported =
     seed === undefined && !formatConfig.team_based && !isPlanechaseFamilyFormat(formatConfig.format);
-  // Horde Magic: seats 1..roster are the self-piloting Horde and must be AI
-  // — both transports refuse a table with no AI run covering the roster, and
-  // seats cannot be added once the room opens, so a hosted room is born with
-  // them reserved rather than letting the host build an all-human table that
-  // Start then refuses. The reservation sits on the LOWEST seats because the
-  // engine anchors the Horde on the lowest AI run covering the roster: seats
-  // reserved at the end would let a host-toggled AI survivor below them steal
-  // the designation, stranding a reserved seat on its discarded placeholder
-  // as a survivor with an empty library. Seat 0 is always the human host, so
-  // the anchor always lands on this run. Derived (not state) so a seat the
-  // host toggles, a count change, and a remembered config all land on the
-  // same reservation; the panel locks the toggle on these seats. A remembered
-  // cEDH difficulty cannot survive here: the server's bracket gate validates
-  // the seat's submitted deck, and the Horde seat submits a placeholder the
-  // engine discards — a cEDH tag on it would refuse every start.
-  const hordeRosterSize = aiSeatsSupported ? hordeRosterSeatCount(formatConfig) : 0;
-  const hordeReservedSeat = (seatIndex: number) =>
-    hordeRosterSize > 0 && seatIndex >= 1 && seatIndex <= hordeRosterSize;
+  // Horde Magic: the engine resolves the roster's seating
+  // (`FormatConfig::horde_seating`) — its survivor floor, and the seats a
+  // hosted lobby reserves as the self-piloting Horde. Both transports refuse
+  // a table with no AI run covering the roster, and seats cannot be added
+  // once the room opens, so a hosted room is born with those seats reserved
+  // rather than letting the host build an all-human table that Start then
+  // refuses. The reservation never depends on the AI layout, so the hook is
+  // asked with an empty one. `null` outside Horde and while pending.
+  const hordeSeating = useHordeSeating(formatConfig, NO_AI_LAYOUT);
+  // The reserved seats are applied (not state) so a seat the host toggles, a
+  // count change, and a remembered config all land on the same reservation;
+  // the panel locks the toggle on these seats. A Discord seed cannot staff
+  // AI, so it reserves nothing. A remembered cEDH difficulty cannot survive
+  // here: the server's bracket gate validates the seat's submitted deck, and
+  // the Horde seat submits a placeholder the engine discards — a cEDH tag on
+  // it would refuse every start.
+  const hordeReservedSeats: readonly number[] = aiSeatsSupported
+    ? (hordeSeating?.reserved_seats ?? [])
+    : [];
+  const hordeReservedSeat = (seatIndex: number) => hordeReservedSeats.includes(seatIndex);
   const effectiveAiSeats: AiSeatConfig[] = (() => {
     if (!aiSeatsSupported) return [];
-    if (hordeRosterSize === 0) return aiSeats;
-    const reserved: AiSeatConfig[] = [];
-    for (let seatIndex = 1; seatIndex <= hordeRosterSize; seatIndex += 1) {
+    if (hordeReservedSeats.length === 0) return aiSeats;
+    const reserved: AiSeatConfig[] = hordeReservedSeats.map((seatIndex) => {
       const existing = aiSeats.find((s) => s.seatIndex === seatIndex);
-      reserved.push(
-        existing?.difficulty === CEDH_DIFFICULTY
-          ? { ...existing, difficulty: "Medium" }
-          : (existing ?? { seatIndex, difficulty: "Medium", deckName: null, deckId: AI_DECK_RANDOM }),
-      );
-    }
-    return [...reserved, ...aiSeats.filter((s) => s.seatIndex < 1 || s.seatIndex > hordeRosterSize)];
+      return existing?.difficulty === CEDH_DIFFICULTY
+        ? { ...existing, difficulty: "Medium" }
+        : (existing ?? { seatIndex, difficulty: "Medium", deckName: null, deckId: AI_DECK_RANDOM });
+    });
+    return [...reserved, ...aiSeats.filter((s) => !hordeReservedSeat(s.seatIndex))];
   })();
   // AI seats that draw a catalog deck at submit. Horde-reserved seats submit
   // the supplied placeholder (the engine discards it and injects the
   // challenge library), so they skip the catalog gate, the cEDH seat check,
   // and the Random draw — a host with no survivor-compatible saved deck can
   // still host, and an empty catalog never blocks or crashes the submit.
-  const catalogAiSeats =
-    hordeRosterSize === 0 ? effectiveAiSeats : effectiveAiSeats.filter((s) => !hordeReservedSeat(s.seatIndex));
+  const catalogAiSeats = effectiveAiSeats.filter((s) => !hordeReservedSeat(s.seatIndex));
   // A remembered config can carry a CEDH seat; the table is then cEDH and its
   // Random pool is restricted to bracket 5 (Commander formats only).
   const hostCedh = catalogAiSeats.some((s) => s.difficulty === CEDH_DIFFICULTY);
@@ -731,13 +714,21 @@ export function HostSetup({
   const maxPlayers = isP2P
     ? Math.min(formatConfig.max_players, P2P_MAX_PEERS)
     : formatConfig.max_players;
-  // Horde: the seat count holds one survivor plus the roster. Read off the
-  // live ruleset (not the reservation, which a Discord seed disables) — the
-  // seats are needed whether or not this form may staff them with AI.
-  const minSeatCount =
-    formatConfig.format === "Horde"
-      ? Math.max(formatConfig.min_players, hordeRosterSeatCount(formatConfig) + 1)
-      : formatConfig.min_players;
+  // Horde: the seat count holds one survivor plus the roster — the engine's
+  // seating floor, applied whether or not this form may staff the roster
+  // with AI (a Discord seed reserves nothing but still needs the seats).
+  const minSeatCount = hordeSeating?.min_players ?? formatConfig.min_players;
+  // Raise the count to that floor once the engine answers: a remembered
+  // count from an older client, a Two Towers config inherited from
+  // single-player, or a fresh format pick starts at the format's bare
+  // minimum. A seeded room keeps its seeded count until the host picks
+  // another format.
+  const keepSeededCount = useRef(seedPlayers !== null);
+  useEffect(() => {
+    if (!hordeSeating || keepSeededCount.current) return;
+    const floor = Math.min(hordeSeating.min_players, maxPlayers);
+    setPlayerCount((count) => Math.max(count, floor));
+  }, [hordeSeating, maxPlayers]);
   const accentTone = isP2P ? "cyan" : "emerald";
   /** Apply a freshly-resolved format config. Shared by the built-in picker and
    *  the saved-custom-format picker so both reset the same dependent state. */
@@ -751,12 +742,9 @@ export function HostSetup({
     setSavedCustomFormatId(savedId);
     // Let multi-seat formats start at their own minimum (e.g. Commander's
     // min is 2, so it still defaults to a duel but users can bump up to 4).
-    // Horde starts at one survivor plus the roster — a smaller table could
-    // never seat both.
-    const newCount =
-      format === "Horde"
-        ? Math.max(config.min_players, hordeRosterSeatCount(config) + 1)
-        : config.min_players;
+    // Horde is then raised to its engine seating floor by the effect above.
+    keepSeededCount.current = false;
+    const newCount = config.min_players;
     setPlayerCount(newCount);
     setCompatibilityPlayerCount(newCount);
     if (newCount !== 2) {
@@ -1181,7 +1169,11 @@ export function HostSetup({
       && !suppliesDeck
       && (aiDeckCatalog.loading || aiDeckCatalog.candidates.length === 0))
     || cedhSeatProblemForHost !== null
-    || !pile.legal;
+    || !pile.legal
+    // Horde: hold Host until the engine's seating answer lands — the room
+    // is born with its reserved Horde seats, and seats cannot be added once
+    // it opens.
+    || (formatConfig.format === "Horde" && hordeSeating === null);
 
   return (
     <form
@@ -1705,7 +1697,7 @@ export function HostSetup({
                   );
                 })}
               </div>
-              {hordeRosterSize > 0 && (
+              {hordeReservedSeats.length > 0 && (
                 <p role="status" className="mt-3 text-xs text-fg-meta">
                   {t("hostSetup.hordeSeatHint")}
                 </p>

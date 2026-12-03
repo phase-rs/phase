@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const testPreparationEpoch = { current: 0, invalidate() { this.current += 1; } };
@@ -33,10 +33,19 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
   getHostAdapter: () => ({}),
 }));
 
+// The engine's `FormatConfig::horde_seating` answer, stubbed per roster: the
+// rule itself is pinned by the engine's own tests, so these tests check that
+// the lobby renders and submits exactly what the engine reports.
+const hordeSeating = vi.hoisted(() => {
+  const single = { roster_size: 1, min_players: 2, reserved_seats: [1], anchor: null, designated_seats: [] };
+  const twoTowers = { roster_size: 2, min_players: 3, reserved_seats: [1, 2], anchor: null, designated_seats: [] };
+  return { single, twoTowers, query: vi.fn() };
+});
 vi.mock("../../../services/engineRuntime", async () => ({
   ...(await vi.importActual<typeof import("../../../services/engineRuntime")>("../../../services/engineRuntime")),
   bestOfThreeCeilingForFormat: vi.fn(async () => "Bo1"),
   deckSupplyForFormat: vi.fn(async () => "PlayerBuilt"),
+  hordeSeatingForFormat: hordeSeating.query,
 }));
 
 const catalogState = vi.hoisted(() => ({ candidates: [] as unknown[] }));
@@ -81,6 +90,8 @@ function renderHostSetup(onHost = vi.fn().mockResolvedValue(false)) {
 async function selectHorde(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Format" }));
   await user.click(screen.getByRole("option", { name: "Horde" }));
+  // The reservation renders once the engine's seating answer arrives.
+  await screen.findByText("Reserved seats play the Horde deck (AI) and cannot be changed to human.");
 }
 
 describe("HostSetup — Horde seat reservation", () => {
@@ -91,6 +102,8 @@ describe("HostSetup — Horde seat reservation", () => {
     localStorageItems.clear();
     usePreferencesStore.setState({ artChain: [], artOverrides: {}, cedhMode: false });
     catalogState.candidates = [candidate("Alpha"), candidate("Bravo")];
+    hordeSeating.query.mockReset();
+    hordeSeating.query.mockResolvedValue(hordeSeating.single);
     usePreferencesStore.getState().setAiArchetypeFilter("Any");
     usePreferencesStore.getState().setAiCoverageFloor(50);
     usePreferencesStore.getState().setAiBracketFilter([]);
@@ -233,12 +246,17 @@ describe("HostSetup — Horde seat reservation", () => {
         aiSeats: [],
       },
     });
+    hordeSeating.query.mockResolvedValue(hordeSeating.twoTowers);
     const onHost = renderHostSetup();
 
-    // Mounted at 3 seats with both non-host seats reserved for the Horde
-    // (format trigger label plus two badges).
+    // Raised to the engine's 3-seat floor with both non-host seats reserved
+    // for the Horde (format trigger label plus two badges).
+    await waitFor(() => expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(3));
     expect(screen.queryByRole("button", { name: "Human" })).not.toBeInTheDocument();
-    expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(3);
+    expect(hordeSeating.query).toHaveBeenCalledWith(
+      expect.objectContaining({ format: "Horde" }),
+      [],
+    );
 
     await user.click(screen.getByRole("button", { name: "Host Game" }));
     expect(onHost).toHaveBeenCalledTimes(1);
@@ -289,7 +307,10 @@ describe("HostSetup — Horde seat reservation", () => {
 
     // A cEDH tag on the Horde seat would make the server's bracket gate
     // refuse the placeholder every start, so the reservation coerces it.
-    await user.click(screen.getByRole("button", { name: "Host Game" }));
+    // Host stays disabled until the engine's seating answer lands.
+    const hostButton = screen.getByRole("button", { name: "Host Game" });
+    await waitFor(() => expect(hostButton).toBeEnabled());
+    await user.click(hostButton);
     expect(onHost).toHaveBeenCalledTimes(1);
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats).toEqual([expect.objectContaining({ seatIndex: 1, difficulty: "Medium" })]);
