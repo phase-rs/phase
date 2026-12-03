@@ -25636,7 +25636,7 @@ mod stage2_injector_tests {
     ///
     /// The issue #11696 delta is four production readers and one in-test site, all of them
     /// the CR 605.3a mana-ability resumption of a parked optional offer: the parked-prompt
-    /// field unpacker (`engine_payment_choices.rs::optional_effect_prompt_fields`), the
+    /// field unpacker (`engine_payment_choices.rs::OptionalEffectPrompt::from_waiting_for`), the
     /// untap reconstruction (`engine_payment_choices.rs::handle_optional_effect_payment_untap_land_for_mana`),
     /// `mana_abilities.rs::resume_waiting_for`'s restore arm, and
     /// `mana_abilities.rs::finish_mana_root_after_deferred_life_payment`'s restore arm,

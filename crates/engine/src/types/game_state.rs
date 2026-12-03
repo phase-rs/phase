@@ -15490,7 +15490,7 @@ pub enum ManaAbilityResume {
     ManaAbilityManaPayment {
         pending_mana_ability: Box<PendingManaAbility>,
     },
-    /// CR 605.3a + CR 608.2d + CR 616.1: A mana ability activated while a
+    /// CR 605.3a + CR 608.2d: A mana ability activated while a
     /// resolving optional "you may pay {cost}" instruction (a
     /// [`crate::types::ability::Effect::PayCost`] behind a
     /// `WaitingFor::OptionalEffectChoice` prompt, e.g. Extort) was pending.

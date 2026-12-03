@@ -3296,13 +3296,22 @@ pub(super) fn handle_unless_payment_activate_ability(
 
 /// CR 605.3a + CR 608.2d: the single predicate for "this optional effect pays
 /// mana". A `WaitingFor::OptionalEffectChoice` prompt whose parked
-/// `OptionalEffectFrame` resolves an `Effect::PayCost` that asks for mana
+/// `OptionalEffectFrame` resolves a single `Effect::PayCost` that asks for mana
 /// (Extort's "you may pay {W/B}. If you do, ...", Mentor of the Meek, the
 /// Decree of Justice class) admits mana abilities at its offer; every other
 /// "you may X" prompt ("you may draw a card") asks for no mana and refuses
 /// them. Gates the action preflight (`mana_sources::preflight_tap_land_action`),
 /// the grouped board legal-action map (`ai_support::mana_action_player`), and
 /// the mana-ability dispatch arms below.
+///
+/// Scope note: only the single-cost `OptionalEffectFrame` shape is covered.
+/// Two sibling prompt shapes of the same "may pay {cost}" class are
+/// intentionally deferred — a `ResolutionOptionalPaymentChoice` root (an
+/// optional `PayCost { OneOf { .. } }` whose branches include a mana cost) and
+/// a `RepeatedOptionalPayment` frame (a repeated optional payment, CR 603.12a)
+/// park different frames and are not gated here; both still auto-select mana
+/// on accept. Extend this predicate and its three gated sites together when
+/// either sibling gains a mana window.
 pub(crate) fn optional_effect_pays_mana(state: &GameState) -> bool {
     matches!(&state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
         && state.active_optional_effect_frame().is_some_and(|frame| {

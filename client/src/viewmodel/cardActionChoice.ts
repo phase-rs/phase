@@ -202,9 +202,11 @@ export function deriveActivationAffordances(
       // CR 605.3a + CR 608.2d: an optional "you may pay {cost}" offer (Extort,
       // Mentor of the Meek) lets the payer build their pool before answering.
       // Mana abilities function while a spell or ability is resolving. The
-      // engine only exposes mana actions here when the offer's "may" actually
-      // pays mana, so this arm is unconditional; a manaless may surfaces no
-      // mana actions and the ring stays empty.
+      // engine only exposes mana actions here when the offer's single
+      // Effect::PayCost "may" actually pays mana, so this arm is unconditional;
+      // a manaless may — and the deferred ResolutionOptionalPaymentChoice /
+      // repeated-payment sibling shapes — surface no mana actions and the ring
+      // stays empty.
       || (waitingFor.type === "OptionalEffectChoice" && canActForWaitingState)
     );
 
