@@ -3755,7 +3755,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 400.2: the candidate hand cards are hidden information; only the
     // choosing player (or an authorized viewer) receives them. Applies to every
     // WardDiscardChoice, ward included.
-    if let WaitingFor::WardDiscardChoice { player, cards, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::WardDiscardChoice {
+        player,
+        cards,
+        trigger_event,
+        ..
+    } = &mut filtered.waiting_for
+    {
+        // Only the rules engine resumes the instruction using its original cause.
+        *trigger_event = None;
         if !can_view_private_for_player(*player) {
             cards.clear();
         }
@@ -8282,6 +8290,87 @@ mod tests {
                 "authoritative `{prefix}` is untouched"
             );
         }
+    }
+
+    #[test]
+    fn discard_picker_projects_choices_and_keeps_its_resume_event_in_the_save() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::PersistedGameState;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        // Drekavac: “When this creature enters, sacrifice it unless you discard a
+        // noncreature card.” CR 118.12a: the controller can choose to pay the cost.
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let drekavac = scenario.add_real_card(P0, "Drekavac", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+        let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(drekavac).commit();
+        for _ in 0..4 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::UnlessPayment {
+                player: P0,
+                trigger_event: Some(GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }),
+                ..
+            } if *object_id == drekavac
+        ));
+        runner.act(GameAction::PayUnlessCost { pay: true }).unwrap();
+        let state = runner.state();
+        let WaitingFor::WardDiscardChoice {
+            cards,
+            trigger_event:
+                Some(GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                }),
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("the discard selection must carry the entry event for its continuation")
+        };
+        assert_eq!(*object_id, drekavac);
+        assert!(cards.contains(&forest) && cards.contains(&island));
+        for (view, sees_hand) in [
+            (filter_state_for_viewer(state, P0), true),
+            (filter_state_for_viewer(state, P1), false),
+            (filter_state_for_unseated_viewer(state), false),
+        ] {
+            let wire = serde_json::to_value(&view.waiting_for).unwrap();
+            assert_eq!(wire["type"], "WardDiscardChoice");
+            assert!(wire["data"].get("trigger_event").is_none());
+            let WaitingFor::WardDiscardChoice {
+                cards: visible,
+                remaining: 1,
+                ..
+            } = view.waiting_for
+            else {
+                panic!("the public prompt must still select one card")
+            };
+            if sees_hand {
+                assert_eq!(&visible, cards);
+            } else {
+                assert!(visible.is_empty());
+            }
+        }
+        let bytes = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
+        let restored = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        assert_eq!(restored.waiting_for, state.waiting_for);
     }
 
     /// The payment fixture shared by the paused-ability carrier rows: a hidden mana source
