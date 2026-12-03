@@ -2867,17 +2867,19 @@ fn restore_ordinary_target_repair(state: &mut GameState) -> Result<(), Persisted
             if ability_utils::has_departed_target_announcer(state, &slots, &progress) {
                 return Err(invalid());
             }
-            if let WaitingFor::TargetSelection {
-                player,
-                target_slots,
-                selection,
-                ..
-            } = &mut state.waiting_for
-            {
-                *player = actor;
-                *target_slots = slots;
-                *selection = progress;
-            }
+            state.edit_waiting_for(|waiting_for| {
+                if let WaitingFor::TargetSelection {
+                    player,
+                    target_slots,
+                    selection,
+                    ..
+                } = waiting_for
+                {
+                    *player = actor;
+                    *target_slots = slots;
+                    *selection = progress;
+                }
+            });
         }
         WaitingFor::TriggerTargetSelection { selection, .. } if selection.repair.is_some() => {
             let (slots, progress) = with_departure_trigger_target_context(state, |state| {
@@ -2912,15 +2914,17 @@ fn restore_ordinary_target_repair(state: &mut GameState) -> Result<(), Persisted
             })
             .flatten()
             .ok_or_else(invalid)?;
-            if let WaitingFor::TriggerTargetSelection {
-                target_slots,
-                selection,
-                ..
-            } = &mut state.waiting_for
-            {
-                *target_slots = slots;
-                *selection = progress;
-            }
+            state.edit_waiting_for(|waiting_for| {
+                if let WaitingFor::TriggerTargetSelection {
+                    target_slots,
+                    selection,
+                    ..
+                } = waiting_for
+                {
+                    *target_slots = slots;
+                    *selection = progress;
+                }
+            });
         }
         _ => {}
     }
@@ -20040,21 +20044,23 @@ pub(super) fn rebuild_pending_trigger_target_selection_prompt(
     }
     // CR 700.2 / CR 601.2b: per-slot mode labels are display-only and parallel
     // to the slots; keep them only when the rebuilt set still has that shape.
-    let WaitingFor::TriggerTargetSelection {
-        target_slots: prompt_slots,
-        mode_labels: prompt_labels,
-        selection: prompt_selection,
-        ..
-    } = &mut state.waiting_for
-    else {
-        return false;
-    };
-    if prompt_labels.len() != target_slots.len() {
-        prompt_labels.clear();
-    }
-    *prompt_slots = target_slots;
-    *prompt_selection = selection;
-    true
+    state.edit_waiting_for(|waiting_for| {
+        let WaitingFor::TriggerTargetSelection {
+            target_slots: prompt_slots,
+            mode_labels: prompt_labels,
+            selection: prompt_selection,
+            ..
+        } = waiting_for
+        else {
+            return false;
+        };
+        if prompt_labels.len() != target_slots.len() {
+            prompt_labels.clear();
+        }
+        *prompt_slots = target_slots;
+        *prompt_selection = selection;
+        true
+    })
 }
 
 /// CR 601.2c + CR 603.3d + CR 115.6: finish a departed trigger's target step
@@ -20069,7 +20075,7 @@ pub(super) fn complete_departed_trigger_target_step(
 ) -> bool {
     match super::engine_stack::complete_trigger_target_selection(state, selected_slots, events) {
         Ok(waiting_for) => {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             true
         }
         Err(error) => {

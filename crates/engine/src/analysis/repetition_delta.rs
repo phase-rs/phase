@@ -175,6 +175,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "renders every field as JSON, as Effect",
     ),
+    (
+        "StagedBatchDelivery",
+        PositionRead::Fieldwise,
+        "omits destruction_member_index, a derived lookup cache equality skips",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
@@ -259,6 +264,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "cross-type, against a Vec of deferred triggers",
     ),
     ("FaceIndex", PositionRead::Unread, "test-only"),
+    (
+        "StagedBatchDelivery",
+        PositionRead::Fieldwise,
+        "skips destruction_member_index, a derived lookup cache its rendering omits",
+    ),
 ];
 
 /// Foreign types whose `PartialEq` agrees with their `Debug` in both directions, the hashed ones
@@ -302,6 +312,7 @@ pub const FOREIGN_POSITION_EQ: &[&str] = &[
     "NonZeroI64",
     "NonZeroIsize",
     "PhantomData",
+    "Range",
     "Vector",
     "OrdMap",
     "OrdSet",
@@ -544,6 +555,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         entering_aura_authority,
         replacement_may_cost_paused,
         staged_population_parent,
+        // A replacement consult's scratch, installed and restored within one call, so `None`
+        // between actions.
+        replacement_destructions: _,
         deferred_entry_events,
         unsettled_entry_batch_events,
         pending_token_battlefield_entry,
@@ -3164,7 +3178,8 @@ impl AdvanceOperands for PlayerActionKind {
             | Self::Proliferate
             | Self::Investigate
             | Self::Forage
-            | Self::Draw => {}
+            | Self::Draw
+            | Self::FaceDilemma => {}
         }
     }
 }
@@ -4036,6 +4051,7 @@ impl AdvanceOperands for SpellContext {
             parent_target_iteration_members,
             prior_effect_result: _,
             announcing_opponent: _,
+            mode_chooser: _,
             gift_recipient: _,
             additional_cost_paid: _,
             alternative_mana_cost_paid: _,
@@ -5562,9 +5578,17 @@ impl AdvanceOperands for TargetSelectionProgress {
             current_slot: _,
             selected_slots,
             current_legal_targets,
+            repair,
         } = self;
         selected_slots.operands(f);
         offered_targets(current_legal_targets, f);
+        for crate::game::ability_utils::HeldTargetAnswer {
+            position: _,
+            target,
+        } in repair.iter_mut().flat_map(|held| held.iter_mut())
+        {
+            target.operands(f);
+        }
     }
 }
 
@@ -5823,6 +5847,8 @@ impl AdvanceOperands for PendingCast {
             additional_cost_flow: _,
             deferred_required_additional_cost: _,
             additional_cost_queue: _,
+            additional_cost_prompt: _,
+            paying_additional_cost: _,
             additional_cost_source: _,
             additional_cost_payment_mode: _,
             deferred_modal_choice: _,
@@ -6007,6 +6033,7 @@ impl AdvanceOperands for GameEvent {
             | Self::ChosenNumbersRevealed { numbers: _ }
             | Self::PlayerEliminated { player_id: _ }
             | Self::CrimeCommitted { player_id: _ }
+            | Self::FaceDilemmaPlaced { player_id: _ }
             | Self::PlayerPerformedAction {
                 player_id: _,
                 action: _,

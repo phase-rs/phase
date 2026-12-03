@@ -5142,7 +5142,8 @@ fn apply_umbra_armor_replacement(
             }
             ReplacementResult::Prevented => {}
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement_choice_waiting_for(player, state);
+                let waiting_for = replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(waiting_for);
             }
         }
     }

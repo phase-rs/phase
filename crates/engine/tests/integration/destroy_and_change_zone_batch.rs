@@ -4904,7 +4904,12 @@ fn unpaused_sba_iteration_stamp(with_delayed_watcher: bool) {
                         ResolvedTriggerCollection::ConsumeBeforePriority { occurrences } => {
                             Some(occurrences.as_slice())
                         }
-                        ResolvedTriggerCollection::DeferPending { .. } => None,
+                        ResolvedTriggerCollection::DeferPending { .. }
+                        | ResolvedTriggerCollection::Withdraw(_)
+                        | ResolvedTriggerCollection::Rewrite(_)
+                        | ResolvedTriggerCollection::CaptureLki { .. }
+                        | ResolvedTriggerCollection::LinkedExile { .. }
+                        | ResolvedTriggerCollection::BoundaryMark { .. } => None,
                     }
                 }
                 _ => None,

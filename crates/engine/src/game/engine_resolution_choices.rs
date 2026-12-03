@@ -623,9 +623,15 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         && !effects::sacrifice::optional_sacrifice_is_infeasible(state, root)
     {
         if let Some(live) = refreshed_direct_optional_sacrifice_cards(state, root) {
-            if let WaitingFor::EffectZoneChoice { player, cards, .. } = &mut state.waiting_for {
-                *cards = live;
-                state.priority_player = *player;
+            let chooser = state.edit_waiting_for(|waiting_for| match waiting_for {
+                WaitingFor::EffectZoneChoice { player, cards, .. } => {
+                    *cards = live;
+                    Some(*player)
+                }
+                _ => None,
+            });
+            if let Some(chooser) = chooser {
+                state.priority_player = chooser;
             }
         }
         return Ok(DepartureSettlement::NotSettled);
@@ -657,9 +663,9 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         None => (None, Vec::new(), None),
     };
     effects::restore_continuation_trigger_firing(state, trigger_firing);
-    state
-        .player_actions_this_way
-        .remove(&(ability.controller, PlayerActionKind::AcceptedOptionalEffect));
+    effects::edit_player_actions_this_way(state, |actions| {
+        actions.remove(&(ability.controller, PlayerActionKind::AcceptedOptionalEffect))
+    });
     super::engine_payment_choices::set_active_priority(state);
     state.push_optional_effect_frame(OptionalEffectFrame {
         ability,

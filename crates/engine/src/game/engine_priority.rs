@@ -225,7 +225,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
     }
     // CR 603.2c: the answered action's announcement already claimed this
     // `SpellCast`, so settle queues it once and this pass's scan skips it.
-    state.waiting_for = wait.clone();
+    state.set_waiting_for(wait.clone());
     if !settle_pending_resolution_completion(state, events) {
         return Ok(state.waiting_for.clone());
     }

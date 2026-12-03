@@ -10635,7 +10635,7 @@ pub struct PendingBatchZoneMoveRequest {
 /// existing per-member loop and drain remain its authority. `Some` is created
 /// only when a batch is admitted to the staged driver and then owns the whole
 /// lifecycle for that batch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StagedBatchDelivery {
     pub stage: BatchDeliveryStage,
     /// Delivery order. A positioned mass placement expands merged members
@@ -10693,6 +10693,34 @@ impl PartialEq for StagedBatchDelivery {
             && *arrangement_cursor == other.arrangement_cursor
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
+    }
+}
+
+/// Renders what `PartialEq` compares; the lookup cache is neither.
+impl std::fmt::Debug for StagedBatchDelivery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            stage,
+            members,
+            cursor,
+            asking,
+            arrangements,
+            arrangement_cursor,
+            population_devour_snapshot,
+            replacement_destructions,
+            destruction_member_index: _,
+        } = self;
+        formatter
+            .debug_struct("StagedBatchDelivery")
+            .field("stage", stage)
+            .field("members", members)
+            .field("cursor", cursor)
+            .field("asking", asking)
+            .field("arrangements", arrangements)
+            .field("arrangement_cursor", arrangement_cursor)
+            .field("population_devour_snapshot", population_devour_snapshot)
+            .field("replacement_destructions", replacement_destructions)
+            .finish()
     }
 }
 

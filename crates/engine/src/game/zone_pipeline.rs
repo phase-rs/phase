@@ -6058,12 +6058,10 @@ pub(crate) fn admit_staged_state_based_deaths(
         settled_deaths: None,
     });
     // CR 704.3: an old combat-assignment prompt is not a replacement child.
-    let previous_waiting = std::mem::replace(
-        &mut state.waiting_for,
-        WaitingFor::Priority {
-            player: state.active_player,
-        },
-    );
+    let previous_waiting = state.waiting_for.clone();
+    state.set_waiting_for(WaitingFor::Priority {
+        player: state.active_player,
+    });
     let boundary = state.resolution_stack.capture_child_boundary();
     match run_staged_batch(state, &mut owner, events, event_start) {
         StagedStop::Paused | StagedStop::Arranging => {
@@ -6077,7 +6075,7 @@ pub(crate) fn admit_staged_state_based_deaths(
             settle_batch_owner(state, owner, deferred_events, &mut scoped_events);
             events.truncate(event_start);
             events.extend(scoped_events);
-            state.waiting_for = previous_waiting;
+            state.set_waiting_for(previous_waiting);
             StagedFamilyOutcome::Settled
         }
     }

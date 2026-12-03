@@ -125,11 +125,11 @@ fn restore_rebuilt_fanout_mode_labels(state: &mut GameState, old: FanoutModeLabe
     labels.extend(
         (0..slots.len() - labels.len()).map(|offset| old_tail.get(offset).cloned().flatten()),
     );
-    match &mut state.waiting_for {
+    state.edit_waiting_for(|waiting_for| match waiting_for {
         WaitingFor::TargetSelection { mode_labels, .. }
         | WaitingFor::TriggerTargetSelection { mode_labels, .. } => *mode_labels = labels,
         _ => unreachable!("the continued target prompt was matched above"),
-    }
+    });
 }
 
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
@@ -2174,9 +2174,9 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
         // (`engine_priority`), not inference here, is the fix for that case.
         None => super::engine::living_priority_seat(state),
     };
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: next_player,
-    };
+    });
     // CR 117.3b + CR 117.3c + CR 117.5: hand the owed seat back. A drop with no
     // carried recipient returns `None`; the ordinary settlement above stands.
     recipient.map(|_| next_player)
@@ -2339,31 +2339,35 @@ fn reconcile_cast_announcing_election_after_departure(
                         if keyed {
                             // Feasibility was checked independently. Unproved
                             // replay is not a reason to discard this proposal.
-                            if let WaitingFor::ChooseAnnouncingOpponent {
-                                candidates: offered,
-                                ..
-                            } = &mut state.waiting_for
-                            {
-                                *offered = candidates;
-                            }
+                            state.edit_waiting_for(|waiting_for| {
+                                if let WaitingFor::ChooseAnnouncingOpponent {
+                                    candidates: offered,
+                                    ..
+                                } = waiting_for
+                                {
+                                    *offered = candidates;
+                                }
+                            });
                             return DepartureResume::Settled;
                         }
                     }
                 }
             }
             _ => {
-                let WaitingFor::ChooseAnnouncingOpponent {
-                    candidates: ballot_candidates,
-                    resume_target_prefix,
-                    ..
-                } = &mut state.waiting_for
-                else {
-                    unreachable!("the announcing election was only inspected");
-                };
-                *ballot_candidates = candidates;
-                resume_target_prefix.get_or_insert_with(
-                    ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
-                );
+                state.edit_waiting_for(|waiting_for| {
+                    let WaitingFor::ChooseAnnouncingOpponent {
+                        candidates: ballot_candidates,
+                        resume_target_prefix,
+                        ..
+                    } = waiting_for
+                    else {
+                        unreachable!("the announcing election was only inspected");
+                    };
+                    *ballot_candidates = candidates;
+                    resume_target_prefix.get_or_insert_with(
+                        ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
+                    );
+                });
                 return DepartureResume::Settled;
             }
         }
@@ -2425,9 +2429,11 @@ fn keep_prompt_with_reelected_ability(
             link.context.announcing_opponent = Some(replacement);
         }
     });
-    if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        *pending_cast.ability = ability;
-    }
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::TargetSelection { pending_cast, .. } = waiting_for {
+            *pending_cast.ability = ability;
+        }
+    });
     DepartureResume::Settled
 }
 
@@ -2650,7 +2656,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 return DepartureResume::Settled;
             };
             pending_cast.deferred_target_selection = true;
-            state.waiting_for = WaitingFor::ChooseAnnouncingOpponent {
+            state.set_waiting_for(WaitingFor::ChooseAnnouncingOpponent {
                 player: controller,
                 candidates,
                 choice_index: choice.index,
@@ -2658,7 +2664,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 target_type: choice.target_type,
                 pending_cast,
                 resume_target_prefix: Some(receipt),
-            };
+            });
             return DepartureResume::Settled;
         }
 
@@ -2723,13 +2729,13 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     } else {
         Vec::new()
     };
-    state.waiting_for = WaitingFor::TargetSelection {
+    state.set_waiting_for(WaitingFor::TargetSelection {
         player,
         pending_cast,
         target_slots,
         mode_labels,
         selection,
-    };
+    });
     DepartureResume::Settled
 }
 
@@ -2781,7 +2787,7 @@ fn try_departure_announcement_tail(
     let lifecycle = super::lifecycle::enter_action_frame();
     match complete(state, events) {
         Ok(waiting_for) => {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             lifecycle.commit_into_parent();
         }
         Err(error) => {
@@ -2830,7 +2836,7 @@ fn cancel_after_failed_rebuild(
                 WaitingFor::Priority { player }
             }
         };
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
     if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         DepartureResume::AnnouncementTail { events_from }
     } else {

@@ -1213,7 +1213,7 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
                 && announcer_election.is_some() == persisted_election.is_some()
                 && live_receipt == receipt =>
             {
-                state.waiting_for = *prompt;
+                state.set_waiting_for(*prompt);
                 return Ok(());
             }
             _ => {

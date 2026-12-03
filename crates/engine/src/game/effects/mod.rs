@@ -28634,12 +28634,14 @@ fn token_run_consumer(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
 /// first-publish order and without duplicates (a re-delivered id is not
 /// re-added).
 fn extend_token_population(state: &mut GameState, set: TrackedSetId, created: &[ObjectId]) {
-    let members = state.tracked_object_sets.entry(set).or_default();
-    for id in created {
-        if !members.contains(id) {
-            members.push(*id);
+    crate::game::ledger::rewrite_tracked_set(state, set, |row| {
+        let members = row.members.get_or_insert_with(Vec::new);
+        for id in created {
+            if !members.contains(id) {
+                members.push(*id);
+            }
         }
-    }
+    });
 }
 
 /// CR 111.1 + CR 608.2c + CR 614.1a + CR 614.6 + CR 616.1: publish the tokens

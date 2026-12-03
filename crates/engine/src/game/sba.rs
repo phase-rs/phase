@@ -1301,10 +1301,8 @@ fn perform_creature_deaths(
         return;
     }
     // Scalar path: a death no replacement can pause needs no retained batch owner.
-    // CR 701.19a: Route a single death (or a rolled-back, choice-bearing batch)
-    // through the replacement pipeline so regeneration shields can intercept
-    // destruction. The synchronous multi-object path above keeps co-dying
-    // replacement sources alive through all consultations.
+    // CR 701.19a: each death still goes through the replacement pipeline, so a
+    // regeneration shield can intercept its destruction.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();

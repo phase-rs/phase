@@ -3244,21 +3244,23 @@ pub(crate) fn restore_conspire_payment_origin(state: &mut GameState) {
 }
 
 pub(crate) fn restore_additional_cost_prompt_key(state: &mut GameState) {
-    if let WaitingFor::OptionalCostChoice {
-        origin,
-        cost: AdditionalCost::Optional { .. },
-        pending_cast,
-        ..
-    } = &mut state.waiting_for
-    {
-        if pending_cast.additional_cost_prompt.is_none() {
-            pending_cast.additional_cost_prompt = pending_cast
-                .additional_cost_queue
-                .first()
-                .filter(|instance| instance.origin == *origin)
-                .map(AdditionalCostInstance::key);
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::OptionalCostChoice {
+            origin,
+            cost: AdditionalCost::Optional { .. },
+            pending_cast,
+            ..
+        } = waiting_for
+        {
+            if pending_cast.additional_cost_prompt.is_none() {
+                pending_cast.additional_cost_prompt = pending_cast
+                    .additional_cost_queue
+                    .first()
+                    .filter(|instance| instance.origin == *origin)
+                    .map(AdditionalCostInstance::key);
+            }
         }
-    }
+    });
 }
 
 pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(), String> {
@@ -6781,9 +6783,9 @@ pub(super) fn answer_spell_sacrifice_consult(
         unreachable!("a spell sacrifice consult requires a parked batch");
     };
     batch.deliveries.push_back(outcome);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     resume_sacrifice_for_cost(state, events, cost_event_start)
 }
 

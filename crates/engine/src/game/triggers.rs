@@ -7554,7 +7554,7 @@ pub(crate) fn restamp_collected_occurrence_copies(state: &mut GameState, events:
             claim.event = stamped.clone();
         }
     }
-    for context in &mut state.deferred_triggers {
+    rewrite_deferred(state, 0.., |_, context| {
         for event in context
             .trigger_events
             .iter_mut()
@@ -7563,7 +7563,7 @@ pub(crate) fn restamp_collected_occurrence_copies(state: &mut GameState, events:
         {
             restamp_occurrence_copy(event, &departures);
         }
-    }
+    });
 }
 
 fn same_zone_change_occurrence(left: &GameEvent, right: &GameEvent) -> bool {
@@ -17699,7 +17699,7 @@ pub(crate) fn finish_departed_settlement_seat(state: &mut GameState) {
         return;
     }
     if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = WaitingFor::Priority { player: recipient };
+        state.set_waiting_for(WaitingFor::Priority { player: recipient });
     }
     state.pending_trigger_construction_priority_recipient = None;
 }
@@ -56224,7 +56224,8 @@ pub mod tests {
         // (ii) a targetless parked observer is placed, then the seat is handed back.
         let mut state = setup();
         let parked = make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0));
-        state.deferred_triggers = vec![parked];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![parked]);
         state.waiting_for = default_wf.clone();
         let mut events = Vec::new();
         let returned = run_post_action_pipeline_after_settlement_answer(
@@ -68366,12 +68367,18 @@ pub mod tests {
     fn finisher_span_join_marks_the_observer_underway_and_resumed_span_does_not() {
         use TriggerPlacementProcess::{Fresh, UnderWay};
         let (mut state, earlier, observer) = carrier_with_first_ability();
-        state.deferred_triggers = vec![earlier, observer];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                earlier, observer,
+            ]);
         queue_construction_span(&mut state, &[], 0, ConstructionSpanOwner::Finisher);
         assert_eq!(queued_processes(&state), vec![UnderWay, UnderWay]);
 
         let (mut state, earlier, observer) = carrier_with_first_ability();
-        state.deferred_triggers = vec![earlier, observer];
+        state.deferred_triggers =
+            crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                earlier, observer,
+            ]);
         queue_resumed_construction_span(&mut state, &[], 0);
         assert_eq!(queued_processes(&state), vec![Fresh, Fresh]);
     }
@@ -68388,7 +68395,10 @@ pub mod tests {
             ConstructionSpanOwner::EnclosingWindow,
         ] {
             let (mut state, earlier, observer) = carrier_with_first_ability();
-            state.deferred_triggers = vec![earlier];
+            state.deferred_triggers =
+                crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                    earlier,
+                ]);
             queue_mode_choice_span(&mut state, &[], 0, owner);
             assert_eq!(queued_processes(&state), vec![UnderWay], "{owner:?}");
             state.deferred_triggers.push(observer);
@@ -68416,7 +68426,10 @@ pub mod tests {
             ConstructionSpanOwner::Finisher,
             ConstructionSpanOwner::EnclosingWindow,
         ] {
-            state.deferred_triggers = vec![context.clone()];
+            state.deferred_triggers =
+                crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                    context.clone(),
+                ]);
             queue_mode_choice_span(&mut state, &[], 0, owner);
             assert_eq!(queued_processes(&state), vec![Fresh], "park {owner:?}");
             queue_construction_span(&mut state, &[], 0, owner);
