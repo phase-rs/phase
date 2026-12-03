@@ -49,12 +49,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("keeps a shared base sheen beneath all three foil sweeps", () => {
-  const bases = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?\s*\{([^{}]*)\}/g,
-  )];
-  expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
-  const sheen = bases[0][2].match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
+it("keeps the shared base sheen on Standard and Surge", () => {
+  const sheen = rule(".card-foil-overlay").match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
   expect(sheen).not.toBeNull();
   const alphas = [...sheen![1].matchAll(/#[\da-f]{6}([\da-f]{2})\b/gi)]
     .map(([, alpha]) => Number.parseInt(alpha, 16));
@@ -63,30 +59,18 @@ it("keeps a shared base sheen beneath all three foil sweeps", () => {
     expect(alphas[index]).toBeGreaterThanOrEqual(original * 2.5);
     expect(alphas[index]).toBeLessThanOrEqual(original * 3);
   }
-  for (const declarations of [...bases.map(([, , css]) => css), rule('.card-foil-overlay[data-card-foil="surge"]::before')]) {
-    expect(declarations).toMatch(/background(?:-image)?:[^;]*var\(--foil-sheen\)/);
-  }
+  expect(rule('.card-foil-overlay.foil-standard')).toContain("background-image: var(--foil-sheen)");
+  expect(rule('.card-foil-overlay[data-card-foil="surge"]::before')).toContain("background: var(--foil-sheen)");
 });
 
-it("places the whole sweep beyond the card at both wrap endpoints for Standard and Etched", () => {
-  const sweeps = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?::before\s*\{([^{}]*)\}/g,
-  )];
-  expect(sweeps.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
-  expect(sweeps[0][2]).toContain("background-size: 400% 400%");
-  expect(sweeps[0][2]).toContain("background-position: var(--foil-position) var(--foil-position)");
-  for (const [, , declarations] of sweeps) {
-    const gradient = declarations.match(/background(?:-image)?:\s*linear-gradient\((\d+)deg,([^;]+)\);/);
-    expect(gradient).not.toBeNull();
-    const [, angle, stops] = gradient!;
-    // The gradient advances down and right, so simultaneous endpoint
-    // positions only sample its first or last quarter at any aspect ratio.
-    expect(Number(angle)).toBeGreaterThanOrEqual(90);
-    expect(Number(angle)).toBeLessThanOrEqual(180);
-    const [start, end] = [...stops.matchAll(/transparent (\d+)%/g)].map(([, percent]) => Number(percent));
-    expect(start).toBeGreaterThan(25);
-    expect(end).toBeLessThan(75);
-  }
+it("places the Standard sweep beyond the card at both wrap endpoints", () => {
+  const sweep = rule('.card-foil-overlay.foil-standard::before');
+  expect(sweep).toContain("background-size: 400% 400%");
+  expect(sweep).toContain("background-position: var(--foil-position) var(--foil-position)");
+  // Simultaneous endpoint positions sample the first or last quarter.
+  const [start, end] = [...sweep.matchAll(/transparent (\d+)%/g)].map(([, percent]) => Number(percent));
+  expect(start).toBeGreaterThan(25);
+  expect(end).toBeLessThan(75);
 });
 
 function rule(selector: string) {
@@ -179,13 +163,64 @@ it("keeps the Surge strokes and one fixed patch visible under reduced motion", (
   }
 });
 
-it("keeps the Standard and Etched sheen visible under reduced motion", () => {
-  const reduced = stylesheet.match(/^@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)^\}/m)?.[1];
-  expect(reduced).toMatch(/\.card-foil-overlay\[data-foil-motion\]\s*\{[^}]*opacity: \.7;/);
-  expect(reduced).toMatch(
-    /\.card-foil-overlay:not\(\[data-card-foil="surge"\]\)::before,\s*\.card-foil-overlay:not\(\[data-card-foil="surge"\]\) > span\s*\{\s*display: none;/,
-  );
-  expect(reduced).not.toMatch(/background|--foil-sheen/);
+it("scopes the static Standard wash and hides only its moving decorations", () => {
+  expect(rule('.card-foil-overlay[data-foil-motion="static"]')).toContain("--foil-motion-opacity: .7;");
+  expect(rule('.card-foil-overlay[data-foil-motion="static"] > .foil-pointer-glint')).toContain("display: none;");
+  expect(stylesheet).not.toMatch(/\.card-foil-overlay:not\([^\n]+\) > span/);
+});
+
+const fracture = face("4421ab7d-6d9b-4edd-b5a0-53a8ed84da6f", "be305eb6-13b6-4b5d-9ca0-2dd4cafd0ac7",
+  "fra", "413", { foil: "fracture" }, "b/e", "1790137202");
+const galaxy = face("f1750962-a87c-49f6-b731-02ae971ac6ea", "4a3a4070-18e8-4f5e-bf64-a191ddf3210e",
+  "unf", "528", { foil: "galaxy" }, "4/a", "1783920341");
+const etched = face("c749f23c-40c0-4159-b84c-a70cbb062c14", "565b0c50-4754-4867-a38d-e7d6b6475793",
+  "cmm", "460", "etched", "5/6", "1783915574");
+
+it.each([
+  ["fracture", "Emrakul, the Exigent Doom", fracture, [
+    "foil-fracture-lines", "foil-fracture-facets", "foil-fracture-spark", "foil-fracture-bloom",
+  ]],
+  ["galaxy", "Hallowed Fountain", galaxy, [
+    "foil-galaxy-tint", "foil-galaxy-stars-a", "foil-galaxy-stars-b", "foil-galaxy-flare", "foil-galaxy-bloom",
+  ]],
+  ["etched", "Grand Abolisher", etched, [
+    "foil-etched-matte", "foil-etched-frost", "foil-etched-metal", "foil-etched-glitter", "foil-etched-bloom",
+  ]],
+] as const)("paints the ordered %s layers only after the exact face decodes", async (recipe, name, ownerFace, layers) => {
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const { src } = ownerFace.source;
+  render(<CardFoilImage src={src} ownerFace={ownerFace} alt={name} />);
+  const image = screen.getByRole("img", { name });
+  imageState(image, witness.source.src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBeNull();
+  expect(decode).not.toHaveBeenCalled();
+
+  imageState(image, src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBe(recipe);
+  expect([...image.nextElementSibling!.children].map((layer) => layer.classList.item(0))).toEqual(layers);
+
+  imageState(image, src, false);
+  Object.defineProperty(image, "complete", { value: true });
+  await act(async () => fireEvent.error(image));
+  expect(finishOf(image)).toBeNull();
+});
+
+it.each(["future-treatment", "constructor"])("uses the Standard recipe for unknown display key %s after exact paint", async (key) => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const ownerFace = {
+    ...witness,
+    printing: { ...witness.printing, resolved_finish: { foil: key } as unknown as CardPrinting["resolved_finish"] },
+  };
+  render(<CardFoilImage src={witness.source.src} ownerFace={ownerFace} alt="Eternal Witness" />);
+  const image = screen.getByRole("img", { name: "Eternal Witness" });
+  expect(finishOf(image)).toBeNull();
+  imageState(image, witness.source.src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBe(key);
+  expect(image.nextElementSibling?.classList.contains("foil-standard")).toBe(true);
+  expect(image.nextElementSibling?.firstElementChild?.className).toBe("foil-pointer-glint");
 });
 
 it("spreads sequential object IDs across phases and periods and preserves timing across renders", async () => {
