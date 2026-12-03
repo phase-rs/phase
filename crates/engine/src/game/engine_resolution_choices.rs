@@ -935,10 +935,12 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
 ///   is answered with no selection through its own handler, so the resolution
 ///   goes on exactly as after an answer, such as with the next ballot of a vote.
 ///
-/// Other families own their prompts and are left to their own settlements: a
-/// per-player or per-category iteration, a reciprocal pair, and a
-/// resolution-time object choice (see
-/// [`settle_resolution_object_choice_after_departure`]). Reports whether it
+/// Other families' prompts are left alone. A per-player iteration and an
+/// untargeted `TargetOnly` object choice have their own departure handling (see
+/// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
+/// and [`settle_resolution_object_choice_after_departure`]). A per-category
+/// iteration, a reciprocal pair, and a resolution-time choice of a counter
+/// recipient, counter kind or sticker recipient have none. Reports whether it
 /// settled, so a departed controller's spell it continued is not retired as
 /// eliminated. `departure_sweep` is the span of `events` the departure's own
 /// CR 800.4a object sweep produced, so an object an earlier settlement moved
@@ -959,9 +961,9 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     // A resolution-time object choice ("choose a creature you control") parks
-    // its own head, which `settle_resolution_object_choice_after_departure`
-    // re-runs against the live objects; an empty answer here would bind
-    // nothing to that head instead.
+    // its own head, and an empty answer here would bind nothing to it. An
+    // untargeted `TargetOnly` head is re-run against the live objects by
+    // `settle_resolution_object_choice_after_departure`.
     if !super::players::is_alive(state, *player)
         || state.active_per_player_zone_choice().is_some()
         || state.active_per_category_zone_choice().is_some()
