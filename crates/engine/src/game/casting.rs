@@ -935,6 +935,7 @@ enum CastingMode {
 
 #[derive(Debug, Clone)]
 struct PreparedSpellCast {
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     object_id: ObjectId,
     card_id: CardId,
     /// The spell's ability definition. `None` for permanent spells with no
@@ -3754,6 +3755,7 @@ fn begin_emerge_cost_before_targets(
         distribute,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -12143,6 +12145,7 @@ fn prepare_spell_cast_announced_inner(
 
     let origin_zone = obj.zone;
     Ok(PreparedSpellCast {
+        linked_exile: Vec::new(),
         object_id,
         card_id: obj.card_id,
         ability_def,
@@ -22373,6 +22376,7 @@ fn pending_cast_from_prepared(
         .as_ref()
         .and_then(|a| a.distribute.clone());
     pending.origin_zone = prepared.origin_zone;
+    pending.linked_exile.clone_from(&prepared.linked_exile);
     pending.payment_mode = prepared.payment_mode;
     pending
 }
@@ -22416,7 +22420,7 @@ pub(super) fn keyword_spell_target_slot(
 fn continue_with_prepared(
     state: &mut GameState,
     player: PlayerId,
-    prepared: PreparedSpellCast,
+    mut prepared: PreparedSpellCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 601.2e + CR 701.68a: even the minimum Blight X needs a controlled
@@ -22445,6 +22449,11 @@ fn continue_with_prepared(
     // CR 601.2a + CR 110.4: a cast still waiting for its per-type slot never
     // reaches announcement or payment.
     ensure_graveyard_slot_announced(&prepared)?;
+    prepared.linked_exile = super::exile_links::paired_suppliers_for_play(
+        state,
+        prepared.object_id,
+        prepared.origin_zone,
+    );
     if prepared.ability_def.is_none() {
         let obj = state.objects.get(&prepared.object_id);
         let is_aura = obj
@@ -22505,6 +22514,7 @@ fn continue_with_prepared(
                     ability_def.distribute.clone(),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22537,6 +22547,9 @@ fn continue_with_prepared(
             pending_modal.distribute = ability_def.distribute.clone();
             pending_modal.target_constraints = target_constraints;
             pending_modal.origin_zone = prepared.origin_zone;
+            pending_modal
+                .linked_exile
+                .clone_from(&prepared.linked_exile);
             pending_modal.payment_mode = prepared.payment_mode;
             // CR 700.2e: the mode-choice prompt is routed to the modal's
             // chooser (the controller for standard modals; the opponent for
@@ -22632,6 +22645,7 @@ fn continue_with_prepared(
                     prepared.cast_timing_permission,
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22690,6 +22704,7 @@ fn continue_with_prepared(
                     prepared.cast_timing_permission,
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22733,6 +22748,7 @@ fn continue_with_prepared(
             player,
             splice_eligible,
             prepared.alternative_cost_keyword.clone(),
+            prepared.linked_exile,
         ));
     }
 
@@ -22797,6 +22813,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22823,6 +22840,7 @@ fn continue_with_prepared(
                 .map(|ability| ability.target_constraints.clone())
                 .unwrap_or_default();
             pending_x.origin_zone = prepared.origin_zone;
+            pending_x.linked_exile.clone_from(&prepared.linked_exile);
             pending_x.payment_mode = prepared.payment_mode;
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
@@ -22855,6 +22873,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22885,6 +22904,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22935,6 +22955,7 @@ fn continue_with_prepared(
                     .as_ref()
                     .and_then(|a| a.distribute.clone());
                 pending.origin_zone = prepared.origin_zone;
+                pending.linked_exile.clone_from(&prepared.linked_exile);
                 pending.payment_mode = prepared.payment_mode;
                 pending.target_constraints = target_constraints;
                 pending.deferred_target_selection = true;
@@ -22973,6 +22994,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23002,6 +23024,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23042,6 +23065,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -23065,6 +23089,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -23108,6 +23133,7 @@ fn continue_with_prepared(
                 prepared.cast_timing_permission,
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23144,6 +23170,7 @@ fn continue_with_prepared(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -23284,6 +23311,7 @@ fn continue_with_no_ability(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )

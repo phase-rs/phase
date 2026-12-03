@@ -190,6 +190,7 @@ pub(crate) fn handle_select_modes(
         pending_x.cast_timing_permission = pending.cast_timing_permission;
         pending_x.distribute = pending.distribute;
         pending_x.origin_zone = pending.origin_zone;
+        pending_x.linked_exile = pending.linked_exile;
         pending_x.payment_mode = pending.payment_mode;
         pending_x.deferred_target_selection = true;
         pending_x.chosen_modes = sorted_indices.clone();
@@ -310,6 +311,7 @@ pub(crate) fn handle_select_modes(
         pending_sel.alternative_cost_keyword = pending.alternative_cost_keyword.clone();
         pending_sel.casting_permission_index = pending.casting_permission_index;
         pending_sel.origin_zone = pending.origin_zone;
+        pending_sel.linked_exile = pending.linked_exile;
         pending_sel.additional_cost_flow = pending.additional_cost_flow;
         pending_sel.deferred_target_selection = pending.deferred_target_selection;
         pending_sel.chosen_modes = sorted_indices.clone();
