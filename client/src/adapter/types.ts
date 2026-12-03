@@ -4066,7 +4066,8 @@ export type StackResolutionOutcome =
   | "Resolved"
   | "AllTargetsIllegal"
   | "InterveningIfFalse"
-  | "NoLegalTarget";
+  | "NoLegalTarget"
+  | "Countered";
 
 export type GameEvent =
   | { type: "GameStarted" }

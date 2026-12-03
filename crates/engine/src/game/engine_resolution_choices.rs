@@ -12607,6 +12607,9 @@ pub(crate) fn run_batch_completion(
             crate::game::meld::finish_deferred_meld_resolution(state, source_id, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
+        BatchCompletion::CounterDelivery {
+            victim, population, ..
+        } => effects::counter::resume_counter_delivery(state, victim, *population, events),
         BatchCompletion::DestroyPopulationSettled {
             ability,
             settled_destroyed,

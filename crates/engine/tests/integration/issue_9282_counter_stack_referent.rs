@@ -3,7 +3,7 @@
 //! A spell's own cast trigger
 //! (storm, cascade, "when you cast this spell") is a different stack object that
 //! only shares the spell as its source, so countering the spell leaves it there.
-//! The ward rows never assert the id a `SpellCountered` event carries.
+//! The ward activation row distinguishes the triggering referent from the stack entry that was countered.
 
 use crate::support::shared_card_db;
 use engine::game::rehydrate_game_from_card_db;
@@ -12,7 +12,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     ActionResult, CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor,
 };
@@ -31,8 +31,7 @@ const NETHER_VOID: &str =
     "Whenever a player casts a spell, counter it unless that player pays {3}.";
 const UNSUBSTANTIATE: &str = "Return target spell or creature to its owner's hand.";
 const PINGER: &str = "{T}: This creature deals 1 damage to any target.";
-const MOGG_MOB: &str =
-    "Sacrifice this creature: It deals 3 damage divided as you choose among one, two, or three targets.";
+const MOGG_MOB: &str = "Sacrifice this creature: It deals 3 damage divided as you choose among one, two, or three targets.";
 const ULAMOG: &str = "When you cast this spell, destroy target permanent.\nIndestructible\nAnnihilator 4 (Whenever this creature attacks, defending player sacrifices four permanents of their choice.)\nWhen Ulamog is put into a graveyard from anywhere, its owner shuffles their graveyard into their library.";
 const BATTLEMAGE: &str = "Kicker {G} and/or {1}{U}\nWhen you cast this spell, if it was kicked with its {G} kicker, exile target artifact or enchantment an opponent controls.\nWhen you cast this spell, if it was kicked with its {1}{U} kicker, return target creature an opponent controls to its owner's hand.";
 
@@ -1072,8 +1071,14 @@ fn choose_targets_until_settled(runner: &mut GameRunner, target: ObjectId) {
 #[test]
 fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
     let mut sc = scenario();
-    let pinger = sc.add_creature_from_oracle(P0, "Pinger", 1, 1, PINGER).id();
-    let warded = warded(&mut sc);
+    let pinger = sc.add_real_card(
+        P0,
+        "Prodigal Sorcerer",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let warded = sc.add_creature_from_oracle(P1, "Adrix and Nev, Twincasters", 2, 2,
+        "Ward {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)\nIf one or more tokens would be created under your control, twice that many of those tokens are created instead.").id();
     let mut runner = build(sc);
     runner
         .act(GameAction::ActivateAbility {
@@ -1099,7 +1104,25 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
         "the ward trigger waits above the ability"
     );
 
-    resolve_wards(&mut runner, warded);
+    let ward_entry = runner.state().stack.back().unwrap().id;
+    let trace = resolve_top_entry(&mut runner);
+    assert!(trace.events.iter().any(|event| matches!(event, GameEvent::SpellCountered { object_id, countered_by, .. } if *object_id == pinger && *countered_by == warded)));
+    let receipts: Vec<_> = trace
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        receipts,
+        [
+            (ability, StackResolutionOutcome::Countered),
+            (ward_entry, StackResolutionOutcome::Resolved)
+        ]
+    );
+    assert!(runner.state().objects[&pinger].tapped);
     assert!(!on_stack(&runner, ability), "ward countered the ability");
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&warded].damage_marked, 0);

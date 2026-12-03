@@ -6445,7 +6445,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.logEntries).toEqual(logEntries);
   });
 
-  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", undefined] as const)(
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
     "guest forwards StackResolved outcome %s unchanged", async (outcome) => {
       const { peer } = createFakePeer();
       const conn = new FakeDataConnection();

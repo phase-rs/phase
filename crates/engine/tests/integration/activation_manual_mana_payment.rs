@@ -4630,10 +4630,29 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
         "the pinned {{R}} paid the {{1}}"
     );
 
-    act(&mut runner, GameAction::PayUnlessCost { pay: true });
+    let mut events = runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .unwrap()
+        .events;
     while !runner.state().stack.is_empty() {
-        pass(&mut runner);
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
     }
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::SpellCountered {object_id, ..} if *object_id == bears)
+    ));
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == bears => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     assert!(
         in_zone(&runner, bears, Zone::Battlefield),
         "Mana Leak's {{3}} was paid"

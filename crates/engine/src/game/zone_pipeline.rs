@@ -1930,7 +1930,7 @@ impl PausedMoveOwner {
 /// Internal batch-loop result carrying the one logical zone-change owner until
 /// its true completion. A pause moves that exact owner into
 /// `PendingBatchDeliveries`, rather than reconstructing a tail-only group.
-enum BatchDeliveryResult {
+pub(crate) enum BatchDeliveryResult {
     Done(Box<LogicalZoneChangeGroup>),
     /// The exact checked boundary of the parked owner.
     NeedsChoice(crate::types::game_state::ParkedBatchOwner),
@@ -1967,10 +1967,20 @@ pub(crate) fn move_objects_simultaneously(
     reqs: Vec<ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
 ) -> SimultaneousMoveResult {
-    match deliver_simultaneous_batch(state, reqs, Vec::new(), None, &mut None, None, None, events) {
+    match move_objects_returning_group(state, reqs, events) {
         BatchDeliveryResult::Done(_) => SimultaneousMoveResult::Done,
         BatchDeliveryResult::NeedsChoice(parked) => SimultaneousMoveResult::NeedsChoice(parked),
     }
+}
+
+/// Keep the owning group on either result, for an instruction which must
+/// discharge a member obligation before it advances to its next request.
+pub(crate) fn move_objects_returning_group(
+    state: &mut GameState,
+    reqs: Vec<ZoneMoveRequest>,
+    events: &mut Vec<GameEvent>,
+) -> BatchDeliveryResult {
+    deliver_simultaneous_batch(state, reqs, Vec::new(), None, &mut None, None, None, events)
 }
 
 /// CR 603.10a + CR 616.1: As [`move_objects_simultaneously`], but runs a typed
@@ -6757,7 +6767,8 @@ fn settle_batch_owner(
         ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
         None
         | Some(
-            BatchCompletion::RecordInstructionZoneResult { .. }
+            BatchCompletion::CounterDelivery { .. }
+            | BatchCompletion::RecordInstructionZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }

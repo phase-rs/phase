@@ -9408,6 +9408,73 @@ impl PendingBatchDeliveries {
         )
     }
 
+    fn validate_counter_delivery(&self) -> Result<(), String> {
+        let Some(BatchCompletion::CounterDelivery {
+            group_id,
+            victim,
+            destination,
+            population,
+        }) = &self.completion
+        else {
+            return Ok(());
+        };
+        let pin = victim.identity();
+        if *group_id != self.logical_zone_change_group.logical_group_id
+            || self.remaining.iter().any(|id| *id != pin.object_id)
+            || !matches!(
+                destination,
+                Zone::Graveyard | Zone::Exile | Zone::Hand | Zone::Library
+            )
+            || !matches!(
+                population.kind,
+                EffectKind::Counter | EffectKind::CounterAll
+            )
+        {
+            return Err("counter delivery has an incompatible logical owner".into());
+        }
+        if matches!(population.kind, EffectKind::Counter)
+            && (!population.remaining.is_empty() || population.countered.len() != 1)
+        {
+            return Err("single counter owns more than one victim".into());
+        }
+        if !population
+            .countered
+            .last()
+            .is_some_and(|(id, _)| *id == pin.object_id)
+        {
+            return Err("counter delivery does not name its last canceled spell".into());
+        }
+        let mut selected = HashSet::new();
+        if !population
+            .countered
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(population.remaining.iter().map(|target| target.id()))
+            .all(|id| selected.insert(id))
+        {
+            return Err("counter population repeats a selected entry".into());
+        }
+        if let Some(staged) = &self.staged {
+            if !matches!(staged.members.as_slice(), [member] if member.identity == pin
+                && member.expected_origin.is_none_or(|origin| origin == Zone::Stack)
+                && member.request.destination == *destination
+                && matches!(member.request.cause, PendingBatchZoneChangeCause::Effect { source }
+                    if source == population.source_id))
+            {
+                return Err("counter delivery disagrees with its staged member".into());
+            }
+        } else if let Some(current) = &self.paused_current {
+            if current.member != pin
+                || !matches!(&current.expected_event,
+                ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                    if *object_id == pin.object_id && to == destination)
+            {
+                return Err("counter delivery disagrees with its paused member".into());
+            }
+        }
+        Ok(())
+    }
+
     /// R4b structural validation for the staged lifecycle.
     ///
     /// `None` is inert: ordinary batches and every legacy save keep exactly the
@@ -9417,6 +9484,7 @@ impl PendingBatchDeliveries {
     /// `ResolutionStack::validate`, and therefore by `ResolutionStateWire` before
     /// any save.
     pub(crate) fn validate_staged(&self) -> Result<(), String> {
+        self.validate_counter_delivery()?;
         let Some(staged) = &self.staged else {
             return Ok(());
         };
@@ -10984,8 +11052,45 @@ impl BatchCompletion {
     }
 }
 
+/// An admitted counter target. A spell can leave and reappear under its storage
+/// ID; a noncard stack entry already has its own unique allocated ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CounterStackTarget {
+    Spell(ObjectIncarnationRef),
+    Ability(ObjectId),
+}
+
+impl CounterStackTarget {
+    pub(crate) fn id(self) -> ObjectId {
+        match self {
+            Self::Spell(identity) => identity.object_id,
+            Self::Ability(id) => id,
+        }
+    }
+}
+
+/// Remaining members and already committed cancellations of one counter instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterPopulation {
+    pub(crate) source_id: ObjectId,
+    pub(crate) controller: PlayerId,
+    pub(crate) parent_entry: Option<ObjectId>,
+    pub(crate) kind: EffectKind,
+    pub(crate) track_result: bool,
+    pub(crate) remaining: std::collections::VecDeque<CounterStackTarget>,
+    pub(crate) countered: Vec<(ObjectId, Option<ThisWayCause>)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
+    /// CR 701.6a: the victim was countered before its own move paused.
+    /// Its report and the remaining counter instruction belong to this batch.
+    CounterDelivery {
+        group_id: LogicalZoneChangeGroupId,
+        victim: crate::game::stack::CounteredSpell,
+        destination: Zone,
+        population: Box<CounterPopulation>,
+    },
     /// CR 608.2c + CR 614.6 + CR 616.1: Publish one instruction's exact
     /// replacement-settled zone-change results, including the empty result.
     RecordInstructionZoneResult {
@@ -21052,6 +21157,28 @@ fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
 ) -> Result<(), String> {
+    let mut counter_victims = HashSet::new();
+    for frame in state.resolution_stack.iter() {
+        let ResolutionFrame::BatchDelivery(batch) = frame else {
+            continue;
+        };
+        if let Some(BatchCompletion::CounterDelivery {
+            victim, population, ..
+        }) = &batch.completion
+        {
+            if !counter_victims.insert(victim.identity()) {
+                return Err("multiple counter deliveries own the same spell".into());
+            }
+            if let Some(entry) = &state.resolving_stack_entry {
+                if population
+                    .parent_entry
+                    .is_some_and(|parent| parent != entry.id)
+                {
+                    return Err("counter delivery names a different resolving entry".into());
+                }
+            }
+        }
+    }
     if let Some(outcome) = state
         .pending_replacement
         .as_ref()
@@ -36467,7 +36594,8 @@ fn visit_batch_completion_chains<'a>(
         | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
             visit_library_search_delivery_resume_chains(resume, f)
         }
-        BatchCompletion::RecordInstructionZoneResult { .. }
+        BatchCompletion::CounterDelivery { .. }
+        | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }

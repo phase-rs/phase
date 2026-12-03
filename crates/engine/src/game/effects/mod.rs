@@ -7744,7 +7744,8 @@ fn batch_completion_matches(
         | BatchCompletion::ForEachCategoryExileComplete { ability, .. } => {
             resolved_chain_matches(ability, query)
         }
-        BatchCompletion::ChangeZonePopulationSettled { .. } => false,
+        BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::CounterDelivery { .. } => false,
         BatchCompletion::LibrarySearchDeliverySettled { resume }
         | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
             library_search_resume_matches(resume, query)
@@ -32449,7 +32450,14 @@ fn resolve_chain_body(
     //   - Counter-adding effects → `CounterAdded` (CR 122.1), so "those
     //     creatures" after a mass counter instruction means the permanents that
     //     actually received counters.
-    if resolution_next_needs_tracked_set(state, ability) {
+    // CR 608.2c: a counter which parked on its victim's move owns its
+    // whole result until the frozen population is exhausted. Its first action
+    // may already contain a cancellation, but that is only a prefix.
+    let counter_result_pending = matches!(
+        ability.effect,
+        Effect::Counter { .. } | Effect::CounterAll { .. }
+    ) && state.staged_population_parent.is_some();
+    if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
             ability,

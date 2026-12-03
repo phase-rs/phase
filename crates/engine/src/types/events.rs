@@ -1086,6 +1086,17 @@ pub enum StackResolutionOutcome {
     InterveningIfFalse,
     /// CR 603.3d: a required legal target was unavailable during placement.
     NoLegalTarget,
+    /// CR 701.6a: the spell or ability was countered and removed from the stack.
+    Countered,
+}
+
+impl StackResolutionOutcome {
+    pub fn counts_as_resolution_attempt(self) -> bool {
+        match self {
+            Self::Resolved | Self::AllTargetsIllegal | Self::InterveningIfFalse => true,
+            Self::NoLegalTarget | Self::Countered => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2527,6 +2538,7 @@ mod tests {
             StackResolutionOutcome::AllTargetsIllegal,
             StackResolutionOutcome::InterveningIfFalse,
             StackResolutionOutcome::NoLegalTarget,
+            StackResolutionOutcome::Countered,
         ] {
             let event = GameEvent::StackResolved {
                 object_id: ObjectId(7),
@@ -2544,7 +2556,7 @@ mod tests {
             }
         );
         let mut unknown = legacy;
-        unknown["data"]["outcome"] = serde_json::json!("Countered");
+        unknown["data"]["outcome"] = serde_json::json!("Unknown");
         assert!(serde_json::from_value::<GameEvent>(unknown).is_err());
     }
 

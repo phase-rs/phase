@@ -1416,7 +1416,6 @@ pub(crate) struct RetainedBatchOwner {
     boundary: BatchOwnerBoundary,
 }
 
-#[cfg(test)]
 impl RetainedBatchOwner {
     pub(crate) fn group(self) -> LogicalZoneChangeGroupId {
         self.group

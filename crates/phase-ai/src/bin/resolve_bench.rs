@@ -189,7 +189,7 @@ fn stack_resolved_count(events: &[GameEvent]) -> u32 {
         .iter()
         .filter(|event| {
             matches!(event, GameEvent::StackResolved { outcome, .. }
-            if *outcome != engine::types::events::StackResolutionOutcome::NoLegalTarget)
+            if outcome.counts_as_resolution_attempt())
         })
         .count() as u32
 }
@@ -202,6 +202,7 @@ fn completed_attempt_count_excludes_placement_removals() {
         AllTargetsIllegal,
         InterveningIfFalse,
         NoLegalTarget,
+        Countered,
     ]
     .into_iter()
     .map(|outcome| GameEvent::StackResolved {

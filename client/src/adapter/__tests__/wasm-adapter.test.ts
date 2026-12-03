@@ -867,7 +867,7 @@ describe("WasmAdapter", () => {
       );
     });
 
-    it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", undefined] as const)(
+    it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
       "preserves StackResolved outcome %s without inferring legacy success", async (outcome) => {
         await adapter.initialize();
         const events: GameEvent[] = [{

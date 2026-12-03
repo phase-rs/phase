@@ -561,7 +561,7 @@ describe("WebSocketAdapter", () => {
     });
   });
 
-  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", undefined] as const)(
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
     "forwards StackResolved outcome %s from a populated update", async (outcome) => {
       const events = [{
         type: "StackResolved",

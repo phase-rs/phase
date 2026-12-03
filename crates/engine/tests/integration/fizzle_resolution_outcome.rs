@@ -17,7 +17,7 @@ use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::resolution::ResolutionStateWire;
 use engine::types::zones::Zone;
-use StackResolutionOutcome::{AllTargetsIllegal, NoLegalTarget, Resolved};
+use StackResolutionOutcome::{AllTargetsIllegal, Countered, NoLegalTarget, Resolved};
 
 fn db() -> &'static engine::database::card_db::CardDatabase {
     crate::support::shared_card_db().expect("committed printed-card fixture")
@@ -1007,7 +1007,7 @@ fn repeated_payment_parent_reports_after_reflexive_construction() {
 }
 
 #[test]
-fn countering_a_spell_is_not_its_resolution() {
+fn f1_countered_spell_reports_after_its_exit() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
@@ -1023,7 +1023,7 @@ fn countering_a_spell_is_not_its_resolution() {
     assert!(done.events.iter().any(|event| matches!(event,
         GameEvent::SpellCountered { object_id, countered_by, countered_by_controller: P1 }
             if *object_id == bolt && *countered_by == counter)));
-    assert!(reports(&done.events, bolt).is_empty());
+    exit_then_report(&done.events, bolt, Zone::Graveyard, Countered);
     assert_eq!(reports(&done.events, counter), [Resolved]);
     assert_eq!(response.state().players[1].life, 20);
 }
@@ -1702,4 +1702,353 @@ fn public_resolve_all_cannot_count_or_publish_a_parked_terminal_delivery() {
     exit_then_report(&done.events, bolt, Zone::Exile, Resolved);
     assert!(reports(&done.events, lower).is_empty());
     assert_eq!(r.state().stack.back().unwrap().id, lower);
+}
+
+#[test]
+fn f1_countered_spell_reports_after_replacement_and_restore() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..2 {
+        s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    }
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let counter = s.add_real_card(P1, "Counterspell", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P1, mana(2, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r.cast(bolt).target_player(P1).commit();
+    cast.act(GameAction::PassPriority).unwrap();
+    let mut response = cast.cast(counter).target_object(bolt).commit();
+    response.act(GameAction::PassPriority).unwrap();
+    let parked = response.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        parked.waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    assert!(parked.events.iter().any(|event| matches!(event,
+        GameEvent::SpellCountered { object_id, countered_by, .. }
+            if *object_id == bolt && *countered_by == counter)));
+    assert!(reports(&parked.events, bolt).is_empty());
+    assert!(reports(&parked.events, counter).is_empty());
+    assert_eq!(response.state().objects[&bolt].zone, Zone::Stack);
+    let before = checked_state(response.state());
+    let finish = |cast: &mut CastCommit<'_>| {
+        let victim = cast
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap();
+        exit_then_report(&victim.events, bolt, Zone::Exile, Countered);
+        assert!(reports(&victim.events, counter).is_empty());
+        assert!(matches!(
+            victim.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P1,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        assert_eq!(cast.state().objects[&counter].zone, Zone::Stack);
+        let parent = cast
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap();
+        exit_then_report(&parent.events, counter, Zone::Exile, Resolved);
+        assert!(reports(&parent.events, bolt).is_empty());
+        (victim.events, parent.events)
+    };
+    let live = finish(&mut response);
+    let completed = response.state().clone();
+    *response.state_mut() = before;
+    assert_eq!(finish(&mut response), live);
+    assert_eq!(response.state(), &completed);
+}
+
+#[test]
+fn f1_countered_activation_reports_after_removal() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db());
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+    let stifle = s
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Stifle",
+            true,
+            "Counter target activated or triggered ability. (Mana abilities can't be targeted.)",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let activation = r.state().stack.back().unwrap().id;
+    assert_ne!(activation, looter);
+    r.act(GameAction::PassPriority).unwrap();
+    let mut response = r.cast(stifle).target_object(activation).commit();
+    response.act(GameAction::PassPriority).unwrap();
+    let done = response.act(GameAction::PassPriority).unwrap();
+    assert!(done.events.iter().any(|event| matches!(event,
+        GameEvent::SpellCountered { object_id, countered_by, .. }
+            if *object_id == activation && *countered_by == stifle)));
+    assert!(!response
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.id == activation));
+    assert_eq!(response.state().objects[&looter].zone, Zone::Battlefield);
+    assert!(response.state().objects[&looter].tapped);
+    assert_eq!(response.state().objects[&drawn].zone, Zone::Library);
+    assert_eq!(reports(&done.events, stifle), [Resolved]);
+    assert!(reports(&done.events, looter).is_empty());
+    assert_eq!(reports(&done.events, activation), [Countered]);
+}
+fn pass_to_caster(r: &mut GameRunner, seat: engine::types::player::PlayerId) {
+    for _ in 0..r.state().players.len() {
+        if matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == seat) {
+            return;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    panic!(
+        "priority did not reach {seat:?}: {:?}",
+        r.state().waiting_for
+    );
+}
+
+fn assert_counter_population_rejects_crossed_state(state: &GameState) {
+    let saved = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    for field in ["group_id", "victim", "remaining"] {
+        let mut corrupt = saved.clone();
+        let counter = corrupt["resolution_frames"]["frames"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find_map(|frame| frame["data"]["completion"].get_mut("CounterDelivery"))
+            .expect("the live batch owns the counter population");
+        let current = counter["victim"]["identity"].clone();
+        assert!(current["object_id"].is_number() && current["incarnation"].is_number());
+        match field {
+            "group_id" => {
+                counter["group_id"] = serde_json::json!(counter["group_id"].as_u64().unwrap() + 1)
+            }
+            "victim" => {
+                counter["victim"]["identity"]["incarnation"] =
+                    serde_json::json!(current["incarnation"].as_u64().unwrap() + 1)
+            }
+            "remaining" => counter["population"]["remaining"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"Spell": current})),
+            _ => unreachable!(),
+        }
+        assert!(
+            restore(corrupt).is_err(),
+            "accepted inconsistent counter {field}"
+        );
+    }
+}
+
+/// CR 701.6a + CR 800.4a: Swift Silence counts a spell already countered
+/// when its owner leaves, but cannot counter an unprocessed spell that left.
+#[test]
+fn swift_silence_retains_its_countered_population_across_choices_and_departure() {
+    use engine::types::player::PlayerId;
+    let p2 = PlayerId(2);
+    for departing in [None, Some(P1), Some(P0)] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            s.add_real_card(p2, "Rest in Peace", Zone::Battlefield, db());
+            s.add_real_card(p2, "Island", Zone::Library, db());
+        }
+        let first = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        let second = s.add_real_card(P1, "Lightning Bolt", Zone::Hand, db());
+        let protected = s
+            .add_spell_to_hand_from_oracle(
+                p2,
+                "Last Word",
+                true,
+                "This spell can't be countered.\nCounter target spell.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::Blue; 2],
+            })
+            .id();
+        let silence = s
+            .add_spell_to_hand_from_oracle(
+                p2,
+                "Swift Silence",
+                true,
+                "Counter all other spells. Draw a card for each spell countered this way.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![
+                    ManaCostShard::White,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                ],
+            })
+            .id();
+        s.with_mana_pool(P0, mana(1, ManaType::Red));
+        s.with_mana_pool(P1, mana(1, ManaType::Red));
+        let mut pool = mana(8, ManaType::Blue);
+        pool.extend(mana(1, ManaType::White));
+        s.with_mana_pool(p2, pool);
+        let mut r = s.build();
+        r.cast(first).target_player(p2).commit();
+        pass_to_caster(&mut r, P1);
+        r.cast(second).target_player(p2).commit();
+        pass_to_caster(&mut r, p2);
+        r.cast(protected).target_object(first).commit();
+        pass_to_caster(&mut r, p2);
+        r.cast(silence).commit();
+        assert_eq!(
+            r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [first, second, protected, silence]
+        );
+        let mut prefix = Vec::new();
+        while matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+            && r.state().stack.iter().any(|e| e.id == silence)
+        {
+            prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        assert!(prefix.iter().any(|e| matches!(e, GameEvent::SpellCountered{object_id,countered_by,..} if *object_id == first && *countered_by == silence)));
+        assert!(reports(&prefix, first).is_empty());
+        assert_eq!(r.state().objects[&first].zone, Zone::Stack);
+        assert!(r.state().stack.iter().any(|e| e.id == second));
+        let saved = checked_state(r.state());
+        if departing.is_none() {
+            assert_counter_population_rejects_crossed_state(r.state());
+        }
+        let finish = |r: &mut GameRunner| {
+            let mut events = Vec::new();
+            if let Some(seat) = departing {
+                let result = engine::game::engine::apply(
+                    r.state_mut(),
+                    seat,
+                    GameAction::Concede { player_id: seat },
+                )
+                .unwrap();
+                events.extend(result.events);
+                assert!(!engine::game::players::is_alive(r.state(), seat));
+                assert!(r.state().game_end.is_none());
+                if seat == P1 {
+                    assert!(!r.state().stack.iter().any(|e| e.id == second));
+                    assert!(matches!(
+                        r.state().waiting_for,
+                        WaitingFor::ReplacementChoice { player: P0, .. }
+                    ));
+                }
+            }
+            for _ in 0..3 {
+                if !matches!(
+                    r.state().waiting_for,
+                    WaitingFor::ReplacementChoice {
+                        candidate_count: 2,
+                        ..
+                    }
+                ) {
+                    break;
+                }
+                events.extend(
+                    r.act(GameAction::ChooseReplacement { index: 0 })
+                        .unwrap()
+                        .events,
+                );
+            }
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert!(r.state().stack.iter().any(|e| e.id == protected));
+            events
+        };
+        let live = finish(&mut r);
+        let end = r.state().clone();
+        *r.state_mut() = saved;
+        let resumed = finish(&mut r);
+        assert_eq!(resumed, live);
+        assert_eq!(r.state(), &end);
+        prefix.extend(resumed);
+        let cancellations: Vec<_> = prefix
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::SpellCountered {
+                    object_id,
+                    countered_by,
+                    ..
+                } if *countered_by == silence => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        let expected = if departing == Some(P1) {
+            vec![first]
+        } else {
+            vec![first, second]
+        };
+        assert_eq!(cancellations, expected);
+        if departing == Some(P0) {
+            assert_eq!(reports(&prefix, first), [Countered]);
+            assert!(!prefix.iter().any(|e| matches!(e,GameEvent::ZoneChanged{object_id, from: Some(Zone::Stack), to: Zone::Graveyard | Zone::Exile, ..} if *object_id == first)));
+        } else {
+            exit_then_report(&prefix, first, Zone::Exile, Countered);
+        }
+        if departing == Some(P1) {
+            assert!(reports(&prefix, second).is_empty());
+        } else {
+            exit_then_report(&prefix, second, Zone::Exile, Countered);
+        }
+        assert!(reports(&prefix, protected).is_empty());
+        let draws: Vec<_> = prefix
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                matches!(e, GameEvent::CardDrawn {player_id,..} if *player_id == p2).then_some(i)
+            })
+            .collect();
+        assert_eq!(draws.len(), expected.len());
+        assert!(reports(&prefix[..=*draws.last().unwrap()], silence).is_empty());
+        exit_then_report(&prefix, silence, Zone::Exile, Resolved);
+    }
+}
+
+#[test]
+fn mindbreak_trap_exiles_a_spell_without_countering_it() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let trap = s.add_spell_to_hand_from_oracle(P1, "Mindbreak Trap", true,
+        "If an opponent cast three or more spells this turn, you may pay {0} rather than pay this spell's mana cost.\nExile any number of target spells.")
+        .with_mana_cost(ManaCost::Cost {generic:2, shards:vec![ManaCostShard::Blue;2]}).id();
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P1, mana(4, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(bolt).target_player(P1).commit();
+    pass_to_caster(&mut r, P1);
+    let done = r.cast(trap).target_object(bolt).resolve();
+    assert_eq!(done.zone_of(bolt), Zone::Exile);
+    assert!(done.events().iter().any(|e| matches!(e,GameEvent::ZoneChanged{object_id,from:Some(Zone::Stack),to:Zone::Exile,..} if *object_id == bolt)));
+    assert!(!done
+        .events()
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCountered{object_id,..} if *object_id == bolt)));
+    assert!(reports(done.events(), bolt).is_empty());
+    assert_eq!(reports(done.events(), trap), [Resolved]);
 }

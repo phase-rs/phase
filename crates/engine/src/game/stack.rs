@@ -4238,6 +4238,36 @@ impl TerminalStackReport {
     }
 }
 
+/// The removed spell's unpaid terminal report, transferred with its zone move.
+/// Construction requires ownership of the stack entry that was actually removed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CounteredSpell {
+    identity: ObjectIncarnationRef,
+}
+
+impl CounteredSpell {
+    pub(super) fn from_removed(removed: PoppedStackEntry, identity: ObjectIncarnationRef) -> Self {
+        debug_assert_eq!(removed.entry.id, identity.object_id);
+        debug_assert!(matches!(removed.entry.kind, StackEntryKind::Spell { .. }));
+        Self { identity }
+    }
+
+    pub(crate) fn identity(&self) -> ObjectIncarnationRef {
+        self.identity
+    }
+
+    pub(super) fn finish_delivery(self, events: &mut Vec<GameEvent>) {
+        TerminalStackReport::without_chapter(self.identity.object_id)
+            .publish(StackResolutionOutcome::Countered, events);
+    }
+}
+
+pub(super) fn report_countered_ability(removed: PoppedStackEntry, events: &mut Vec<GameEvent>) {
+    debug_assert!(!matches!(removed.entry.kind, StackEntryKind::Spell { .. }));
+    TerminalStackReport::without_chapter(removed.entry.id)
+        .publish(StackResolutionOutcome::Countered, events);
+}
+
 pub(super) fn report_trigger_without_legal_target(
     removed: PoppedStackEntry,
     events: &mut Vec<GameEvent>,

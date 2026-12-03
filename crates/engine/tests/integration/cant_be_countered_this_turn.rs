@@ -397,7 +397,13 @@ fn swift_silence_counts_only_spells_actually_countered_under_veil() {
     runner.cast(own_spell).commit();
     let hand_before = runner.state().players[1].hand.len();
     runner.cast(silence).commit();
-    runner.resolve_top();
+    let mut events = Vec::new();
+    while runner.state().stack.iter().any(|entry| entry.id == silence) {
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(!events.iter().any(|event| matches!(event, engine::types::events::GameEvent::SpellCountered { object_id, .. } | engine::types::events::GameEvent::StackResolved {object_id, ..} if *object_id == creature)));
+    assert!(events.iter().any(|event| matches!(event, engine::types::events::GameEvent::StackResolved {object_id, outcome: engine::types::events::StackResolutionOutcome::Countered} if *object_id == own_spell)));
+
     // CR 101.2 + CR 608.2c: only successfully countered spells count for the draw.
     assert_eq!(runner.state().objects[&creature].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&own_spell].zone, Zone::Graveyard);
