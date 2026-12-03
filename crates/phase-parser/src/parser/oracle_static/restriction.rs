@@ -2459,17 +2459,7 @@ pub(crate) fn try_parse_graveyard_cast_permission(
     // that silently skips a required additional cost). The typed outcome carries
     // its own remainder so a successfully modeled rider cannot be mistaken for
     // an absent one by the strict-consumption check below.
-    let (trailing, extra_cost) = match parse_cast_permission_additional_cost_rider(trailing) {
-        (_, AdditionalCostRider::Unmodeled) => return None,
-        (rest, AdditionalCostRider::Absent) => (rest, None),
-        (rest, AdditionalCostRider::Parsed(cost)) => (
-            rest,
-            Some(CastExtraCost {
-                cost,
-                mode: CastCostMode::Additional,
-            }),
-        ),
-    };
+    let (trailing, extra_cost) = parse_optional_additional_cast_cost(trailing)?;
     // `.trim()` (not `.is_empty()`): a two-sentence "if X. If you do, Y."
     // permission leaves a whitespace-only residual (Undead Sprinter) that must
     // still be treated as fully consumed so the gate condition is not re-dropped.
@@ -2947,6 +2937,20 @@ fn parse_cast_permission_additional_cost_rider(trailing: &str) -> (&str, Additio
             (trailing, AdditionalCostRider::Unmodeled)
         }
         cost => (after, AdditionalCostRider::Parsed(cost)),
+    }
+}
+
+fn parse_optional_additional_cast_cost(trailing: &str) -> Option<(&str, Option<CastExtraCost>)> {
+    match parse_cast_permission_additional_cost_rider(trailing) {
+        (_, AdditionalCostRider::Unmodeled) => None,
+        (rest, AdditionalCostRider::Absent) => Some((rest, None)),
+        (rest, AdditionalCostRider::Parsed(cost)) => Some((
+            rest,
+            Some(CastExtraCost {
+                cost,
+                mode: CastCostMode::Additional,
+            }),
+        )),
     }
 }
 
@@ -3478,10 +3482,11 @@ fn parse_excluded_zone_list(rest: &str) -> Option<Vec<Zone>> {
 ///
 /// Returns `None` for shapes outside this class (graveyard/top-of-library/hand
 /// permissions all anchor on different phrases earlier in the dispatch chain).
-/// A non-finality trailing extra-cost (Dawnhand Dissident's "by removing three
-/// counters …") is not a finality rider, so it survives the peel, trips the
-/// strict Persistent empty-tail check, and declines cleanly (no misparse).
 pub(crate) fn try_parse_exile_cast_permission(text: &str, lower: &str) -> Option<StaticDefinition> {
+    let (lower, timing) = nom_tag_lower(lower, lower, "during your turn, ")
+        .map_or((lower, ExileCastTiming::AnyTime), |rest| {
+            (rest, ExileCastTiming::YourTurnOnly)
+        });
     // CR 601.2a: Frequency prefix. Both "once each turn" (Maralen) and the
     // longer "once during each of your turns" synonym map to `OncePerTurn`; the
     // bare "you may cast" lead (Intrepid Paleontologist) has no per-turn cap →
@@ -3560,10 +3565,7 @@ pub(crate) fn try_parse_exile_cast_permission(text: &str, lower: &str) -> Option
     // way, that <permanent> enters with a [counter] counter on it" rider off the
     // trailing text (Intrepid Paleontologist — finality) so the enters-with
     // counter rides the permission and the Persistent strict-remainder check
-    // below sees the counter-free tail. Also gates Dawnhand Dissident cleanly:
-    // its "by removing three counters … in addition to paying their other costs"
-    // tail is NOT a finality rider, stays in the remainder, and trips the
-    // strict Persistent empty-tail check → declines (clean gap, not a misparse).
+    // below sees the counter-free tail.
     let (after_source, enters_rider) = split_cast_this_way_enters_rider(after_source);
     let enters_with_counter = match enters_rider {
         EntersWithRider::Absent => None,
@@ -3573,6 +3575,9 @@ pub(crate) fn try_parse_exile_cast_permission(text: &str, lower: &str) -> Option
         // permission that silently drops the rider).
         EntersWithRider::ParsedTapped | EntersWithRider::Unmodeled => return None,
     };
+
+    // CR 601.2f: A parsed additional cost is part of this permission.
+    let (after_source, extra_cost) = parse_optional_additional_cast_cost(after_source)?;
 
     // CR 108.3 + CR 109.5: apply the "cards you own" ownership constraint to the
     // affected filter — the card's owner must be the permission's controller.
@@ -3617,14 +3622,12 @@ pub(crate) fn try_parse_exile_cast_permission(text: &str, lower: &str) -> Option
             // rolling list; this Maralen-class permission has no turn-of-use
             // restriction beyond its once-each-turn frequency.
             pool,
-            timing: ExileCastTiming::AnyTime,
+            timing,
             // CR 609.4b / CR 702.8a: Maralen grants no mana-spend or flash
             // concession.
             mana_spend_permission: None,
             grants_flash: false,
-            // CR 118.9 / CR 601.2f: Maralen casts at its alt-cost shape via
-            // `cost`, not an extra non-mana rider.
-            extra_cost: None,
+            extra_cost,
             // CR 122.1 + CR 614.1c: linked enters-with counter rider peeled off
             // the trailing text above (Intrepid Paleontologist — finality).
             enters_with_counter,

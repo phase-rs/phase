@@ -23161,6 +23161,15 @@ pub struct DamageContextSnapshot {
     pub lifelink_bonus: u32,
 }
 
+/// CR 120.4b + CR 400.7: the recipient of a split hit that has been dealt,
+/// even if its results still await a choice and the recipient leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommittedDamageRecipient {
+    pub controller: PlayerId,
+    pub incarnation: Option<u64>,
+    pub excess: u32,
+}
+
 /// CR 120.4b + CR 120.4c: a portion of a paused two-phase damage batch that has been through
 /// replacement and prevention and waits for delivery. Internal to `Effect::ResumeDamageBatch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23170,6 +23179,10 @@ pub struct ReplacedDamagePortion {
     pub amount: u32,
     #[serde(default)]
     pub is_combat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_recipient: Option<CommittedDamageRecipient>,
 }
 
 /// CR 120.1 + CR 120.4b: a portion of a paused two-phase damage batch still to go through
