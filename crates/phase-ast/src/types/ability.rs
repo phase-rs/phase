@@ -24137,6 +24137,49 @@ impl DigSource {
     }
 }
 
+/// CR 701.20a + CR 701.20e + CR 608.2c: an optional SECOND keep from the same
+/// revealed (Wakanda Forever!) or privately looked-at (Choco, Seeker of
+/// Paradise) set, chosen after the first keep from the remainder and routed to its own
+/// destination ("Reveal the top six cards of your library. You may put a
+/// permanent card from among them onto the battlefield with an indestructible
+/// counter on it. You may put a permanent card from among them into your
+/// hand. Put the rest into your graveyard." — Wakanda Forever!). Instructions
+/// are followed in written order, so the second selection sees only what the
+/// first did not take, and the rest pile is whatever neither kept.
+///
+/// A struct (rather than eight more flat `Dig` fields) so the second keep
+/// stays one coherent, independently-defaulted unit. `None` on the `Dig` =
+/// the long-standing single-keep form, unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigSecondKeep {
+    /// Where the second-kept cards go. `None` keeps the reveal-only meaning
+    /// of the first keep's `destination`: no auto-route.
+    #[serde(default)]
+    pub destination: Option<Zone>,
+    /// How many cards to keep. Same `None`/default meaning as the first
+    /// keep's `keep_count`.
+    #[serde(default)]
+    pub keep_count: Option<u32>,
+    /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
+    #[serde(default)]
+    pub up_to: bool,
+    /// Filter for second-keepable cards (Any = no filter).
+    #[serde(default = "default_target_filter_any")]
+    pub filter: TargetFilter,
+    /// CR 614.1 / CR 110.5b: second-kept cards routed to the battlefield
+    /// enter tapped when true.
+    #[serde(default)]
+    pub enter_tapped: bool,
+    /// CR 508.4: second-kept cards routed to the battlefield enter attacking.
+    #[serde(default)]
+    pub enters_attacking: bool,
+    /// CR 122.6 + CR 614.1c: counters the battlefield-routed second-kept
+    /// cards enter with. Each entry is `(counter_type, count)`. Mirrors
+    /// `Effect::ChangeZone.enter_with_counters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
 /// CR 608.2d + CR 608.2e: what a player other than the controller is asked to
 /// guess during resolution of an `Effect::OpponentGuess`.
 ///
@@ -25314,6 +25357,18 @@ pub enum Effect {
         /// Determines where the resolver reads the card set from. See [`DigSource`].
         #[serde(default, skip_serializing_if = "DigSource::is_library")]
         source: DigSource,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed kept cards
+        /// enter with ("... onto the battlefield with an indestructible
+        /// counter on it" — Wakanda Forever!; "... with a shield counter on
+        /// it" — Elspeth Resplendent). Each entry is `(counter_type, count)`.
+        /// Mirrors `Effect::ChangeZone.enter_with_counters`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 701.20e + CR 608.2c: an optional second keep from the same
+        /// looked-at set. See [`DigSecondKeep`]. `None` = the single-keep
+        /// form every existing card uses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<DigSecondKeep>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]

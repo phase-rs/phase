@@ -18663,6 +18663,7 @@ mod tests {
             library_owner: ai,
             cards: pool.clone(),
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             selectable_cards: pool,
             kept_destination: None,
@@ -18673,6 +18674,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18791,6 +18795,7 @@ mod tests {
                 // Filter matched one of three while `keep_count` is 2 — the
                 // shape Step 6's handler clamp makes answerable at all.
                 keep_count: 2,
+                public_keep_count: Some(2),
                 up_to: false,
                 selectable_cards: vec![pool[0]],
                 kept_destination: None,
@@ -18801,6 +18806,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -20089,6 +20097,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source: engine::types::ability::DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();
