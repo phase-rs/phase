@@ -27,6 +27,7 @@ const WILD_GROWTH: &str =
 const HYENA_UMBRA: &str = "Enchant creature\nEnchanted creature gets +1/+1 and has first strike.\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)";
 const RANCOR: &str = "Enchant creature\nEnchanted creature gets +2/+0 and has trample.\nWhen this Aura is put into a graveyard from the battlefield, return it to its owner's hand.";
 const DEAD_WEIGHT: &str = "Enchant creature\nEnchanted creature gets -2/-2.";
+const CONFISCATE: &str = "Enchant permanent\nYou control enchanted permanent.";
 const DARKSTEEL_MYR: &str = "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)";
 const VAMPIRE_NIGHTHAWK: &str = "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)";
 
@@ -35,6 +36,7 @@ const STONE_RAIN: &str = "Destroy target land.";
 const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
 const DIABOLIC_EDICT: &str = "Target player sacrifices a creature of their choice.";
 const WRATH_OF_GOD: &str = "Destroy all creatures. They can't be regenerated.";
+const PLANAR_CLEANSING: &str = "Destroy all nonland permanents.";
 const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
 
 fn mystic_board() -> (GameScenario, ObjectId) {
@@ -469,6 +471,103 @@ fn cant_be_regenerated_does_not_stop_umbra_armor() {
         zone(&runner, giant),
         Zone::Graveyard,
         "reach: no Aura, dies"
+    );
+}
+
+/// D1 (ruling 4): your creature is enchanted by your Holy Strength, which is
+/// itself enchanted by your Confiscate. Destroying the creature destroys Holy
+/// Strength instead, and that destruction is in turn replaced by destroying
+/// Confiscate: only Confiscate leaves the battlefield.
+#[test]
+fn aura_on_an_aura_replaces_the_destruction_twice() {
+    let (mut scenario, _mystic) = mystic_board();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let holy = add_aura(
+        &mut scenario,
+        P0,
+        "Holy Strength",
+        &["enchant"],
+        HOLY_STRENGTH,
+    );
+    let confiscate = add_aura(&mut scenario, P0, "Confiscate", &["enchant"], CONFISCATE);
+    let murder = add_spell(&mut scenario, P1, "Murder", true, MURDER);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, P0, holy, &[bears]);
+    cast_at(&mut runner, P0, confiscate, &[holy]);
+    assert_eq!(
+        runner.state().objects[&confiscate].attached_to,
+        Some(AttachTarget::Object(holy)),
+        "reach: Confiscate enchants Holy Strength"
+    );
+    assert!(
+        has_umbra_armor(&runner, holy) && has_umbra_armor(&runner, confiscate),
+        "reach: both Auras are attached to permanents P0 controls"
+    );
+
+    give_turn_to(&mut runner, P1);
+    let outcome = runner.cast(murder).target_object(bears).resolve();
+    let events = outcome.events().to_vec();
+    drop(outcome);
+    runner.advance_until_stack_empty();
+
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, bears), Zone::Battlefield);
+    assert_eq!(
+        zone(&runner, holy),
+        Zone::Battlefield,
+        "the first Aura's destruction was replaced"
+    );
+    assert_eq!(zone(&runner, confiscate), Zone::Graveyard);
+    assert_eq!(battlefield_departures(&events, holy), 0);
+    assert_eq!(battlefield_departures(&events, confiscate), 1);
+}
+
+/// D2 (ruling 10; CR 614.4 + CR 702.89a): Planar Cleansing destroys Umbra
+/// Mystic, the enchanted creature and its Aura at the same time. The grant
+/// exists when the destruction is replaced, so the creature survives; the Aura
+/// is destroyed "two ways at once" but leaves only once.
+#[test]
+fn destroying_the_aura_and_its_host_at_once_destroys_the_aura_once() {
+    let (mut scenario, mystic) = mystic_board();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let holy = add_aura(
+        &mut scenario,
+        P0,
+        "Holy Strength",
+        &["enchant"],
+        HOLY_STRENGTH,
+    );
+    let cleansing = add_spell(
+        &mut scenario,
+        P1,
+        "Planar Cleansing",
+        false,
+        PLANAR_CLEANSING,
+    );
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, P0, holy, &[bears]);
+    assert!(has_umbra_armor(&runner, holy), "reach: armored before");
+
+    give_turn_to(&mut runner, P1);
+    let outcome = runner.cast(cleansing).resolve();
+    let events = outcome.events().to_vec();
+    drop(outcome);
+    runner.advance_until_stack_empty();
+
+    assert_settled(&runner);
+    assert_eq!(
+        zone(&runner, bears),
+        Zone::Battlefield,
+        "umbra armor saved it"
+    );
+    assert_eq!(zone(&runner, holy), Zone::Graveyard);
+    assert_eq!(battlefield_departures(&events, holy), 1);
+    assert_eq!(
+        zone(&runner, mystic),
+        Zone::Graveyard,
+        "reach: Planar Cleansing destroyed the nonland permanents"
     );
 }
 
