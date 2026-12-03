@@ -815,6 +815,7 @@ export interface ReplayPlayerDeckList {
   commander: string[];
   planar_deck: string[];
   scheme_deck: string[];
+  attraction_deck: string[];
   contraption_deck: string[];
   sticker_sheets: string[];
   signature_spell: string[];

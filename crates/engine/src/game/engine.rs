@@ -22625,6 +22625,7 @@ pub fn start_game_with_starting_player(
         super::conspiracy::begin_pregame(state, &mut events)
     } else {
         // No cards to mulligan with, skip straight to game
+        super::stickers::select_pregame_sticker_sheets(state);
         crate::game::planechase::reveal_starting_plane(state);
         turns::auto_advance(state, &mut events)
     };
@@ -22665,6 +22666,7 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
         turn_number: 1,
     });
 
+    super::stickers::select_pregame_sticker_sheets(state);
     crate::game::planechase::reveal_starting_plane(state);
     let waiting_for = turns::auto_advance(state, &mut events);
     state.waiting_for = waiting_for.clone();

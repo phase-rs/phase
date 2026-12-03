@@ -1297,3 +1297,93 @@ describe('parsedDeckHasCards', () => {
     expect(parsedDeckHasCards(detectAndParseDeck('4 Lightning Bolt'))).toBe(true);
   });
 });
+
+describe('registered supplementary decks', () => {
+  const sheets = [
+    'Playable Delusionary Hydra', 'Notorious Sliver War', 'Demonic Tourist Laser',
+    'Night Brushwagg Ringmaster', 'Sassy Gremlin Blood', 'Giant Mana Cake',
+    'Weird Angel Flame', 'Slimy Burrito Illusion', 'Narrow-Minded Baloney Fireworks',
+    'Sticky Kavu Daredevil', 'Snazzy Aether Homunculus',
+  ];
+
+  it.each([
+    ['attraction_deck', 'Attractions', 'Clown Extruder', 'Foam Weapons Kiosk'],
+    ['contraption_deck', 'Contraption', 'Arms Depot', 'Bee-Bee Gun'],
+    ['sticker_sheets', 'Stickers', sheets[0], sheets[1]],
+  ] as const)('keeps %s active across a blank line in a named or printed decklist', (section, heading, first, second) => {
+    for (const printed of [false, true]) {
+      const label = printed ? heading : `  [${heading.toUpperCase()}]:  `;
+      const suffix = printed ? ' (UNF) 1' : '';
+      const deck = detectAndParseDeck(`${label}\n2 ${first}${suffix}\n\n1 ${second}${suffix}\nSideboard\n1 Forest`);
+      expect(deck[section]).toEqual([first, first, second]);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Forest' }]);
+      expect(deck.main).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['.dck', parseDeckFile, ''],
+    ['MTGA', parseMtgaDeck, ' (UNF) 1'],
+  ] as const)('bounds each %s supplementary section before expanding counted copies', (_format, parse, suffix) => {
+    for (const [section, heading, name] of [
+      ['planar_deck', 'Planar Deck', 'The Eon Fog'],
+      ['scheme_deck', 'Scheme Deck', 'My Genius Knows No Bounds'],
+      ['attraction_deck', 'Attraction Deck', 'Clown Extruder'],
+      ['contraption_deck', 'Contraption Deck', 'Arms Depot'],
+      ['sticker_sheets', 'Sticker Sheets', sheets[0]],
+    ] as const) {
+      const splitSection = `Deck\n1 Island\n${heading}\n199 ${name}${suffix}\nSideboard\n1 Forest\n${heading}`;
+      const deck = parse(`${splitSection}\n1 ${name}${suffix}`);
+      expect(deck[section]).toEqual(Array(200).fill(name));
+      expect(deck.main).toEqual([{ count: 1, name: 'Island' }]);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Forest' }]);
+      expect(() => parse(`${splitSection}\n2 ${name}${suffix}`)).toThrow(RangeError);
+      expect(() => parse(`${heading}\n201 ${name}${suffix}`)).toThrow(RangeError);
+    }
+
+    const mixed = parse(`Attractions\n200 Clown Extruder${suffix}\nContraptions\n200 Arms Depot${suffix}`);
+    expect(mixed.attraction_deck).toEqual(Array(200).fill('Clown Extruder'));
+    expect(mixed.contraption_deck).toEqual(Array(200).fill('Arms Depot'));
+  });
+
+  it('round-trips a mixed deck and the entire sheet registration in both formats', () => {
+    const expected = {
+      main: [{ count: 1, name: 'Island' }], sideboard: [{ count: 1, name: 'Forest' }],
+      planar_deck: ['The Eon Fog'], scheme_deck: ['My Genius Knows No Bounds'],
+      attraction_deck: ['Clown Extruder', 'Clown Extruder'], contraption_deck: ['Arms Depot'],
+      sticker_sheets: [...sheets, sheets[0]],
+    };
+    for (const [exporter, parser, bracketed] of [
+      [exportDeckFile, parseDeckFile, true], [exportMtgaDeck, parseMtgaDeck, false],
+    ] as const) {
+      const output = exporter(expected);
+      const empty = exporter({ main: expected.main, sideboard: [] });
+      expect(empty).toContain('1 Island');
+      for (const heading of ['Attraction Deck', 'Contraption Deck', 'Sticker Sheets']) {
+        expect(output.split('\n')).toContain(bracketed ? `[${heading}]` : heading);
+        expect(empty).not.toContain(heading);
+      }
+      expect(parser(output)).toMatchObject(expected);
+      expect(detectAndParseDeck(output)).toMatchObject(expected);
+    }
+  });
+
+  it('preserves a sheet-only draft and defaults absent registrations to empty lists', () => {
+    const text = `Sticker Sheet:\n1 ${sheets[0]}`;
+    const deck = repairParsedDeck(detectAndParseDeck(text));
+    expect(parsedDeckHasCards(deck)).toBe(true);
+    expect(deriveImportedDeckName(text, deck)).toBe('Imported Deck');
+    expect(expandParsedDeck(deck)).toMatchObject({
+      attraction_deck: [], contraption_deck: [], sticker_sheets: [sheets[0]], main_deck: [], sideboard: [],
+    });
+    for (const content of ['', 'Attractions\nContraptions\nSticker Sheets']) {
+      expect(parsedDeckHasCards(detectAndParseDeck(content))).toBe(false);
+    }
+  });
+
+  it('retains the implicit MTGA sideboard after the main deck', () => {
+    const deck = detectAndParseDeck('Deck\n1 Island (M21) 265\n\n1 Forest (M21) 274');
+    expect(deck.main[0].name).toBe('Island');
+    expect(deck.sideboard[0].name).toBe('Forest');
+  });
+});
