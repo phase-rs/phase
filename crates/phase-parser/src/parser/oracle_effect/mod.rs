@@ -33181,8 +33181,10 @@ fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
 /// its zone or out of its controller's control, so a live filter can still name
 /// the same objects at the next instruction? Only P/T changes, counters and
 /// mass tap/untap are admitted. Every other mass effect is refused: control,
-/// zone, damage (lethal damage leads to destruction) and countering can move
-/// members across the filter boundary, and explore is refused conservatively.
+/// zone and countering can move members across the filter boundary; damage
+/// and explore are refused conservatively (lethal damage destroys only as a
+/// state-based action, CR 704.3, after the spell or ability finishes
+/// resolving).
 /// The producer alone does not guarantee membership: a filter that tests the
 /// very property its producer changes ("Tap all untapped creatures ...",
 /// "Creatures with power 2 or less get +2/+2 ...") would still drift. That
