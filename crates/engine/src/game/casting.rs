@@ -23771,10 +23771,7 @@ fn spell_ability_targets_read_transition(
 }
 
 fn spell_enchant_filter(obj: &GameObject) -> Option<&TargetFilter> {
-    obj.keywords.iter().find_map(|keyword| match keyword {
-        Keyword::Enchant(filter) => Some(filter),
-        _ => None,
-    })
+    super::keywords::enchant_restrictions(obj).next()
 }
 
 fn spell_has_legal_targets_in_flushed_state(
