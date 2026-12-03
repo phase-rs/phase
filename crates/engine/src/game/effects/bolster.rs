@@ -90,12 +90,13 @@ pub fn resolve(
 
 /// CR 701.39a: the creatures `controller` controls with the least toughness or
 /// tied for least toughness among creatures they control, read from the live
-/// battlefield (post-layer-system effective toughness).
+/// battlefield (post-layer-system effective toughness). CR 702.26b: a phased-out
+/// creature is treated as though it does not exist.
 pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
     let creatures: Vec<(ObjectId, i32)> = state
-        .battlefield
-        .iter()
-        .filter_map(|&obj_id| {
+        .battlefield_phased_in_ids()
+        .into_iter()
+        .filter_map(|obj_id| {
             let obj = state.objects.get(&obj_id)?;
             if obj.controller != controller {
                 return None;
@@ -219,6 +220,28 @@ mod tests {
             source_id,
             PlayerId(0),
         )
+    }
+
+    /// CR 702.26b + CR 701.39a: a phased-out creature is neither bolstered nor
+    /// part of a tie, so the phased-in creature gets the counters unprompted.
+    #[test]
+    fn bolster_ignores_a_phased_out_creature() {
+        let mut state = GameState::new_two_player(42);
+        let phased_in = setup_creature_with_toughness(&mut state, 1, 3);
+        let phased_out = setup_creature_with_toughness(&mut state, 2, 3);
+        assert_eq!(
+            least_toughness_creatures(&state, PlayerId(0)),
+            vec![phased_in, phased_out],
+            "reach: both are tied while phased in"
+        );
+        state.objects.get_mut(&phased_out).unwrap().phase_status =
+            crate::game::game_object::PhaseStatus::PhasedOut {
+                cause: crate::game::game_object::PhaseOutCause::Directly,
+            };
+        assert_eq!(
+            least_toughness_creatures(&state, PlayerId(0)),
+            vec![phased_in]
+        );
     }
 
     #[test]

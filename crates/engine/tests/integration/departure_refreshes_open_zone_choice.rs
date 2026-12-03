@@ -255,8 +255,9 @@ fn an_open_bolster_choice_offers_only_the_creatures_tied_after_a_departure() {
 
 /// CR 701.39a: Pinion Feast's bolster chooses among the creatures its
 /// controller controls, never the flyer the spell targeted. Whether the flyer
-/// is destroyed or survives as indestructible, P0's Grizzly Bears (the least
-/// toughness) gets both counters and the flyer gets none.
+/// is destroyed (Serra Angel) or survives as indestructible (Darksteel
+/// Gargoyle), P0's Grizzly Bears (the least toughness) gets both counters and
+/// the flyer gets none.
 #[test]
 fn pinion_feast_bolsters_your_creature_not_the_flyer_it_targeted() {
     for indestructible in [false, true] {
@@ -267,20 +268,22 @@ fn pinion_feast_bolsters_your_creature_not_the_flyer_it_targeted() {
             .id();
         let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
         let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
-        let angel = {
+        let flyer = if indestructible {
+            let mut gargoyle = scenario.add_creature(P1, "Darksteel Gargoyle", 3, 3);
+            gargoyle.flying();
+            gargoyle.indestructible();
+            gargoyle.id()
+        } else {
             let mut angel = scenario.add_creature(P1, "Serra Angel", 4, 4);
             angel.flying();
-            if indestructible {
-                angel.indestructible();
-            }
             angel.id()
         };
         let mut runner = scenario.build();
 
-        let _ = runner.cast(feast).target_object(angel).resolve();
+        let _ = runner.cast(feast).target_object(flyer).resolve();
 
         assert_eq!(
-            runner.state().objects[&angel].zone,
+            runner.state().objects[&flyer].zone,
             if indestructible {
                 Zone::Battlefield
             } else {
@@ -288,7 +291,7 @@ fn pinion_feast_bolsters_your_creature_not_the_flyer_it_targeted() {
             }
         );
         assert_eq!(
-            plus_counters(&runner, angel),
+            plus_counters(&runner, flyer),
             0,
             "the flyer is not bolstered"
         );
@@ -328,7 +331,7 @@ fn choose_choosing_opponent(runner: &mut GameRunner, opponent: PlayerId) {
 fn plargg_second_upkeep(p1_second_upkeep_nonland: bool) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Plargg and Nassari", 5, 5, PLARGG_AND_NASSARI);
+    scenario.add_creature_from_oracle(P0, "Plargg and Nassari", 5, 4, PLARGG_AND_NASSARI);
     // Libraries, bottom card first. P0: the first upkeep's nonland card, the
     // card drawn that turn, then only a land for the second upkeep.
     scenario.add_land_to_library_top(P0, "Mountain");

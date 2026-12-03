@@ -30438,9 +30438,10 @@ fn resolve_chain_body(
             prompt_player,
             key: may_trigger_key,
         } = gate;
-        // CR 608.2b + CR 102.1: an instruction addressed to no one (an illegal or
-        // unannounced declared player, or a seat that left the game and is no longer a
-        // player, CR 800.4a) is not performed, which is how a declined "may" resolves.
+        // CR 608.2b: a declared player target that is illegal is not affected by the
+        // instruction. CR 102.1 + CR 800.4a: a seat that left the game is no longer a
+        // player, so its untargeted "may" is offered to no one. Either way the
+        // instruction is not performed, which is how a declined "may" resolves.
         let Some(prompt_player) = prompt_player else {
             progress = resolve_optional_effect_decision_step(
                 state,
