@@ -3047,6 +3047,14 @@ fn mana_action_player(state: &GameState) -> Option<PlayerId> {
         {
             None
         }
+        // CR 605.3a + CR 608.2d: an optional-effect offer admits mana abilities
+        // only when its "may" pays mana; `optional_effect_pays_mana` is the
+        // single predicate, and the dispatch arms refuse the same actions.
+        WaitingFor::OptionalEffectChoice { player, .. }
+            if crate::game::engine_payment_choices::optional_effect_pays_mana(state) =>
+        {
+            Some(*player)
+        }
         WaitingFor::Priority { player }
         | WaitingFor::ManaPayment { player, .. }
         | WaitingFor::ManaAbilityManaPayment { player, .. }
@@ -4738,6 +4746,68 @@ mod tests {
                 state.waiting_for
             );
         }
+    }
+
+    /// CR 605.3a + CR 608.2d: an optional-effect offer exposes the board's
+    /// mana actions only when its "may" pays mana. `optional_effect_pays_mana`
+    /// is the single predicate; the dispatch arms refuse the same actions.
+    #[test]
+    fn legal_actions_by_object_expose_mana_actions_only_at_a_paying_optional_offer() {
+        let mut state = setup_priority();
+        let forest = create_land(&mut state, "Forest", &["Forest"]);
+        let offer = |state: &mut GameState| {
+            state.waiting_for = WaitingFor::OptionalEffectChoice {
+                player: PlayerId(0),
+                decision_subject_id: None,
+                source_id: ObjectId(9_001),
+                description: None,
+                may_trigger_key: None,
+                same_card_may_trigger_choice_available: false,
+            };
+        };
+        offer(&mut state);
+        // Without a parked frame the predicate fails closed.
+        let (_, _, grouped) = legal_actions_full(&state);
+        assert!(
+            !bucket_has_tap_land(&grouped, forest),
+            "no parked offer, no mana actions"
+        );
+
+        let mut paying = empty_effect(ObjectId(9_001));
+        paying.effect = Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::generic(1),
+            },
+            scale: None,
+            payer: TargetFilter::Controller,
+        };
+        paying.optional = true;
+        state.push_optional_effect_frame(
+            crate::types::resolution::OptionalEffectFrame::live_offer(paying, &state),
+        );
+        let (_, _, grouped) = legal_actions_full(&state);
+        assert!(
+            bucket_has_tap_land(&grouped, forest),
+            "a mana-paying may exposes the board's mana actions"
+        );
+
+        // A manaless may ("you may draw a card") offers none.
+        let mut manaless = empty_effect(ObjectId(9_001));
+        manaless.effect = Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        };
+        manaless.optional = true;
+        state
+            .replace_active_optional_effect_frame(
+                crate::types::resolution::OptionalEffectFrame::live_offer(manaless, &state),
+            )
+            .expect("the frame is on the stack top");
+        let (_, _, grouped) = legal_actions_full(&state);
+        assert!(
+            !bucket_has_tap_land(&grouped, forest),
+            "a manaless may offers no mana actions"
+        );
     }
 
     #[test]

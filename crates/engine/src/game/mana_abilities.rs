@@ -5237,6 +5237,25 @@ pub(crate) fn finish_mana_root_after_deferred_life_payment(
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
         } => continue_mana_ability_activation(state, *pending_mana_ability, events),
+        // CR 605.3a + CR 608.2d: the produced mana is already in the payer's
+        // pool and the optional-effect payment has not begun, so the deferred
+        // life component finishing simply returns to the parked offer; the
+        // payment is spent from that pool when the player answers.
+        ManaAbilityResume::OptionalEffectPayment {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
+        } => Ok(WaitingFor::OptionalEffectChoice {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
+        }),
         ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. } => Err(EngineError::InvalidAction(
@@ -7083,6 +7102,23 @@ pub(crate) fn resume_waiting_for(
             remaining,
             affected_object,
             repeat,
+        },
+        // CR 605.3a + CR 608.2d: the parked optional-effect offer, restored
+        // verbatim so the completed mana ability returns to the exact prompt.
+        ManaAbilityResume::OptionalEffectPayment {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
+        } => WaitingFor::OptionalEffectChoice {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
         },
         ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }

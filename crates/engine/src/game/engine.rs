@@ -15521,6 +15521,43 @@ fn apply_non_priority_pass_action(
             scope,
             &mut events,
         )?,
+        // CR 605.3a + CR 608.2d: mana abilities function while a spell or
+        // ability is resolving, so an optional "you may pay {cost}" offer
+        // (Extort, Mentor of the Meek) lets the payer build their pool before
+        // answering. Only a prompt whose "may" pays mana accepts them.
+        (
+            waiting_for @ WaitingFor::OptionalEffectChoice { .. },
+            GameAction::TapLandForMana { selection },
+        ) => engine_payment_choices::handle_optional_effect_payment_tap_land_for_mana(
+            state,
+            waiting_for.clone(),
+            &selection,
+            &mut events,
+        )?,
+        (
+            waiting_for @ WaitingFor::OptionalEffectChoice { .. },
+            GameAction::UntapLandForMana { object_id },
+        ) => engine_payment_choices::handle_optional_effect_payment_untap_land_for_mana(
+            state,
+            waiting_for.clone(),
+            object_id,
+            &mut events,
+        )?,
+        (
+            waiting_for @ WaitingFor::OptionalEffectChoice { .. },
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode,
+            },
+        ) => engine_payment_choices::handle_optional_effect_payment_activate_ability(
+            state,
+            waiting_for.clone(),
+            source_id,
+            ability_index,
+            payment_mode,
+            &mut events,
+        )?,
         // CR 608.2d: Opponent decided on "any opponent may" effect.
         (
             waiting_for @ WaitingFor::OpponentMayChoice { .. },
@@ -25596,6 +25633,20 @@ mod stage2_injector_tests {
     /// `#[cfg(test)]`-only: the producer multiset and the reader multiset are byte-identical
     /// to the previous pin, so no PRODUCER appeared and no production READER moved — only
     /// the in-test column moved, from 43 to 46 (partition `4 / 9 / 46`).
+    ///
+    /// The issue #11696 delta is four production readers and one in-test site, all of them
+    /// the CR 605.3a mana-ability resumption of a parked optional offer: the parked-prompt
+    /// field unpacker (`engine_payment_choices.rs::optional_effect_prompt_fields`), the
+    /// untap reconstruction (`engine_payment_choices.rs::handle_optional_effect_payment_untap_land_for_mana`),
+    /// `mana_abilities.rs::resume_waiting_for`'s restore arm, and
+    /// `mana_abilities.rs::finish_mana_root_after_deferred_life_payment`'s restore arm,
+    /// plus the grouped-map gate test in `ai_support/mod.rs`'s `#[cfg(test)]` module. None
+    /// mints a prompt: each reconstructs the parked offer verbatim from a
+    /// `ManaAbilityResume::OptionalEffectPayment` root (the `..`-guarded predicates in the
+    /// same change — `optional_effect_pays_mana`, `refuse_mana_outside_optional_effect_payment`
+    /// — are invisible to this census by construction). The producer multiset is
+    /// byte-identical to the previous pin, so no PRODUCER appeared; the partition moved
+    /// from `4 / 9 / 46` to `4 / 13 / 47`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_sixth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -25638,7 +25689,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            59,
+            64,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -25646,7 +25697,7 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 46),
+            (4, 13, 47),
             "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
              readers (including the two optional-subject projection reads), and 46 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \

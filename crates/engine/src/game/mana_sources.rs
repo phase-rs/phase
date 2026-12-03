@@ -1202,6 +1202,15 @@ pub(crate) fn preflight_tap_land_action(
         | WaitingFor::ManaPayment { player, .. }
         | WaitingFor::ManaAbilityManaPayment { player, .. }
         | WaitingFor::UnlessPayment { player, .. } => *player,
+        // CR 605.3a + CR 608.2d: mana abilities function while a spell or
+        // ability is resolving, so an optional "you may pay {cost}" offer
+        // admits them at its prompt — but only when the "may" actually pays
+        // mana (`optional_effect_pays_mana` is the single predicate).
+        WaitingFor::OptionalEffectChoice { player, .. }
+            if super::engine_payment_choices::optional_effect_pays_mana(state) =>
+        {
+            *player
+        }
         _ => {
             return Err(EngineError::ActionNotAllowed(
                 "Land mana can only be activated at priority or during a mana payment".to_string(),

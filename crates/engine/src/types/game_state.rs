@@ -15490,6 +15490,27 @@ pub enum ManaAbilityResume {
     ManaAbilityManaPayment {
         pending_mana_ability: Box<PendingManaAbility>,
     },
+    /// CR 605.3a + CR 608.2d + CR 616.1: A mana ability activated while a
+    /// resolving optional "you may pay {cost}" instruction (a
+    /// [`crate::types::ability::Effect::PayCost`] behind a
+    /// `WaitingFor::OptionalEffectChoice` prompt, e.g. Extort) was pending.
+    /// Mana abilities function while a spell or ability is resolving, so the
+    /// payer may build the pool before answering; the prompt's fields are
+    /// parked verbatim so the completed ability returns to the exact offer.
+    /// The payment itself is spent from that pool when the player answers, so
+    /// no cost travels here.
+    OptionalEffectPayment {
+        player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_subject_id: Option<ObjectId>,
+        source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_trigger_key: Option<MayTriggerAutoChoiceKey>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        same_card_may_trigger_choice_available: bool,
+    },
 }
 
 /// CR 104.4b: the trigger events (and deferred cost events) a paused payment
@@ -15598,6 +15619,10 @@ fn visit_mana_ability_resume_events(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries no trigger
+        // event — the parked `OptionalEffectFrame` in the resolution stack owns
+        // the resolution's own event context.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -15709,6 +15734,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::RoomUnlock { .. }
             | ManaAbilityResume::Foretell { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. } => false,
         }
@@ -15741,7 +15767,8 @@ impl ManaAbilityResume {
             ManaAbilityResume::Priority
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
-            | ManaAbilityResume::UnlessPayment { .. } => false,
+            | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. } => false,
         }
     }
 
@@ -15770,6 +15797,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::ManaAbilityManaPayment { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -15830,6 +15858,10 @@ impl ManaAbilityResume {
             ManaAbilityResume::UnlessPayment { .. } | ManaAbilityResume::EffectPayCost { .. } => {
                 false
             }
+            // CR 608.2d + CR 605.3a: the mana ability returns to the parked
+            // optional-effect offer, which resolves like any other resolution
+            // prompt.
+            ManaAbilityResume::OptionalEffectPayment { .. } => false,
             // No outer process: the mana ability itself returns to priority.
             ManaAbilityResume::Priority => false,
         }
@@ -16154,6 +16186,7 @@ impl PendingManaAbility {
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -36493,6 +36526,10 @@ fn visit_mana_ability_resume_chains<'a>(
         | ManaAbilityResume::Foretell { .. }
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
+        // CR 608.2d: the parked optional-effect prompt holds no suspended
+        // chain — its resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => Ok(()),

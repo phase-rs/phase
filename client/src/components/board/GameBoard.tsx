@@ -124,10 +124,11 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    // The undo (UntapLandForMana) is legal only in the three WaitingFor states
+    // The undo (UntapLandForMana) is legal only in the WaitingFor states
     // whose `apply` match arms accept it: Priority (engine.rs:1345), ManaPayment
     // (engine.rs:2705 — un-tap a land mid-cost-payment to change the mana mix),
-    // and UnlessPayment (engine.rs:2359 — same, during a "pay unless" choice).
+    // UnlessPayment (engine.rs:2359 — same, during a "pay unless" choice), and
+    // OptionalEffectChoice (same, while a "you may pay {cost}" offer is open).
     // Note UnlessPaymentChooseCost is NOT accepted, so it stays excluded. When a
     // mana ability instead pauses mid-resolution for a mandatory choice (e.g.
     // ChooseManaColor for an AnyOneColor land), the source is already in
@@ -138,7 +139,8 @@ export const GameBoard = memo(function GameBoard({
     const undoLegal =
       waitingFor?.type === "Priority"
       || waitingFor?.type === "ManaPayment"
-      || waitingFor?.type === "UnlessPayment";
+      || waitingFor?.type === "UnlessPayment"
+      || waitingFor?.type === "OptionalEffectChoice";
     if (undoLegal && gameState?.lands_tapped_for_mana?.[localPlayerId]) {
       for (const objectId of gameState.lands_tapped_for_mana[localPlayerId]) {
         undoableTapObjectIds.add(objectId);
