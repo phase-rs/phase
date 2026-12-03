@@ -204,11 +204,18 @@ struct PgPause {
     /// The looked-at pile, topmost first.
     looked: Vec<ObjectId>,
     land_ids: Vec<ObjectId>,
-    sentinel: ObjectId,
+    /// The card staged below the looked-at pile; present only for a full
+    /// four-card window, which the look cannot swallow.
+    sentinel: Option<ObjectId>,
 }
 
+/// Planar Genesis looks at the top four cards of its controller's library.
+const PG_LOOK_COUNT: usize = 4;
+
 /// Cast Planar Genesis into a `top`-card window with `lands` leading lands,
-/// paused at the first `DigChoice`.
+/// paused at the first `DigChoice`. A "Deep Sentinel" is staged below the
+/// window only when `top >= PG_LOOK_COUNT`; a shorter window is the whole
+/// library.
 fn pg_first_prompt(lands: usize, top: usize) -> PgPause {
     assert!(lands <= top);
     let mut scenario = GameScenario::new();
@@ -234,7 +241,8 @@ fn pg_first_prompt(lands: usize, top: usize) -> PgPause {
             ));
         }
     }
-    let sentinel = add_library_card(&mut runner, "Deep Sentinel", CoreType::Creature);
+    let sentinel = (top >= PG_LOOK_COUNT)
+        .then(|| add_library_card(&mut runner, "Deep Sentinel", CoreType::Creature));
     add_mana(&mut runner, ManaType::Green, 1);
     add_mana(&mut runner, ManaType::Blue, 1);
 
@@ -413,7 +421,10 @@ fn pg_first_prompt_hides_eligibility_across_land_counts() {
             "the bottom three are exactly the unkept cards"
         );
         assert!(st.players[0].hand.is_empty(), "nothing went to hand");
-        assert_eq!(st.objects[&pause.sentinel].zone, Zone::Library);
+        let sentinel = pause
+            .sentinel
+            .expect("a four-card window stages a sentinel");
+        assert_eq!(st.objects[&sentinel].zone, Zone::Library);
     }
 }
 
@@ -484,12 +495,19 @@ fn pg_zero_land_pile_projects_full_pile_and_completes_on_empty_submit() {
     assert!(st.battlefield.is_empty(), "no land entered");
 }
 
-/// R1 hostile: CR 101.3 + CR 609.3 — a 2-card short library projects a 2-card
-/// pile (`raw_keep_num.min(cards.len())` clamp); the window below the pile is
-/// untouched and the keep completes.
+/// R1 hostile: CR 101.3 + CR 609.3 — a library of exactly two cards projects a
+/// 2-card pile (`raw_keep_num.min(cards.len())` clamp); the look takes the
+/// whole library, and the keep completes with the one unkept card bottomed as
+/// the entire library.
 #[test]
 fn pg_short_library_projects_clamped_pile() {
     let mut pause = pg_first_prompt(1, 2);
+    assert_eq!(pause.sentinel, None, "a 2-card window stages no sentinel");
+    assert_eq!(
+        pause.runner.state().players[0].library.len(),
+        2,
+        "the library holds exactly the two looked-at cards"
+    );
     match &pause.runner.state().waiting_for {
         WaitingFor::DigChoice { cards, .. } => {
             assert_eq!(*cards, pause.looked, "only two cards were looked at");
@@ -524,15 +542,9 @@ fn pg_short_library_projects_clamped_pile() {
     assert!(st.objects[&land].tapped, "the taken land enters tapped");
     let library: Vec<ObjectId> = st.players[0].library.iter().copied().collect();
     assert_eq!(
-        library
-            .iter()
-            .copied()
-            .collect::<std::collections::HashSet<_>>(),
-        [pause.sentinel, pause.looked[1]]
-            .iter()
-            .copied()
-            .collect::<std::collections::HashSet<_>>(),
-        "sentinel plus the one bottomed rest card"
+        library,
+        [pause.looked[1]],
+        "the library is exactly the one bottomed rest card"
     );
     assert!(st.players[0].hand.is_empty(), "nothing went to hand");
 }
