@@ -66019,6 +66019,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability.context.pending_forwarded_zone_result =
                     Some(crate::types::ability::PendingForwardedZoneResult {
                         producer: x,
+                        producer_effect: None,
                         selected: Some(vec![reference]),
                         group: None,
                     });

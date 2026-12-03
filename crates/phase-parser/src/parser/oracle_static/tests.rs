@@ -28,6 +28,163 @@ use crate::types::statics::{
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
+const AETHERSPARK_STATIC_ORACLE: &str = r#"As long as The Aetherspark is attached to a creature, The Aetherspark can't be attacked and has "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.""#;
+
+#[test]
+fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_condition() {
+    use crate::types::ability::TriggerCondition;
+
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    );
+    let defs = parse_static_line_multi(&oracle);
+    let [def] = defs.as_slice() else {
+        panic!("expected one conditional static, got {defs:?}");
+    };
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::SourceAttachedToCreature)
+    );
+    let [ContinuousModification::AddStaticMode {
+        mode: StaticMode::CantBeAttacked,
+    }, ContinuousModification::GrantTrigger { trigger }] = def.modifications.as_slice()
+    else {
+        panic!(
+            "expected the restriction and trigger, got {:?}",
+            def.modifications
+        );
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(trigger.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            }),
+        })
+    );
+}
+
+/// Synthetic condition: The Aetherspark's printed line with its condition
+/// replaced by one no card prints, so the parser cannot type it. It pins that
+/// the line then takes the fallback, which marks the condition unrecognized.
+#[test]
+fn inverted_self_restriction_with_unknown_condition_uses_fallback() {
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    )
+    .replace("~ is attached to a creature", "the moon smiles");
+    let def = parse_static_line(&oracle).expect("expected an inverted conditional fallback");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Unrecognized {
+            text: "the moon smiles".to_string(),
+        })
+    );
+    assert!(matches!(
+        def.modifications.as_slice(),
+        [ContinuousModification::GrantTrigger { .. }]
+    ));
+}
+
+/// Synthetic line: no printed permanent has a qualified "can't be attacked".
+/// The nearest printed card is Island Sanctuary ("you can't be attacked except
+/// by creatures with flying and/or islandwalk"), which protects a player. The
+/// test pins that an exception never becomes the unqualified restriction.
+#[test]
+fn conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction() {
+    assert_eq!(
+        parse_restriction_modes("can't be attacked"),
+        Some(vec![StaticMode::CantBeAttacked])
+    );
+    assert!(parse_restriction_modes("can't be attacked except by creatures with flying").is_none());
+    let oracle = AETHERSPARK_STATIC_ORACLE.replace(
+        "can't be attacked",
+        "can't be attacked except by creatures with flying",
+    );
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(&oracle, "The Aetherspark");
+    assert!(parse_static_line(&oracle).is_none_or(|def| {
+        def.mode != StaticMode::CantBeAttacked
+            && !def.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode {
+                        mode: StaticMode::CantBeAttacked,
+                    }
+                )
+            })
+    }));
+}
+
+/// Pins the printed card end to end. Its first Oracle line is claimed whole by
+/// the enters-with replacement gap, so "You can't be attacked." does not reach
+/// the player-subject guard in `build_restriction_clause`; that guard is pinned
+/// by `bare_players_subject_is_not_a_permanent_attack_restriction`.
+#[test]
+fn personal_decoy_player_protection_is_not_a_permanent_restriction() {
+    let parsed = parse_card(
+        concat!(
+            "Personal Decoy enters with a number of loyalty counters on it equal to your life total. ",
+            "If it would leave the battlefield, exile it instead of putting it anywhere else. ",
+            "You can't be attacked.\n[+1]: You gain 1 life.\n[−4]: Draw a card.",
+        ),
+        "Personal Decoy",
+        &[],
+        &["Planeswalker"],
+        &["Duck"],
+    );
+    assert!(!parsed.abilities.is_empty());
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+/// Pins the printed card end to end. The "except by" tail fails the restriction
+/// list before any subject guard runs; the paired positive control is in
+/// `conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction`.
+#[test]
+fn island_sanctuary_player_protection_is_not_a_permanent_restriction() {
+    let parsed = parse_card(
+        concat!(
+            "If you would draw a card during your draw step, instead you may skip that draw. ",
+            "If you do, until your next turn, you can't be attacked except by creatures with flying and/or islandwalk.",
+        ),
+        "Island Sanctuary",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+/// Synthetic line: no printed card says players can't be attacked. The nearest
+/// printed card is Everybody Lives! ("Players can't lose life this turn and
+/// players can't lose the game or win the game this turn."). It pins the
+/// player-subject guard in `build_restriction_clause`.
+#[test]
+fn bare_players_subject_is_not_a_permanent_attack_restriction() {
+    let parsed = parse_card(
+        "Players can't be attacked this turn.",
+        "Bare Players Probe",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+fn assert_no_permanent_attack_restriction(parsed: &crate::parser::oracle::ParsedAbilities) {
+    // Inspect the whole AST, including any static generated by a replacement rider.
+    let parsed = serde_json::to_string(parsed).expect("serializable Oracle AST");
+    assert!(!parsed.contains("\"CantBeAttacked\""), "{parsed}");
+}
+
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
     match modification {
         ContinuousModification::AddDynamicPower { value } => Some(value),
