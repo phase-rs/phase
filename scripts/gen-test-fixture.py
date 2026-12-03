@@ -63,6 +63,8 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
     "colfenor's urn",
+    "prowl, stoic strategist",
+    "voltaic visionary",
     "sakashima of a thousand faces",
     "witherbloom apprentice",
 }

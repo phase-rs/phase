@@ -4527,6 +4527,16 @@ fn collect_matching_triggers_inner(
                     &match_context,
                     state,
                 )
+            } else if trig_def.play_origin_qualifier.is_some()
+                && trig_def.mode == TriggerMode::PlayCard
+            {
+                super::trigger_matchers::match_play_card(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    linked_play_reader(definition_ref.as_ref()),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -25535,6 +25545,25 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2a: Bind the reader to the occurrence of the characteristic
+/// ability that is matching, including its incarnation and copiable set.
+pub(super) fn linked_play_reader(
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> Option<super::game_object::LinkedAbilitySource> {
+    use crate::types::ability::AbilityProvenance;
+
+    let definition_ref = definition_ref?;
+    match definition_ref.occurrence.provenance()? {
+        AbilityProvenance::Characteristic(characteristic_set) => {
+            Some(super::game_object::LinkedAbilitySource {
+                creator: definition_ref.source,
+                characteristic_set,
+            })
+        }
+        AbilityProvenance::Granted => None,
+    }
 }
 
 /// CR 201.5a + CR 603.2 + CR 603.4: the source context a trigger definition is

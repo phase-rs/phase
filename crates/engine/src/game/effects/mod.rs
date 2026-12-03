@@ -13410,6 +13410,7 @@ fn trigger_matchers_read_filter_population(
         valid_subject_player,
         valid_source,
         spell_cast_origin: _,
+        play_origin_qualifier: _,
         description: _,
         constraint,
         condition,
