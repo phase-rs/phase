@@ -3,6 +3,7 @@ use crate::game::engine::{PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::AttachTarget;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::targeting::is_phased_in_battlefield_permanent;
 use crate::game::targeting::resolved_object_ids_for_filter;
 use crate::game::targeting::EventReferentBinding;
 use crate::types::ability::{
@@ -778,25 +779,11 @@ fn deliver_player_host_attach(
         return;
     };
     for &attachment_id in attachment_ids {
-        // CR 702.26b: a phased-out permanent is treated as though it doesn't
-        // exist and can't be affected, so it can't be attached. The trigger
-        // still resolves (CR 113.7a) — the instruction just does nothing.
-        // Phasing changes neither an object's zone nor its identity, so the
-        // `SelfRef` operand above still resolves the phased-out Aura; this is
-        // the only gate that can reject it.
-        if !state
-            .objects
-            .get(&attachment_id)
-            .is_some_and(|obj| obj.is_phased_in_permanent())
-        {
-            events.push(GameEvent::EffectResolved {
-                kind: EffectKind::Attach,
-                source_id: ability.source_id,
-                subject: None,
-            });
-            continue;
-        }
-        let attached = attach_to_player_with_events(state, attachment_id, player, events);
+        // CR 702.26b: a phased-out permanent can't be affected, so it can't be
+        // attached. Phasing changes neither an object's zone nor its identity,
+        // so a `SelfRef` operand still resolves to a phased-out Aura.
+        let attached = is_phased_in_battlefield_permanent(state, attachment_id)
+            && attach_to_player_with_events(state, attachment_id, player, events);
         record_attach_delivery(
             state,
             attachment_id,

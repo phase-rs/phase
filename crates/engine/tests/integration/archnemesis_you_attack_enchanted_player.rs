@@ -425,6 +425,44 @@ fn answer_and_drain(
     (events, extra_prompts)
 }
 
+/// Resolve the whole stack for a trigger whose attach has become impossible,
+/// accepting the attach prompt if the engine still offers it. CR 608.2d says an
+/// impossible option can't be chosen, so callers must not require the prompt.
+fn resolve_accepting_any_attach_prompt(runner: &mut GameRunner, curse: ObjectId) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..30 {
+        let action = if is_attach_prompt(runner, curse) {
+            GameAction::DecideOptionalEffect { accept: true }
+        } else if runner.state().stack.is_empty() {
+            break;
+        } else {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "unexpected prompt while resolving the stack; waiting for {:?}",
+                runner.state().waiting_for
+            );
+            GameAction::PassPriority
+        };
+        events.extend(
+            runner
+                .act(action)
+                .expect("resolving the stack with an impossible attach")
+                .events,
+        );
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "the stack must finish resolving; waiting for {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "play must return to priority; waiting for {:?}",
+        runner.state().waiting_for
+    );
+    events
+}
+
 /// NAMED FIX: P2 attacks P0 (the Aura's controller) and P0 accepts. The Aura
 /// moves from P1 to P2 — the attacking player — not onto a creature. Before the
 /// fix the host parsed as the object-only `ParentTarget`, so the Aura never
@@ -625,8 +663,8 @@ fn archnemesis_attaches_to_a_non_first_opponent_who_attacks_you() {
 /// CR 702.26b: a phased-out permanent is treated as though it doesn't exist and
 /// can't be affected. P0 casts Teferi's Protection ("All permanents you control
 /// phase out.") in response to the trigger, so its Archnemesis phases out while
-/// the trigger is still on the stack. The trigger resolves (CR 113.7a) and P0
-/// accepts, but the Aura must stay on P1 — it cannot move while phased out.
+/// the trigger is still on the stack. The trigger still resolves (CR 113.7a), but
+/// the Aura must stay on P1, whether or not the impossible attach is offered.
 #[test]
 fn archnemesis_phased_out_by_the_trigger_stays_on_the_enchanted_player() {
     let (mut scenario, curse, bears) = attacks_you_scenario(3, 1);
@@ -652,16 +690,11 @@ fn archnemesis_phased_out_by_the_trigger_stays_on_the_enchanted_player() {
     pass_to(&mut runner, P0);
     let mut events = runner.cast(protection).commit().events().to_vec();
 
-    assert!(
-        pass_until_attach_prompt(&mut runner, curse),
-        "the trigger still resolves and offers the optional attach"
-    );
+    events.extend(resolve_accepting_any_attach_prompt(&mut runner, curse));
     assert!(
         runner.state().objects[&curse].is_phased_out(),
         "reach: Teferi's Protection phased the Aura out"
     );
-    let (answer_events, _) = answer_and_drain(&mut runner, curse, true);
-    events.extend(answer_events);
 
     assert_eq!(
         host_of(&runner, curse),
@@ -679,8 +712,8 @@ fn archnemesis_phased_out_by_the_trigger_stays_on_the_enchanted_player() {
 /// CR 400.7 + CR 113.7a: once the Aura leaves the battlefield, the card in the
 /// graveyard is a new object — "this Aura" no longer exists to attach, so the
 /// trigger resolves and attaches nothing. P0 destroys it with Disenchant in
-/// response to the trigger. The "you may attach" choice is impossible
-/// (CR 608.2d), so the test accepts either a prompt or none.
+/// response to the trigger. CR 608.2d makes attaching an impossible option, so
+/// the test doesn't require the prompt the engine currently offers.
 #[test]
 fn archnemesis_that_left_the_battlefield_attaches_nothing() {
     let (mut scenario, curse, bears) = attacks_you_scenario(3, 1);
@@ -719,48 +752,12 @@ fn archnemesis_that_left_the_battlefield_attaches_nothing() {
         "Disenchant is on the stack above the trigger"
     );
 
-    // Resolve Disenchant and the trigger below it. The optional attach may or
-    // may not be offered (CR 608.2d); either way nothing can attach.
-    for _ in 0..30 {
-        if is_attach_prompt(&runner, curse) {
-            events.extend(
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("answering the impossible attach prompt")
-                    .events,
-            );
-            continue;
-        }
-        if runner.state().stack.is_empty() {
-            break;
-        }
-        assert!(
-            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-            "unexpected prompt while draining; waiting for {:?}",
-            runner.state().waiting_for
-        );
-        events.extend(
-            runner
-                .act(GameAction::PassPriority)
-                .expect("resolving the stack")
-                .events,
-        );
-    }
+    events.extend(resolve_accepting_any_attach_prompt(&mut runner, curse));
 
     assert_eq!(
         runner.state().objects[&curse].zone,
         Zone::Graveyard,
         "reach: Disenchant destroyed the Aura"
-    );
-    assert!(
-        runner.state().stack.is_empty(),
-        "the stack must finish resolving; waiting for {:?}",
-        runner.state().waiting_for
-    );
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "play must return to priority; waiting for {:?}",
-        runner.state().waiting_for
     );
     assert!(
         !events
