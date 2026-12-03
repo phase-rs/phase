@@ -1018,6 +1018,7 @@ pub struct PerCategoryZoneChoiceFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum ResolutionFrame {
+    UnlessCompletion(Box<crate::game::stack::DetachedUnlessReport>),
     AbilityContinuation(AbilityContinuationFrame),
     RepeatFor(PendingRepeatIteration),
     RepeatUntil(PendingRepeatUntil),
@@ -1053,6 +1054,7 @@ pub enum ResolutionFrame {
 /// transitions without exposing the backing vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameKind {
+    UnlessCompletion,
     AbilityContinuation,
     RepeatFor,
     RepeatUntil,
@@ -1087,6 +1089,7 @@ pub enum FrameKind {
 impl ResolutionFrame {
     pub const fn kind(&self) -> FrameKind {
         match self {
+            Self::UnlessCompletion(_) => FrameKind::UnlessCompletion,
             Self::AbilityContinuation(_) => FrameKind::AbilityContinuation,
             Self::RepeatFor(_) => FrameKind::RepeatFor,
             Self::RepeatUntil(_) => FrameKind::RepeatUntil,
@@ -1126,7 +1129,8 @@ impl ResolutionFrame {
     /// decode, so they may follow an active stack-resident child in wire order.
     const fn is_runtime_stack_resident(&self) -> bool {
         match self {
-            Self::AbilityContinuation(_)
+            Self::UnlessCompletion(_)
+            | Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
             | Self::RepeatedOptionalPayment(_)
@@ -1213,6 +1217,7 @@ impl ResolutionFrame {
                 stage: CipherEncodeStage::Parked,
                 ..
             })
+            | Self::UnlessCompletion(_)
             | Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
@@ -1571,6 +1576,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -1614,6 +1620,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -1874,6 +1881,7 @@ impl ResolutionStack {
                         | ResolutionFrame::ConniveReentry(_)
                         | ResolutionFrame::LifeTotalAssignment(_)
                         | ResolutionFrame::SpellResolution(_)
+                        | ResolutionFrame::UnlessCompletion(_)
                         | ResolutionFrame::MutateMerge(_)
                         | ResolutionFrame::CipherEncode(_)
                         | ResolutionFrame::EntryAttackSeat(_)
@@ -3370,6 +3378,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -4289,6 +4298,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::PostReplacement(_),
@@ -4380,6 +4390,7 @@ impl ResolutionStack {
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
@@ -5354,6 +5365,15 @@ impl ResolutionStack {
         &mut self,
         frame: AbilityContinuationFrame,
     ) -> Result<(), ResolutionStackError> {
+        self.insert_outside_active_post_replacement_draw(ResolutionFrame::AbilityContinuation(
+            frame,
+        ))
+    }
+
+    fn insert_outside_active_post_replacement_draw(
+        &mut self,
+        frame: ResolutionFrame,
+    ) -> Result<(), ResolutionStackError> {
         if !self.has_active_post_replacement_draw_pair() {
             return match self.last() {
                 None => Err(ResolutionStackError::NoActiveChild),
@@ -5371,10 +5391,7 @@ impl ResolutionStack {
             .frames
             .below(draw_child)
             .expect("the checked adjacent pair has a parent");
-        self.frames.insert_below(
-            post_replacement,
-            ResolutionFrame::AbilityContinuation(frame),
-        );
+        self.frames.insert_below(post_replacement, frame);
         Ok(())
     }
 
@@ -5489,6 +5506,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -5649,14 +5667,13 @@ impl ResolutionStack {
         // `promote_ability_continuation_after_post_replacement_draw` lifts it back once the draw
         // completes.
         let frame = match frame {
-            ResolutionFrame::AbilityContinuation(continuation)
+            parent @ (ResolutionFrame::AbilityContinuation(_)
+            | ResolutionFrame::UnlessCompletion(_))
                 if self.has_active_post_replacement_draw_pair()
                     && self.frames.slot_at_captured_depth(child_stack_start)
                         == self.frames.top() =>
             {
-                return self.insert_ability_continuation_outside_active_post_replacement_draw(
-                    continuation,
-                );
+                return self.insert_outside_active_post_replacement_draw(parent);
             }
             frame => frame,
         };
@@ -7616,6 +7633,29 @@ mod replacement_library_placement_versioned_tests {
 
 /// Pre-v19 writers published at the mutate offer, before saving the choice.
 fn migrate_legacy_merge_reports(value: &mut Value) -> Result<(), String> {
+    // Old writers already emitted the ability's terminal event at the offer.
+    // Neither their executable payment payloads nor their resolution frames
+    // can carry the v19 detached report, even inside a parked cost resume.
+    fn has_detached_unless_report(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => {
+                (fields
+                    .get("terminal_report")
+                    .is_some_and(|report| !report.is_null())
+                    && (fields.contains_key("effect")
+                        || fields.contains_key("ability")
+                        || fields.contains_key("punishment")))
+                    || (fields.get("type").and_then(Value::as_str) == Some("UnlessCompletion")
+                        && fields.contains_key("data"))
+                    || fields.values().any(has_detached_unless_report)
+            }
+            Value::Array(values) => values.iter().any(has_detached_unless_report),
+            _ => false,
+        }
+    }
+    if has_detached_unless_report(value) {
+        return Err("a pre-v19 unless instruction cannot owe a terminal report".into());
+    }
     if let Some(frames) = value
         .pointer_mut("/resolution_frames/frames")
         .and_then(Value::as_array_mut)
@@ -8996,6 +9036,11 @@ fn project_frames_into_legacy_state(
         .restore_last_post_replacement_frame_id(frames.last_post_replacement_frame_id());
     for frame in frames.iter() {
         match frame {
+            ResolutionFrame::UnlessCompletion(report) => {
+                projected
+                    .resolution_stack
+                    .push_inner(ResolutionFrame::UnlessCompletion(report.clone()));
+            }
             ResolutionFrame::AbilityContinuation(frame) => {
                 projected.push_ability_continuation(frame.clone());
             }

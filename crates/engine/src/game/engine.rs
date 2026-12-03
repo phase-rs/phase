@@ -9477,6 +9477,7 @@ pub(super) fn resume_pending_continuation_if_priority(
     loop {
         let before = state.resolution_stack.position();
         resume_pending_continuation_pass(state, events)?;
+        super::stack::settle_answered_unless_reports(state, events);
         let after = state.resolution_stack.position();
         // A pass that shrinks the subtree and leaves an owner with unfinished
         // resolving work on top has exposed it: no player may receive priority, so
@@ -9557,6 +9558,7 @@ pub(super) fn top_frame_owes_resolving_work(state: &GameState) -> bool {
         state.resolution_stack.last(),
         Some(
             ResolutionFrame::CopyToken(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::PostReplacement(_)
                 | ResolutionFrame::ChangeZone(_)
         )
@@ -28277,14 +28279,17 @@ mod cost_move_drain_priority_boundary_tests {
                 cost: AbilityCost::Mana {
                     cost: ManaCost::generic(2),
                 },
-                pending_effect: Box::new(ResolvedAbility::new(
-                    Effect::TargetOnly {
-                        target: TargetFilter::Any,
-                    },
-                    vec![],
-                    ObjectId(60),
-                    PlayerId(0),
-                )),
+                pending_effect: Box::new(
+                    ResolvedAbility::new(
+                        Effect::TargetOnly {
+                            target: TargetFilter::Any,
+                        },
+                        vec![],
+                        ObjectId(60),
+                        PlayerId(0),
+                    )
+                    .into(),
+                ),
                 trigger_event: None,
                 effect_description: None,
                 remaining: Vec::new(),

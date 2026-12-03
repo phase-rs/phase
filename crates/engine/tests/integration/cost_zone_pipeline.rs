@@ -1409,7 +1409,8 @@ fn unless_bounce_cost_pauses_for_moved_redirect_before_avoiding_the_effect() {
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
 
@@ -1480,7 +1481,8 @@ fn unless_bounce_cost_remains_paid_when_the_replacement_dispatcher_prevents_its_
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
 
@@ -1567,7 +1569,8 @@ fn collect_evidence_and_unless_bounce_costs_complete_synchronously_without_repla
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
     let bounce_result = bounce_runner
@@ -1616,7 +1619,8 @@ fn ward_multi_sacrifice_payment_reparks_each_replacement_before_effect_resolved(
             vec![],
             source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -1726,7 +1730,8 @@ fn ward_sequential_sacrifice_payment_reprompts_only_after_replacement_resolves()
             vec![],
             source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -1838,7 +1843,8 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
             vec![],
             aggregate_source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -1884,7 +1890,8 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
             vec![],
             sequential_source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -4363,7 +4370,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
     let resume = ManaAbilityResume::UnlessPayment {
         outer_player: Some(P0),
         cost: Box::new(unless_cost.clone()),
-        pending_effect: Box::new(pending_effect.clone()),
+        pending_effect: Box::new(pending_effect.clone()).into(),
         trigger_event: None,
         effect_description: Some("unless payment witness".to_string()),
         remaining: vec![P1],
@@ -4400,7 +4407,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
                 remaining,
 
                 ..} if cost.as_ref() == &unless_cost
-                && paused_effect.as_ref() == &pending_effect
+                && paused_effect.ability == pending_effect
                 && description == "unless payment witness"
                 && remaining == &vec![P1]
         ) && cursor.remaining.is_empty()
@@ -4445,7 +4452,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
         } => {
             assert_eq!(*player, P0);
             assert_eq!(cost, &unless_cost);
-            assert_eq!(resumed_effect.as_ref(), &pending_effect);
+            assert_eq!(resumed_effect.ability, pending_effect);
             assert!(trigger_event.is_none());
             assert_eq!(
                 effect_description.as_deref(),
@@ -4579,7 +4586,7 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
     runner.state_mut().waiting_for = WaitingFor::UnlessPayment {
         player: P0,
         cost: unless_cost.clone(),
-        pending_effect: Box::new(pending_effect.clone()),
+        pending_effect: Box::new(pending_effect.clone()).into(),
         trigger_event: None,
         effect_description: Some("auto-tap unless payment witness".to_string()),
         remaining: vec![P1],
@@ -4607,7 +4614,7 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
                 remaining,
 
                 ..} if cost.as_ref() == &unless_cost
-                && paused_effect.as_ref() == &pending_effect
+                && paused_effect.ability == pending_effect
                 && description == "auto-tap unless payment witness"
                 && remaining == &vec![P1]
         ) && cursor.remaining.is_empty()
@@ -10101,7 +10108,7 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
         ManaAbilityResume::UnlessPayment {
             outer_player: Some(P0),
             cost: Box::new(unless_cost.clone()),
-            pending_effect: Box::new(pending_effect.clone()),
+            pending_effect: Box::new(pending_effect.clone()).into(),
             trigger_event: None,
             effect_description: Some("prevented unless payment witness".to_string()),
             remaining: vec![P1],
@@ -10134,7 +10141,7 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
             ref remaining,
 
             ..} if cost == &unless_cost
-            && resumed_effect.as_ref() == &pending_effect
+            && resumed_effect.ability == pending_effect
             && description == "prevented unless payment witness"
             && remaining == &vec![P1]
     ));

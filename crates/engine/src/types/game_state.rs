@@ -7607,6 +7607,75 @@ pub enum SimultaneousUnlessAnswer {
     Discard,
 }
 
+/// The pending instruction of a CR 118.12a payment, including terminal work
+/// transferred from a retired stack ability. Only a committed answer consumes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingUnlessEffect {
+    #[serde(flatten)]
+    pub ability: ResolvedAbility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
+}
+
+impl<'de> Deserialize<'de> for PendingUnlessEffect {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(flatten)]
+            ability: ResolvedAbility,
+            #[serde(default)]
+            terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
+        }
+        let Wire {
+            ability,
+            terminal_report,
+        } = Wire::deserialize(deserializer)?;
+        if terminal_report
+            .as_ref()
+            .is_some_and(|report| report.source_id() != ability.source_id)
+        {
+            return Err(serde::de::Error::custom(
+                "unless report source differs from its instruction",
+            ));
+        }
+        Ok(Self {
+            ability,
+            terminal_report,
+        })
+    }
+}
+
+impl From<ResolvedAbility> for PendingUnlessEffect {
+    fn from(ability: ResolvedAbility) -> Self {
+        Self {
+            ability,
+            terminal_report: None,
+        }
+    }
+}
+
+impl From<Box<ResolvedAbility>> for Box<PendingUnlessEffect> {
+    fn from(ability: Box<ResolvedAbility>) -> Self {
+        Box::new(PendingUnlessEffect {
+            ability: *ability,
+            terminal_report: None,
+        })
+    }
+}
+
+impl std::ops::Deref for PendingUnlessEffect {
+    type Target = ResolvedAbility;
+    fn deref(&self) -> &ResolvedAbility {
+        &self.ability
+    }
+}
+
+impl std::ops::DerefMut for PendingUnlessEffect {
+    fn deref_mut(&mut self) -> &mut ResolvedAbility {
+        &mut self.ability
+    }
+}
+
 /// CR 101.4 + CR 118.12a + CR 111.2: An APNAP poll for a player-scoped
 /// token instruction whose declining players receive one aggregate token
 /// creation after every payer has answered. Kept independently of the current
@@ -7616,7 +7685,7 @@ pub enum SimultaneousUnlessAnswer {
 pub struct PendingPlayerScopeUnlessPayment {
     /// The unscoped token instruction to resolve exactly once at the terminal
     /// poll boundary. Its count is replaced with the number of decliners.
-    pub pending_effect: Box<ResolvedAbility>,
+    pub pending_effect: Box<PendingUnlessEffect>,
     /// Seats still to answer in APNAP order.
     pub remaining_players: Vec<PlayerId>,
     /// Seats that declined the sacrifice payment.
@@ -7653,6 +7722,9 @@ pub struct PlayerScopeUnlessSelection {
 /// unless [that player] [sacrifices / discards ...]" instruction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingPlayerScopeUnlessPunishment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
+
     /// The scoped ability template, re-entered at settlement for decliners.
     pub ability: Box<ResolvedAbility>,
     /// The seat whose prompt is currently live.
@@ -7674,6 +7746,9 @@ pub struct PendingPlayerScopeUnlessPunishment {
 /// poll, preserved across any CR 616.1 replacement pause on a chosen discard.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerScopeUnlessSettlement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
+
     pub source_id: ObjectId,
     pub controller: PlayerId,
     pub discards: Vec<(PlayerId, ObjectIncarnationRef)>,
@@ -13822,7 +13897,7 @@ pub enum PendingCostMoveResume {
     /// suffix or terminal effect-resolution tail can proceed.
     WardSacrificePayment {
         player: PlayerId,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         resume: WardSacrificePaymentResume,
         /// CR 608.2k: the Ward prompt's trigger-event snapshot,
         /// carried across the pause so a shortfalling resume settles unpaid
@@ -13878,7 +13953,7 @@ pub enum PendingCostMoveResume {
         player: PlayerId,
         moved: ObjectId,
         permanents: Vec<ObjectId>,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         remaining: u32,
     },
     ManaAbilityPayment {
@@ -13942,7 +14017,7 @@ pub enum PendingCostMoveResume {
     CounterAdditionUnlessPayment {
         #[serde(deserialize_with = "crate::types::ability::deserialize_ability_cost_compat")]
         cost: AbilityCost,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14219,7 +14294,7 @@ impl PendingCostMoveResume {
 /// `GameState` — inside its stack budget.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RandomDiscardUnlessPaymentResume {
-    pub pending_effect: Box<ResolvedAbility>,
+    pub pending_effect: Box<PendingUnlessEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_event: Option<GameEvent>,
     /// The paying player — the unless-payer, not necessarily the ability's
@@ -15370,7 +15445,7 @@ pub enum ManaAbilityResume {
         /// compact.
         #[serde(deserialize_with = "crate::types::ability::deserialize_ability_cost_compat_boxed")]
         cost: Box<AbilityCost>,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15551,6 +15626,30 @@ fn visit_mana_ability_resume_events(
 }
 
 impl WaitingFor {
+    pub(crate) fn pending_unless_effect(&self) -> Option<&PendingUnlessEffect> {
+        match self {
+            Self::UnlessPayment { pending_effect, .. }
+            | Self::UnlessPaymentChooseCost { pending_effect, .. }
+            | Self::WardDiscardChoice { pending_effect, .. }
+            | Self::WardSacrificeChoice { pending_effect, .. }
+            | Self::UnlessBounceChoice { pending_effect, .. }
+            | Self::UnlessBlightChoice { pending_effect, .. } => Some(pending_effect),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pending_unless_effect_mut(&mut self) -> Option<&mut PendingUnlessEffect> {
+        match self {
+            Self::UnlessPayment { pending_effect, .. }
+            | Self::UnlessPaymentChooseCost { pending_effect, .. }
+            | Self::WardDiscardChoice { pending_effect, .. }
+            | Self::WardSacrificeChoice { pending_effect, .. }
+            | Self::UnlessBounceChoice { pending_effect, .. }
+            | Self::UnlessBlightChoice { pending_effect, .. } => Some(pending_effect),
+            _ => None,
+        }
+    }
+
     /// CR 400.2 + CR 603.2: every trigger event a prompt itself holds, so a per-viewer
     /// projection reaches all of them through one traversal: the prompts that copy the
     /// resolving trigger's event, and the paused mana abilities (with their unless-payment
@@ -19806,6 +19905,7 @@ pub(crate) fn live_return_result_occurrences(
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
@@ -20891,6 +20991,7 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
@@ -21194,6 +21295,53 @@ fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
 ) -> Result<(), String> {
+    let mut reported_entries = HashSet::new();
+    let mut check_payment = |report: &crate::game::stack::DetachedUnlessReport,
+                             source: ObjectId| {
+        let entry = report.entry_id();
+        if report.source_id() != source
+            || entry == source
+            || entry.0 == 0
+            || entry.0 >= state.next_object_id
+            || state.stack.iter().any(|live| live.id == entry)
+            || state
+                .resolving_stack_entry
+                .as_ref()
+                .is_some_and(|live| live.id == entry)
+            || !reported_entries.insert(entry)
+        {
+            return Err("detached unless report has no unique retired ability".to_owned());
+        }
+        Ok(())
+    };
+    if let Some(effect) = state.waiting_for.pending_unless_effect() {
+        if let Some(report) = effect.terminal_report.as_deref() {
+            check_payment(report, effect.source_id)?;
+        }
+    }
+    if let Some(poll) = state.pending_player_scope_unless_punishment.as_ref() {
+        if let Some(report) = poll.terminal_report.as_deref() {
+            check_payment(report, poll.ability.source_id)?;
+        }
+    }
+    if let Some(poll) = state.pending_player_scope_unless_payment.as_ref() {
+        if let Some(report) = poll.pending_effect.terminal_report.as_deref() {
+            check_payment(report, poll.pending_effect.source_id)?;
+        }
+    }
+    for frame in state.resolution_stack.iter() {
+        if let ResolutionFrame::UnlessCompletion(report) = frame {
+            check_payment(report, report.source_id())?;
+        }
+    }
+    if matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::UnlessCompletion(_))
+    ) && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_replacement.is_none()
+    {
+        return Err("detached unless completion has no suspended child".into());
+    }
     let mut counter_victims = HashSet::new();
     for frame in state.resolution_stack.iter() {
         let ResolutionFrame::BatchDelivery(batch) = frame else {
@@ -23980,6 +24128,7 @@ impl GameState {
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_) => false,
@@ -26860,7 +27009,7 @@ pub enum WaitingFor {
         #[serde(deserialize_with = "crate::types::ability::deserialize_ability_cost_compat")]
         cost: AbilityCost,
         /// The effect to execute if the player declines to pay.
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         /// Trigger event context to restore if declining the payment resumes a
         /// triggered ability effect that still references the triggering event.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -26900,7 +27049,7 @@ pub enum WaitingFor {
         costs: Vec<AbilityCost>,
         /// The pending effect (with `unless_pay` already stripped) to apply if
         /// the player declines to pay any branch.
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         /// Trigger event context to restore.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trigger_event: Option<GameEvent>,
@@ -26934,7 +27083,7 @@ pub enum WaitingFor {
         /// Eligible cards in hand.
         cards: Vec<ObjectId>,
         /// The counter effect to prevent if the discard succeeds.
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         /// CR 702.24a: cards remaining to discard (per-age-counter scaling). One card per round-trip.
         #[serde(default = "default_remaining_one")]
         remaining: u32,
@@ -26950,7 +27099,7 @@ pub enum WaitingFor {
         counters: u32,
         creatures: Vec<ObjectId>,
         cost: AbilityCost,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         trigger_event: Option<GameEvent>,
         effect_description: Option<String>,
         remaining: Vec<PlayerId>,
@@ -26962,7 +27111,7 @@ pub enum WaitingFor {
         /// Eligible permanents on the battlefield.
         permanents: Vec<ObjectId>,
         /// The counter effect to prevent if the sacrifice succeeds.
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         /// Number of permanents remaining to sacrifice (for "sacrifice two permanents" etc.)
         #[serde(default = "default_remaining_one")]
         remaining: u32,
@@ -26983,7 +27132,7 @@ pub enum WaitingFor {
     UnlessBounceChoice {
         player: PlayerId,
         permanents: Vec<ObjectId>,
-        pending_effect: Box<ResolvedAbility>,
+        pending_effect: Box<PendingUnlessEffect>,
         #[serde(default = "default_remaining_one")]
         remaining: u32,
     },
@@ -36832,11 +36981,13 @@ fn visit_waiting_for_chains<'a>(
         )?,
         WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
-        | WaitingFor::WardDiscardChoice { pending_effect, .. }
-        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
-        | WaitingFor::UnlessBounceChoice { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
         | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
+            f(pending_effect, SuspendedChainEvent::Ambient)?
+        }
+        WaitingFor::WardDiscardChoice { pending_effect, .. }
+        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+        | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
             f(pending_effect, SuspendedChainEvent::Ambient)?
         }
         WaitingFor::MultiTargetSelection {
@@ -37528,6 +37679,7 @@ fn visit_suspended_chains<'a>(
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
@@ -67995,12 +68147,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     cost: Box::new(crate::types::ability::AbilityCost::Blight {
                         count: crate::types::ability::BlightCount::Fixed(1),
                     }),
-                    pending_effect: Box::new(ResolvedAbility::new(
-                        Effect::NoOp,
-                        vec![],
-                        ObjectId(5),
-                        PlayerId(0),
-                    )),
+                    pending_effect: Box::new(
+                        ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(5), PlayerId(0)).into(),
+                    ),
                     trigger_event: Some(GameEvent::PermanentTapped {
                         object_id: pyromancer,
                         caused_by: None,
@@ -78916,7 +79065,7 @@ mod restored_exact_attack_authority_tests {
                         ManaAbilityResume::UnlessPayment {
                             outer_player: None,
                             cost: Box::new(AbilityCost::Tap),
-                            pending_effect: node.clone(),
+                            pending_effect: node.clone().into(),
                             trigger_event: trigger_event.clone(),
                             effect_description: None,
                             remaining: vec![],
@@ -78948,7 +79097,7 @@ mod restored_exact_attack_authority_tests {
                             player: P0,
                             moved: attacker,
                             permanents: vec![],
-                            pending_effect: node.clone(),
+                            pending_effect: node.clone().into(),
                             remaining: 0,
                         });
                     state.waiting_for.clone()
@@ -78994,7 +79143,7 @@ mod restored_exact_attack_authority_tests {
                 6 => {
                     state.pending_player_scope_unless_payment =
                         Some(Box::new(PendingPlayerScopeUnlessPayment {
-                            pending_effect: node.clone(),
+                            pending_effect: node.clone().into(),
                             remaining_players: vec![],
                             declining_players: vec![],
                             current_player: P0,
@@ -79187,7 +79336,7 @@ mod restored_exact_attack_authority_tests {
                     state.pending_cost_move_resume =
                         Some(PendingCostMoveResume::CounterAdditionUnlessPayment {
                             cost: AbilityCost::Tap,
-                            pending_effect: node.clone(),
+                            pending_effect: node.clone().into(),
                             trigger_event: trigger_event.clone(),
                             effect_description: None,
                             remaining: vec![],
@@ -79606,7 +79755,7 @@ mod restored_exact_attack_authority_tests {
         let unless = || WaitingFor::UnlessPayment {
             player: P0,
             cost: AbilityCost::Tap,
-            pending_effect: node.clone(),
+            pending_effect: node.clone().into(),
             trigger_event: trigger_event.clone(),
             effect_description: None,
             remaining: vec![],

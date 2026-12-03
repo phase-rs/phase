@@ -1882,6 +1882,7 @@ pub(crate) fn bind_triggered_resolution_scope(
 
 /// CR 714.2 + CR 714.2d: The Saga-chapter identity of a stack entry that is
 /// about to resolve, or `None` if the entry is not a Saga chapter ability.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ResolvingSagaChapter {
     saga: TriggerSourceContext,
     controller: PlayerId,
@@ -2407,11 +2408,12 @@ pub(super) fn complete_parked_instructions(
         .as_ref()
         .expect("checked carrier");
     assert_eq!(entry.id, id, "terminal instructions belong to this entry");
+    let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
     TerminalStackReport {
         object_id: id,
         chapter: resolving_saga_chapter(entry),
     }
-    .publish(StackResolutionOutcome::Resolved, events);
+    .finish_instructions(state, is_spell, events);
     true
 }
 
@@ -4280,7 +4282,11 @@ fn finish_stack_resolution(
         return;
     }
     if let Some(report) = report {
-        report.publish(StackResolutionOutcome::Resolved, events);
+        report.finish_instructions(
+            state,
+            matches!(entry.kind, StackEntryKind::Spell { .. }),
+            events,
+        );
     }
     // The popped object remains the resolving carrier through every typed
     // resolution frame, including a direct optional-choice frame. In particular,
@@ -4303,7 +4309,133 @@ struct TerminalStackReport {
     chapter: Option<ResolvingSagaChapter>,
 }
 
+/// CR 118.12a + CR 608.2c: a popped ability may leave its carrier before its
+/// unless instruction finishes. Its payment, then any unpaid child, owns the
+/// report until the instruction's actual completion.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DetachedUnlessReport {
+    object_id: ObjectId,
+    source_id: ObjectId,
+    chapter: Option<ResolvingSagaChapter>,
+}
+
+impl DetachedUnlessReport {
+    pub(crate) fn publish(self, events: &mut Vec<GameEvent>) {
+        TerminalStackReport {
+            object_id: self.object_id,
+            chapter: self.chapter,
+        }
+        .publish(StackResolutionOutcome::Resolved, events);
+    }
+
+    pub(crate) fn source_id(&self) -> ObjectId {
+        self.source_id
+    }
+
+    pub(crate) fn entry_id(&self) -> ObjectId {
+        self.object_id
+    }
+
+    fn payment_owner(state: &mut GameState) -> Option<(ObjectId, &mut Option<Box<Self>>)> {
+        let prompt = state.waiting_for.pending_unless_effect_mut()?;
+        if let Some(poll) = state.pending_player_scope_unless_punishment.as_mut() {
+            Some((poll.ability.source_id, &mut poll.terminal_report))
+        } else if let Some(poll) = state.pending_player_scope_unless_payment.as_mut() {
+            Some((
+                poll.pending_effect.source_id,
+                &mut poll.pending_effect.terminal_report,
+            ))
+        } else {
+            Some((prompt.source_id, &mut prompt.terminal_report))
+        }
+    }
+
+    pub(crate) fn after_unless_instruction(
+        mut self: Box<Self>,
+        state: &mut GameState,
+        boundary: crate::types::resolution::ChildStackDepth,
+        events: &mut Vec<GameEvent>,
+    ) {
+        use crate::types::resolution::ResolutionFrame;
+        if state.game_end.is_some() {
+            return;
+        }
+        if state.resolution_stack.capture_child_boundary() > boundary {
+            state
+                .resolution_stack
+                .insert_parent_at_child_boundary(ResolutionFrame::UnlessCompletion(self), boundary)
+                .expect("the resumed payment created a child above its captured boundary");
+        } else if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            self.publish(events);
+        } else if let Some((source_id, slot)) =
+            Self::payment_owner(state).filter(|(_, slot)| slot.is_none())
+        {
+            // A second ordinary payment is the remaining instruction and owns
+            // this same receipt through its own payer and cost selection.
+            self.source_id = source_id;
+            *slot = Some(self);
+        } else {
+            // The unframed replacement or direct choice is the live child.
+            state
+                .resolution_stack
+                .push_inner(ResolutionFrame::UnlessCompletion(self));
+        }
+    }
+}
+
+/// CR 118.12a + CR 608.2c: a terminal action wakes only after the child of
+/// its answered payment has been delivered.
+pub(super) fn settle_answered_unless_reports(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    use crate::types::resolution::{FrameKind, ResolutionFrame};
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        || state.pending_replacement.is_some()
+    {
+        return;
+    }
+    while matches!(
+        state.resolution_stack.last(),
+        Some(ResolutionFrame::UnlessCompletion(_))
+    ) {
+        let ResolutionFrame::UnlessCompletion(report) = state
+            .resolution_stack
+            .pop_expected(FrameKind::UnlessCompletion)
+            .expect("checked active payment completion")
+        else {
+            unreachable!()
+        };
+        if state.game_end.is_none() {
+            report.publish(events);
+        }
+    }
+}
+
 impl TerminalStackReport {
+    fn finish_instructions(
+        self,
+        state: &mut GameState,
+        is_spell: bool,
+        events: &mut Vec<GameEvent>,
+    ) {
+        // CR 118.12a: this payment holds the instruction after the nonspell
+        // carrier retires. In an APNAP poll the retained poll owns the work;
+        // the per-seat prompts it generates are views of that work.
+        if let Some((source_id, slot)) =
+            DetachedUnlessReport::payment_owner(state).filter(|_| !is_spell)
+        {
+            assert!(
+                slot.is_none(),
+                "the pending payment can receive its stack report only once"
+            );
+            *slot = Some(Box::new(DetachedUnlessReport {
+                object_id: self.object_id,
+                source_id,
+                chapter: self.chapter,
+            }));
+        } else {
+            self.publish(StackResolutionOutcome::Resolved, events);
+        }
+    }
+
     fn without_chapter(object_id: ObjectId) -> Self {
         Self {
             object_id,

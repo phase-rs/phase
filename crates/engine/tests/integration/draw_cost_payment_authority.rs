@@ -2547,7 +2547,8 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
                 vec![],
                 source,
                 P0,
-            )),
+            ))
+            .into(),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),

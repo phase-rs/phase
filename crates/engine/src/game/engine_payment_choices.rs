@@ -1149,7 +1149,7 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
         *owner = TargetFilter::OriginalController;
     }
     state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
-        pending_effect: Box::new(pending_effect),
+        pending_effect: Box::new(pending_effect.into()),
         remaining_players: remaining_players.to_vec(),
         declining_players: Vec::new(),
         current_player: *current_player,
@@ -1168,7 +1168,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
     state.waiting_for = WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
-        pending_effect: pending.pending_effect.clone(),
+        pending_effect: Box::new(pending.pending_effect.ability.clone().into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -1222,8 +1222,10 @@ fn settle_player_scope_token_unless_payment(
         ..
     } = *pending;
     let (source_id, controller) = (pending_effect.source_id, pending_effect.controller);
+    let mut pending_effect = pending_effect;
+    let report = pending_effect.terminal_report.take();
     let tokens = (!declining_players.is_empty()).then(|| {
-        let mut effect = pending_effect;
+        let mut effect = Box::new(pending_effect.ability);
         if let Effect::Token { count, .. } = &mut effect.effect {
             *count = crate::types::ability::QuantityExpr::Fixed {
                 value: declining_players.len() as i32,
@@ -1241,7 +1243,7 @@ fn settle_player_scope_token_unless_payment(
     // per-payer prompt first, so no prior chooser stays serialized after the
     // tokens or a replacement resume.
     crate::game::scoped_unless_poll::settle_token_unless_sacrifice(
-        state, source_id, controller, sacrifices, tokens, events,
+        state, source_id, controller, sacrifices, tokens, report, events,
     )
 }
 
@@ -1328,7 +1330,11 @@ fn handle_player_scope_token_unless_payment(
         .as_ref()
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
+        .ability
         .clone();
+    let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
+        pending_effect,
+    ));
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -2197,7 +2203,7 @@ pub(super) fn handle_unless_payment(
         if !payment_failed {
             let waiting_for = finish_successful_unless_payment(
                 state,
-                pending_effect.as_ref(),
+                pending_effect,
                 &trigger_event,
                 events,
                 Some(payment_event_start),
@@ -2238,7 +2244,7 @@ fn finish_unless_payment(
     pay: bool,
     payment_failed: bool,
     poll_cost: AbilityCost,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: Option<GameEvent>,
     effect_description: Option<String>,
     remaining: Vec<PlayerId>,
@@ -2246,6 +2252,7 @@ fn finish_unless_payment(
     mut post_action_event_start: Option<usize>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
+    let boundary = state.resolution_stack.capture_child_boundary();
     if !pay || payment_failed {
         // CR 614.17b + CR 614.17a: the CR 118.12a poll re-emit re-asks eligibility on
         // the LIVE board, so a prohibition that appears mid-poll skips the payer it
@@ -2283,8 +2290,8 @@ fn finish_unless_payment(
             return Ok(action_result(events, state.waiting_for.clone()));
         }
 
-        let ability = pending_effect.as_ref().clone();
-        clear_echo_due_for_echo_payment(state, &ability);
+        let ability = &pending_effect.ability;
+        clear_echo_due_for_echo_payment(state, ability);
         if matches!(
             state.waiting_for,
             WaitingFor::UnlessPayment { .. } | WaitingFor::UnlessPaymentChooseCost { .. }
@@ -2297,13 +2304,16 @@ fn finish_unless_payment(
         // further stripping is needed here.
         post_action_event_start = Some(resolve_ability_chain_for_unless_payment(
             state,
-            &ability,
+            ability,
             events,
             &trigger_event,
             Some(AutoMayChoice::Decline),
         )?);
     }
 
+    if let Some(report) = pending_effect.terminal_report {
+        report.after_unless_instruction(state, boundary, events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     if let Some(event_start) = post_action_event_start {
         let default_wf = state.waiting_for.clone();
@@ -2325,7 +2335,7 @@ fn finish_unless_payment(
 struct RepeatedDrawUnlessPayment {
     payer: PlayerId,
     cost: AbilityCost,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: Option<GameEvent>,
     effect_description: Option<String>,
     remaining: Vec<PlayerId>,
@@ -2434,7 +2444,7 @@ fn pay_repeated_draw_unless_cost(
     }
     finish_successful_unless_payment(
         state,
-        &payment.pending_effect,
+        payment.pending_effect,
         &payment.trigger_event,
         events,
         payment_event_start,
@@ -2804,15 +2814,18 @@ fn instruction_changed_nothing(before: &GameState, after: &GameState) -> bool {
 /// components were committed before the replacement choice opened.
 pub(crate) fn finish_successful_unless_payment(
     state: &mut GameState,
-    pending_effect: &ResolvedAbility,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: &Option<GameEvent>,
     events: &mut Vec<GameEvent>,
     payment_event_start: Option<usize>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 118.12: a completed successful payment owns this result even when
     // a previous instruction failed. Clear before every child/no-child route.
+    let boundary = state.resolution_stack.capture_child_boundary();
+    let mut pending_effect = pending_effect;
+    let mut report = pending_effect.terminal_report.take();
     state.cost_payment_failed_flag = false;
-    clear_echo_due_for_echo_payment(state, pending_effect);
+    clear_echo_due_for_echo_payment(state, &pending_effect);
     // Consume this prompt before the child starts: an unchanged old prompt is
     // not a pause, while a new inner unless payment must retain its authority.
     if matches!(
@@ -2857,7 +2870,7 @@ pub(crate) fn finish_successful_unless_payment(
     if let Some(sub) = paid_successor {
         let mut sub_resolved = sub.clone();
         if sub_resolved.targets.is_empty() {
-            sub_resolved.mirror_targets_from(pending_effect);
+            sub_resolved.mirror_targets_from(&pending_effect);
         }
         sub_resolved.context = pending_effect.context.clone();
         sub_resolved.context.optional_effect_performed = true;
@@ -2871,6 +2884,9 @@ pub(crate) fn finish_successful_unless_payment(
         if sub.sub_link == SubAbilityLink::SequentialSibling
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
+            if let Some(report) = report.take() {
+                report.after_unless_instruction(state, boundary, events);
+            }
             let default_wf = state.waiting_for.clone();
             state.waiting_for = engine_priority::run_post_action_pipeline_from(
                 state,
@@ -2884,6 +2900,9 @@ pub(crate) fn finish_successful_unless_payment(
         }
     }
 
+    if let Some(report) = report {
+        report.after_unless_instruction(state, boundary, events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     if let Some(event_start) = post_action_event_start {
         let default_wf = state.waiting_for.clone();
@@ -2928,7 +2947,7 @@ pub(crate) fn continue_unless_payment_after_paid_mana_prefix(
     state: &mut GameState,
     player: PlayerId,
     cost: AbilityCost,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: Option<GameEvent>,
     effect_description: Option<String>,
     remaining: Vec<PlayerId>,
@@ -3321,6 +3340,12 @@ pub(super) fn handle_ward_discard_choice(
     });
 
     set_active_priority(state);
+    if let Some(report) = pending_effect
+        .terminal_report
+        .filter(|_| state.game_end.is_none())
+    {
+        report.publish(events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -3475,7 +3500,7 @@ fn finish_unless_blight(
     state: &mut GameState,
     paid: bool,
     cost: AbilityCost,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: Option<GameEvent>,
     effect_description: Option<String>,
     remaining: Vec<PlayerId>,
@@ -3501,7 +3526,7 @@ fn finish_unless_blight(
     }
     let waiting_for = finish_successful_unless_payment(
         state,
-        &pending_effect,
+        pending_effect,
         &trigger_event,
         events,
         event_start,
@@ -3517,7 +3542,7 @@ pub(crate) fn prepare_unless_selection_payment(
     state: &GameState,
     player: PlayerId,
     cost: &AbilityCost,
-    pending_effect: &ResolvedAbility,
+    pending_effect: &crate::types::game_state::PendingUnlessEffect,
     trigger_event: Option<&GameEvent>,
 ) -> Result<UnlessSelectionPrep, EngineError> {
     if let Some(counters) = fixed_unless_blight_count(cost) {
@@ -3756,7 +3781,7 @@ fn sacrifice_pool_meets_aggregate_constraint(
 fn pause_ward_sacrifice_payment(
     state: &mut GameState,
     player: PlayerId,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     resume: WardSacrificePaymentResume,
     choice_player: PlayerId,
     trigger_event: Option<GameEvent>,
@@ -3777,7 +3802,7 @@ fn pause_ward_sacrifice_payment(
 /// settled, then allow the normal resolution-continuation tail to advance once.
 fn finish_ward_sacrifice_payment(
     state: &mut GameState,
-    pending_effect: ResolvedAbility,
+    pending_effect: crate::types::game_state::PendingUnlessEffect,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     events.push(GameEvent::EffectResolved {
@@ -3787,6 +3812,12 @@ fn finish_ward_sacrifice_payment(
     });
 
     set_active_priority(state);
+    if let Some(report) = pending_effect
+        .terminal_report
+        .filter(|_| state.game_end.is_none())
+    {
+        report.publish(events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -3820,7 +3851,7 @@ fn finish_ward_sacrifice_payment(
 fn settle_ward_sacrifice_payment_unpaid(
     state: &mut GameState,
     player: PlayerId,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     trigger_event: Option<GameEvent>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -3836,8 +3867,9 @@ fn settle_ward_sacrifice_payment_unpaid(
     {
         return advance_player_scope_token_unless_payment(state, player, false, events);
     }
-    let ability = pending_effect.as_ref().clone();
-    clear_echo_due_for_echo_payment(state, &ability);
+    let boundary = state.resolution_stack.capture_child_boundary();
+    let ability = &pending_effect.ability;
+    clear_echo_due_for_echo_payment(state, ability);
     set_active_priority(state);
     // CR 608.2k: the Ward counter reads "that spell" from the
     // trigger event the prompt carried (the resolving trigger has left the
@@ -3847,11 +3879,14 @@ fn settle_ward_sacrifice_payment_unpaid(
     let trigger_event = trigger_event.or_else(|| state.current_trigger_event.clone());
     let event_start = Some(resolve_ability_chain_for_unless_payment(
         state,
-        &ability,
+        ability,
         events,
         &trigger_event,
         Some(AutoMayChoice::Decline),
     )?);
+    if let Some(report) = pending_effect.terminal_report {
+        report.after_unless_instruction(state, boundary, events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     if let Some(event_start) = event_start {
         let default_wf = state.waiting_for.clone();
@@ -4191,7 +4226,7 @@ pub(super) fn resume_counter_addition_unless_payment(
             }
         }
     }
-    finish_successful_unless_payment(state, &pending_effect, &trigger_event, events, None)
+    finish_successful_unless_payment(state, pending_effect, &trigger_event, events, None)
 }
 
 /// CR 701.9b + CR 118.12 + CR 616.1: Resume a RANDOM unless-discard after the
@@ -4277,7 +4312,7 @@ pub(super) fn resume_random_discard_unless_payment(
     // silently skips `EffectResolved`, the `IfAPlayerDoes` alternative-outcome
     // sub, and the `SequentialSibling` chain. Balduvian Horde has none of
     // those, which is exactly why that mistake was invisible in its tests.
-    finish_successful_unless_payment(state, &pending_effect, &trigger_event, events, None)
+    finish_successful_unless_payment(state, pending_effect, &trigger_event, events, None)
 }
 
 pub(super) fn handle_ward_sacrifice_choice(
@@ -4685,7 +4720,7 @@ fn finish_unless_bounce_payment(
     player: PlayerId,
     moved: ObjectId,
     permanents: Vec<ObjectId>,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     remaining: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -4710,6 +4745,12 @@ fn finish_unless_bounce_payment(
     });
 
     set_active_priority(state);
+    if let Some(report) = pending_effect
+        .terminal_report
+        .filter(|_| state.game_end.is_none())
+    {
+        report.publish(events);
+    }
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
 }
@@ -4893,7 +4934,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost,
-            pending_effect: Box::new(root),
+            pending_effect: Box::new(root.into()),
             trigger_event: None,
             effect_description: None,
             remaining,
@@ -5136,7 +5177,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
             player: PlayerId(0),
             costs: vec![zero_payment()],
-            pending_effect: Box::new(root),
+            pending_effect: Box::new(root.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![],
@@ -5230,7 +5271,7 @@ mod tests {
                     state.waiting_for = WaitingFor::UnlessPayment {
                         player: P0,
                         cost: zero_payment(),
-                        pending_effect: Box::new(root),
+                        pending_effect: Box::new(root.into()),
                         trigger_event: None,
                         effect_description: None,
                         remaining: vec![],
@@ -5450,7 +5491,7 @@ mod tests {
             state.waiting_for = WaitingFor::UnlessPayment {
                 player: P0,
                 cost: zero_payment(),
-                pending_effect: Box::new(root),
+                pending_effect: Box::new(root.into()),
                 trigger_event: None,
                 effect_description: None,
                 remaining: vec![],
@@ -5492,7 +5533,7 @@ mod tests {
                     counter_kind: PlayerCounterKind::Poison,
                     count: 1,
                 },
-                pending_effect: Box::new(resumed_payment_root(source)),
+                pending_effect: Box::new(resumed_payment_root(source).into()),
                 trigger_event: None,
                 effect_description: None,
                 remaining: vec![],
@@ -5565,7 +5606,7 @@ mod tests {
                     selection: CardSelectionMode::Random,
                     self_scope: DiscardSelfScope::FromHand,
                 },
-                pending_effect: Box::new(resumed_payment_root(source)),
+                pending_effect: Box::new(resumed_payment_root(source).into()),
                 trigger_event: None,
                 effect_description: None,
                 remaining: vec![],
@@ -5672,7 +5713,7 @@ mod tests {
                     generic: 1,
                 },
             },
-            pending_effect: Box::new(resumed_payment_root(source)),
+            pending_effect: Box::new(resumed_payment_root(source).into()),
             trigger_event: None,
             effect_description: None,
             remaining: vec![],
@@ -5785,7 +5826,7 @@ mod tests {
             state.waiting_for = WaitingFor::UnlessPayment {
                 player: P0,
                 cost: cost.clone(),
-                pending_effect: Box::new(resumed_payment_root(source)),
+                pending_effect: Box::new(resumed_payment_root(source).into()),
                 trigger_event: None,
                 effect_description: None,
                 remaining: vec![],
@@ -7472,7 +7513,7 @@ mod tests {
                 selection,
                 self_scope: crate::types::ability::DiscardSelfScope::FromHand,
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7582,7 +7623,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7610,7 +7651,7 @@ mod tests {
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(3),
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7730,7 +7771,7 @@ mod tests {
                     target: TargetFilter::OriginalController,
                 }),
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7790,7 +7831,7 @@ mod tests {
                 TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
                 1,
             )),
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7828,7 +7869,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 1 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: vec![PlayerId(1)],
@@ -7877,7 +7918,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 1 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7905,7 +7946,7 @@ mod tests {
             cost: AbilityCost::PayEnergy {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -7946,7 +7987,7 @@ mod tests {
                     self_scope: crate::types::ability::DiscardSelfScope::FromHand,
                 },
             ],
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![],
@@ -7985,7 +8026,7 @@ mod tests {
             costs: vec![AbilityCost::PayLife {
                 amount: crate::types::ability::QuantityExpr::Fixed { value: 3 },
             }],
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![],
@@ -8021,7 +8062,7 @@ mod tests {
             costs: vec![AbilityCost::PayLife {
                 amount: crate::types::ability::QuantityExpr::Fixed { value: 3 },
             }],
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![],
@@ -8053,7 +8094,7 @@ mod tests {
             costs: vec![AbilityCost::PayLife {
                 amount: crate::types::ability::QuantityExpr::Fixed { value: 3 },
             }],
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![],
@@ -8117,7 +8158,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
             player: PlayerId(0),
             costs: first_costs,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![second_costs.clone()],
@@ -8269,7 +8310,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
             player: PlayerId(0),
             costs: oneof_wu.clone(),
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![oneof_wu.clone()],
@@ -8350,7 +8391,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
             player: PlayerId(0),
             costs: oneof_wu.clone(),
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining_choices: vec![oneof_wu],
@@ -8420,7 +8461,7 @@ mod tests {
                 filter: None, // any card in the graveyard
                 from_zone: Some(Zone::Graveyard),
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -8575,7 +8616,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost: AbilityCost::Mill { count: 2 },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -8623,7 +8664,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost: AbilityCost::Mill { count: 2 },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -8747,7 +8788,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost: AbilityCost::Mill { count: 1 },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -8807,7 +8848,7 @@ mod tests {
                 target: None,
                 selection: CounterCostSelection::default(),
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -8926,7 +8967,7 @@ mod tests {
                 counter_kind: PlayerCounterKind::Poison,
                 count: 5,
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: vec![PlayerId(1)],
@@ -8970,7 +9011,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 1 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: vec![PlayerId(1)],
@@ -9053,12 +9094,9 @@ mod tests {
             state.waiting_for = WaitingFor::UnlessPaymentChooseCost {
                 player: PlayerId(0),
                 costs: vec![poison.clone(), life.clone()],
-                pending_effect: Box::new(ResolvedAbility::new(
-                    gain_life(4),
-                    vec![],
-                    ObjectId(100),
-                    PlayerId(0),
-                )),
+                pending_effect: Box::new(
+                    ResolvedAbility::new(gain_life(4), vec![], ObjectId(100), PlayerId(0)).into(),
+                ),
                 trigger_event: None,
                 effect_description: None,
                 remaining_choices: vec![vec![poison.clone(), life.clone()]],
@@ -9180,7 +9218,7 @@ mod tests {
         state.waiting_for = WaitingFor::WardSacrificeChoice {
             player: PlayerId(0),
             permanents,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             remaining: 2,
             min_total_power: None,
             trigger_event: None,
@@ -9382,7 +9420,7 @@ mod tests {
         };
         state.pending_cost_move_resume = Some(PendingCostMoveResume::WardSacrificePayment {
             player: PlayerId(0),
-            pending_effect: Box::new(ward_two_pending(ObjectId(100))),
+            pending_effect: Box::new(ward_two_pending(ObjectId(100)).into()),
             resume: WardSacrificePaymentResume::Sequential {
                 permanents: vec![rock_a, rock_b],
                 sacrificed: rock_a,
@@ -9431,7 +9469,7 @@ mod tests {
         };
         state.pending_cost_move_resume = Some(PendingCostMoveResume::WardSacrificePayment {
             player: PlayerId(0),
-            pending_effect: Box::new(ward_two_pending(ObjectId(100))),
+            pending_effect: Box::new(ward_two_pending(ObjectId(100)).into()),
             resume: WardSacrificePaymentResume::MultiSacrifice {
                 remaining: vec![rock_a, rock_b],
             },
@@ -9463,7 +9501,7 @@ mod tests {
         };
         state.pending_cost_move_resume = Some(PendingCostMoveResume::WardSacrificePayment {
             player: PlayerId(0),
-            pending_effect: Box::new(ward_two_pending(ObjectId(100))),
+            pending_effect: Box::new(ward_two_pending(ObjectId(100)).into()),
             resume: WardSacrificePaymentResume::MultiSacrifice {
                 remaining: vec![rock_a, rock_b],
             },
@@ -9490,7 +9528,7 @@ mod tests {
         state.waiting_for = WaitingFor::WardSacrificeChoice {
             player: PlayerId(0),
             permanents,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             remaining: 1,
             min_total_power: None,
             trigger_event: None,
@@ -9578,7 +9616,7 @@ mod tests {
         state.waiting_for = WaitingFor::WardSacrificeChoice {
             player: PlayerId(0),
             permanents,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             remaining: 0,
             min_total_power: Some(threshold),
             trigger_event: None,
@@ -9732,7 +9770,7 @@ mod dandan_read_sweep_tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: P1,
             cost: AbilityCost::Mill { count: 2 },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),

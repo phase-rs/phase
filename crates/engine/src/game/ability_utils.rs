@@ -879,7 +879,7 @@ pub(crate) fn build_target_slots_for_announcement(
     }
 }
 
-/// CR 603.3d: only proven required-target absence permits placement removal.
+/// CR 603.3d: distinguish proven required-target absence from other placement failures for the NoLegalTarget report.
 pub(crate) fn build_trigger_target_slots(
     state: &GameState,
     ability: &ResolvedAbility,

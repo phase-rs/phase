@@ -11345,12 +11345,9 @@ mod tests {
         let prompt = |cost: AbilityCost, repeat: Option<u32>| WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost,
-            pending_effect: Box::new(ResolvedAbility::new(
-                Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            )),
+            pending_effect: Box::new(
+                ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0)).into(),
+            ),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),

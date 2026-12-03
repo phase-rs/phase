@@ -7901,7 +7901,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending_effect),
+            pending_effect: Box::new(pending_effect.into()),
             trigger_event: None,
             effect_description: None,
             remaining,
@@ -18956,7 +18956,7 @@ mod tests {
             WaitingFor::WardDiscardChoice {
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
                 remaining: 1,
                 filter: None,
             }
@@ -18969,7 +18969,7 @@ mod tests {
             WaitingFor::WardSacrificeChoice {
                 player: PlayerId(0),
                 permanents,
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,
@@ -18983,7 +18983,7 @@ mod tests {
             WaitingFor::UnlessBounceChoice {
                 player: PlayerId(0),
                 permanents,
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
                 remaining: 1,
             }
         });
@@ -19583,7 +19583,7 @@ mod tests {
         state.waiting_for = WaitingFor::WardDiscardChoice {
             player: ai,
             cards: cards.clone(),
-            pending_effect: stub_pending_effect(source, PlayerId(1)),
+            pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
             remaining: 1,
             filter: None,
         };

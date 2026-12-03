@@ -5142,7 +5142,7 @@ pub(crate) fn finish_mana_root_after_deferred_life_payment(
                 }
                 None => super::engine_payment_choices::finish_successful_unless_payment(
                     state,
-                    pending_effect.as_ref(),
+                    pending_effect,
                     &trigger_event,
                     events,
                     None,

@@ -4713,7 +4713,7 @@ mod tests {
                     cost: AbilityCost::Mana {
                         cost: ManaCost::generic(1),
                     },
-                    pending_effect: Box::new(empty_effect(ObjectId(0))),
+                    pending_effect: Box::new(empty_effect(ObjectId(0)).into()),
                     trigger_event: None,
                     effect_description: None,
                     remaining: Vec::new(),
@@ -6880,7 +6880,7 @@ mod tests {
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },
-            pending_effect: Box::new(empty_effect(sac)),
+            pending_effect: Box::new(empty_effect(sac).into()),
             trigger_event: None,
             effect_description: Some("counter target spell".to_string()),
             remaining: vec![],

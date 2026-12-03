@@ -5270,6 +5270,7 @@ fn redact_mana_ability_resume_payment(
             trigger_event,
             ..
         } => {
+            pending_effect.terminal_report = None;
             redact_ability_payment(pending_effect, hidden_ids);
             if let Some(event) = trigger_event.as_mut() {
                 redact_hidden_zone_change_event(event, hidden_ids);
@@ -5354,7 +5355,11 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         | WaitingFor::WardSacrificeChoice { pending_effect, .. }
         | WaitingFor::UnlessBounceChoice { pending_effect, .. }
         | WaitingFor::UnlessBlightChoice { pending_effect, .. }
-        | WaitingFor::ExploreChoice { pending_effect, .. }
+        => {
+            pending_effect.terminal_report = None;
+            redact_ability_payment(pending_effect, hidden_ids);
+        }
+        WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
         | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
@@ -5461,12 +5466,14 @@ fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<Obj
         redact_ability_payment(&mut choice.ability, hidden_ids);
     }
     if let Some(pending) = state.pending_player_scope_unless_payment.as_deref_mut() {
+        pending.pending_effect.terminal_report = None;
         redact_ability_payment(&mut pending.pending_effect, hidden_ids);
     }
     if let Some(poll) = state.pending_simultaneous_unless.as_deref_mut() {
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref_mut() {
+        poll.terminal_report = None;
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
@@ -7869,7 +7876,7 @@ mod tests {
                     cost: AbilityCost::PayLife {
                         amount: QuantityExpr::Fixed { value: 2 },
                     },
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -7882,7 +7889,7 @@ mod tests {
                 WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8447,7 +8454,7 @@ mod tests {
             cost: Box::new(AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             }),
-            pending_effect: Box::new(fixture.ability.clone()),
+            pending_effect: Box::new(fixture.ability.clone().into()),
             trigger_event: Some(fixture.event.clone()),
             effect_description: None,
             remaining: Vec::new(),
@@ -8515,7 +8522,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPayment {
                     player: opponent_id,
                     cost: pay_life(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining: Vec::new(),
@@ -8530,7 +8537,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8545,7 +8552,7 @@ mod tests {
                 prompt(WaitingFor::WardDiscardChoice {
                     player: opponent_id,
                     cards: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                     filter: None,
                 }),
@@ -8557,7 +8564,7 @@ mod tests {
                 prompt(WaitingFor::WardSacrificeChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                     min_total_power: None,
                     trigger_event: None,
@@ -8570,7 +8577,7 @@ mod tests {
                 prompt(WaitingFor::UnlessBounceChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                 }),
             ),
@@ -8914,7 +8921,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_payment =
                         Some(Box::new(PendingPlayerScopeUnlessPayment {
-                            pending_effect: effect(),
+                            pending_effect: effect().into(),
                             remaining_players: Vec::new(),
                             declining_players: Vec::new(),
                             current_player: opponent_id,
@@ -8930,6 +8937,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_punishment =
                         Some(Box::new(PendingPlayerScopeUnlessPunishment {
+                            terminal_report: None,
                             ability: effect(),
                             current_player: opponent_id,
                             remaining_players: Vec::new(),
@@ -9667,7 +9675,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),

@@ -54462,7 +54462,7 @@ pub mod tests {
             player: PlayerId(1),
             repeat: None,
             cost: unless_cost,
-            pending_effect: Box::new(pending_effect),
+            pending_effect: Box::new(pending_effect.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
