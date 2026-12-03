@@ -778,6 +778,24 @@ fn deliver_player_host_attach(
         return;
     };
     for &attachment_id in attachment_ids {
+        // CR 702.26b: a phased-out permanent is treated as though it doesn't
+        // exist and can't be affected, so it can't be attached. The trigger
+        // still resolves (CR 113.7a) — the instruction just does nothing.
+        // Phasing changes neither an object's zone nor its identity, so the
+        // `SelfRef` operand above still resolves the phased-out Aura; this is
+        // the only gate that can reject it.
+        if !state
+            .objects
+            .get(&attachment_id)
+            .is_some_and(|obj| obj.is_phased_in_permanent())
+        {
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::Attach,
+                source_id: ability.source_id,
+                subject: None,
+            });
+            continue;
+        }
         let attached = attach_to_player_with_events(state, attachment_id, player, events);
         record_attach_delivery(
             state,

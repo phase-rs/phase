@@ -31,7 +31,6 @@ use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
-use engine::game::zones::move_to_zone;
 use engine::types::ability::{ControllerRef, EffectKind, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -49,6 +48,10 @@ const P2: PlayerId = PlayerId(2);
 const ARCHNEMESIS_ORACLE: &str = "Enchant opponent\n\
      Whenever you attack enchanted player, that player loses 2 life. You draw a card and gain 2 life.\n\
      Whenever a player attacks you, you may attach this Aura to that player.";
+
+const DISENCHANT_ORACLE: &str = "Destroy target artifact or enchantment.";
+
+const TEFERIS_PROTECTION_ORACLE: &str = "Until your next turn, your life total can't change and you gain protection from everything. All permanents you control phase out. (While they're phased out, they're treated as though they don't exist. They phase in before you untap during your untap step.)\nExile Teferi's Protection.";
 
 fn life(runner: &GameRunner, player: PlayerId) -> i32 {
     runner.state().players[player.0 as usize].life
@@ -73,6 +76,25 @@ fn hand_turn_to(runner: &mut GameRunner, attacker: PlayerId) {
             .expect("priority pass should advance toward declare attackers");
     }
     panic!("expected DeclareAttackers");
+}
+
+/// Pass priority until `player` holds it. Panics if play leaves the priority
+/// cycle (a prompt or an empty stack) first.
+fn pass_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..16 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player: p } if p == player) {
+            return;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected a priority window for {player:?}, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority should advance the turn");
+    }
+    panic!("{player:?} never received priority");
 }
 
 /// Attack triggers fire at declaration; drop the declared attackers so the
@@ -252,14 +274,14 @@ const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
      [−1]: Target player draws a card.\n\
      [−10]: Target player mills twenty cards.";
 
-/// An `players`-player game where P0 controls Archnemesis enchanting
-/// `enchanted`, and every player controls `bears_per_seat` Grizzly Bears.
-/// Returns the runner, the Aura, and each player's creatures (indexed by seat).
-fn setup_attacks_you(
+/// An `players`-player scenario where P0 controls Archnemesis and every player
+/// controls `bears_per_seat` Grizzly Bears. Returns the scenario, the Aura, and
+/// each player's creatures (indexed by seat). Callers attach the Aura and add
+/// any cards they need in hand before `build`.
+fn attacks_you_scenario(
     players: u8,
-    enchanted: PlayerId,
     bears_per_seat: usize,
-) -> (GameRunner, ObjectId, Vec<Vec<ObjectId>>) {
+) -> (GameScenario, ObjectId, Vec<Vec<ObjectId>>) {
     let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -284,7 +306,18 @@ fn setup_attacks_you(
     for _ in 0..10 {
         scenario.add_card_to_library_top(P0, "Plains");
     }
+    (scenario, curse, bears)
+}
 
+/// An `players`-player game where P0 controls Archnemesis enchanting
+/// `enchanted`, and every player controls `bears_per_seat` Grizzly Bears.
+/// Returns the runner, the Aura, and each player's creatures (indexed by seat).
+fn setup_attacks_you(
+    players: u8,
+    enchanted: PlayerId,
+    bears_per_seat: usize,
+) -> (GameRunner, ObjectId, Vec<Vec<ObjectId>>) {
+    let (scenario, curse, bears) = attacks_you_scenario(players, bears_per_seat);
     let mut runner = scenario.build();
     attach_to_player(runner.state_mut(), curse, enchanted);
     evaluate_layers(runner.state_mut());
@@ -382,6 +415,11 @@ fn answer_and_drain(
     assert!(
         runner.state().stack.is_empty(),
         "the stack must finish resolving; waiting for {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "play must return to priority, not a leftover prompt; waiting for {:?}",
         runner.state().waiting_for
     );
     (events, extra_prompts)
@@ -584,12 +622,76 @@ fn archnemesis_attaches_to_a_non_first_opponent_who_attacks_you() {
     );
 }
 
-/// CR 400.7: once the Aura leaves the battlefield, the card in the graveyard is
-/// a new object — "this Aura" no longer exists to attach, so resolution attaches
-/// nothing and finishes without error.
+/// CR 702.26b: a phased-out permanent is treated as though it doesn't exist and
+/// can't be affected. P0 casts Teferi's Protection ("All permanents you control
+/// phase out.") in response to the trigger, so its Archnemesis phases out while
+/// the trigger is still on the stack. The trigger resolves (CR 113.7a) and P0
+/// accepts, but the Aura must stay on P1 — it cannot move while phased out.
+#[test]
+fn archnemesis_phased_out_by_the_trigger_stays_on_the_enchanted_player() {
+    let (mut scenario, curse, bears) = attacks_you_scenario(3, 1);
+    let protection = scenario
+        .add_spell_to_hand_from_oracle(P0, "Teferi's Protection", true, TEFERIS_PROTECTION_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    attach_to_player(runner.state_mut(), curse, P1);
+    evaluate_layers(runner.state_mut());
+    reindex_object_triggers(runner.state_mut(), curse);
+    assert_enchants_opponents(&runner, curse);
+
+    hand_turn_to(&mut runner, P2);
+    runner
+        .declare_attackers(&[(bears[2][0], AttackTarget::Player(P0))])
+        .expect("P2 attacking the Aura's controller");
+    assert!(
+        !runner.state().stack.is_empty(),
+        "the attack trigger is on the stack before Teferi's Protection resolves"
+    );
+
+    // P2 passes, P0 gets priority and casts Teferi's Protection in response.
+    pass_to(&mut runner, P0);
+    let mut events = runner.cast(protection).commit().events().to_vec();
+
+    assert!(
+        pass_until_attach_prompt(&mut runner, curse),
+        "the trigger still resolves and offers the optional attach"
+    );
+    assert!(
+        runner.state().objects[&curse].is_phased_out(),
+        "reach: Teferi's Protection phased the Aura out"
+    );
+    let (answer_events, _) = answer_and_drain(&mut runner, curse, true);
+    events.extend(answer_events);
+
+    assert_eq!(
+        host_of(&runner, curse),
+        Some(AttachTarget::Player(P1)),
+        "a phased-out Aura can't move to the attacking player"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::Attached { .. })),
+        "the phased-out Aura publishes no Attached event; events: {events:?}"
+    );
+}
+
+/// CR 400.7 + CR 113.7a: once the Aura leaves the battlefield, the card in the
+/// graveyard is a new object — "this Aura" no longer exists to attach, so the
+/// trigger resolves and attaches nothing. P0 destroys it with Disenchant in
+/// response to the trigger. The "you may attach" choice is impossible
+/// (CR 608.2d), so the test accepts either a prompt or none.
 #[test]
 fn archnemesis_that_left_the_battlefield_attaches_nothing() {
-    let (mut runner, curse, bears) = setup_attacks_you(3, P1, 1);
+    let (mut scenario, curse, bears) = attacks_you_scenario(3, 1);
+    let disenchant = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disenchant", true, DISENCHANT_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    attach_to_player(runner.state_mut(), curse, P1);
+    evaluate_layers(runner.state_mut());
+    reindex_object_triggers(runner.state_mut(), curse);
+    assert_enchants_opponents(&runner, curse);
 
     hand_turn_to(&mut runner, P2);
     runner
@@ -599,24 +701,66 @@ fn archnemesis_that_left_the_battlefield_attaches_nothing() {
         !runner.state().stack.is_empty(),
         "the attack trigger is on the stack before the Aura leaves"
     );
-    let mut zone_events = Vec::new();
-    move_to_zone(runner.state_mut(), curse, Zone::Graveyard, &mut zone_events);
 
-    // CR 113.7a: the trigger still resolves after its source left, so the
-    // "you may" is still offered; accepting reaches the Attach instruction.
+    // P2 passes, P0 gets priority and destroys the Aura with Disenchant.
+    pass_to(&mut runner, P0);
+    let mut events = runner
+        .cast(disenchant)
+        .target_object(curse)
+        .commit()
+        .events()
+        .to_vec();
     assert!(
-        pass_until_attach_prompt(&mut runner, curse),
-        "the trigger resolves and still offers the optional attach"
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == disenchant),
+        "Disenchant is on the stack above the trigger"
     );
-    let (events, _) = answer_and_drain(&mut runner, curse, true);
 
+    // Resolve Disenchant and the trigger below it. The optional attach may or
+    // may not be offered (CR 608.2d); either way nothing can attach.
+    for _ in 0..30 {
+        if is_attach_prompt(&runner, curse) {
+            events.extend(
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("answering the impossible attach prompt")
+                    .events,
+            );
+            continue;
+        }
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "unexpected prompt while draining; waiting for {:?}",
+            runner.state().waiting_for
+        );
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("resolving the stack")
+                .events,
+        );
+    }
+
+    assert_eq!(
+        runner.state().objects[&curse].zone,
+        Zone::Graveyard,
+        "reach: Disenchant destroyed the Aura"
+    );
     assert!(
-        events.iter().any(|event| matches!(
-            event,
-            GameEvent::EffectResolved { kind: EffectKind::Attach, source_id, subject: None }
-                if *source_id == curse
-        )),
-        "the Attach instruction resolved, moving nothing; events: {events:?}"
+        runner.state().stack.is_empty(),
+        "the stack must finish resolving; waiting for {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "play must return to priority; waiting for {:?}",
+        runner.state().waiting_for
     );
     assert!(
         !events
