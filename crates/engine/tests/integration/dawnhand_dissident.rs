@@ -8,7 +8,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::{CounterMatch, CounterType};
-use engine::types::game_state::{CastPaymentMode, CounterCostChoice, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, CounterCostChoice, PayCostKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -31,6 +33,12 @@ fn db() -> &'static CardDatabase {
 }
 
 fn board() -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+    board_with_shield_counters(1)
+}
+
+fn board_with_shield_counters(
+    shield_counters: u32,
+) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["Island", "Island"]);
@@ -38,7 +46,7 @@ fn board() -> (GameScenario, ObjectId, ObjectId, ObjectId) {
     let dawnhand = scenario.add_real_card(P0, DAWNHAND, Zone::Battlefield, parser_db());
     let blight_bearer = scenario.add_real_card(P0, "Phyrexian Walker", Zone::Battlefield, db());
     let shield_bearer = scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db());
-    scenario.with_counter(shield_bearer, CounterType::Shield, 1);
+    scenario.with_counter(shield_bearer, CounterType::Shield, shield_counters);
     (scenario, dawnhand, blight_bearer, shield_bearer)
 }
 
@@ -241,6 +249,204 @@ fn casts_on_a_later_turn_and_pays_mana_and_mixed_counters() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+fn scourge_exiled_by_dawnhand(
+    shield_counters: u32,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let (mut scenario, dawnhand, blight_bearer, shield_bearer) =
+        board_with_shield_counters(shield_counters);
+    let scourge = scenario.add_real_card(P0, "Eternal Scourge", Zone::Graveyard, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+    exile(&mut runner, dawnhand, scourge, blight_bearer);
+    assert_eq!(runner.state().objects[&scourge].zone, Zone::Exile);
+    (runner, dawnhand, scourge, blight_bearer, shield_bearer)
+}
+
+fn assert_scourge_cast_for_three_mana(runner: &mut GameRunner, scourge: ObjectId) {
+    assert_eq!(runner.state().objects[&scourge].zone, Zone::Stack);
+    assert!(runner.state().players[P0.0 as usize].mana_pool.is_empty());
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&scourge].zone, Zone::Battlefield);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn scourge_can_cast_itself_when_dawnhands_cost_is_unpayable() {
+    let (mut runner, _, scourge, blight_bearer, shield_bearer) = scourge_exiled_by_dawnhand(0);
+    assert!(runner.state().objects[&shield_bearer].counters.is_empty());
+    let blight_counters = runner.state().objects[&blight_bearer].counters.clone();
+    assert_eq!(blight_counters.get(&CounterType::Minus1Minus1), Some(&2));
+
+    assert!(offered(&runner, scourge));
+    runner
+        .act(cast_action(&runner, scourge, CastPaymentMode::Auto))
+        .expect("cast Eternal Scourge with its own permission");
+    assert_scourge_cast_for_three_mana(&mut runner, scourge);
+    assert_eq!(
+        runner.state().objects[&blight_bearer].counters,
+        blight_counters
+    );
+}
+
+#[test]
+fn scourge_can_choose_which_payable_exile_permission_to_use() {
+    for use_dawnhand in [false, true] {
+        let (mut runner, dawnhand, scourge, blight_bearer, shield_bearer) =
+            scourge_exiled_by_dawnhand(1);
+        let blight_counters = runner.state().objects[&blight_bearer].counters.clone();
+        let shield_counters = runner.state().objects[&shield_bearer].counters.clone();
+        assert_eq!(blight_counters.get(&CounterType::Minus1Minus1), Some(&2));
+        assert_eq!(shield_counters.get(&CounterType::Shield), Some(&1));
+
+        assert!(offered(&runner, scourge));
+        runner
+            .act(cast_action(&runner, scourge, CastPaymentMode::Auto))
+            .expect("announce Eternal Scourge");
+        let WaitingFor::CastingVariantChoice {
+            player,
+            object_id,
+            options,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected both routes, got {:?}", runner.state().waiting_for);
+        };
+        assert_eq!((*player, *object_id), (P0, scourge));
+        assert_eq!(options.len(), 2);
+        let own = options
+            .iter()
+            .position(|option| option.variant == CastingVariant::Normal)
+            .expect("Scourge's own normal cast");
+        let granted = options.iter().position(|option| {
+            matches!(option.variant, CastingVariant::ExilePermission { source, .. } if source == dawnhand)
+        }).expect("Dawnhand's linked cast");
+        // The menu shows the counter cost on Dawnhand's route only.
+        assert!(options[own].additional_cost.is_none());
+        assert!(matches!(
+            options[granted].additional_cost,
+            Some(engine::types::ability::AbilityCost::RemoveCounter { count: 3, .. })
+        ));
+        runner
+            .act(GameAction::ChooseCastingVariant {
+                index: if use_dawnhand { granted } else { own },
+            })
+            .expect("elect the exile permission");
+        if use_dawnhand {
+            pay_counters(&mut runner, blight_bearer, shield_bearer);
+        }
+        assert_scourge_cast_for_three_mana(&mut runner, scourge);
+        if !use_dawnhand {
+            assert_eq!(
+                runner.state().objects[&blight_bearer].counters,
+                blight_counters
+            );
+            assert_eq!(
+                runner.state().objects[&shield_bearer].counters,
+                shield_counters
+            );
+        }
+    }
+}
+
+#[test]
+fn azulas_mana_concession_can_make_its_route_the_only_payable_one() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let azula = scenario.add_real_card(P0, "Azula, Cunning Usurper", Zone::Hand, db());
+    let griffin = scenario.add_real_card(P0, "Misthollow Griffin", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Myr Retriever", Zone::Graveyard, db());
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    let borrowed = runner.state_mut().objects.get_mut(&griffin).unwrap();
+    borrowed.base_controller = Some(P1);
+    borrowed.controller = P1;
+    runner
+        .act(cast_action(&runner, azula, CastPaymentMode::Auto))
+        .expect("cast Azula using the five floating mana");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&griffin].owner, P0);
+    assert_eq!(runner.state().objects[&griffin].zone, Zone::Exile);
+    assert!(runner.state().players[P0.0 as usize].mana_pool.is_empty());
+
+    for _ in 0..4 {
+        let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+        let tap = grouped
+            .into_values()
+            .flatten()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("an untapped Mountain");
+        runner.act(tap).expect("float red mana");
+    }
+    let pool = &runner.state().players[P0.0 as usize].mana_pool;
+    assert_eq!(pool.total(), 4);
+    assert_eq!(pool.count_color(ManaType::Red), 4);
+    let offer = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == griffin))
+        .expect("Azula lets the red mana pay for the Griffin");
+    runner
+        .act(offer)
+        .expect("cast using the only payable route");
+    assert_eq!(runner.state().objects[&griffin].zone, Zone::Stack);
+    assert!(runner.state().stack.iter().any(|entry| {
+        entry.source_id == griffin && matches!(
+            entry.kind,
+            StackEntryKind::Spell { casting_variant: CastingVariant::ExilePermission { source, .. }, .. }
+                if source == azula
+        )
+    }));
+    assert!(runner.state().players[P0.0 as usize].mana_pool.is_empty());
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&griffin].zone, Zone::Battlefield);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn scourges_own_permission_casts_without_a_variant_prompt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scourge = scenario.add_real_card(P0, "Eternal Scourge", Zone::Exile, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+
+    assert!(offered(&runner, scourge));
+    runner
+        .act(cast_action(&runner, scourge, CastPaymentMode::Auto))
+        .expect("cast with only Scourge's permission");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_scourge_cast_for_three_mana(&mut runner, scourge);
 }
 
 fn wrong_supplier_board() -> (GameRunner, ObjectId, ObjectId) {
