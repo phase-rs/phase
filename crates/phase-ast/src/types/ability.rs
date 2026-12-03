@@ -24042,8 +24042,9 @@ impl DigSource {
     }
 }
 
-/// CR 701.20e + CR 608.2c: an optional SECOND keep from the same looked-at set,
-/// chosen after the first keep from the remainder and routed to its own
+/// CR 701.20a + CR 701.20e + CR 608.2c: an optional SECOND keep from the same
+/// revealed (Wakanda Forever!) or privately looked-at (Choco, Seeker of
+/// Paradise) set, chosen after the first keep from the remainder and routed to its own
 /// destination ("Reveal the top six cards of your library. You may put a
 /// permanent card from among them onto the battlefield with an indestructible
 /// counter on it. You may put a permanent card from among them into your

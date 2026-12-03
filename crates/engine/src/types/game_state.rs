@@ -10984,12 +10984,13 @@ impl BatchCompletion {
     }
 }
 
-/// CR 701.20e + CR 608.2c: a Dig's pending SECOND keep, resolved at apply time
+/// CR 701.20a + CR 701.20e + CR 608.2c: a Dig's pending SECOND keep (from a
+/// revealed or privately looked-at pile), resolved at apply time
 /// and carried from the first `DigChoice` through the kept delivery so it
 /// survives an arbitrary number of replacement re-parks. Consumed exactly
 /// once, by the `DigDeliveryStage::Kept` arm, which raises a second `DigChoice`
 /// over the remainder pile instead of routing rest. `None` on every
-/// single-keep dig (all but Wakanda Forever!'s shape).
+/// single-keep dig.
 ///
 /// Counts and counters are already resolved (mirroring how `DigChoice`
 /// carries a resolved `keep_count: usize`): CR 608.2h fixes values as the
