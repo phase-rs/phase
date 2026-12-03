@@ -40503,24 +40503,11 @@ pub mod tests {
             &mut Vec::new(),
         );
         assert!(
-            !matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
-            "a legal target makes a mode choosable — must not drop, got {disposition:?}"
+            matches!(disposition, TriggerDispatchDisposition::Paused),
+            "a legal target makes a mode choosable, so the trigger waits for its mode, got {disposition:?}"
         );
     }
 
-    /// CR 603.3c + CR 603.3d: a random-modal trigger whose construction fails
-    /// AFTER its entry was pushed (the dispatch `Err(_)` arm) must leave no
-    /// suspended entry and no construction cursor behind — it drops through
-    /// `engine::drop_mid_construction_pending_trigger`, the same authority as
-    /// the no-mode (`Ok(None)`) arm.
-    ///
-    /// Structural/synthetic row: no card in card-data has `mode_count >
-    /// mode_abilities.len()`. Here `mode_count: 2` with one mode definition
-    /// ("destroy target creature") on a board with no creature makes mode 0
-    /// unavailable, so the random draw must take mode 1, which has no
-    /// definition, and `build_chained_resolved` returns `Err` after the push.
-    /// The modal has no target constraints, so the pre-push assignment limit
-    /// cannot short-circuit before the `StackPushed` reach guard.
     /// CR 603.3c-d: choosing zero and lacking a binding for X are different
     /// from a proven absence of required targets. The latter two invariants
     /// vary the existing two-mode fixture at the ordinary placement dispatcher.
@@ -40798,6 +40785,19 @@ pub mod tests {
         }
     }
 
+    /// CR 603.3c + CR 603.3d: a random-modal trigger whose construction fails
+    /// AFTER its entry was pushed (the dispatch `Err(_)` arm) must leave no
+    /// suspended entry and no construction cursor behind — it drops through
+    /// `engine::drop_mid_construction_pending_trigger`, the same authority as
+    /// the no-mode (`Ok(None)`) arm.
+    ///
+    /// Structural/synthetic row: no card in card-data has `mode_count >
+    /// mode_abilities.len()`. Here `mode_count: 2` with one mode definition
+    /// ("destroy target creature") on a board with no creature makes mode 0
+    /// unavailable, so the random draw must take mode 1, which has no
+    /// definition, and `build_chained_resolved` returns `Err` after the push.
+    /// The modal has no target constraints, so the pre-push assignment limit
+    /// cannot short-circuit before the `StackPushed` reach guard.
     #[test]
     fn random_modal_dispatch_error_after_push_drops_through_the_authority() {
         let mut state = setup();
