@@ -1749,7 +1749,7 @@ impl<'a> FilterContext<'a> {
     /// Rebind the per-object recipient for one nested evaluation — the object a
     /// shared-quality reference population is relative to. Takes `&self` and
     /// returns a fresh value; the caller's context is untouched.
-    fn with_recipient(&self, recipient: ObjectId) -> FilterContext<'a> {
+    pub(crate) fn with_recipient(&self, recipient: ObjectId) -> FilterContext<'a> {
         FilterContext {
             recipient_id: Some(recipient),
             ..*self
