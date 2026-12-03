@@ -495,6 +495,9 @@
     "inherit": "Użyj domyślnej z profilu",
     "default": "Domyślny rewers karty",
     "showOpponents": "Pokazuj koszulki przeciwników",
+    "receiveShared": "Pokazuj obrazy niestandardowych koszulek innych graczy w prywatnych grach P2P",
+    "sharingHelp": "Niestandardowe obrazy są udostępniane wyłącznie w prywatnych grach P2P i tylko graczom, którzy włączyli opcję „Pokazuj obrazy niestandardowych koszulek innych graczy”.",
+    "unshareable": "Z tej przeglądarki nie można udostępnić tego obrazu innym graczom. Zobaczą oni Twój wzór i kolor.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",

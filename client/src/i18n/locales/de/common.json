@@ -495,6 +495,9 @@
     "inherit": "Profilstandard verwenden",
     "default": "Standard-Kartenrückseite",
     "showOpponents": "Gegnerische Kartenhüllen anzeigen",
+    "receiveShared": "Benutzerdefinierte Kartenhüllen anderer Spieler in privaten P2P-Partien anzeigen",
+    "sharingHelp": "Eigene Bilder werden nur in privaten P2P-Partien und nur mit Spielern geteilt, die „Benutzerdefinierte Kartenhüllen anderer Spieler anzeigen“ aktiviert haben.",
+    "unshareable": "Dieses Bild kann von diesem Browser aus nicht mit anderen Spielern geteilt werden. Sie sehen dein Muster und deine Farbe.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",

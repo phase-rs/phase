@@ -43,6 +43,33 @@ describe("preferencesStore", () => {
     }
   });
 
+  it("defaults shared sleeves off and only loads saved boolean values", async () => {
+    const store = usePreferencesStore;
+    const initial = store.getState();
+    const key = "phase-preferences";
+    const previous = localStorage.getItem(key);
+    try {
+      expect(store.getInitialState().receiveSharedSleeves).toBe(false);
+      initial.setReceiveSharedSleeves(true);
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      expect(saved.state.receiveSharedSleeves).toBe(true);
+
+      store.setState({ receiveSharedSleeves: false });
+      localStorage.setItem(key, JSON.stringify(saved));
+      await store.persist.rehydrate();
+      expect(store.getState().receiveSharedSleeves).toBe(true);
+
+      store.setState({ receiveSharedSleeves: false });
+      localStorage.setItem(key, JSON.stringify({ ...saved, state: { receiveSharedSleeves: "true" } }));
+      await store.persist.rehydrate();
+      expect(store.getState().receiveSharedSleeves).toBe(false);
+    } finally {
+      store.setState(initial);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
   it.each([
     ["water_frozen_aurora", "water_moonlit_ocean_temple"],
     ["shadow_haunted_graveyard", "shadow_moon_coven_sanctum"],

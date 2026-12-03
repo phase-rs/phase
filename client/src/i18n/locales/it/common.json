@@ -495,6 +495,9 @@
     "inherit": "Usa quella del profilo",
     "default": "Dorso predefinito",
     "showOpponents": "Mostra le bustine degli avversari",
+    "receiveShared": "Mostra le immagini delle bustine personalizzate degli altri giocatori nelle partite P2P private",
+    "sharingHelp": "Le immagini personalizzate vengono condivise solo nelle partite P2P private e solo con chi ha attivato «Mostra le immagini delle bustine personalizzate degli altri giocatori».",
+    "unshareable": "Questo browser non può condividere l’immagine con gli altri giocatori. Vedranno il tuo motivo e il tuo colore.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",

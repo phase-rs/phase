@@ -345,6 +345,7 @@ function buildDefaultPreferences(): PreferencesState {
     showCardPreviewFooter: true,
     showOwnerPrintings: true,
     showOpponentsSleeves: true,
+    receiveSharedSleeves: false,
     defaultSleeve: null,
     stackDockSide: "right",
     logDockSide: "right",
@@ -469,6 +470,7 @@ interface PreferencesState {
   /** The viewer's display choice, not an owner's submitted printing. */
   showOwnerPrintings: boolean;
   showOpponentsSleeves: boolean;
+  receiveSharedSleeves: boolean;
   defaultSleeve: ProfileSleeve;
   /** Screen edge the stack panel docks to and collapses toward. */
   stackDockSide: StackDockSide;
@@ -583,6 +585,7 @@ interface PreferencesActions {
   setShowCardPreviewFooter: (show: boolean) => void;
   setShowOwnerPrintings: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
+  setReceiveSharedSleeves: (receive: boolean) => void;
   setDefaultSleeve: (design: ProfileSleeve) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
   setAiSeatDeckId: (index: number, id: AiDeckSelection) => void;
@@ -769,6 +772,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         }),
       setShowCardPreviewFooter: (show) => set({ showCardPreviewFooter: show }),
       setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
+      setReceiveSharedSleeves: (receive) => set({ receiveSharedSleeves: receive }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
       setAiSeatDifficulty: (index, difficulty) =>
@@ -1299,6 +1303,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           showOpponentsSleeves: typeof saved.showOpponentsSleeves === "boolean"
             ? saved.showOpponentsSleeves
             : current.showOpponentsSleeves,
+          receiveSharedSleeves: typeof saved.receiveSharedSleeves === "boolean"
+            ? saved.receiveSharedSleeves
+            : current.receiveSharedSleeves,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
