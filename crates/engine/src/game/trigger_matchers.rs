@@ -4046,6 +4046,7 @@ pub(super) fn match_land_played(
         object_id,
         player_id,
         from_zone,
+        ..
     } = event
     {
         // CR 305.1 + CR 603.2: Scope the trigger to the acting player.
@@ -9006,6 +9007,7 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Exile,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9016,6 +9018,7 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9048,6 +9051,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_play_card(
             &spell_event,
@@ -9082,6 +9086,7 @@ mod tests {
             object_id: land,
             player_id: PlayerId(0),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         assert!(match_play_card(
             &land_event,
@@ -9124,6 +9129,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_play_card(
             &opponent_spell,
@@ -9143,6 +9149,7 @@ mod tests {
             object_id: land,
             player_id: PlayerId(1),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         assert!(!match_play_card(
             &opponent_land,
@@ -9263,6 +9270,7 @@ mod tests {
                 object_id: city,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9273,6 +9281,7 @@ mod tests {
                 object_id: other_land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9283,6 +9292,7 @@ mod tests {
                 object_id: opponent_land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9711,6 +9721,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -12939,6 +12950,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13015,6 +13027,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,
@@ -13056,6 +13069,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13093,6 +13107,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13111,6 +13126,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,

@@ -52103,6 +52103,7 @@ mod drain_stack_reentrancy_tests {
             object_id: ObjectId(1),
             player_id: PlayerId(0),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         for state in [
             ParkedEntryState::Completed,
@@ -66977,6 +66978,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     cast_mana_value: Some(4),
                     cast_mana_spent: Some(4),
                     cast_incarnation: Some(named),
+                    linked_exile: Vec::new(),
                 },
                 LkiCarrierKind::TurnedFaceUp => GameEvent::TurnedFaceUp {
                     object_id: x,
@@ -68099,6 +68101,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),
@@ -68445,6 +68448,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),
@@ -80306,6 +80310,7 @@ mod legacy_damage_each_player_source_restore_tests {
             cast_mana_value: Some(1),
             cast_mana_spent: Some(1),
             cast_incarnation: Some(cast_incarnation),
+            linked_exile: Vec::new(),
         };
         push_legacy_damage_each_player_trigger(
             &mut state,

@@ -7723,6 +7723,7 @@ mod tests {
                     object_id: ObjectId(id),
                     player_id: PlayerId(0),
                     from_zone: Zone::Hand,
+                    linked_exile: Vec::new(),
                 },
                 state,
                 entry_attack: None,

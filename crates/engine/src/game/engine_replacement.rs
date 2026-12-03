@@ -15075,6 +15075,7 @@ mod entry_continuation_release_tests {
             object_id,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let attached = |source_id| GameEvent::EffectResolved {
             kind: EffectKind::Attach,
@@ -15774,6 +15775,7 @@ mod entry_continuation_release_tests {
                         object_id: entrant,
                         player_id: P0,
                         from_zone: Zone::Hand,
+                        linked_exile: Vec::new(),
                     };
                     state.deferred_entry_events = vec![
                         seeded(own.clone(), own_state),
@@ -16420,6 +16422,7 @@ mod entry_continuation_release_tests {
             object_id: x,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let mut owed = seeded(stamped.clone(), PENDING);
         owed.entry_attack = Some(EntryAttackDestination::AnyDefender);

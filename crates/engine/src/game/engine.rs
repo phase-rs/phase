@@ -19641,6 +19641,7 @@ fn finalize_committed_land_play(
         object_id,
         player_id: player,
         from_zone: origin_zone,
+        linked_exile: Vec::new(),
     });
 }
 
@@ -19664,6 +19665,7 @@ fn park_land_played_for_deferred_entry(
             object_id,
             player_id: player,
             from_zone: origin_zone,
+            linked_exile: Vec::new(),
         },
     );
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
+use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::AttachmentReferent;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
@@ -1125,6 +1126,10 @@ pub enum GameEvent {
         /// CR 400.7: The incarnation that became cast.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_incarnation: Option<u64>,
+        /// CR 607.2a + CR 601.2i: Linked ability suppliers for the exiled card
+        /// occurrence that became cast.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        linked_exile: Vec<LinkedAbilitySource>,
     },
     /// CR 702.140c + CR 730.2: A mutating creature spell merged with a target
     /// creature, forming a mutated permanent. Emitted by
@@ -1477,6 +1482,10 @@ pub enum GameEvent {
         object_id: ObjectId,
         player_id: PlayerId,
         from_zone: Zone,
+        /// CR 607.2a + CR 305.1: Linked ability suppliers for the exiled card
+        /// occurrence played as a land.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        linked_exile: Vec<LinkedAbilitySource>,
     },
     StackPushed {
         object_id: ObjectId,
@@ -2438,6 +2447,7 @@ impl GameEvent {
             cast_mana_value: Some(spell.spell_mana_value()),
             cast_mana_spent: Some(spell.mana_spent_to_cast_amount),
             cast_incarnation: Some(spell.incarnation),
+            linked_exile: Vec::new(),
         }
     }
 
@@ -2605,6 +2615,7 @@ mod tests {
             cast_mana_value: Some(4),
             cast_mana_spent: Some(0),
             cast_incarnation: Some(7),
+            linked_exile: Vec::new(),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["cast_mana_spent"], 0);
@@ -2625,6 +2636,29 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn legacy_play_events_default_and_omit_linked_exile() {
+        let legacy_spell = serde_json::json!({
+            "type": "SpellCast",
+            "data": { "card_id": 1, "controller": 0, "object_id": 2 },
+        });
+        let legacy_land = serde_json::json!({
+            "type": "LandPlayed",
+            "data": { "object_id": 3, "player_id": 0, "from_zone": "Exile" },
+        });
+
+        let spell: GameEvent = serde_json::from_value(legacy_spell.clone()).unwrap();
+        let land: GameEvent = serde_json::from_value(legacy_land.clone()).unwrap();
+        assert!(
+            matches!(&spell, GameEvent::SpellCast { linked_exile, .. } if linked_exile.is_empty())
+        );
+        assert!(
+            matches!(&land, GameEvent::LandPlayed { linked_exile, .. } if linked_exile.is_empty())
+        );
+        assert_eq!(serde_json::to_value(&spell).unwrap(), legacy_spell);
+        assert_eq!(serde_json::to_value(&land).unwrap(), legacy_land);
     }
 
     #[test]

@@ -311,6 +311,7 @@ fn triggered_modal_modes_with_targets_wait_for_target_selection() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,
@@ -596,6 +597,7 @@ fn triggered_modal_modes_without_targets_consume_pending_trigger() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 1,
@@ -1096,6 +1098,7 @@ fn triggered_modal_modes_reject_unsatisfiable_target_constraints() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,

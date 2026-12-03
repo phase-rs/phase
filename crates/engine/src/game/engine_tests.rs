@@ -13549,6 +13549,7 @@ fn play_land_during_resolution_enters_from_exile_and_counts_the_play() {
             object_id,
             player_id: PlayerId(0),
             from_zone: Zone::Exile,
+            ..
         } if *object_id == land
     )));
 }
@@ -13842,6 +13843,7 @@ fn play_land_face_during_resolution_enters_by_its_back_face() {
             object_id,
             player_id: PlayerId(0),
             from_zone: Zone::Exile,
+            ..
         } if *object_id == card
     )));
 }

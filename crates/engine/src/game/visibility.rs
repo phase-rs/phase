@@ -4928,6 +4928,7 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             cast_mana_value,
             cast_mana_spent,
             cast_incarnation,
+            ..
         } if !viewer.is_some_and(|viewer| {
             viewer_has_private_access_to_player(state, viewer, *controller)
         }) && (viewer
@@ -10380,6 +10381,7 @@ mod tests {
                         cast_mana_value: Some(mana_value),
                         cast_mana_spent: Some(spent),
                         cast_incarnation: Some(incarnation),
+                        linked_exile: Vec::new(),
                     }
                 );
                 event
@@ -10404,6 +10406,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }
     }
 
