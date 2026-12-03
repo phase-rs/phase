@@ -620,6 +620,9 @@ async function processAction(
     // saveGame — earlier revisions silently wrote a default empty GameState to
     // IDB on null, corrupting the checkpoint we now rely on for Layer 3 reload.
     let snapshotResult: EngineSnapshot;
+    // Set when this snapshot came from a rehydrated engine: the recovered board
+    // may predate the submitted action, which is not resubmitted.
+    let recoveredFrom: unknown = null;
     try {
       snapshotResult = await adapter.getSnapshot();
     } catch (err) {
@@ -649,6 +652,7 @@ async function processAction(
       }
       try {
         snapshotResult = await adapter.getSnapshot();
+        recoveredFrom = err;
       } catch (retryErr) {
         if (!isDispatchContextCurrent(generation, session)) {
           return publishDispatchOutcome({ status: "superseded", cause: lostContextCause(generation) }, settleOutcome);
@@ -773,8 +777,12 @@ async function processAction(
       undoCheckpoint: checkpoint ?? undefined,
       extraState: { restoredStackAutomation: null },
     });
+    // A rehydrated board is committed (the void path already does) but nothing
+    // shows it contains this action's effect, so it is not reported as applied.
     const outcome = publishDispatchOutcome(
-      committed ? { status: "applied" } : { status: "superseded", cause: "stale-commit" },
+      !committed ? { status: "superseded", cause: "stale-commit" }
+        : recoveredFrom !== null ? { status: "refused", error: recoveredFrom }
+        : { status: "applied" },
       settleOutcome,
     );
     if (!committed) {

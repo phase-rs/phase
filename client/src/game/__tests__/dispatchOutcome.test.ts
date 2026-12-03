@@ -127,6 +127,25 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
     expect(adapter.submitAction).toHaveBeenCalledTimes(2);
   });
 
+  it("does not report applied for a board recovered after the engine lost its state", async () => {
+    const lost = new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", false);
+    const getSnapshot = vi.fn<EngineAdapter["getSnapshot"]>()
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue({ state, legalResult: legal, seq: nextSnapshotSeq() });
+    const adapter = seed({ getSnapshot });
+
+    const outcome = await dispatchActionWithOutcome(pass, 0);
+
+    // The restored board is committed, but nothing shows it holds the action's effect.
+    expect(outcome).toEqual({ status: "refused", error: lost });
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect(getSnapshot).toHaveBeenCalledTimes(2);
+    expect(useGameStore.getState().gameState).toBe(state);
+    await flushDispatchContinuations();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
   it.each(["in-flight", "queued"] as const)("keeps a decided %s duplicate across same-stack undo", async (stage) => {
     const gate = deferred<SubmitResult>();
     const adapter = seed({ submitAction: vi.fn(() => gate.promise) });
