@@ -1099,6 +1099,11 @@ mod test_den_bugbear {
     };
     use crate::types::card_type::SubtypeSet;
 
+    /// Kitesail Larcenist ("become Treasure artifacts") is the replacement row.
+    /// The additive row is synthetic: it passes the additive flag on the same
+    /// descriptor to isolate that guard. Its nearest printed wording is Ygra,
+    /// Eater of All ("Other creatures are Food artifacts in addition to their
+    /// other types").
     #[test]
     fn treasure_artifact_animation_replaces_types_only_in_replacement_mode() {
         let spec = parse_animation_spec("a Treasure artifact", &mut ParseContext::default())
