@@ -809,8 +809,74 @@ pub struct PendingMutateMerge {
     /// The mutate spell's controller — the player who chooses top/bottom
     /// (CR 702.140c).
     pub controller: PlayerId,
+    /// CR 400.7: historical frames may lack a recoverable original stack or target identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spell_pin: Option<ObjectIncarnationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_pin: Option<ObjectIncarnationRef>,
     /// Current writers must explicitly own or acknowledge the merge report.
     pub(crate) report: MergeReport,
+}
+
+impl PendingMutateMerge {
+    fn recorded_pins(
+        &self,
+        state: &GameState,
+    ) -> (Option<ObjectIncarnationRef>, Option<ObjectIncarnationRef>) {
+        let Some(entry) = state
+            .resolving_stack_entry
+            .as_ref()
+            .filter(|entry| entry.id == self.merging_id)
+        else {
+            return (None, None);
+        };
+        let crate::types::game_state::StackEntryKind::Spell {
+            ability,
+            casting_variant: crate::types::game_state::CastingVariant::Mutate,
+            ..
+        } = &entry.kind
+        else {
+            return (None, None);
+        };
+        (
+            state
+                .resolving_stack_object
+                .filter(|pin| pin.object_id == self.merging_id),
+            ability
+                .as_ref()
+                .and_then(|ability| ability.target_pin_at(0))
+                .filter(|pin| pin.object_id == self.target_id),
+        )
+    }
+
+    fn recover_legacy_pins(&mut self, state: &GameState) {
+        (self.spell_pin, self.host_pin) = self.recorded_pins(state);
+    }
+
+    pub(crate) fn validate(&self, state: &GameState) -> Result<(), String> {
+        let (spell, host) = self.recorded_pins(state);
+        if self.merging_id == self.target_id
+            || self.spell_pin.is_some() && self.spell_pin != spell
+            || self.host_pin.is_some() && self.host_pin != host
+            || self.spell_pin.is_some_and(|pin| {
+                pin.is_current(state)
+                    && state.objects.get(&pin.object_id).is_some_and(|obj| {
+                        obj.zone == crate::types::zones::Zone::Stack
+                            && obj.controller != self.controller
+                    })
+            })
+            || self.report == MergeReport::Owed
+                && (self.spell_pin.is_none() || self.host_pin.is_none())
+            || !matches!(state.waiting_for, WaitingFor::MutateMergeChoice { player, merging_id, target_id }
+                if player == self.controller && merging_id == self.merging_id && target_id == self.target_id)
+        {
+            return Err(
+                "mutate choice does not match its original resolving spell, target and chooser"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -7546,7 +7612,7 @@ mod replacement_library_placement_versioned_tests {
 }
 
 /// Pre-v19 writers published at the mutate offer, before saving the choice.
-fn migrate_legacy_merge_reports(value: &mut Value) {
+fn migrate_legacy_merge_reports(value: &mut Value) -> Result<(), String> {
     if let Some(frames) = value
         .pointer_mut("/resolution_frames/frames")
         .and_then(Value::as_array_mut)
@@ -7556,10 +7622,16 @@ fn migrate_legacy_merge_reports(value: &mut Value) {
             .filter(|frame| frame["type"] == "MutateMerge")
             .filter_map(|frame| frame.get_mut("data")?.as_object_mut())
         {
-            data.entry("report")
-                .or_insert_with(|| Value::from("Published"));
+            if data
+                .get("report")
+                .is_some_and(|report| report != "Published")
+            {
+                return Err("a pre-v19 mutate choice cannot owe a terminal report".into());
+            }
+            data.insert("report".into(), Value::from("Published"));
         }
     }
+    Ok(())
 }
 
 impl ResolutionStateWire {
@@ -7674,7 +7746,7 @@ impl ResolutionStateWire {
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
         if version <= 18 {
-            migrate_legacy_merge_reports(&mut value);
+            migrate_legacy_merge_reports(&mut value)?;
         }
         migrate_legacy_prospective_entrants(&mut value, version);
         if version != LEGACY_RESOLUTION_STATE_WIRE_VERSION {
@@ -7943,8 +8015,18 @@ impl ResolutionStateWire {
                 if let Some(frame) = legacy_proliferate.into_frame() {
                     legacy.push_proliferate_frame(frame);
                 }
-                if let Some(frame) = legacy_mutate_merge.into_frame() {
-                    legacy.push_mutate_merge_frame(frame);
+                if let Some(mut frame) = legacy_mutate_merge.into_frame() {
+                    frame.recover_legacy_pins(&legacy);
+                    frame.validate(&legacy)?;
+                    if frame.spell_pin.is_some() {
+                        legacy.push_mutate_merge_frame(frame);
+                    } else {
+                        // The historical writer retained no spell identity that
+                        // could authorize this already-reported operation.
+                        legacy.waiting_for = WaitingFor::Priority {
+                            player: legacy.active_player,
+                        };
+                    }
                 }
                 let (tail_frames, next_draw_sequence_frame_id) =
                     legacy_replacement_tails.into_frames()?;
@@ -8023,7 +8105,21 @@ impl ResolutionStateWire {
                             .to_string(),
                     );
                 }
-                let state = GameStateDecode::materialize_prepared(state_value)?;
+                let mut state = GameStateDecode::materialize_prepared(state_value)?;
+                if let Some(frame) = frames.active_mutate_merge_mut() {
+                    if version < RESOLUTION_STATE_WIRE_VERSION {
+                        frame.recover_legacy_pins(&state);
+                    }
+                    frame.validate(&state)?;
+                    if frame.report == MergeReport::Published && frame.spell_pin.is_none() {
+                        frames
+                            .take_active_mutate_merge()
+                            .map_err(|error| error.to_string())?;
+                        state.waiting_for = WaitingFor::Priority {
+                            player: state.active_player,
+                        };
+                    }
+                }
                 frames.upgrade_pre_scheduler_staged_owners(
                     state.pending_replacement.is_some()
                         || !matches!(state.waiting_for, WaitingFor::Priority { .. }),
@@ -8578,6 +8674,8 @@ impl LegacyMutateMergeWire {
             merging_id: old.merging_id,
             target_id: old.target_id,
             controller: old.controller,
+            spell_pin: None,
+            host_pin: None,
             report: MergeReport::Published,
         })
     }
@@ -8845,6 +8943,9 @@ impl LegacyReplacementTailsWire {
 pub(crate) fn canonicalize_legacy_resolution_state(
     state: &GameState,
 ) -> Result<ResolutionStack, String> {
+    if let Some(frame) = state.active_mutate_merge_frame() {
+        frame.validate(state)?;
+    }
     let mut frames = ResolutionStack::default();
     frames
         .restore_next_draw_sequence_frame_id(state.resolution_stack.next_draw_sequence_frame_id());
@@ -12299,16 +12400,21 @@ mod tests {
                 merging_id,
                 target_id,
                 controller: PlayerId(0),
+                spell_pin: None,
+                host_pin: None,
                 report: MergeReport::Published,
             },
         );
+        assert!(matches!(mutate.waiting_for, WaitingFor::Priority { .. }));
+        let before = mutate.clone();
         apply_as_current(
             &mut mutate,
             GameAction::ChooseMutateMergeSide {
                 side: MergeSide::Top,
             },
         )
-        .expect("mutate fixture resumes through the real merge-choice action");
+        .expect_err("a pinless legacy choice was retired on restore");
+        assert_eq!(mutate, before);
         assert!(mutate.active_mutate_merge_frame().is_none());
         assert_eq!(
             mutate
@@ -12316,8 +12422,9 @@ mod tests {
                 .get(&target_id)
                 .expect("merged target remains in the object map")
                 .merged_components,
-            vec![merging_id, target_id]
+            Vec::<ObjectId>::new()
         );
+        assert!(mutate.objects[&merging_id].merged_components.is_empty());
         assert_reserializes_current_only(mutate);
     }
 

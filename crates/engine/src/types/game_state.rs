@@ -37669,6 +37669,9 @@ impl GameStateDecode {
         validate_trigger_firing_coherence(&state)?;
         validate_final_part_at_boundary(&state, casting_parent)?;
         if state.viewer_projection.is_none() {
+            if let Some(frame) = state.active_mutate_merge_frame() {
+                frame.validate(&state)?;
+            }
             validate_return_result_occurrence_coherence(&state)?;
         }
         // The CR 732.2a bound check IS hosted on both decode entry points, because they

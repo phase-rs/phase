@@ -1063,7 +1063,9 @@ pub(crate) fn eliminate_players(
 
     if let Some(winner) = game_over_winner {
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
-        if staged_optional_sacrifice_decline.is_some() {
+        if staged_optional_sacrifice_decline.is_some()
+            || state.active_mutate_merge_frame().is_some()
+        {
             // CR 104.1: route terminal carrier retirement through the shared
             // finished-game boundary so any duel spell still on the stack is
             // restored with its position and paid facts before the carrier ends.
@@ -1466,6 +1468,7 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        super::merge::reconcile_mutate_choice(state, events);
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             if !players::is_alive(state, waiting_pid) {
                 let next = players::next_player(state, waiting_pid);
@@ -2002,6 +2005,13 @@ fn exile_owned_objects_on_player_left_game(
     // graveyard.
     let resolving_spell =
         super::stack::resolving_instant_or_sorcery_on_stack(state).map(|entry| entry.id);
+    // CR 800.4a + CR 702.140c: a permanent spell waiting for its merge side is
+    // physically on the stack, but its entry, too, has already been popped.
+    let merging_spell = state
+        .active_mutate_merge_frame()
+        .and_then(|pending| pending.spell_pin)
+        .filter(|pin| pin.is_current(state) && state.objects[&pin.object_id].zone == Zone::Stack)
+        .map(|pin| pin.object_id);
     // CR 730.3: a merged permanent's absorbed components still held by the
     // active component batch (whether or not a frame announced the move) are on
     // no zone list until delivered: still "on the battlefield" as a component,
@@ -2049,6 +2059,7 @@ fn exile_owned_objects_on_player_left_game(
                 .flat_map(|zone| super::targeting::zone_object_ids(state, zone)),
         )
         .chain(resolving_spell)
+        .chain(merging_spell)
         .chain(countered_spells)
         .chain(held_components.iter().copied())
         .filter(|id| state.objects.get(id).is_some_and(|obj| obj.owner == player))

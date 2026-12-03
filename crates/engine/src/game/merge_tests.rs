@@ -60,6 +60,39 @@ fn fresh_reference(id: ObjectId) -> crate::types::ability::ResolvedAbility {
 }
 
 #[test]
+fn missing_top_component_refuses_a_merge_before_mutating_the_pile() {
+    // Malformed internal pile: the card referenced as topmost has no object row.
+    // No printed card creates this state. The prior layer and all participating
+    // objects must survive the refusal exactly as they were.
+    let mut scenario = GameScenario::new();
+    let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let existing = scenario.add_creature(P0, "Gemrazer", 4, 4).id();
+    let incoming = scenario.add_creature(P0, "Migratory Greathorn", 3, 4).id();
+    let mut state = scenario.state;
+    let mut events = Vec::new();
+    assert!(merge_object_onto(
+        &mut state,
+        existing,
+        host,
+        MergeSide::Top,
+        &mut events
+    ));
+    assert!(state.objects[&host].merge_layer_effect_id.is_some());
+    state.objects.remove(&existing);
+    let before = state.clone();
+    let prefix = events.clone();
+    assert!(!merge_object_onto(
+        &mut state,
+        incoming,
+        host,
+        MergeSide::Bottom,
+        &mut events
+    ));
+    assert_eq!(state, before);
+    assert_eq!(events, prefix);
+}
+
+#[test]
 fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
     // CR 730.2c: the merged permanent keeps the TARGET's ObjectId.
     // CR 730.2a: on TOP, the rider supplies the copiable characteristics.

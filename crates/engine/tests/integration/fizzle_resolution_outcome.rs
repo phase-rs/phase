@@ -2,6 +2,7 @@
 //! CR 608.2b distinguishes failed targeting from completed instructions;
 //! CR 608.2n + CR 608.2p put publication after completion, not at a prompt.
 
+use engine::game::merge::MergeSide;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -15,6 +16,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::resolution::ResolutionStateWire;
 use engine::types::zones::Zone;
 use StackResolutionOutcome::{AllTargetsIllegal, Countered, NoLegalTarget, Resolved};
@@ -478,38 +480,18 @@ fn placed_vandal_trigger_fizzles_only_after_its_artifact_leaves() {
 
 #[test]
 fn mutate_is_reported_only_after_the_merge() {
-    use engine::game::merge::MergeSide;
-    let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
-    let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
-    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
-    s.with_mana_pool(P0, mana(3, ManaType::Green));
-    let mut r = s.build();
-    let prompt = r
-        .cast(spell)
-        .alternative_cast(AlternativeCastDecision::Alternative)
-        .casting_variant(CastingVariant::Mutate)
-        .target_object(host)
-        .resolve();
-    assert!(
-        matches!(prompt.final_waiting_for(), WaitingFor::MutateMergeChoice { merging_id, target_id, .. }
-        if *merging_id == spell && *target_id == host)
-    );
-    assert!(reports(prompt.events(), spell).is_empty());
-    let checkpoint_revision = r.state().state_revision;
-    let saved = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let (r, spell, host) = gemrazer_merge_offer();
     for (side, expected) in [
         (MergeSide::Top, [spell, host]),
         (MergeSide::Bottom, [host, spell]),
     ] {
-        *r.state_mut() = restore_checkpoint(saved.clone(), checkpoint_revision);
-        let done = r.act(GameAction::ChooseMutateMergeSide { side }).unwrap();
-        assert_eq!(r.state().objects[&host].merged_components, expected);
-        let merge = done.events.iter().position(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == spell)).unwrap();
-        assert!(reports(&done.events[..merge], spell).is_empty());
-        assert_eq!(reports(&done.events[merge + 1..], spell), [Resolved]);
-        assert!(matches!(done.waiting_for, WaitingFor::Priority { .. }));
-        assert!(r.act(GameAction::ChooseMutateMergeSide { side }).is_err());
+        let mut state = r.state().clone();
+        let done =
+            apply_live_and_restored(&mut state, P0, GameAction::ChooseMutateMergeSide { side });
+        assert_eq!(state.objects[&host].merged_components, expected);
+        assert_successful_merge(&done, spell, host);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_rejected_merge_answer(&mut state, P0);
     }
 }
 
@@ -566,7 +548,6 @@ fn clone_is_reported_only_after_its_last_entry_choice() {
 }
 
 fn check_historical_gemrazer_prefix(case: &serde_json::Value, version: u64) {
-    use engine::game::merge::MergeSide;
     let wire = &case["state"];
     assert_eq!(case["original_wire_version"], version);
     assert_eq!(wire["resolution_state_version"], version);
@@ -593,18 +574,23 @@ fn check_historical_gemrazer_prefix(case: &serde_json::Value, version: u64) {
     let mut scalar = wire.clone();
     scalar["resolving_stack_outcome"] = "Resolved".into();
     assert!(serde_json::from_value::<ResolutionStateWire>(scalar).is_err());
+    let mut fabricated = wire.clone();
+    fabricated["resolution_frames"]["frames"][0]["data"]["report"] = serde_json::json!("Owed");
+    assert!(
+        serde_json::from_value::<ResolutionStateWire>(fabricated).is_err(),
+        "a v{version} writer cannot owe a second report after publishing the historical prefix"
+    );
     for (side, expected) in [
         (MergeSide::Top, [merging_id, target_id]),
         (MergeSide::Bottom, [target_id, merging_id]),
     ] {
         let mut state = saved.clone();
-        let answer =
-            engine::game::engine::apply(&mut state, P0, GameAction::ChooseMutateMergeSide { side })
-                .unwrap();
-        assert!(answer.events.iter().any(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == entry.id)));
+        let events =
+            apply_live_and_restored(&mut state, P0, GameAction::ChooseMutateMergeSide { side });
+        assert!(events.iter().any(|event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == entry.id)));
         assert_eq!(state.objects[&target_id].merged_components, expected);
-        assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
-        assert!(reports(&answer.events, entry.id).is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(reports(&events, entry.id).is_empty());
     }
 }
 
@@ -1872,7 +1858,6 @@ fn assert_counter_population_rejects_crossed_state(state: &GameState) {
 /// when its owner leaves, but cannot counter an unprocessed spell that left.
 #[test]
 fn swift_silence_retains_its_countered_population_across_choices_and_departure() {
-    use engine::types::player::PlayerId;
     let p2 = PlayerId(2);
     for departing in [None, Some(P1), Some(P0)] {
         let mut s = GameScenario::new_n_player(3, 42);
@@ -2344,4 +2329,489 @@ fn demonic_pact_exhausted_modes_drop_without_a_target_absence_report() {
         }
     }
     panic!("did not observe fifth Pact upkeep after {modes} choices");
+}
+
+fn apply_live_and_restored(
+    state: &mut GameState,
+    actor: PlayerId,
+    action: GameAction,
+) -> Vec<GameEvent> {
+    let mut restored = checked_state(state);
+    let live = engine::game::engine::apply(state, actor, action.clone()).unwrap();
+    let replay = engine::game::engine::apply(&mut restored, actor, action).unwrap();
+    assert_eq!(live.events, replay.events);
+    assert_eq!(*state, restored);
+    live.events
+}
+
+fn assert_mutate_choice(state: &GameState, chooser: PlayerId, spell: ObjectId, host: ObjectId) {
+    assert!(matches!(state.waiting_for,
+        WaitingFor::MutateMergeChoice { player, merging_id, target_id }
+            if (player, merging_id, target_id) == (chooser, spell, host)));
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
+}
+
+fn pass_to_mutate_choice(r: &mut GameRunner, chooser: PlayerId, spell: ObjectId, host: ObjectId) {
+    let mut events = Vec::new();
+    for _ in 0..r.state().players.len() {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_mutate_choice(r.state(), chooser, spell, host);
+    assert!(reports(&events, spell).is_empty());
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::Mutated { .. })));
+}
+
+fn assert_rejected_merge_answer(state: &mut GameState, actor: PlayerId) {
+    let revision = state.state_revision;
+    let mut expected = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    let choice = GameAction::ChooseMutateMergeSide {
+        side: MergeSide::Top,
+    };
+    assert!(engine::game::engine::apply(state, actor, choice).is_err());
+    let actual = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    // The next outer action expires the prior action's library visibility stamps,
+    // even for a rejected submission. The board, phase, choice and report stay put.
+    let stamp = "zone_change_library_knowledge_stamps";
+    if actual["state"].get(stamp).is_none() {
+        expected["state"].as_object_mut().unwrap().remove(stamp);
+    }
+    assert_eq!(state.state_revision, revision);
+    assert_eq!(actual, expected);
+}
+
+fn assert_successful_merge(events: &[GameEvent], spell: ObjectId, host: ObjectId) {
+    let mut merges = events.iter().enumerate().filter(|(_, event)| matches!(event,
+        GameEvent::Mutated { merged_id, merging_id, .. } if *merged_id == host && *merging_id == spell));
+    let (merge_index, _) = merges
+        .next()
+        .expect("the spell merged with the chosen host");
+    assert!(merges.next().is_none());
+    assert!(reports(&events[..merge_index], spell).is_empty());
+    assert_eq!(reports(&events[merge_index + 1..], spell), [Resolved]);
+    assert!(!events.iter().any(|event| matches!(event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Battlefield, .. } if *object_id == spell)));
+}
+
+fn entry_replacement_indices(state: &GameState, chooser: PlayerId) -> [usize; 2] {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected the affected player's tap-order choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, chooser);
+    assert_eq!(candidates.len(), 2);
+    ["Archelos, Lagoon Mystic", "Imposing Sovereign"].map(|name| {
+        candidates
+            .iter()
+            .position(|c| c.source_name == name)
+            .expect("the printed replacement must be offered")
+    })
+}
+
+fn advance_to_main(r: &mut GameRunner, caster: PlayerId) {
+    for _ in 0..160 {
+        if r.state().phase == Phase::PreCombatMain
+            && r.state().active_player == caster
+            && matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == caster)
+        {
+            return;
+        }
+        match r.state().waiting_for {
+            WaitingFor::Priority { .. } => r.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::DeclareAttackers { .. } => r.declare_attackers(&[]).unwrap(),
+            WaitingFor::DeclareBlockers { .. } => r.declare_blockers(&[]).unwrap(),
+            ref other => panic!("unexpected pre-cast decision {other:?}"),
+        };
+    }
+    panic!("did not reach {caster:?}'s first main phase");
+}
+
+fn float_from_lands(r: &mut GameRunner, lands: &[ObjectId]) {
+    for land in lands {
+        let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+        let tap = actions[land]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("land offers its mana action")
+            .clone();
+        r.act(tap).unwrap();
+    }
+}
+
+struct BriberyMutateBoard {
+    runner: GameRunner,
+    elves: ObjectId,
+    gemrazer: ObjectId,
+    unsummon: ObjectId,
+}
+
+fn cast_mutate_on_bribed_elves(replacement_sources: bool) -> BriberyMutateBoard {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, PlayerId(2)] {
+        s.with_library_top(player, &["Island"; 5]);
+    }
+    let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Library, db());
+    s.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+    let gemrazer = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let bribery = s.add_real_card(P1, "Bribery", Zone::Hand, db());
+    let islands: Vec<_> = (0..5)
+        .map(|_| s.add_real_card(P1, "Island", Zone::Battlefield, db()))
+        .collect();
+    let forests: Vec<_> = (0..3)
+        .map(|_| s.add_real_card(P0, "Forest", Zone::Battlefield, db()))
+        .collect();
+    let bystander = PlayerId(2);
+    if replacement_sources {
+        s.add_real_card(
+            bystander,
+            "Archelos, Lagoon Mystic",
+            Zone::Battlefield,
+            db(),
+        );
+        s.add_real_card(bystander, "Imposing Sovereign", Zone::Battlefield, db());
+    }
+    let bounce = s.add_real_card(P0, "Unsummon", Zone::Hand, db());
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let mut r = s.build();
+    advance_to_main(&mut r, P1);
+    float_from_lands(&mut r, &islands);
+    r.cast(bribery).target_player(P0).commit();
+    for _ in 0..3 {
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+    }
+    assert!(
+        matches!(&r.state().waiting_for,
+        WaitingFor::SearchChoice { player: P1, library_owner: Some(P0), cards, .. }
+        if cards.contains(&elves)),
+        "Bribery search: {:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::SelectCards { cards: vec![elves] })
+        .unwrap();
+    if replacement_sources {
+        let [index, _] = entry_replacement_indices(r.state(), P1);
+        r.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
+    let host = &r.state().objects[&elves];
+    assert_eq!(
+        (host.zone, host.owner, host.controller),
+        (Zone::Battlefield, P0, P1)
+    );
+
+    advance_to_main(&mut r, P0);
+    float_from_lands(&mut r, &forests);
+    float_from_lands(&mut r, &[island]);
+    r.cast(gemrazer)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(elves)
+        .commit();
+
+    BriberyMutateBoard {
+        runner: r,
+        elves,
+        gemrazer,
+        unsummon: bounce,
+    }
+}
+
+#[test]
+fn mutate_host_exiled_by_its_controllers_concession_cannot_receive_the_spell() {
+    let BriberyMutateBoard {
+        mut runner,
+        elves,
+        gemrazer,
+        ..
+    } = cast_mutate_on_bribed_elves(false);
+    pass_to_mutate_choice(&mut runner, P0, gemrazer, elves);
+    // CR 104.3a + CR 800.4a: Bribery's default controller can concede during the side choice.
+    let events = apply_live_and_restored(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    );
+    assert!(!engine::game::players::is_alive(runner.state(), P1));
+    assert!(runner.state().game_end.is_none());
+    let host = &runner.state().objects[&elves];
+    assert_eq!(host.zone, Zone::Exile);
+    assert!(host.merged_components.is_empty());
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::Mutated { merging_id, .. } if *merging_id == gemrazer)
+    ));
+    let spell = &runner.state().objects[&gemrazer];
+    assert_eq!((spell.zone, spell.controller), (Zone::Battlefield, P0));
+    exit_then_report(&events, gemrazer, Zone::Battlefield, Resolved);
+    assert_rejected_merge_answer(runner.state_mut(), P0);
+}
+
+fn gemrazer_merge_offer() -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Green));
+    let mut r = s.build();
+    r.cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(host)
+        .commit();
+    pass_to_mutate_choice(&mut r, P0, spell, host);
+    (r, spell, host)
+}
+
+#[test]
+fn unrelated_concession_preserves_mutate_choice() {
+    let (mut r, spell, host) = gemrazer_merge_offer();
+    let p2 = PlayerId(2);
+    let events = apply_live_and_restored(r.state_mut(), p2, GameAction::Concede { player_id: p2 });
+    assert!(!engine::game::players::is_alive(r.state(), p2));
+    assert_mutate_choice(r.state(), P0, spell, host);
+    assert!(reports(&events, spell).is_empty());
+    assert_rejected_merge_answer(r.state_mut(), P1);
+    let done = apply_live_and_restored(
+        r.state_mut(),
+        P0,
+        GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Bottom,
+        },
+    );
+    assert_successful_merge(&done, spell, host);
+    assert_eq!(r.state().objects[&host].merged_components, [host, spell]);
+}
+
+#[test]
+fn conceding_mutate_spell_owner_retires_the_unanswered_choice() {
+    let (mut r, spell, host) = gemrazer_merge_offer();
+    let events = apply_live_and_restored(r.state_mut(), P0, GameAction::Concede { player_id: P0 });
+    assert!(!engine::game::players::is_alive(r.state(), P0));
+    assert!(r.state().game_end.is_none());
+    assert!(!r
+        .state()
+        .objects
+        .get(&host)
+        .is_some_and(|o| o.zone == Zone::Battlefield));
+    assert!(!r
+        .state()
+        .objects
+        .get(&spell)
+        .is_some_and(|o| o.zone == Zone::Stack));
+    assert!(!matches!(
+        r.state().waiting_for,
+        WaitingFor::MutateMergeChoice { .. }
+    ));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::Mutated { .. })));
+    assert!(reports(&events, spell).is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    r.act(GameAction::PassPriority).unwrap();
+}
+
+#[test]
+fn mutate_transferred_spell_reverts_to_its_surviving_owner_on_concession() {
+    use engine::game::stack::stack_object_controller;
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let snatch = s.add_real_card(P1, "Aethersnatch", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Green));
+    s.with_mana_pool(P1, mana(6, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(elves)
+        .commit();
+    pass_to_caster(&mut r, P1);
+    let theft = r
+        .cast(snatch)
+        .target_object(spell)
+        .commit()
+        .stop_at_optional()
+        .try_resolve()
+        .unwrap();
+    assert!(matches!(
+        theft.final_waiting_for(),
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!(entry.id, spell);
+    assert_eq!(stack_object_controller(r.state(), entry), P1);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(r.state().objects[&spell].owner, P0);
+    assert!(
+        matches!(&entry.kind, engine::types::game_state::StackEntryKind::Spell { ability: Some(ability), .. }
+        if ability.targets == [TargetRef::Object(elves)])
+    );
+    pass_to_mutate_choice(&mut r, P1, spell, elves);
+
+    // CR 800.4a: Aethersnatch's control effect ends when its controller leaves.
+    let concession =
+        apply_live_and_restored(r.state_mut(), P1, GameAction::Concede { player_id: P1 });
+    assert!(!engine::game::players::is_alive(r.state(), P1));
+    assert!(r.state().game_end.is_none());
+    assert_eq!(r.state().objects[&elves].zone, Zone::Battlefield);
+    let object = &r.state().objects[&spell];
+    assert_eq!(
+        (object.zone, object.owner, object.controller),
+        (Zone::Stack, P0, P0)
+    );
+    assert_mutate_choice(r.state(), P0, spell, elves);
+    assert!(reports(&concession, spell).is_empty());
+    assert_rejected_merge_answer(r.state_mut(), P1);
+    let done = apply_live_and_restored(
+        r.state_mut(),
+        P0,
+        GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        },
+    );
+    assert_successful_merge(&done, spell, elves);
+    assert_eq!(r.state().objects[&elves].merged_components, [spell, elves]);
+}
+
+fn mutate_ordering_after_host_departure(concession: bool) {
+    let BriberyMutateBoard {
+        mut runner,
+        elves,
+        gemrazer,
+        unsummon,
+    } = cast_mutate_on_bribed_elves(true);
+    let mut prefix = Vec::new();
+    if concession {
+        pass_to_mutate_choice(&mut runner, P0, gemrazer, elves);
+        prefix = apply_live_and_restored(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        );
+        assert_eq!(runner.state().objects[&elves].zone, Zone::Exile);
+        assert!(runner.state().objects[&elves].merged_components.is_empty());
+        assert_rejected_merge_answer(runner.state_mut(), P0);
+    } else {
+        pass_to_caster(&mut runner, P0);
+        runner.cast(unsummon).target_object(elves).commit();
+        for _ in 0..6 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            prefix.extend(runner.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert_eq!(runner.state().objects[&elves].zone, Zone::Hand);
+    }
+    assert!(reports(&prefix, gemrazer).is_empty());
+    assert!(!prefix
+        .iter()
+        .any(|e| matches!(e, GameEvent::Mutated { .. })));
+    let [archelos, sovereign] = entry_replacement_indices(runner.state(), P0);
+    assert_eq!(runner.state().objects[&gemrazer].zone, Zone::Stack);
+    // CR 616.1: the affected player orders the two competing entry replacements.
+    for (index, tapped) in [(archelos, true), (sovereign, false)] {
+        let mut state = runner.state().clone();
+        let events =
+            apply_live_and_restored(&mut state, P0, GameAction::ChooseReplacement { index });
+        exit_then_report(&events, gemrazer, Zone::Battlefield, Resolved);
+        assert_eq!(state.objects[&gemrazer].tapped, tapped);
+        assert_eq!(state.objects[&gemrazer].controller, P0);
+        assert!(state.objects[&elves].merged_components.is_empty());
+    }
+}
+
+#[test]
+fn mutate_ordering_control_bounced_host_parks_ordinary_entry() {
+    mutate_ordering_after_host_departure(false);
+}
+
+#[test]
+fn mutate_ordering_controller_concedes_while_merge_paused() {
+    mutate_ordering_after_host_departure(true);
+}
+#[test]
+fn current_mutate_choice_requires_matching_recorded_pins() {
+    let (r, spell, host) = gemrazer_merge_offer();
+    let capture = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let valid = restore(capture.clone()).unwrap();
+    assert_mutate_choice(&valid, P0, spell, host);
+    let saved_frame = &capture["state"]["resolution_frames"]["frames"][0];
+    assert_eq!(saved_frame["type"], "MutateMerge");
+    assert_eq!(
+        saved_frame["data"]["spell_pin"]["object_id"],
+        serde_json::json!(spell)
+    );
+    assert_eq!(
+        saved_frame["data"]["host_pin"]["object_id"],
+        serde_json::json!(host)
+    );
+
+    for field in ["spell_pin", "host_pin"] {
+        let mut missing = capture.clone();
+        let frame = &mut missing["state"]["resolution_frames"]["frames"][0]["data"];
+        frame.as_object_mut().unwrap().remove(field).unwrap();
+        assert!(
+            restore(missing).is_err(),
+            "owed merge accepted missing {field}"
+        );
+
+        let mut crossed = capture.clone();
+        let pin = &mut crossed["state"]["resolution_frames"]["frames"][0]["data"][field];
+        pin["incarnation"] = serde_json::json!(pin["incarnation"].as_u64().unwrap() + 1);
+        assert!(
+            restore(crossed).is_err(),
+            "owed merge accepted crossed {field}"
+        );
+    }
+    // CR 400.7: model the same storage ID representing a later battlefield object.
+    // This exercises restore and answer with the original spell-target pins intact.
+    let mut returned = capture.clone();
+    let row = &mut returned["state"]["objects"][host.0.to_string()];
+    let incarnation = row["incarnation"].as_u64().unwrap();
+    assert_eq!(
+        incarnation,
+        saved_frame["data"]["host_pin"]["incarnation"]
+            .as_u64()
+            .unwrap()
+    );
+    row["incarnation"] = serde_json::json!(incarnation + 1);
+    let mut state = restore(returned).unwrap();
+    let events = apply_live_and_restored(
+        &mut state,
+        P0,
+        GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        },
+    );
+    assert!(state.objects[&host].merged_components.is_empty());
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::Mutated { .. })));
+    exit_then_report(&events, spell, Zone::Battlefield, Resolved);
+
+    let mut wrong_actor = capture;
+    wrong_actor["state"]["waiting_for"]["data"]["player"] = serde_json::json!(P1);
+    assert!(
+        restore(wrong_actor.clone()).is_err(),
+        "owed merge accepted a different chooser"
+    );
+    wrong_actor["state"]["resolution_frames"]["frames"][0]["data"]["controller"] =
+        serde_json::json!(P1);
+    assert!(
+        restore(wrong_actor).is_err(),
+        "frame and waiting actor overrode the surviving spell controller"
+    );
 }
