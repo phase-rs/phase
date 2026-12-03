@@ -2409,11 +2409,12 @@ pub(super) fn complete_parked_instructions(
         .expect("checked carrier");
     assert_eq!(entry.id, id, "terminal instructions belong to this entry");
     let is_spell = matches!(entry.kind, StackEntryKind::Spell { .. });
+    let controller = entry.controller;
     TerminalStackReport {
         object_id: id,
         chapter: resolving_saga_chapter(entry),
     }
-    .finish_instructions(state, is_spell, events);
+    .finish_instructions(state, is_spell, controller, events);
     true
 }
 
@@ -4285,6 +4286,7 @@ fn finish_stack_resolution(
         report.finish_instructions(
             state,
             matches!(entry.kind, StackEntryKind::Spell { .. }),
+            entry.controller,
             events,
         );
     }
@@ -4314,13 +4316,27 @@ struct TerminalStackReport {
 /// report until the instruction's actual completion.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DetachedUnlessReport {
+    controller: PlayerId,
     object_id: ObjectId,
     source_id: ObjectId,
     chapter: Option<ResolvingSagaChapter>,
 }
 
 impl DetachedUnlessReport {
-    pub(crate) fn publish(self, events: &mut Vec<GameEvent>) {
+    pub(crate) fn controller(&self) -> PlayerId {
+        self.controller
+    }
+
+    pub(crate) fn is_live(&self, state: &GameState) -> bool {
+        state.game_end.is_none() && super::players::is_alive(state, self.controller)
+    }
+
+    pub(crate) fn publish(self, state: &GameState, events: &mut Vec<GameEvent>) {
+        // CR 800.4a: a noncard stack object controlled by a player who left
+        // has ceased to exist, even when an already-submitted payment moves.
+        if !self.is_live(state) {
+            return;
+        }
         TerminalStackReport {
             object_id: self.object_id,
             chapter: self.chapter,
@@ -4357,7 +4373,7 @@ impl DetachedUnlessReport {
         events: &mut Vec<GameEvent>,
     ) {
         use crate::types::resolution::ResolutionFrame;
-        if state.game_end.is_some() {
+        if !self.is_live(state) {
             return;
         }
         if state.resolution_stack.capture_child_boundary() > boundary {
@@ -4366,7 +4382,7 @@ impl DetachedUnlessReport {
                 .insert_parent_at_child_boundary(ResolutionFrame::UnlessCompletion(self), boundary)
                 .expect("the resumed payment created a child above its captured boundary");
         } else if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-            self.publish(events);
+            self.publish(state, events);
         } else if let Some((source_id, slot)) =
             Self::payment_owner(state).filter(|(_, slot)| slot.is_none())
         {
@@ -4403,9 +4419,7 @@ pub(super) fn settle_answered_unless_reports(state: &mut GameState, events: &mut
         else {
             unreachable!()
         };
-        if state.game_end.is_none() {
-            report.publish(events);
-        }
+        report.publish(state, events);
     }
 }
 
@@ -4414,6 +4428,7 @@ impl TerminalStackReport {
         self,
         state: &mut GameState,
         is_spell: bool,
+        controller: PlayerId,
         events: &mut Vec<GameEvent>,
     ) {
         // CR 118.12a: this payment holds the instruction after the nonspell
@@ -4427,6 +4442,7 @@ impl TerminalStackReport {
                 "the pending payment can receive its stack report only once"
             );
             *slot = Some(Box::new(DetachedUnlessReport {
+                controller,
                 object_id: self.object_id,
                 source_id,
                 chapter: self.chapter,

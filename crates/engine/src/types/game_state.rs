@@ -7621,6 +7621,16 @@ pub struct PendingUnlessEffect {
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
 
+impl PendingUnlessEffect {
+    /// CR 800.4a: a physical payment already submitted can finish after the
+    /// noncard ability which asked for it ceased to exist.
+    pub(crate) fn detached_ability_left(&self, state: &GameState) -> bool {
+        self.terminal_report
+            .as_ref()
+            .is_some_and(|report| !report.is_live(state))
+    }
+}
+
 impl<'de> Deserialize<'de> for PendingUnlessEffect {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -14217,9 +14227,9 @@ pub enum PendingCostMoveResume {
     ///     and the game resets to bare priority with its fate undetermined;
     ///   * the batch cursor — the picks still owed after the paused card.
     ///
-    /// The player-CHOSEN sibling needs no analogue: it parks in
-    /// `WaitingFor::WardDiscardChoice`, whose own re-prompt loop owns the
-    /// remainder. A random discard raises no prompt, so nothing else can own it.
+    /// The chosen sibling parks in `WaitingFor::WardDiscardChoice` for its normal
+    /// re-prompt loop, but a replacement choice replaces that prompt;
+    /// `ChosenDiscardUnlessPayment` owns that pause, its cursor, and the transferred report.
     ///
     /// Boxed deliberately. `GameState` is moved by value through the
     /// phase-server action + AI path and is guarded by a hard size budget
@@ -15857,6 +15867,10 @@ impl WaitingFor {
                 ..
             }
             | WaitingFor::UnlessPaymentChooseCost {
+                trigger_event: Some(event),
+                ..
+            }
+            | WaitingFor::WardDiscardChoice {
                 trigger_event: Some(event),
                 ..
             }
@@ -21488,7 +21502,11 @@ fn validate_final_part_at_boundary(
         source: ObjectId,
     ) -> Result<(), String> {
         let entry = report.entry_id();
-        if report.source_id() != source
+        if !state
+            .players
+            .iter()
+            .any(|player| player.id == report.controller())
+            || report.source_id() != source
             || entry == source
             || entry.0 == 0
             || entry.0 >= state.next_object_id
@@ -27357,6 +27375,9 @@ pub enum WaitingFor {
         /// CR 702.24a: cards remaining to discard (per-age-counter scaling). One card per round-trip.
         #[serde(default = "default_remaining_one")]
         remaining: u32,
+        /// Original event for the unpaid instruction if this selected cost cannot finish.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger_event: Option<GameEvent>,
         /// CR 701.9b: eligibility filter, threaded so the re-prompt branch can re-derive hand
         /// eligibility after each discard (the just-discarded card is moved to graveyard but STILL
         /// EXISTS in state.objects, so a contains_key filter would be wrong).
@@ -37280,6 +37301,11 @@ fn visit_waiting_for_chains<'a>(
             trigger_event,
             ..
         }
+        | WaitingFor::WardDiscardChoice {
+            pending_effect,
+            trigger_event,
+            ..
+        }
         | WaitingFor::UnlessBlightChoice {
             pending_effect,
             trigger_event,
@@ -37294,8 +37320,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
             f(pending_effect, SuspendedChainEvent::Ambient)?
         }
-        WaitingFor::WardDiscardChoice { pending_effect, .. }
-        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+        WaitingFor::WardSacrificeChoice { pending_effect, .. }
         | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
             f(pending_effect, SuspendedChainEvent::Ambient)?
         }

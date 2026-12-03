@@ -246,6 +246,7 @@ pub(crate) fn answer_branch(
             player: seat,
             cards: pool,
             pending_effect,
+            trigger_event: None,
             remaining: 1,
             filter: None,
         },

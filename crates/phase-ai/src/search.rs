@@ -18957,6 +18957,7 @@ mod tests {
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
+                trigger_event: None,
                 remaining: 1,
                 filter: None,
             }
@@ -19584,6 +19585,7 @@ mod tests {
             player: ai,
             cards: cards.clone(),
             pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
+            trigger_event: None,
             remaining: 1,
             filter: None,
         };

@@ -23945,6 +23945,17 @@ pub(crate) fn resolve_player_for_context_ref(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> Option<PlayerId> {
+    // CR 609.3 + CR 800.4a: the triggering event can still identify a
+    // player who left. The effect cannot act on them or choose another seat.
+    if matches!(target_filter, TargetFilter::TriggeringPlayer) {
+        if let Some(player) = state
+            .current_trigger_event
+            .as_ref()
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
+        {
+            return crate::game::players::is_alive(state, player).then_some(player);
+        }
+    }
     match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.

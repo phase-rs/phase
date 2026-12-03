@@ -3196,3 +3196,256 @@ fn saruman_ward_settles_its_own_receipt_after_a_replaced_discard() {
         assert_eq!(reports(&events, ward), [Resolved]);
     }
 }
+
+/// CR 800.4a + CR 800.4f: losing the payer makes the cost unpaid; losing
+/// the trigger's controller removes the stack object that was resolving.
+fn quandary_concession_during_discard(departing: Option<engine::types::player::PlayerId>) {
+    use engine::types::game_state::ZoneDeparture;
+    use engine::types::player::PlayerId;
+    let p2 = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let quandary = s.add_real_card(p2, "Painful Quandary", Zone::Battlefield, db());
+    let rip_owner = if departing == Some(P1) { p2 } else { P1 };
+    for _ in 0..2 {
+        s.add_real_card(rip_owner, "Rest in Peace", Zone::Battlefield, db());
+    }
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let card = s.add_real_card(P0, "Forest", Zone::Hand, db());
+    let other = s.add_real_card(P0, "Island", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    let mut r = s.build();
+    let mut prefix = r.cast(bolt).target_player(P1).commit().events().to_vec();
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!((entry.source_id, entry.controller), (quandary, p2));
+    let trigger = entry.id;
+    assert_ne!(trigger, bolt);
+    for _ in 0..3 {
+        prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::UnlessPayment {player:P0, pending_effect,..}
+        if pending_effect.source_id == quandary)
+    );
+    prefix.extend(
+        r.act(GameAction::PayUnlessCost { pay: true })
+            .unwrap()
+            .events,
+    );
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::WardDiscardChoice {player:P0, cards,..}
+        if cards.contains(&card) && cards.contains(&other))
+    );
+    prefix.extend(
+        r.act(GameAction::SelectCards { cards: vec![card] })
+            .unwrap()
+            .events,
+    );
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    assert!(reports(&prefix, trigger).is_empty());
+    assert!(paid_discards(&prefix, P0).is_empty());
+    assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+    if departing.is_none() {
+        let wire = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+        assert!(restore(wire.clone()).is_ok());
+        let path = "/state/pending_cost_move_resume/ChosenDiscardUnlessPayment/pending_effect/terminal_report";
+        let receipt = wire
+            .pointer(path)
+            .expect("the chosen discard owns the original trigger's receipt");
+        assert_eq!(receipt["object_id"], serde_json::json!(trigger));
+        assert_eq!(receipt["source_id"], serde_json::json!(quandary));
+        assert_eq!(receipt["controller"], serde_json::json!(p2));
+        let mut unknown = wire;
+        unknown.pointer_mut(path).unwrap()["controller"] = serde_json::json!(PlayerId(3));
+        assert!(
+            restore(unknown).is_err(),
+            "the saved trigger controller must name a participant"
+        );
+    }
+    let saved = checked_state(r.state());
+    let finish = |r: &mut GameRunner| {
+        let mut departure = Vec::new();
+        if let Some(seat) = departing {
+            departure.extend(
+                engine::game::engine::apply(
+                    r.state_mut(),
+                    seat,
+                    GameAction::Concede { player_id: seat },
+                )
+                .unwrap()
+                .events,
+            );
+            assert!(!engine::game::players::is_alive(r.state(), seat));
+            assert!(r.state().game_end.is_none());
+        }
+        let mut answer = Vec::new();
+        match departing {
+            None | Some(P1) => {
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::ReplacementChoice {
+                        player: P0,
+                        candidate_count: 2,
+                        ..
+                    }
+                ));
+                assert!(reports(&departure, trigger).is_empty());
+                answer.extend(
+                    r.act(GameAction::ChooseReplacement { index: 0 })
+                        .unwrap()
+                        .events,
+                );
+                assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+                assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+                assert_eq!(paid_discards(&answer, P0), [(card, Some(quandary))]);
+                let movement=answer.iter().position(|event| matches!(event,GameEvent::ZoneChanged {object_id,from:Some(Zone::Hand),to:Zone::Exile,record}
+                    if *object_id==card && record.departure==ZoneDeparture::Moved)).expect("selected Forest moved to exile");
+                assert!(reports(&answer[..=movement], trigger).is_empty());
+                assert_eq!(reports(&answer[movement + 1..], trigger), [Resolved]);
+            }
+            Some(P0) => {
+                assert!(engine::game::players::is_alive(r.state(), p2));
+                assert_eq!(r.state().objects[&quandary].zone, Zone::Battlefield);
+                for (id, origin) in [(card, Zone::Hand), (bolt, Zone::Stack)] {
+                    let exits: Vec<_> = departure
+                        .iter()
+                        .filter_map(|event| match event {
+                            GameEvent::ZoneChanged {
+                                object_id,
+                                from,
+                                record,
+                                ..
+                            } if *object_id == id => Some((*from, record.departure)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(exits, [(Some(origin), ZoneDeparture::LeftGame)]);
+                }
+                assert!(!departure
+                    .iter()
+                    .any(|e| matches!(e, GameEvent::LifeChanged { amount: -5, .. })));
+                assert_eq!(
+                    reports(&departure, trigger),
+                    [Resolved],
+                    "the surviving trigger finished without a payment"
+                );
+            }
+            Some(seat) => {
+                assert_eq!(seat, p2);
+                assert!(departure.iter().any(|event| matches!(event,GameEvent::ZoneChanged{object_id,from:Some(Zone::Battlefield),record,..}
+                    if *object_id==quandary && record.departure==ZoneDeparture::LeftGame)));
+                // A previously submitted card move can still own its replacement;
+                // its delivery cannot resolve the departed controller's trigger.
+                if matches!(
+                    r.state().waiting_for,
+                    WaitingFor::ReplacementChoice {
+                        player: P0,
+                        candidate_count: 2,
+                        ..
+                    }
+                ) {
+                    answer.extend(
+                        r.act(GameAction::ChooseReplacement { index: 0 })
+                            .unwrap()
+                            .events,
+                    );
+                }
+                let exits: Vec<_> = departure
+                    .iter()
+                    .chain(answer.iter())
+                    .filter_map(|event| match event {
+                        GameEvent::ZoneChanged {
+                            object_id,
+                            from,
+                            to,
+                            record,
+                        } if *object_id == card => Some((*from, *to, record.departure)),
+                        _ => None,
+                    })
+                    .collect();
+                match r.state().objects[&card].zone {
+                    Zone::Hand => {
+                        assert!(exits.is_empty());
+                        assert!(paid_discards(&answer, P0).is_empty());
+                    }
+                    Zone::Exile => assert_eq!(
+                        exits,
+                        [(Some(Zone::Hand), Zone::Exile, ZoneDeparture::Moved)]
+                    ),
+                    zone => panic!("unexpected chosen-card destination {zone:?}"),
+                }
+                assert!(
+                    matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+                    "the retired trigger cannot request another payment choice"
+                );
+                assert_eq!(
+                    r.state()
+                        .stack
+                        .iter()
+                        .map(|entry| entry.id)
+                        .collect::<Vec<_>>(),
+                    [bolt],
+                    "only the original spell survives"
+                );
+                assert!(
+                    !departure.iter().chain(&answer).any(|event| matches!(
+                        event,
+                        GameEvent::LifeChanged {
+                            player_id: P0,
+                            amount: -5,
+                            ..
+                        }
+                    )),
+                    "the retired trigger cannot apply the unpaid consequence"
+                );
+                assert_eq!(r.life(P0), 20);
+                assert!(
+                    reports(&departure, trigger).is_empty() && reports(&answer, trigger).is_empty(),
+                    "the departed controller's trigger ceased to exist"
+                );
+            }
+        }
+        assert!(paid_discards(&departure, P0).is_empty());
+        assert!(reports(&departure, bolt).is_empty() && reports(&answer, bolt).is_empty());
+        assert_eq!(
+            r.state().stack.iter().any(|entry| entry.id == bolt),
+            departing != Some(P0)
+        );
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        let later = r.act(GameAction::PassPriority).unwrap().events;
+        assert!(reports(&later, trigger).is_empty() && paid_discards(&later, P0).is_empty());
+        (departure, answer, later)
+    };
+    let live = finish(&mut r);
+    let end = r.state().clone();
+    *r.state_mut() = saved;
+    assert_eq!(finish(&mut r), live);
+    assert_eq!(r.state(), &end);
+}
+
+#[test]
+fn surviving_quandary_completes_when_discard_payer_leaves() {
+    quandary_concession_during_discard(Some(P0));
+}
+
+#[test]
+fn departed_quandary_controller_cannot_finish_the_trigger() {
+    quandary_concession_during_discard(Some(engine::types::player::PlayerId(2)));
+}
+
+#[test]
+fn quandary_replacement_still_accepts_payment_after_an_unrelated_concession() {
+    quandary_concession_during_discard(Some(P1));
+}
+
+#[test]
+fn quandary_replacement_accepts_payment_without_a_concession() {
+    quandary_concession_during_discard(None);
+}

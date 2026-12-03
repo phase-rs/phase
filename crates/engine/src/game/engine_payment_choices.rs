@@ -2252,6 +2252,10 @@ fn finish_unless_payment(
     mut post_action_event_start: Option<usize>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(action_result(events, state.waiting_for.clone()));
+    }
     let boundary = state.resolution_stack.capture_child_boundary();
     if !pay || payment_failed {
         // CR 614.17b + CR 614.17a: the CR 118.12a poll re-emit re-asks eligibility on
@@ -2517,6 +2521,48 @@ pub(crate) fn retire_parked_unless_payment_of_departing_players(
     state: &mut GameState,
     leaving: &std::collections::HashSet<PlayerId>,
 ) {
+    // CR 800.4a: an open choice of a retired noncard ability cannot
+    // authorize another payment. A move already submitted to replacement
+    // keeps its own exact handback and checks this controller on completion.
+    let actor = state.waiting_for.acting_player();
+    let prompt = state.waiting_for.pending_unless_effect_mut().map(|effect| {
+        (
+            actor,
+            effect.source_id,
+            effect
+                .terminal_report
+                .as_ref()
+                .map(|report| report.controller()),
+        )
+    });
+    let mut prompt_left = prompt.is_some_and(|(_, _, controller)| {
+        controller.is_some_and(|controller| leaving.contains(&controller))
+    });
+    if let Some(poll) = state.pending_player_scope_unless_payment.take_if(|poll| {
+        poll.pending_effect
+            .terminal_report
+            .as_ref()
+            .is_some_and(|report| leaving.contains(&report.controller()))
+    }) {
+        prompt_left |= prompt.is_some_and(|(actor, source, _)| {
+            actor == Some(poll.current_player) && source == poll.pending_effect.source_id
+        });
+    }
+    if let Some(poll) = state
+        .pending_player_scope_unless_punishment
+        .take_if(|poll| {
+            poll.terminal_report
+                .as_ref()
+                .is_some_and(|report| leaving.contains(&report.controller()))
+        })
+    {
+        prompt_left |= prompt.is_some_and(|(actor, source, _)| {
+            actor == Some(poll.current_player) && source == poll.ability.source_id
+        });
+    }
+    if prompt_left {
+        set_active_priority(state);
+    }
     if matches!(
         &state.waiting_for,
         WaitingFor::UnlessBlightChoice { player, pending_effect, .. }
@@ -2531,7 +2577,12 @@ pub(crate) fn retire_parked_unless_payment_of_departing_players(
         ..
     }) = &state.pending_cost_move_resume
     {
-        let controller_leaves = leaving.contains(&pending_effect.controller);
+        let controller_leaves = leaving.contains(
+            &pending_effect
+                .terminal_report
+                .as_ref()
+                .map_or(pending_effect.controller, |report| report.controller()),
+        );
         if let Some(placement) = blight {
             if controller_leaves || leaving.contains(&placement.payer) {
                 // CR 800.4a + CR 701.68a: the retired payment cannot place
@@ -2819,6 +2870,10 @@ pub(crate) fn finish_successful_unless_payment(
     events: &mut Vec<GameEvent>,
     payment_event_start: Option<usize>,
 ) -> Result<WaitingFor, EngineError> {
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     // CR 118.12: a completed successful payment owns this result even when
     // a previous instruction failed. Clear before every child/no-child route.
     let boundary = state.resolution_stack.capture_child_boundary();
@@ -3271,6 +3326,7 @@ pub(super) fn handle_ward_discard_choice(
         pending_effect,
         remaining,
         filter,
+        trigger_event,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -3304,22 +3360,20 @@ pub(super) fn handle_ward_discard_choice(
             EngineError::InvalidAction("Discard choice is no longer in the payer's hand".into())
         })?;
     let member = crate::types::identifiers::ObjectIncarnationRef::from_object(object);
-    let trigger_event = state
-        .resolving_stack_entry
-        .as_ref()
-        .and_then(|entry| {
-            if entry.source_id == pending_effect.source_id {
-                if let crate::types::game_state::StackEntryKind::TriggeredAbility {
+    let trigger_event = trigger_event.or_else(|| {
+        state
+            .resolving_stack_entry
+            .as_ref()
+            .filter(|entry| entry.source_id == pending_effect.source_id)
+            .and_then(|entry| match &entry.kind {
+                crate::types::game_state::StackEntryKind::TriggeredAbility {
                     trigger_event,
                     ..
-                } = &entry.kind
-                {
-                    return trigger_event.clone();
-                }
-            }
-            None
-        })
-        .or_else(|| state.current_trigger_event.clone());
+                } => trigger_event.clone(),
+                _ => None,
+            })
+            .or_else(|| state.current_trigger_event.clone())
+    });
     let payment = crate::types::game_state::ChosenDiscardUnlessPaymentResume {
         payer: player,
         member,
@@ -3363,6 +3417,12 @@ fn finish_chosen_discard_payment(
         trigger_event,
         ..
     } = payment;
+    if pending_effect.detached_ability_left(state) {
+        // CR 800.4a: this member's physical move is settled. No further
+        // member or conditional instruction belongs to the departed ability.
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     if remaining > 1 {
         // CR 118.3 + CR 702.24a: do not offer a choice which can no longer
         // pay the rest of this cost. Previously paid members stay spent.
@@ -3388,6 +3448,7 @@ fn finish_chosen_discard_payment(
             pending_effect,
             remaining: remaining - 1,
             filter,
+            trigger_event,
         };
         return Ok(state.waiting_for.clone());
     }
@@ -3410,8 +3471,17 @@ pub(super) fn resume_chosen_discard_unless_payment(
             "Missing chosen discard payment".into(),
         ));
     };
-    if state.game_end.is_some() || !super::players::is_alive(state, payment.payer) {
+    if state.game_end.is_some() {
         return Ok(state.waiting_for.clone());
+    }
+    if !super::players::is_alive(state, payment.payer) {
+        return settle_unless_selection_unpaid(
+            state,
+            payment.payer,
+            payment.pending_effect,
+            payment.trigger_event,
+            events,
+        );
     }
     match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { action_event_start } => {
@@ -3713,6 +3783,7 @@ pub(crate) fn prepare_unless_selection_payment(
                         pending_effect: Box::new(pending_effect.clone()),
                         remaining: count,
                         filter: filter.clone(),
+                        trigger_event: trigger_event.cloned(),
                     },
                 )))
             }
@@ -3919,6 +3990,10 @@ fn finish_ward_sacrifice_payment(
     pending_effect: crate::types::game_state::PendingUnlessEffect,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&pending_effect.effect),
         source_id: pending_effect.source_id,
@@ -3930,7 +4005,7 @@ fn finish_ward_sacrifice_payment(
         .terminal_report
         .filter(|_| state.game_end.is_none())
     {
-        report.publish(events);
+        report.publish(state, events);
     }
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
@@ -3945,8 +4020,9 @@ fn finish_ward_sacrifice_payment(
 /// Ward counter reads "that spell" from rides on the prompt (and across
 /// pauses on the resume record), snapshot at offer like `UnlessPayment`'s.
 ///
-/// Callers are the guards that fire only when NO selection can still pay the
-/// full remaining cost (pool shortfalls and pause-window bars). Returning
+/// Callers include selection guards when no choice can cover the remaining
+/// cost, and a chosen discard whose payment was abandoned during replacement.
+/// Returning
 /// `Err` there restores the same unpayable choice with no way out — the payer
 /// has no decline action on `WardSacrificeChoice` — so the shortfall settles
 /// instead of stranding.
@@ -3969,6 +4045,10 @@ fn settle_unless_selection_unpaid(
     trigger_event: Option<GameEvent>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     // Player-scope aggregate Ward shares this prompt (`finish_ward_sacrifice_
     // payment` routes paid completions back to it); an unpaid shortfall
     // advances the same aggregate as a decline. Currently unreachable — the
@@ -4033,6 +4113,10 @@ pub(super) fn resume_ward_sacrifice_payment(
         unreachable!("ward sacrifice payment resume requires its typed continuation")
     };
 
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     match resume {
         WardSacrificePaymentResume::MultiSacrifice { remaining } => {
             // CR 118.3 + CR 701.21a: the replacement pause is a live-board
@@ -4381,6 +4465,10 @@ pub(super) fn resume_random_discard_unless_payment(
         remaining_count,
     } = *parked;
 
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     if remaining_count > 0 {
         // Finish the batch. A SECOND replacement choice mid-remainder re-parks
         // the same continuation with the narrowed cursor, so an N-card random
@@ -4838,6 +4926,10 @@ fn finish_unless_bounce_payment(
     remaining: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if pending_effect.detached_ability_left(state) {
+        set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     if remaining > 1 {
         let eligible: Vec<ObjectId> = permanents
             .into_iter()
@@ -4863,7 +4955,7 @@ fn finish_unless_bounce_payment(
         .terminal_report
         .filter(|_| state.game_end.is_none())
     {
-        report.publish(events);
+        report.publish(state, events);
     }
     resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())

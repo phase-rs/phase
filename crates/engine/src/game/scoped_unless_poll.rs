@@ -362,6 +362,10 @@ pub(crate) fn record_discard_pick(
             cards,
             pending_effect,
             remaining: remaining - 1,
+            trigger_event: state
+                .pending_player_scope_unless_punishment
+                .as_ref()
+                .and_then(|poll| poll.trigger_event.clone()),
             filter,
         };
         return Ok(state.waiting_for.clone());
@@ -563,6 +567,14 @@ fn run_settlement_steps(
     mut settlement: PlayerScopeUnlessSettlement,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if settlement
+        .terminal_report
+        .as_ref()
+        .is_some_and(|report| !report.is_live(state))
+    {
+        crate::game::engine_payment_choices::set_active_priority(state);
+        return Ok(state.waiting_for.clone());
+    }
     let boundary = state.resolution_stack.capture_child_boundary();
     // CR 118.12 + CR 701.9a: each chosen discard is the payment of a cost, so
     // discard-level replacements (madness, CR 702.35a) apply and effect-caused

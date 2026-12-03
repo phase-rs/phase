@@ -2545,26 +2545,34 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         .expect("paying is never refused");
     assert_continuation_boundary(&mut runner, 2, "before the save");
 
-    let restore = |state: &GameState| {
+    let decode = |state: &GameState| {
         let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(state.clone())))
             .expect("the boundary serializes");
         serde_json::from_str::<PersistedGameState>(&saved)
-            .expect("the save decodes")
-            .into_game_state()
     };
     let mut forged = runner.state().clone();
     let WaitingFor::UnlessPayment { repeat, .. } = &mut forged.waiting_for else {
         panic!("reach guard: the continuation prompt is open");
     };
     *repeat = Some(1);
-    let refused = restore(&forged);
-    assert!(
-        refused.as_ref().is_err_and(|error| error
-            .to_string()
-            .contains("repeated payment parked under it")),
-        "a prompt that disagrees with its owner's cursor is refused: {:?}",
-        refused.as_ref().err()
-    );
+    match decode(&forged) {
+        // Changing only the prompt cursor breaks its match with the parked
+        // payment. The decoder can now see two owners of the same report.
+        Err(error) => assert_eq!(
+            error.to_string(),
+            "detached unless report has no unique retired ability"
+        ),
+        Ok(saved) => {
+            let refused = saved.into_game_state();
+            assert!(
+                refused.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("repeated payment parked under it")),
+                "a prompt that disagrees with its owner's cursor is refused: {:?}",
+                refused.as_ref().err()
+            );
+        }
+    }
 
     // The same unsupported draw (its drawer is not the controller) written to
     // the prompt and to the owner agrees with itself, and is refused for what
@@ -2586,7 +2594,9 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         panic!("reach guard: the payment is parked");
     };
     *cost = unsupported_draw;
-    let refused = restore(&forged);
+    let refused = decode(&forged)
+        .expect("the matching prompt and owner decode")
+        .into_game_state();
     assert!(
         refused.as_ref().is_err_and(|error| error
             .to_string()
@@ -2595,7 +2605,10 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         refused.as_ref().err()
     );
 
-    *runner.state_mut() = restore(runner.state()).expect("the boundary restores");
+    *runner.state_mut() = decode(runner.state())
+        .expect("the genuine boundary decodes")
+        .into_game_state()
+        .expect("the boundary restores");
     assert_continuation_boundary(&mut runner, 2, "after the restore");
     let result = runner
         .act(GameAction::PayUnlessCost { pay: true })

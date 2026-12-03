@@ -8554,6 +8554,7 @@ mod tests {
                     player: opponent_id,
                     cards: Vec::new(),
                     pending_effect: effect().into(),
+                    trigger_event: None,
                     remaining: 1,
                     filter: None,
                 }),
