@@ -50086,6 +50086,354 @@ fn source_owner_shuffle_requires_the_proven_trigger_antecedent() {
     }
 }
 
+/// Shared-quality reference reader for the issue #11519 pins: the `reference`
+/// of the first `SharesQuality` property on a typed filter, if any.
+fn shares_quality_reference(filter: &TargetFilter) -> Option<TargetFilter> {
+    let TargetFilter::Typed(tf) = filter else {
+        return None;
+    };
+    tf.properties.iter().find_map(|p| match p {
+        FilterProp::SharesQuality { reference, .. } => reference.as_deref().cloned(),
+        _ => None,
+    })
+}
+
+/// Issue #11519 — Titan of Littjara's self-trigger shares-"it" binds the
+/// trigger event's subject (CR 608.2k: the source's own firing incarnation),
+/// not the parent target: the body declares no target, so `ParentTarget`
+/// resolved to nothing and the count was always zero.
+#[test]
+fn titan_of_littjara_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::EffectOutcomeSignal;
+
+    let def = parse_trigger_line(
+        "Whenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+    );
+    assert_eq!(def.mode, TriggerMode::EntersOrAttacks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Titan trigger execute");
+    assert!(execute.optional, "`you may draw` must stay optional");
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    let TargetFilter::Typed(tf) = filter else {
+        panic!("expected a typed creature filter, got {filter:?}");
+    };
+    assert!(
+        tf.properties.contains(&FilterProp::Another),
+        "`other creature` must exclude the source, got {:?}",
+        tf.properties
+    );
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+    // Reach-guard: the if-you-do discard survives with its outcome gate.
+    let discard = execute
+        .sub_ability
+        .as_deref()
+        .expect("if-you-do discard sub-ability");
+    assert!(
+        matches!(discard.effect.as_ref(), Effect::Discard { .. }),
+        "expected a Discard sub-ability, got {:?}",
+        discard.effect
+    );
+    assert_eq!(
+        discard.condition,
+        Some(AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        })
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: the whole card (as-enters choice, chosen-type
+    // static, trigger) parses with zero `Unimplemented`, and the full-card
+    // trigger carries the same binding as the isolated line.
+    let full = parse_oracle_text(
+        "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nWhenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+        &[],
+        &["Creature".to_string()],
+        &["Illusion".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    assert_eq!(full.replacements.len(), 1);
+    let trigger = &full.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::EntersOrAttacks);
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    for replacement in &full.replacements {
+        if let Some(execute) = replacement.execute.as_deref() {
+            assert!(!has_unimplemented(execute));
+        }
+    }
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 — Tajuru Paragon is the second flip: its self-ETB
+/// shares-"it" (no declared target) binds `TriggeringSource`, so the kicked
+/// search can match the entering creature's types.
+#[test]
+fn tajuru_paragon_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::AdditionalCostPaymentSource;
+
+    let def = parse_trigger_line(
+        "When this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZone);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Tajuru trigger execute");
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+
+    // Full-Oracle reach-guard: the kicked gate is intact, zero
+    // `Unimplemented`, and the full-card trigger carries the same binding.
+    let full = parse_oracle_text(
+        "Tajuru Paragon is also a Cleric, Rogue, Warrior, and Wizard.\nKicker {3}\nWhen this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+        &["Kicker".to_string()],
+        &["Creature".to_string()],
+        &["Elf".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    let trigger = &full.triggers[0];
+    assert!(
+        matches!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                ..
+            })
+        ),
+        "`if it was kicked` must gate the trigger, got {:?}",
+        trigger.condition
+    );
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 hold — Daring Thief's exchange slots parse through the
+/// context-free `try_parse_exchange_control_targets` (default context, no
+/// subject), so its shares-"it" stays `ParentTarget` (slot A's chosen target).
+///
+/// Known boundary: an intra-choose-head first-target shares-anaphor ("choose
+/// target A and target B that shares ... with it" under a self-trigger) would
+/// need slot A recorded before slot B parses — but zero printed cards take
+/// that path (corpus census; Daring Thief uses the context-free exchange
+/// path), so the gate does not model it. If one prints, record slot A first.
+#[test]
+fn daring_thief_exchange_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+    );
+    assert_eq!(def.mode, TriggerMode::Untaps);
+    let execute = def.execute.as_deref().expect("Daring Thief execute");
+    let Effect::ExchangeControl { target_a, target_b } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    // Reach-guard: slot A intact (nonland permanent you control).
+    assert!(
+        matches!(
+            target_a,
+            TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
+        ),
+        "slot A must stay your nonland permanent, got {target_a:?}"
+    );
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget),
+        "exchange-slot shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: same binding, zero `Unimplemented`.
+    let full = parse_oracle_text(
+        "Inspired — Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+        &["Inspired".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rogue".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    let execute = full.triggers[0]
+        .execute
+        .as_deref()
+        .expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::ExchangeControl { target_b, .. } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget)
+    );
+}
+
+/// Issue #11519 hold — Cleansing Beam's Radiance fan-out still shares a color
+/// with the chosen target (`ParentTarget`): the spell declares a target, so
+/// the self-trigger gate does not fire.
+#[test]
+fn cleansing_beam_radiance_fanout_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Radiance — Cleansing Beam deals 2 damage to target creature and each other creature that shares a color with it.",
+        "Cleansing Beam",
+        &["Radiance".to_string()],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(full.abilities.len(), 1);
+    let ability = &full.abilities[0];
+    assert!(!has_unimplemented(ability));
+    let Effect::DealDamage {
+        amount,
+        target: TargetFilter::Typed(_),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected a DealDamage primary, got {:?}", ability.effect);
+    };
+    assert_eq!(*amount, QuantityExpr::Fixed { value: 2 });
+    let sub = ability
+        .sub_ability
+        .as_ref()
+        .expect("Radiance fan-out sub-ability");
+    let Effect::DamageAll {
+        amount: fan_amount,
+        target,
+        ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected a DamageAll fan-out, got {:?}", sub.effect);
+    };
+    assert_eq!(*fan_amount, QuantityExpr::Fixed { value: 2 });
+    assert_eq!(
+        shares_quality_reference(target),
+        Some(TargetFilter::ParentTarget),
+        "Radiance fan-out must share a color with the chosen target"
+    );
+    let TargetFilter::Typed(fan_tf) = target else {
+        panic!("expected a typed fan-out filter, got {target:?}");
+    };
+    assert!(
+        fan_tf.properties.iter().any(|p| matches!(
+            p,
+            FilterProp::DistinctFrom { reference }
+                if matches!(**reference, TargetFilter::ParentTarget)
+        )),
+        "fan-out must exclude the chosen target, got {:?}",
+        fan_tf.properties
+    );
+}
+
+/// Issue #11519 hold — Coat of Arms' static shares-anaphor keeps `ParentTarget`
+/// (the `None`-subject arm is untouched); mirrors the existing
+/// `coat_of_arms_velis_vel_static_shared_type_no_dynamic_qty_warning` shape.
+#[test]
+fn coat_of_arms_static_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it. (For example, if two Goblin Warriors and a Goblin Shaman are on the battlefield, each gets +2/+2.)",
+        "Coat of Arms",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(full.statics.len(), 1);
+    let static_def = &full.statics[0];
+    assert_eq!(
+        static_def.affected,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(static_def.modifications.len(), 2);
+    for modification in &static_def.modifications {
+        let value = match modification {
+            ContinuousModification::AddDynamicPower { value }
+            | ContinuousModification::AddDynamicToughness { value } => value,
+            other => panic!("expected dynamic P/T mods, got {other:?}"),
+        };
+        let QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } = value
+        else {
+            panic!("expected an ObjectCount quantity, got {value:?}");
+        };
+        assert_eq!(
+            shares_quality_reference(filter),
+            Some(TargetFilter::ParentTarget),
+            "static shares-`it` must stay the recipient anaphor"
+        );
+    }
+}
+
+/// Issue #11519 hold — Braids' end-step shares-anaphor (`Any`-subject phase
+/// trigger) keeps `ParentTarget`.
+#[test]
+fn braids_arisen_nightmare_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "At the beginning of your end step, you may sacrifice an artifact, creature, enchantment, land, or planeswalker. If you do, each opponent may sacrifice a permanent of their choice that shares a card type with it. For each opponent who doesn't, that player loses 2 life and you draw a card.",
+        "Braids, Arisen Nightmare",
+    );
+    assert_eq!(def.mode, TriggerMode::Phase);
+    let execute = def.execute.as_deref().expect("Braids execute");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Sacrifice { .. }),
+        "sacrifice head must stay intact, got {:?}",
+        execute.effect
+    );
+    let mut found = None;
+    let mut node = Some(execute);
+    while let Some(current) = node {
+        if let Effect::Sacrifice { target, .. } = current.effect.as_ref() {
+            if let Some(reference) = shares_quality_reference(target) {
+                found = Some(reference);
+            }
+        }
+        node = current.sub_ability.as_deref();
+    }
+    assert_eq!(
+        found,
+        Some(TargetFilter::ParentTarget),
+        "phase-trigger shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+}
+
 #[test]
 fn colfenors_urn_parses_its_linked_end_step_return() {
     let parsed = parse_oracle_text(

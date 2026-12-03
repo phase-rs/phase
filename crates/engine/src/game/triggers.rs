@@ -2339,6 +2339,14 @@ fn occurrence_trigger_events(
             )),
             _ => Some(Vec::new()),
         },
+        // CR 603.2c + CR 508.3a: the attack half of "enters or attacks" is an attack
+        // trigger — one declaration naming several attackers fires once per admitted
+        // attacker, each firing narrowed so an event anaphor ("it") binds that attacker.
+        // CR 603.6a: the enters half fires once on its own zone-change event (`None`).
+        TriggerMode::EntersOrAttacks => match event {
+            GameEvent::AttackersDeclared { .. } => return attack_occurrences(),
+            _ => None,
+        },
         TriggerMode::YouAttack if ability.has_event_source_force_block_recursive() => {
             let matching = m::matching_you_attack_pairs(event, trig_def, source_context, state);
             Some(match event {
