@@ -28,13 +28,16 @@
 //! CR 406.3: the cards are exiled face down.
 
 use engine::ai_support::legal_actions;
+use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, PermissionGrantee, PlayerFilter, TargetFilter};
 use engine::types::actions::GameAction;
-use engine::types::game_state::CastPaymentMode;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -145,6 +148,22 @@ fn extract_power_exiles_top_card_of_each_player() {
     }
 }
 
+/// T-E1: EACH player's exiled top card carries a free-play permission for P0
+/// (CR 401.1: every seat has a library, including the caster; CR 118.9: the
+/// "without paying" grant). All three Bears are offered to P0, cast free with
+/// an empty pool, and consumed; P1/P2 are never offered (grantee binding).
+/// Extract Power itself is the printed fixture face, cast paid ({5}{U},
+/// CR 601.2h): deleting its ability from the fixture breaks the cast below.
+///
+/// Entry: CastSpell through the real cast pipeline. Boundary: Priority with
+/// an empty stack after each granted cast resolves.
+///
+/// DISCRIMINATING ASSERTS: all three exiled face down (fan-out); all three
+/// offered to P0; every cast succeeds with pool total 0 and lands on the
+/// battlefield under P0 (a paid cast could not even be proposed); six
+/// tapped Islands (the printed {5}{U} was really paid). Reach-guards: P0's
+/// own cast-list contains each card (the same query that excludes P1/P2, so
+/// those negatives are not vacuous).
 #[test]
 fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
     let Some(db) = shared_card_db() else {
@@ -153,10 +172,18 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
 
     let mut scenario = GameScenario::new_n_player(3, 7_433);
     scenario.at_phase(Phase::PreCombatMain);
+    // Every seat's top card is a real nonzero-cost creature, so each free cast
+    // below proves the grant (a zero-cost card would prove nothing). Each
+    // library holds only its Bear, so bottom-vs-top placement is moot.
+    let p0_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let p1_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
-    let extract_power = scenario
-        .add_spell_to_hand_from_oracle(P0, "Extract Power", false, EXTRACT_POWER)
-        .id();
+    let p2_bears = scenario.add_real_card(P2, "Grizzly Bears", Zone::Library, db);
+    // Six Islands pay the printed {5}{U} (CR 601.2h: "The player pays the
+    // total cost").
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let extract_power = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -168,29 +195,83 @@ fn extract_power_all_player_exile_grants_p0_a_usable_cast_permission() {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("Extract Power must be castable");
+        .expect("Extract Power must be castable paid");
     runner.advance_until_stack_empty();
+    ensure_p0_priority(&mut runner);
 
-    assert_eq!(zone_of(&runner, p1_bears), Zone::Exile);
-    assert!(
-        legal_actions(runner.state()).iter().any(|action| matches!(
-            action,
-            GameAction::CastSpell { object_id, .. } if *object_id == p1_bears
-        )),
-        "P0 must be able to cast P1's exiled card through Extract Power's tracked permission"
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
     );
 
-    let card_id = runner.state().objects[&p1_bears].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: p1_bears,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("P0 must be able to cast P1's exiled Grizzly Bears for free");
-    runner.advance_until_stack_empty();
-    assert_eq!(zone_of(&runner, p1_bears), Zone::Battlefield);
+    // All three tops exiled face down (CR 401.1 + CR 406.3): the fan-out.
+    for bears in [p0_bears, p1_bears, p2_bears] {
+        assert_eq!(
+            zone_of(&runner, bears),
+            Zone::Exile,
+            "each player's top card is exiled"
+        );
+        assert!(
+            runner.state().objects[&bears].face_down,
+            "exiled face down (CR 406.3)"
+        );
+    }
+
+    // Grantee binding: P0 is offered all three; P1/P2 are offered none. P0's
+    // own list is the positive control for the same query.
+    for bears in [p0_bears, p1_bears, p2_bears] {
+        assert!(
+            spell_objects_available_to_cast(runner.state(), P0).contains(&bears),
+            "P0 must be offered {bears:?} (positive control)"
+        );
+        assert!(
+            !spell_objects_available_to_cast(runner.state(), P1).contains(&bears),
+            "P1 must never be offered P0's granted card"
+        );
+        assert!(
+            !spell_objects_available_to_cast(runner.state(), P2).contains(&bears),
+            "P2 must never be offered P0's granted card"
+        );
+        assert!(
+            legal_actions(runner.state()).iter().any(|action| matches!(
+                action,
+                GameAction::CastSpell { object_id, .. } if *object_id == bears
+            )),
+            "P0 must be able to cast {bears:?} through Extract Power's tracked permission"
+        );
+    }
+
+    // Each cast is free (CR 118.9): the pool stays empty throughout, each
+    // Bear lands on the battlefield under P0, and nothing re-offers.
+    assert_eq!(
+        pool_total(&runner, P0),
+        0,
+        "no mana to spend: the casts must be free"
+    );
+    for bears in [p1_bears, p0_bears, p2_bears] {
+        let card_id = runner.state().objects[&bears].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bears,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P0 must be able to cast the exiled Grizzly Bears for free");
+        runner.advance_until_stack_empty();
+        ensure_p0_priority(&mut runner);
+        assert_eq!(zone_of(&runner, bears), Zone::Battlefield);
+        assert_eq!(runner.state().objects[&bears].controller, P0);
+        assert_eq!(pool_total(&runner, P0), 0, "still no mana spent");
+        // No re-offer check here: battlefield creatures are never offered, so
+        // it could not fail. Grant expiry is covered by the Klaw exile-exit
+        // test instead.
+    }
 }
 
 /// Hostile fixture — CR 609.3 (an effect does only as much as possible; moving
@@ -368,4 +449,296 @@ fn extract_power_ability_carries_all_player_scope() {
         ),
         "the direct-exile sibling's ExileTop must remain player: Controller;\n{lidless_dbg}"
     );
+}
+
+// ===========================================================================
+// Each-player runtime verification (T-E1 above; T-E2..T-E3 below)
+// ===========================================================================
+
+fn pool_total(runner: &GameRunner, player: PlayerId) -> usize {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .expect("player present")
+        .mana_pool
+        .total()
+}
+
+fn can_cast(runner: &GameRunner, id: ObjectId) -> bool {
+    legal_actions(runner.state())
+        .iter()
+        .any(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id))
+}
+
+fn can_play_land(runner: &GameRunner, id: ObjectId) -> bool {
+    legal_actions(runner.state())
+        .iter()
+        .any(|action| matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == id))
+}
+
+/// `legal_actions` is scoped to the priority holder — hand priority to P0. At
+/// most two passes (3 seats) with an empty stack; the phase must not move.
+fn ensure_p0_priority(runner: &mut GameRunner) {
+    let phase = runner.state().phase;
+    for _ in 0..2 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0) {
+            break;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected a priority window, got {:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().stack.is_empty());
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward P0");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().phase,
+        phase,
+        "the handoff passes advance no step"
+    );
+}
+
+/// Copied from `vulcan_mind_meld_exiler_plays.rs`: advance until `player` has
+/// priority in their own precombat main phase on a later turn.
+fn advance_to_main_of(runner: &mut GameRunner, player: PlayerId) {
+    let start_turn = runner.state().turn_number;
+    for _ in 0..2000 {
+        let state = runner.state();
+        if state.turn_number > start_turn
+            && state.active_player == player
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { player: p } if p == player)
+        {
+            return;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+                continue;
+            }
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            other => panic!("unexpected prompt while passing turns: {other:?}"),
+        };
+        runner.act(action).expect("turn passes");
+    }
+    panic!("did not reach {player:?}'s next main phase");
+}
+
+/// T-E2: "play" authorizes the exiled land (CR 406.3a + CR 701.18b): P1's top card is a
+/// land, Extract Power exiles it face down, and P0 plays it as their land
+/// drop. (Scope across seats is proved by T-E1; this proves the land mode.)
+/// Extract Power is the printed fixture face, cast paid ({5}{U}, CR 601.2h).
+///
+/// Entry: CastSpell through the real cast pipeline. Boundary: Priority with
+/// an empty stack after the land is played.
+///
+/// DISCRIMINATING ASSERTS: battlefield + controller P0 + land drop consumed.
+/// Reach-guards: exiled face down, PreCombatMain Priority, drop unused before.
+#[test]
+fn extract_power_play_permission_authorizes_the_exiled_land() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new_n_player(3, 7_434);
+    scenario.at_phase(Phase::PreCombatMain);
+    let land = scenario.add_land_to_library_top(P1, "P1 Top Land").id();
+    // P0/P2 libraries intentionally empty: only P1 contributes a card.
+    // Six Islands pay the printed {5}{U} (CR 601.2h).
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let spell = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting Extract Power must be accepted");
+    runner.advance_until_stack_empty();
+    ensure_p0_priority(&mut runner);
+
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
+    );
+
+    // Guards: P1's top card exiled face down; main-phase Priority; drop unused.
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(zone_of(&runner, land), Zone::Exile);
+    assert!(
+        runner.state().objects[&land].face_down,
+        "exiled face down (CR 406.3)"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().lands_played_this_turn,
+        0,
+        "the normal land drop is unused"
+    );
+
+    assert!(
+        can_play_land(&runner, land),
+        "CR 406.3a + CR 701.18b: 'play' authorizes the exiled land"
+    );
+    let card_id = runner.state().objects[&land].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .expect("play the exiled land");
+    assert_eq!(zone_of(&runner, land), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&land].controller, P0);
+    assert_eq!(runner.state().lands_played_this_turn, 1);
+}
+
+/// T-E3: the free permission lingers into the next turn while the card stays
+/// exiled (CR 611.2a) — remains-exiled, not an end-of-turn window.
+/// Extract Power is the printed fixture face, cast paid ({5}{U}, CR 601.2h).
+///
+/// Entry: CastSpell, then turn advancement to P0's next main. Boundary:
+/// Priority with an empty stack after the next-turn free cast resolves.
+///
+/// DISCRIMINATING ASSERTS: offered and cast free next turn (pool stays 0).
+/// Reach-guards: turn advanced, still exiled face down, battlefield + P0.
+#[test]
+fn extract_power_free_permission_lingers_into_next_turn() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new_n_player(3, 7_435);
+    scenario.at_phase(Phase::PreCombatMain);
+    // Draw-step insurance for the turn pass (each seat draws once).
+    scenario.add_card_to_library_top(P0, "P0 Filler 1");
+    scenario.add_card_to_library_top(P0, "P0 Filler 2");
+    scenario.add_card_to_library_top(P1, "P1 Filler 1");
+    scenario.add_card_to_library_top(P1, "P1 Filler 2");
+    scenario.add_card_to_library_top(P2, "P2 Filler 1");
+    scenario.add_card_to_library_top(P2, "P2 Filler 2");
+    // A real nonzero-cost creature for P1's top: the free cast proves the grant.
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    // Six Islands pay the printed {5}{U} (CR 601.2h).
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let extract_power = scenario.add_real_card(P0, "Extract Power", Zone::Hand, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // `add_real_card` appends to the library bottom while Extract Power reads
+    // the top (`library[0]`), so re-seat the Bears on top — the same two
+    // operations as the private `place_on_library_top` scenario helper.
+    {
+        let library = &mut runner
+            .state_mut()
+            .players
+            .iter_mut()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library;
+        library.retain(|&id| id != bears);
+        library.insert(0, bears);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|p| p.id == P1)
+            .expect("P1 present")
+            .library[0],
+        bears,
+        "setup: the Bears are P1's top card"
+    );
+
+    let start_turn = runner.state().turn_number;
+    let card_id = runner.state().objects[&extract_power].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: extract_power,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Extract Power must be castable");
+    runner.advance_until_stack_empty();
+
+    // Paid proof: all six Islands tapped for the printed {5}{U}.
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|island| runner.state().objects[island].tapped)
+            .count(),
+        6,
+        "casting the printed Extract Power paid {{5}}{{U}}"
+    );
+
+    assert_eq!(
+        zone_of(&runner, bears),
+        Zone::Exile,
+        "P1's top card (the Bears) is exiled"
+    );
+    assert!(runner.state().objects[&bears].face_down);
+
+    advance_to_main_of(&mut runner, P0);
+    assert!(runner.state().turn_number > start_turn, "a later turn");
+    assert_eq!(
+        zone_of(&runner, bears),
+        Zone::Exile,
+        "still exiled next turn"
+    );
+
+    // Still offered next turn, and still free (CR 118.9): no mana anywhere.
+    assert!(
+        can_cast(&runner, bears),
+        "CR 611.2a: the lingering free grant is still live next turn"
+    );
+    assert_eq!(
+        pool_total(&runner, P0),
+        0,
+        "no mana to spend: the cast must be free"
+    );
+    let card_id = runner.state().objects[&bears].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bears,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the exiled Bears for free next turn");
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_of(&runner, bears), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&bears].controller, P0);
+    assert_eq!(pool_total(&runner, P0), 0, "still no mana spent");
 }

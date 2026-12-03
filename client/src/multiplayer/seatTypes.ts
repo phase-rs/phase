@@ -1,3 +1,4 @@
+import type { SleeveRef } from "../services/sleeves";
 import type { DeckPrinting, FormatConfig } from "../adapter/types";
 import type { ComboDeclaration, CommanderBracketTier } from "../types/bracketEstimate";
 
@@ -21,6 +22,7 @@ export interface DeckListData {
   combo_declaration?: ComboDeclaration;
   /** The owner's explicit printing choices; display-only. Omitted when empty. */
   printings?: DeckPrinting[];
+  sleeve?: SleeveRef;
 }
 
 export type DeckChoice =

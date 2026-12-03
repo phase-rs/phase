@@ -590,11 +590,16 @@ pub fn parse_target(text: &str) -> (TargetFilter, &str) {
 /// Parse a descriptor whose caller added a synthetic "target" prefix to reuse
 /// the target noun grammar. Its thresholds keep their source-relative scope.
 pub(super) fn parse_synthetic_target(text: &str) -> (TargetFilter, &str) {
-    let (filter, rest, _) = parse_target_with_referent(
-        text,
-        &mut ParseContext::default(),
-        ThresholdReferent::Source,
-    );
+    parse_synthetic_target_with_ctx(text, &mut ParseContext::default())
+}
+
+/// [`parse_synthetic_target`] for a caller that reads the context's diagnostics
+/// or selection mode.
+pub(super) fn parse_synthetic_target_with_ctx<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    let (filter, rest, _) = parse_target_with_referent(text, ctx, ThresholdReferent::Source);
     (filter, rest)
 }
 

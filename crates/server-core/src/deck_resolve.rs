@@ -107,6 +107,7 @@ pub fn resolve_deck(
         bracket_tier: deck.bracket_tier,
         estimated_bracket_tier,
         printings: deck.printings.clone(),
+        sleeve: deck.sleeve,
         printing_entry_names: Vec::new(),
     };
     normalize_deck_printings(db, &mut payload);
@@ -154,6 +155,7 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         combo_declaration: ComboDeclaration::Undeclared,
         // Display-only (CR 203.1 + CR 206.1): carried so a restored or re-paired
         // seat keeps the owner's printing choices.
+        sleeve: payload.sleeve,
         printings: payload.printings.clone(),
     }
 }
@@ -898,6 +900,266 @@ mod tests {
             [7, 7]
         );
         state
+    }
+
+    #[test]
+    fn commander_draft_aliases_bind_dense_printings_at_placement() {
+        use engine::types::format::FormatConfig;
+
+        const ROGRAKH: &str = "Rograkh, Son of Rohgahh";
+        const ALIAS: &str = "ROGRAKH, SON OF ROHGAHH";
+        let db = CardDatabase::from_json_str(r#"{
+  "rograkh, son of rohgahh": {
+    "name": "Rograkh, Son of Rohgahh",
+    "mana_cost": {
+      "type": "Cost",
+      "shards": [],
+      "generic": 0
+    },
+    "card_type": {
+      "supertypes": [
+        "Legendary"
+      ],
+      "core_types": [
+        "Creature"
+      ],
+      "subtypes": [
+        "Kobold",
+        "Warrior"
+      ]
+    },
+    "power": {
+      "type": "Fixed",
+      "value": 0
+    },
+    "toughness": {
+      "type": "Fixed",
+      "value": 1
+    },
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "First strike, menace, trample\nPartner (You can have two commanders if both have partner.)",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [
+      "FirstStrike",
+      "Menace",
+      {
+        "Partner": {
+          "type": "Generic"
+        }
+      },
+      "Trample"
+    ],
+    "abilities": [],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": [
+      "Red"
+    ],
+    "color_identity": [
+      "Red"
+    ],
+    "scryfall_oracle_id": "584cee10-f18c-4633-95cc-f2e7a11841ac",
+    "brawl_commander": true,
+    "is_commander": true,
+    "metadata": {
+      "source_printing_ids": [
+        "465d0ef9-3dbc-4b80-a061-54db2f3ecefc",
+        "a4fab67f-00c2-4125-9262-d21a29411797",
+        "bb16341a-f793-4b0e-b4ef-3fc56aae3807",
+        "c7e7c27a-47e4-47d1-90b3-88a936839cbc"
+      ]
+    },
+    "legalities": {
+      "commander": "legal",
+      "duel": "restricted",
+      "legacy": "legal",
+      "oathbreaker": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "CMR",
+      "PF25",
+      "PLST",
+      "PRM",
+      "SLD"
+    ],
+    "rulings": [
+      {
+        "date": "2020-11-10",
+        "text": "An effect that checks whether you control your commander is satisfied if you control one or both of your two commanders."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "Both commanders start in the command zone, and the remaining 98 cards (or 58 cards in a Commander Draft game) of your deck are shuffled to become your library."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "If something refers to your commander while you have two commanders, it refers to one of them of your choice. If you are instructed to perform an action on your commander (e.g. put it from the command zone into your hand due to Command Beacon), you choose one of your commanders at the time the effect happens."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "If your Commander deck has two commanders, you can only include cards whose own color identities are also found in your commanders' combined color identities. If Falthis and Kediss are your commanders, your deck may contain cards with black and/or red in their color identity, but not cards with green, white, or blue."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "Once the game begins, your two commanders are tracked separately. If you cast one, you won't have to pay an additional {2} the first time you cast the other. A player loses the game after having been dealt 21 damage from any one of them, not from both of them combined."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "To have two commanders, both must have the partner ability as the game begins. Losing the ability during the game doesn't cause either to cease to be your commander."
+      },
+      {
+        "date": "2020-11-10",
+        "text": "You can choose two commanders with partner that are the same color or colors. In Commander Draft, you can even choose two of the same commander with partner if you drafted them. If you do this, make sure you keep the number of times you've cast each from the command zone clear for \"commander tax\" purposes."
+      }
+    ],
+    "rarities": [
+      "uncommon",
+      "rare"
+    ]
+  },
+  "mountain": {
+    "name": "Mountain",
+    "mana_cost": {
+      "type": "NoCost"
+    },
+    "card_type": {
+      "supertypes": [
+        "Basic"
+      ],
+      "core_types": [
+        "Land"
+      ],
+      "subtypes": [
+        "Mountain"
+      ]
+    },
+    "power": null,
+    "toughness": null,
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "({T}: Add {R}.)",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [],
+    "abilities": [
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Mana",
+          "produced": {
+            "type": "Fixed",
+            "colors": [
+              "Red"
+            ]
+          }
+        },
+        "cost": {
+          "type": "Tap"
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "is_mana_ability": true
+      }
+    ],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": null,
+    "color_identity": [
+      "Red"
+    ],
+    "scryfall_oracle_id": "a3fb7228-e76b-4e96-a40e-20b5fed75685",
+    "legalities": {
+      "brawl": "legal",
+      "commander": "legal",
+      "duel": "legal",
+      "historic": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "pauper": "legal",
+      "paupercommander": "legal",
+      "pioneer": "legal",
+      "premodern": "legal",
+      "standard": "legal",
+      "standardbrawl": "legal",
+      "timeless": "legal",
+      "vintage": "legal"
+    },
+    "rarities": [
+      "common",
+      "rare"
+    ]
+  }
+}"#)
+            .expect("real Rograkh and Mountain records parse");
+        for name in [ALIAS, ROGRAKH] {
+            let face = db.get_face_by_name(name).expect("both spellings resolve");
+            assert_eq!(face.name, ROGRAKH);
+            assert_eq!(round_trip_name(&db, face), ROGRAKH);
+        }
+
+        let mut etched = CardPrinting::owner("cmr", "575");
+        etched.finish = Some(json!("etched"));
+        let canonical = CardPrinting::owner("cmr", "197");
+        let dense = [&canonical, &etched];
+        for expected in [&dense[..], &[]] {
+            let mut source = deck(&["Mountain"; 58], &[], &[ALIAS, ROGRAKH]);
+            source.printings = expected
+                .iter()
+                .map(|printing| DeckPrinting {
+                    section: DeckSection::Commander,
+                    name: ROGRAKH.into(),
+                    count: 1,
+                    printing: (*printing).clone(),
+                })
+                .collect();
+            let seat = resolve_deck(&db, &ComboTable::default(), &source).expect("native resolves");
+            assert_eq!(
+                seat.commander
+                    .iter()
+                    .map(|entry| entry.count)
+                    .collect::<Vec<_>>(),
+                [1, 1]
+            );
+            let mut game =
+                engine::types::game_state::GameState::new(FormatConfig::commander_draft(), 3, 4910);
+            let payload = engine::game::deck_loading::DeckPayload {
+                player: seat.clone(),
+                opponent: seat.clone(),
+                ai_decks: vec![seat],
+                ..Default::default()
+            };
+            engine::game::deck_loading::load_and_hydrate_decks(&mut game, &payload, Some(&db));
+            let objects: Vec<_> = game
+                .command_zone
+                .iter()
+                .filter_map(|id| game.objects.get(id))
+                .filter(|object| object.owner.0 == 0 && object.is_commander)
+                .collect();
+            assert_eq!(objects.len(), 2);
+            for (index, object) in objects.iter().enumerate() {
+                assert_eq!(object.name, ROGRAKH);
+                assert_eq!(
+                    object.printing.get().as_deref(),
+                    expected.get(index).copied()
+                );
+                assert_eq!(
+                    object.base_printing.get().as_deref(),
+                    expected.get(index).copied()
+                );
+            }
+        }
     }
 
     #[test]

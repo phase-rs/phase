@@ -35,6 +35,7 @@ const artIO = vi.hoisted(() => ({
   face: vi.fn(),
   catalog: vi.fn(),
   bounds: vi.fn(),
+  resolveFinishes: vi.fn(),
   // Present on the fake shared engine only while the default-wiring test runs.
   openCodec: null as null | (() => Promise<unknown>),
 }));
@@ -42,6 +43,7 @@ vi.mock("../wasm-adapter", () => ({
   getSharedAdapter: () => ({
     getCardFaceData: artIO.face,
     checkDeckPrintingsBounds: artIO.bounds,
+    resolveDeckPrintingFinishes: artIO.resolveFinishes,
     ...(artIO.openCodec ? { openStateCodecSession: artIO.openCodec } : {}),
   }),
 }));
@@ -1280,6 +1282,36 @@ describe("ServerDraftAdapter", () => {
       expect(artIO.bounds).not.toHaveBeenCalled();
       answerApplied(ws, createMockDraftView({ pick_number: 8 }));
       await expect(replacement).resolves.toMatchObject({ pick_number: 8 });
+    });
+
+    it("sends the selected foil-only FIN printing as art-only in native SubmitDeck", async () => {
+      const name = "Squall, SeeD Mercenary";
+      const surge = {
+        ...ART_A,
+        id: "51df7137-8bfc-4140-b436-88834bd78b73", set: "fin", collector_number: "547",
+        games: ["paper", "mtgo"], finishes: ["foil"], promo_types: ["surgefoil"],
+      };
+      artIO.catalog.mockResolvedValue([surge]);
+      artIO.resolveFinishes.mockClear();
+      usePreferencesStore.setState({
+        artOverrides: { [name]: { scryfallId: surge.id, setCode: "fin", collectorNumber: "547" } },
+      });
+      const pending = adapter.submitDeck([name], []);
+      await drainArt();
+      const frame = JSON.parse(ws.send.mock.calls[0][0]);
+      expect(frame.data.action).toEqual({
+        type: "SubmitDeck",
+        data: {
+          seat: 0, main_deck: [name], commanders: [],
+          printings: [{
+            section: "main_deck", name, count: 1,
+            printing: { set_code: "fin", collector_number: "547" },
+          }],
+        },
+      });
+      expect(artIO.resolveFinishes).not.toHaveBeenCalled();
+      answerApplied(ws, createMockDraftView({ pick_number: 9 }));
+      await expect(pending).resolves.toMatchObject({ pick_number: 9 });
     });
 
     it("binds one deep preference snapshot and both name arrays before metadata awaits", async () => {
