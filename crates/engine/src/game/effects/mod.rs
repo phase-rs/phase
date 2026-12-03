@@ -9452,6 +9452,7 @@ fn resolve_optional_effect_decision_step(
     // owner while the offer is open. Decline before recording acceptance.
     if choice == AutoMayChoice::Accept
         && ability.optional
+        && ability.optional_for.is_none()
         && counters::awaits_resolution_recipient_choice(&ability)
         && counters::resolution_recipient_candidates(state, &ability).is_empty()
     {
@@ -23166,7 +23167,8 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
         // CR 608.2d + CR 118.12 + CR 614.17b: an optional placement
         // requires an object that can receive the counters.
         Effect::PutCounter { .. } => {
-            counters::awaits_resolution_recipient_choice(ability)
+            ability.optional_for.is_none()
+                && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
@@ -23326,8 +23328,9 @@ pub(crate) fn opponent_may_selection_pool(
 /// CR 608.2d + CR 701.68b + CR 701.21a + CR 701.26a: the seat-bound options a seat
 /// can't take — an exact counted graveyard exile it lacks the cards for, a blight
 /// with no creature that can take the counters (`blight::blighting_player_cannot_blight`,
-/// judged for the seat this offer binds), or a sacrifice/tap with no legal
-/// pool. The only per-seat feasibility judgment, asked when a seat is offered
+/// judged for the seat this offer binds), an optional counter placement with no
+/// legal recipient, or a sacrifice/tap with no legal pool.
+/// The only per-seat feasibility judgment, asked when a seat is offered
 /// (through `next_offerable_seat`) and again when it accepts. `ability` is the
 /// unbound offer; the seat is bound on a clone.
 pub(crate) fn offered_seat_cannot_accept(
@@ -23339,6 +23342,8 @@ pub(crate) fn offered_seat_cannot_accept(
     bind_accepting_seat(&mut bound, seat);
     change_zone::exact_scoped_graveyard_exile_is_infeasible(state, &bound) == Some(true)
         || blight::blighting_player_cannot_blight(state, &bound)
+        || (counters::awaits_resolution_recipient_choice(&bound)
+            && counters::resolution_recipient_candidates(state, &bound).is_empty())
         || opponent_may_selection_pool(state, &bound, seat)
             .is_some_and(|pool| pool.legal.is_empty())
         || seat_cannot_pay_offered_cost(state, &bound, seat)
@@ -31264,7 +31269,6 @@ fn resolve_chain_body(
         Effect::CastFromZone { .. }
             | Effect::ChangeZone { .. }
             | Effect::Bounce { .. }
-            | Effect::PutCounter { .. }
             | Effect::PutSticker { .. }
             | Effect::MoveCounters { .. }
             | Effect::Transform {
@@ -31291,7 +31295,8 @@ fn resolve_chain_body(
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
-    );
+    ) || (ability.optional_for.is_none()
+        && matches!(&ability.effect, Effect::PutCounter { .. }));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
     // through would let the resolver sacrifice the short pool and run the
