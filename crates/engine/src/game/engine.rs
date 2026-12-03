@@ -11844,7 +11844,8 @@ fn restore_resolve_all_priority_snapshot(state: &mut GameState) -> Result<Waitin
 }
 
 /// Installs the single fenced stack-resolution session used by committed human
-/// Resolve All, direct UntilStackEmpty, and a verified AI pass. The caller owns
+/// Resolve All, direct UntilStackEmpty, a verified AI pass, and the middle of an
+/// accepted take's trigger run. The caller owns
 /// authorization and supplies the exact sparse preference map to restore when
 /// the bounded cohort ends.
 pub(crate) fn install_stack_resolution_session(

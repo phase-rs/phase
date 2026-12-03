@@ -5166,10 +5166,12 @@ fn prove_batch_member(
     if !top_matches_captured_member(proof, member) {
         return None;
     }
-    let event_start = proof_events.len();
+    // CR 603.7a: the member's checkpoint scans only its own events, as its one-at-a-time action
+    // does, so a delayed trigger it creates never sees an earlier member's events.
+    let mut member_events = Vec::new();
     let stack_before = proof.stack.len();
     // CR 608.2: each ability still resolves individually via `resolve_top`.
-    resolve_top(proof, proof_events);
+    resolve_top(proof, &mut member_events);
     if stack_before.saturating_sub(proof.stack.len()) != 1 {
         return None;
     }
@@ -5177,7 +5179,7 @@ fn prove_batch_member(
         return None;
     }
 
-    let events_after_resolution = proof_events.len();
+    let events_after_resolution = member_events.len();
     let stack_after_resolution = proof.stack.len();
     let counters_after_resolution = matches!(
         pipeline_invariant,
@@ -5189,22 +5191,22 @@ fn prove_batch_member(
     // non-inert checkpoint work.
     let wf = super::engine_priority::run_post_action_pipeline_from(
         proof,
-        proof_events,
-        event_start,
+        &mut member_events,
+        0,
         default_wf,
         false,
         false,
     )
     .ok()?;
-    (matches!(wf, WaitingFor::Priority { .. })
+    let proved = matches!(wf, WaitingFor::Priority { .. })
         && matches!(proof.waiting_for, WaitingFor::Priority { .. })
-        && proof_events.len() == events_after_resolution
+        && member_events.len() == events_after_resolution
         && proof.stack.len() == stack_after_resolution
         && counters_after_resolution
             .is_none_or(|before| battlefield_counter_snapshot(proof) == before)
         && initial_len.saturating_sub(proof.stack.len()) == index + 1
-        && priority_checkpoint_is_settled(proof))
-    .then_some(())
+        && priority_checkpoint_is_settled(proof);
+    proved.then(|| proof_events.extend(member_events))
 }
 
 fn commit_proven_batch(

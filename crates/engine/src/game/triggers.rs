@@ -3792,8 +3792,8 @@ fn zone_change_latch_authority(
     admits: impl Fn(&TriggerDefinition) -> bool,
 ) -> (Vec<LatchedBatchedTrigger>, Vec<LatchedSuppressTrigger>) {
     let mut batched_triggers = Vec::new();
-    // CR 113.6b: the graveyard and exile scans read one unchanged state, so they share one
-    // keyword gather.
+    // CR 113.6b: these scans find abilities that function from the graveyard and exile; they
+    // read one unchanged state, so they share one keyword gather.
     crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
         for zone in [
             Zone::Battlefield,
@@ -8187,7 +8187,8 @@ fn collect_latched_batched_zone_triggers(
 /// The non-battlefield zones whose objects can source triggers, with each
 /// zone's current trigger sources (graveyard, exile, stack and command zone).
 fn off_zone_trigger_source_caches(state: &GameState) -> Vec<OffZoneTriggerSourceCache> {
-    // CR 113.6b: one keyword gather serves every zone's scan of this unchanged state.
+    // CR 113.6b: each zone's scan finds abilities that function from that zone; they read one
+    // unchanged state, so one keyword gather serves them all.
     crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
         [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
             .into_iter()

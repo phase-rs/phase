@@ -30383,7 +30383,8 @@ pub struct StackResolutionAutoPassOverlay {
 }
 
 /// Persisted state for the one ordinary stack-resolution runner shared by
-/// consented human Resolve All and verified AI continuation.
+/// consented human Resolve All, direct UntilStackEmpty, verified AI continuation
+/// and the middle of an accepted take's trigger run.
 ///
 /// CR 117.3d + CR 117.4: retains the exact cohort and pass policy for an
 /// ordinary priority-driven resolution sequence rather than directly resolving

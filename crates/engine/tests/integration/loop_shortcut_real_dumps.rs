@@ -2412,7 +2412,10 @@ fn a_departure_before_the_eleventh_member_keeps_every_window() {
 }
 
 /// CR 603.7c: a member whose targets are not its own referent is a different key, so the run's
-/// key admits only the members above it.
+/// key admits only the members above it. No printed card's trigger left after a take carries
+/// this shape (Kiki-Jiki's delayed sacrifice has no target); the nearest printed card is Altar
+/// of the Brood ("Whenever another permanent you control enters, each opponent mills a card."),
+/// whose flood the take no longer leaves.
 fn add_player_target(state: &mut GameState, entry: ObjectId) {
     let index = state
         .stack
@@ -2441,6 +2444,65 @@ fn the_delayed_referent_key_admits_each_members_own_referent() {
     );
     add_player_target(&mut board.state, members[49]);
     assert_eq!(engine::game::stack::admitted_run_len(&mut board.state), 49);
+}
+
+/// CR 400.7 + CR 603.7c: on the take's stack each delayed sacrifice pins its copy's incarnation.
+/// Every entry's in-place fence check agrees with a recapture, and refuses the entry once its
+/// referent's incarnation, its id, its controller or its trigger event changes.
+#[test]
+fn the_in_place_fence_check_agrees_with_a_recapture_on_a_takes_stack() {
+    use engine::types::game_state::{StackEntry, StackEntryKind, StackResolutionEntryFence};
+    let mut board = kiki_run_at_end_step(&[], 60);
+    board.order(0);
+    type Edit = (&'static str, fn(&mut StackEntry));
+    let edits: [Edit; 4] = [
+        ("referent incarnation", |entry| {
+            entry.ability_mut().expect("an ability").target_incarnations[0].incarnation += 1;
+        }),
+        ("entry id", |entry| {
+            entry.id = ObjectId(entry.id.0 + 1_000_000)
+        }),
+        ("controller", |entry| {
+            entry.controller = PlayerId((entry.controller.0 + 1) % 4);
+        }),
+        ("trigger event", |entry| {
+            let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind else {
+                panic!("a triggered ability");
+            };
+            *trigger_event = match trigger_event.take() {
+                Some(_) => None,
+                None => Some(GameEvent::PhaseChanged { phase: Phase::End }),
+            };
+        }),
+    ];
+    let mut refused = 0;
+    for entry in &board.state.stack {
+        let ability = entry.ability().expect("a delayed sacrifice");
+        assert!(
+            ability.delayed_origin.is_some() && ability.target_incarnations.len() == 1,
+            "reach: the entry pins its referent: {entry:?}"
+        );
+        let fence = StackResolutionEntryFence::capture(entry);
+        assert!(fence.matches_captured_entry(entry));
+        assert!(fence == StackResolutionEntryFence::capture(entry));
+        for (name, edit) in edits {
+            let mut edited = entry.clone();
+            edit(&mut edited);
+            let matched = fence.matches_captured_entry(&edited);
+            assert!(!matched, "{name}: the edited entry still matches");
+            assert_eq!(
+                matched,
+                fence == StackResolutionEntryFence::capture(&edited),
+                "{name}"
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(
+        refused,
+        61 * edits.len(),
+        "reach: the 61 delayed sacrifices"
+    );
 }
 
 /// CR 732.2c: a run whose middle no key admits whole is not the identical-trigger run the
@@ -2589,8 +2651,12 @@ fn a_cannonade_flood_under_resolve_all_ends_where_one_at_a_time_play_ends() {
     let resolve_all_events = crate::resolve_all_consent::unanimous_resolve_all(&mut resolve_all);
     let counters = engine::game::perf_counters::snapshot();
     assert_eq!(
-        (counters.stack_batch_plans, counters.stack_batched_entries),
-        (0, 0),
+        (
+            counters.stack_batch_candidates,
+            counters.stack_batch_plans,
+            counters.stack_batched_entries
+        ),
+        (0, 0, 0),
         "no key admits a member"
     );
     let mut one_at_a_time = start;
