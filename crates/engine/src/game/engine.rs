@@ -19913,7 +19913,10 @@ pub(super) fn begin_pending_trigger_target_selection(
         &trigger_events,
         subject_match_count,
     );
-    // CR 603.3d: distinguish proven target absence from X/engine errors.
+    // CR 603.3d: only proven target absence earns a removal report. Slot
+    // synthesis errors still go through the no-prompt cleanup; aborting
+    // the action would leave this construction blocking priority. Errors
+    // starting selection from successfully built slots propagate below.
     let slots = super::ability_utils::build_trigger_target_slots(state, &ability);
     let no_legal_target = matches!(slots, Ok(None));
     let selection_result = match slots {
@@ -19921,17 +19924,12 @@ pub(super) fn begin_pending_trigger_target_selection(
             begin_target_selection_for_ability(state, &ability, &slots, &target_constraints)
                 .map(|selection| Some((slots, selection)))
         }
-        Ok(_) => Ok(None),
-        Err(error) => Err(error),
+        Ok(_) | Err(_) => Ok(None),
     };
     super::triggers::restore_trigger_event_context(state, context_snapshot);
     let Some((target_slots, selection)) = selection_result? else {
-        // CR 603.3d: No target prompt is required — empty target slots, or
-        // `build_target_slots` reported no legal target at choose-time (mapped to
-        // `Ok(None)` above). Symmetric to the modal `all-modes-unavailable`
-        // branch above: if the "push first" dispatcher already pushed an
-        // in-construction entry for this trigger, pop it before clearing the
-        // cursor.
+        // No prompt can be offered. Remove only the pending entry which the
+        // guarded construction pop actually found at the top of the stack.
         let removed = remove_mid_construction_pending_trigger(state);
         if let Some(removed) = removed.filter(|_| no_legal_target) {
             super::stack::report_trigger_without_legal_target(removed, events);

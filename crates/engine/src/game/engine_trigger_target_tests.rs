@@ -1490,6 +1490,80 @@ fn required_target_loss_during_vandal_construction_reports_the_pending_entry() {
         r.state().pending_trigger_firing,
         r.state().stack_trigger_firings.get(&entry).copied()
     );
+    // Recovery invariant: the real Vandal construction above has two legal
+    // artifacts. No public action can insert an unresolved X at this point.
+    // Give a copy the X-sized target count used by Curse of the Swine,
+    // without the X its caster would already have chosen.
+    let mut unresolved = r.state().clone();
+    let ability = &mut unresolved.pending_trigger.as_mut().unwrap().ability;
+    ability.multi_target = Some(crate::types::ability::MultiTargetSpec::exact(
+        QuantityExpr::Ref {
+            qty: crate::types::ability::QuantityRef::Variable { name: "X".into() },
+        },
+    ));
+    ability.chosen_x = None;
+    ability.trigger_source = None;
+    *unresolved.stack.back_mut().unwrap().ability_mut().unwrap() = ability.as_ref().clone();
+    let mut incompatible = unresolved.clone();
+    assert!(matches!(
+        crate::game::ability_utils::build_target_slots_for_announcement(
+            &unresolved,
+            &unresolved.pending_trigger.as_ref().unwrap().ability
+        )
+        .unwrap(),
+        crate::game::ability_utils::TargetSlotBuildOutcome::RequiresChosenX
+    ));
+    let mut unknown_events = Vec::new();
+    assert!(
+        begin_pending_trigger_target_selection(&mut unresolved, &mut unknown_events)
+            .expect("an unresolved target count retires the construction")
+            .is_none()
+    );
+    assert!(unresolved.pending_trigger.is_none() && unresolved.pending_trigger_entry.is_none());
+    assert!(
+        unresolved.pending_trigger_firing.is_none()
+            && unresolved.pending_trigger_event_batch.is_empty()
+    );
+    assert!(!unresolved.stack_trigger_firings.contains_key(&entry));
+    assert!(!unresolved.stack_trigger_event_batches.contains_key(&entry));
+    assert_eq!(unresolved.stack.len(), 1);
+    assert_eq!(unresolved.stack.back().unwrap().id, lower);
+    assert!(!unknown_events
+        .iter()
+        .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+
+    // With X supplied, both individual slots can be built. As on Lagrella,
+    // the Magpie, a different-controller constraint can still disallow a pair.
+    // Both available artifacts here belong to P1. Starting selection must
+    // return its own error and leave recovery to the action boundary.
+    let pending = incompatible.pending_trigger.as_mut().unwrap();
+    pending.ability.chosen_x = Some(2);
+    incompatible
+        .stack
+        .back_mut()
+        .unwrap()
+        .ability_mut()
+        .unwrap()
+        .chosen_x = Some(2);
+    pending
+        .target_constraints
+        .push(TargetSelectionConstraint::DifferentObjectControllers);
+    let slots = crate::game::ability_utils::build_trigger_target_slots(
+        &incompatible,
+        &incompatible.pending_trigger.as_ref().unwrap().ability,
+    )
+    .unwrap()
+    .expect("both artifacts are individually targetable");
+    assert_eq!(slots.len(), 2);
+    let mut output = Vec::new();
+    assert!(
+        matches!(begin_pending_trigger_target_selection(&mut incompatible, &mut output),
+        Err(EngineError::ActionNotAllowed(message)) if message == "No legal target combinations available")
+    );
+    assert_eq!(incompatible.pending_trigger_entry, Some(entry));
+    assert_eq!(incompatible.stack.back().unwrap().id, entry);
+    assert!(output.is_empty());
+
     // Supplemental coherence recovery only: construction grants no response window.
     let mut departures = Vec::new();
     for target in [first, second] {
