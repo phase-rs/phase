@@ -30,7 +30,7 @@ const HESITATION: &str =
 const NETHER_VOID: &str =
     "Whenever a player casts a spell, counter it unless that player pays {3}.";
 const UNSUBSTANTIATE: &str = "Return target spell or creature to its owner's hand.";
-const PINGER: &str = "{T}: This creature deals 1 damage to any target.";
+const ADRIX_AND_NEV: &str = "Ward {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)\nIf one or more tokens would be created under your control, twice that many of those tokens are created instead.";
 const MOGG_MOB: &str = "Sacrifice this creature: It deals 3 damage divided as you choose among one, two, or three targets.";
 const ULAMOG: &str = "When you cast this spell, destroy target permanent.\nIndestructible\nAnnihilator 4 (Whenever this creature attacks, defending player sacrifices four permanents of their choice.)\nWhen Ulamog is put into a graveyard from anywhere, its owner shuffles their graveyard into their library.";
 const BATTLEMAGE: &str = "Kicker {G} and/or {1}{U}\nWhen you cast this spell, if it was kicked with its {G} kicker, exile target artifact or enchantment an opponent controls.\nWhen you cast this spell, if it was kicked with its {1}{U} kicker, return target creature an opponent controls to its owner's hand.";
@@ -1077,8 +1077,11 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
         Zone::Battlefield,
         shared_card_db().unwrap(),
     );
-    let warded = sc.add_creature_from_oracle(P1, "Adrix and Nev, Twincasters", 2, 2,
-        "Ward {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)\nIf one or more tokens would be created under your control, twice that many of those tokens are created instead.").id();
+    let warded = sc
+        .add_creature(P1, "Adrix and Nev, Twincasters", 2, 2)
+        .from_oracle_text_with_keywords(&["Ward"], ADRIX_AND_NEV)
+        .id();
+    sc.with_mana_pool(P0, mana(2, ManaType::Blue));
     let mut runner = build(sc);
     runner
         .act(GameAction::ActivateAbility {
@@ -1105,7 +1108,18 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
     );
 
     let ward_entry = runner.state().stack.back().unwrap().id;
-    let trace = resolve_top_entry(&mut runner);
+    let mut trace = Trace::default();
+    pass(&mut runner, &mut trace);
+    pass(&mut runner, &mut trace);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::UnlessPayment { player: P0, .. }
+    ));
+    trace.absorb(
+        runner
+            .act(GameAction::PayUnlessCost { pay: false })
+            .unwrap(),
+    );
     assert!(trace.events.iter().any(|event| matches!(event, GameEvent::SpellCountered { object_id, countered_by, .. } if *object_id == pinger && *countered_by == warded)));
     let receipts: Vec<_> = trace
         .events
