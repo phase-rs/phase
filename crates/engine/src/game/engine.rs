@@ -25229,7 +25229,13 @@ mod stage2_injector_tests {
     /// A 3-seat board plus one battlefield source object, shared by every U2 mint row so a
     /// row's verdict cannot come from board differences.
     fn u2_board() -> (GameState, ObjectId) {
-        let mut state = GameScenario::new_n_player(3, 7).build().state().clone();
+        // CR 608.2d: each seat controls a creature, so the synthetic optional
+        // `PutCounter` below has a legal recipient and is really offerable.
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        for seat in [P0, P1, PlayerId(2)] {
+            scenario.add_creature(seat, "Recipient", 1, 1);
+        }
+        let mut state = scenario.build().state().clone();
         let src = place(&mut state, 930, crate::types::zones::Zone::Battlefield);
         (state, src)
     }

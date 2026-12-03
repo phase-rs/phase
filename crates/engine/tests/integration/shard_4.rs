@@ -475,6 +475,7 @@ mod niv_mizzet_ghost_counsel;
 mod nix_counter_no_mana_spent;
 mod no_top_level_test_binaries;
 mod no_witnesses_most_creatures_investigate;
+mod noble_heritage;
 mod non_owner_cast_cost_payer;
 mod noncreature_loses_creature_types;
 mod normal_cost_grant_no_mana_cost_9751;

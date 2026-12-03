@@ -9448,6 +9448,21 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 608.2d + CR 118.12 + CR 800.4a: a recipient can leave with its
+    // owner while the offer is open. Decline before recording acceptance.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && counters::awaits_resolution_recipient_choice(&ability)
+        && counters::resolution_recipient_candidates(state, &ability).is_empty()
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
     ability.optional = false;
     // CR 608.2c: the enclosing repeat driver owns progression. This answer
@@ -23148,6 +23163,12 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             deal_damage::awaits_resolution_recipient_choice(ability)
                 && deal_damage::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 608.2d + CR 118.12 + CR 614.17b: an optional placement
+        // requires an object that can receive the counters.
+        Effect::PutCounter { .. } => {
+            counters::awaits_resolution_recipient_choice(ability)
+                && counters::resolution_recipient_candidates(state, ability).is_empty()
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -31243,6 +31264,7 @@ fn resolve_chain_body(
         Effect::CastFromZone { .. }
             | Effect::ChangeZone { .. }
             | Effect::Bounce { .. }
+            | Effect::PutCounter { .. }
             | Effect::PutSticker { .. }
             | Effect::MoveCounters { .. }
             | Effect::Transform {
@@ -31677,11 +31699,14 @@ fn resolve_chain_body(
                 }
             }
         }
-        if let Effect::PutCounter { target, .. } | Effect::ChooseCounterKind { target, .. } =
-            &ability.effect
-        {
-            if !target.contains_source_attachment_host() {
-                let legal = resolution_choice_candidates(state, ability, target, |id| {
+        let counter_recipients = match &ability.effect {
+            Effect::PutCounter { target, .. } if !target.contains_source_attachment_host() => {
+                Some(counters::resolution_recipient_candidates(state, ability))
+            }
+            Effect::ChooseCounterKind { target, domain, .. }
+                if !target.contains_source_attachment_host() =>
+            {
+                Some(resolution_choice_candidates(state, ability, target, |id| {
                     // CR 608.2d: "a player can't choose an impossible
                     // option" — an object with no counters offers nothing
                     // to an ON-TARGET choice, so it is not a legal subject.
@@ -31692,49 +31717,47 @@ fn resolve_chain_body(
                     // never gives `Resolution` timing. The predicate names
                     // the domain rather than the effect so that it stays
                     // true if one ever does.
-                    !matches!(
-                        ability.effect,
-                        Effect::ChooseCounterKind {
-                            domain: CounterKindDomain::OnTarget,
-                            ..
+                    *domain != CounterKindDomain::OnTarget
+                        || state
+                            .objects
+                            .get(&id)
+                            .is_some_and(|object| object.counters.values().any(|count| *count > 0))
+                }))
+            }
+            _ => None,
+        };
+        if let Some(legal) = counter_recipients {
+            match legal.len() {
+                0 => {}
+                1 => {
+                    let mut bound = ability.clone();
+                    if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
+                        *target = TargetFilter::SpecificObject { id: legal[0] };
+                        if let Some(object) = state.objects.get(&legal[0]) {
+                            bound.set_effect_context_object_recursive(
+                                crate::types::ability::CostPaidObjectSnapshot::capture(
+                                    object,
+                                    object.snapshot_for_mana_spent(),
+                                ),
+                            );
                         }
-                    ) || state
-                        .objects
-                        .get(&id)
-                        .is_some_and(|object| object.counters.values().any(|count| *count > 0))
-                });
-                match legal.len() {
-                    0 => {}
-                    1 => {
-                        let mut bound = ability.clone();
-                        if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
-                            *target = TargetFilter::SpecificObject { id: legal[0] };
-                            if let Some(object) = state.objects.get(&legal[0]) {
-                                bound.set_effect_context_object_recursive(
-                                    crate::types::ability::CostPaidObjectSnapshot::capture(
-                                        object,
-                                        object.snapshot_for_mana_spent(),
-                                    ),
-                                );
-                            }
-                        } else {
-                            bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
-                        }
-                        return resolve_ability_chain_with_payment_choice(
-                            state,
-                            &bound,
-                            events,
-                            depth,
-                            payment_choice,
-                        );
+                    } else {
+                        bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
                     }
-                    _ => {
-                        let mut cont = ability.clone();
-                        if matches!(cont.effect, Effect::PutCounter { .. }) {
-                            cont.clear_targets();
-                        }
-                        return Ok(park_resolution_object_choice(state, ability, cont, legal));
+                    return resolve_ability_chain_with_payment_choice(
+                        state,
+                        &bound,
+                        events,
+                        depth,
+                        payment_choice,
+                    );
+                }
+                _ => {
+                    let mut cont = ability.clone();
+                    if matches!(cont.effect, Effect::PutCounter { .. }) {
+                        cont.clear_targets();
                     }
+                    return Ok(park_resolution_object_choice(state, ability, cont, legal));
                 }
             }
         }

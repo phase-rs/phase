@@ -17162,13 +17162,14 @@ impl CounterPlacementProhibitions {
         object_id: ObjectId,
         counter_type: CounterType,
         count: u32,
+        cause: CounterCause,
     ) -> bool {
         let event = || ProposedEvent::AddCounter {
             placement: CounterPlacement::Object {
                 actor,
                 object_id,
                 counter_type: counter_type.clone(),
-                cause: CounterCause::Other,
+                cause,
             },
             count,
             applied: HashSet::new(),
@@ -37251,6 +37252,7 @@ mod tests {
                     case.object,
                     CounterType::Minus1Minus1,
                     case.count,
+                    CounterCause::Other,
                 ),
                 case.forbidden,
                 "matcher: {}",
