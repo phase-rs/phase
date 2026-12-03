@@ -90,7 +90,7 @@ use super::{
     demote_unbindable_batch_aggregate, draw_object_count_filter, fold_cast_copy_of_card_defs,
     has_explicit_player_target, inject_chosen_color_choice_grant,
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
-    mark_uses_tracked_set, nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
+    nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
     publishes_aggregate_set_from_resolution, publishes_exiled_cause_at_resolution,
     publishes_tracked_set_from_resolution, rebind_plural_recall_delayed_payload_to_tracked_set,
@@ -2760,7 +2760,23 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // subject anaphor binds against the previous clause's defs only.
     let mut previous_clause_start = 0usize;
     let mut this_clause_start = 0usize;
-    for clause_ir in &ir.clauses {
+    // Keep the grammatical binding by clause identity while its emitted
+    // definitions are relocated and their token operands are refined.
+    let mut contextual_delayed_clauses = std::collections::HashSet::new();
+    for (clause_index, clause_ir) in ir.clauses.iter().enumerate() {
+        if matches!(
+            &clause_ir.parsed.effect,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::WhenDies { .. }
+                    | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+                    | DelayedTriggerCondition::WhenEntersBattlefield { .. },
+                uses_tracked_set: true,
+                ..
+            }
+        ) {
+            contextual_delayed_clauses.insert(clause_ir.id);
+        }
+
         let _clause = tracing::debug_span!(target: "engine::parser::binding", "clause", clause_id = ?clause_ir.id, fragment = ?clause_ir.source.fragment(), source_span = ?clause_ir.source.span()).entered();
         if defs.len() > this_clause_start {
             previous_clause_start = this_clause_start;
@@ -3975,9 +3991,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     if cleanup.prefix_delayed_condition.is_some()
                         && cleanup.source.fragment().is_some_and(|fragment| {
                             let lower = fragment.to_lowercase();
-                            super::imperative::starts_with_countless_plural_sacrifice(
+                            super::imperative::countless_plural_sacrifice_referent(
                                 super::lower::strip_temporal_prefix(&lower).0,
-                            )
+                            ).is_ok()
                         }));
             if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
@@ -4432,11 +4448,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 let delayed_return_reader = inner.reads_return_result.take();
                 *current = AbilityDefinition::new(
                     kind,
-                    Effect::CreateDelayedTrigger {
-                        condition: delayed_cond.clone(),
-                        effect: Box::new(inner),
-                        uses_tracked_set: false,
-                    },
+                    Effect::create_delayed_trigger(delayed_cond.clone(), inner, None),
                 );
                 current.reads_return_result = delayed_return_reader;
                 current.condition = (!keep_source_zone_condition_on_payload)
@@ -4539,7 +4551,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .flatten();
                     let plural_library_recall = plural_library_shuffle_recall(&source_text_lower);
                     for current in &mut current_defs {
-                        mark_uses_tracked_set(current);
+                        // CR 608.2c: a mover already bound to the chosen
+                        // declaration keeps that referent even when an older
+                        // instruction published a tracked set.
+                        if current.reads_chosen_group.is_some()
+                            && matches!(
+                                current.effect.as_ref(),
+                                Effect::ChangeZoneAll {
+                                    target: TargetFilter::ParentTarget,
+                                    ..
+                                }
+                            )
+                        {
+                            continue;
+                        }
                         // Per-def branch: only a battlefield-recall-shaped leg
                         // enters the carve-out; sibling defs of the same clause
                         // keep today's tracked-set rewrite.
@@ -4566,6 +4591,17 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 &mut current.effect,
                                 cast_anaphor_is_exiled,
                             );
+                        }
+                        if current.reads_return_result.is_none()
+                            && matches!(
+                                current.effect.as_ref(),
+                                Effect::CreateDelayedTrigger { .. }
+                            )
+                        {
+                            contextual_delayed_clauses.insert(clause_ir.id);
+                            current.effect.refresh_delayed_creation_demand(Some(
+                                crate::types::identifiers::TrackedSetId(0),
+                            ));
                         }
                     }
                 } else if starts_with_plural_subject_anaphor(&source_text_lower)
@@ -4802,9 +4838,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             } else {
                 &source_text_lower
             };
-            if super::imperative::starts_with_countless_plural_sacrifice(sacrifice_body) {
+            if let Ok((_, referent)) =
+                super::imperative::countless_plural_sacrifice_referent(sacrifice_body)
+            {
+                let terminal = clause_index + 1 == ir.clauses.len()
+                    && current_defs.len() == 1
+                    && ir.repeat_until.is_none()
+                    && clause_ir.disposition.intrinsic().is_none();
                 for current in &mut current_defs {
-                    super::lower::bind_plural_token_sacrifice(current, &defs);
+                    super::lower::bind_plural_sacrifice(
+                        current,
+                        &defs,
+                        referent.as_ref(),
+                        terminal,
+                    );
                 }
             }
         }
@@ -5031,6 +5078,28 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `state.last_created_token_ids` (snapshotted at delayed-trigger
     // creation for the Sacrifice case — CR 603.7c).
     resolve_populated_token_anaphors(&mut defs);
+
+    // The arena still mirrors these slots here. A later fold can consume a
+    // slot, so bind its finished operands before folding the instruction line.
+    for index in 0..defs.len() {
+        let (earlier, current) = defs.split_at_mut(index);
+        let def = &mut current[0];
+        if matches!(def.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            let contextual_set = env
+                .arena
+                .prov_at(index)
+                .and_then(|node| node.origin)
+                .filter(|id| {
+                    def.reads_return_result.is_none() && contextual_delayed_clauses.contains(id)
+                })
+                .map(|_| crate::types::identifiers::TrackedSetId(0));
+            let preceding = earlier.last().filter(|_| def.reads_return_result.is_none());
+            def.effect.refresh_delayed_creation_demand_after(
+                contextual_set,
+                preceding.map(|def| def.effect.as_ref()),
+            );
+        }
+    }
 
     // CR 603.12 + CR 609.3: A clause whose subject is the token published by a
     // clause under an affirmative reflexive gate ("When you do, create a token.

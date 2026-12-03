@@ -9,7 +9,7 @@ import { ACTIVE_DECK_KEY, getDeckMeta, loadSavedDeck, loadSavedDeckBracket, load
 import { UNDECLARED_COMBO } from "../types/bracketEstimate";
 import { sleeveRef, type ProfileSleeve, type SleeveRef } from "./sleeves";
 import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "./artSelection";
-import { expandParsedDeck, type DeckSourcePrinting, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
+import { commanderDeckEntry, expandParsedDeck, type DeckSourcePrinting, type ExpandedDeck, type FinishIntent, type ParsedDeck } from "./deckParser";
 import { getCardPrintings, getCanonicalFinishPrinting, type FinishPrintingEntry, type PrintingEntry } from "./scryfall";
 
 export type SubmissionArtSnapshot = Readonly<{
@@ -170,7 +170,11 @@ export function submitParsedDeck(
 ): Promise<SubmittedDeck<ExpandedDeck>> {
   const expanded = copySections({ ...expandParsedDeck(deck), ...presentation });
   const contexts: EntryContext[] = [];
-  for (const [section, entries] of [["main_deck", deck.main], ["sideboard", deck.sideboard]] as const) {
+  for (const [section, entries] of [
+    ["main_deck", deck.main],
+    ["sideboard", deck.sideboard],
+    ["commander", (deck.commander ?? []).map(commanderDeckEntry)],
+  ] as const) {
     for (const entry of entries) {
       contexts.push({
         section, name: entry.name, count: entry.count,
@@ -179,7 +183,9 @@ export function submitParsedDeck(
       });
     }
   }
-  contexts.push(...listContexts(expanded).filter(({ section }) => section !== "main_deck" && section !== "sideboard"));
+  contexts.push(...listContexts(expanded).filter(({ section }) =>
+    section !== "main_deck" && section !== "sideboard" && section !== "commander",
+  ));
   return annotate(expanded, contexts, snapshot, "resolve-finishes");
 }
 
@@ -195,6 +201,37 @@ export function submitDeckList<T extends SubmissionDeck>(
   const captured = snapshot ?? captureSubmissionArtPreferences();
   const copy = copySections(deck);
   return annotate(copy, listContexts(copy), captured, "art-only");
+}
+
+type PrintingChoice = {
+  context: EntryContext;
+  roundTripName?: string;
+  art?: PrintingEntry | null;
+  canonical?: FinishPrintingEntry;
+  finish?: CardFinish;
+};
+
+function printingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
+  const rows: CanonicalDeckPrinting[] = [];
+  for (const { context, art, canonical, finish } of choices) {
+    const match = art ?? canonical;
+    if (match && (art || (finish && finish !== "nonfoil"))) {
+      appendPrinting(rows, context, match, finish === "nonfoil" ? undefined : finish);
+    }
+  }
+  return rows;
+}
+
+function commanderPrintingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
+  // Wait for every identity so a late alias cannot invalidate a published row.
+  if (choices.some(({ roundTripName }) => !roundTripName)) return [];
+  const names = choices.map(({ roundTripName }) => roundTripName);
+  return printingRows(choices.flatMap((choice, index) => {
+    const name = choice.roundTripName;
+    return name && names.indexOf(name) === index && names.lastIndexOf(name) === index
+      ? [{ ...choice, context: { ...choice.context, name } }]
+      : [];
+  }));
 }
 
 /** Optional art has one deadline, including the engine's complete bounds check. */
@@ -218,86 +255,203 @@ async function annotate<T extends SubmissionDeck>(
   async function prepare(): Promise<SubmittedDeck<T>> {
     const adapter = getSharedAdapter();
     const catalogs = new Map<string, Promise<PrintingEntry[]>>();
-    const identities = new Map<string, Promise<{ oracleId: string; printings: PrintingEntry[] } | null>>();
-    for (const { name, count } of contexts) {
-      if (count <= 0 || identities.has(name)) continue;
-      identities.set(name, (async () => {
-        try {
-          const face = await adapter.getCardFaceData(name);
-          if (expired() || !face || typeof face !== "object"
-              || !("scryfall_oracle_id" in face)
-              || typeof face.scryfall_oracle_id !== "string" || !face.scryfall_oracle_id) return null;
-          const oracleId = face.scryfall_oracle_id;
-          let catalog = catalogs.get(oracleId);
-          if (!catalog) {
-            catalog = getCardPrintings(oracleId);
-            catalogs.set(oracleId, catalog);
-          }
-          return { oracleId, printings: await catalog };
-        } catch {
-          return null;
-        }
-      })());
-    }
-    await Promise.all(identities.values());
-    if (expired()) return deck;
-    const rows: CanonicalDeckPrinting[] = [];
-    const selected: { context: EntryContext; oracleId: string; printings: PrintingEntry[]; art: PrintingEntry | null }[] = [];
-    for (const context of contexts) {
-      const identity = await identities.get(context.name);
-      if (!identity || !(context.count > 0)) continue;
-      const art = selectSubmissionPrinting(
-        identity.oracleId, identity.printings, snapshot.artChain, snapshot.artOverrides, context.source,
-      );
-      selected.push({ context, ...identity, art });
-      if (art) appendPrinting(rows, context, art);
-    }
-    if (expired()) return deck;
-    // The engine alone owns row and UTF-8 byte bounds. Never truncate a rejection.
-    if (rows.length > 0) {
-      await adapter.checkDeckPrintingsBounds(rows);
-      if (expired()) return deck;
-      validatedBase = { ...deck, printings: rows };
-    }
-    if (printingPolicy === "art-only") return validatedBase;
+    const identities = new Map<string, Promise<unknown>>();
+    const choices: PrintingChoice[] = contexts.map((context) => ({ context }));
+    const ordinaryChoices = choices.filter(({ context }) => context.section !== "commander");
+    const commanderChoices = choices.filter(({ context }) => context.section === "commander");
+    const canonicalLookups = new Map<PrintingChoice, () => Promise<FinishPrintingEntry | undefined>>();
+    const canResolveFinish = ({ section }: EntryContext) =>
+      section === "main_deck" || section === "sideboard" || section === "commander";
 
-    // Preserve validated art on timeout. Concurrent lookups share one catalog request.
-    const matches = await Promise.all(selected.map(async ({ context, oracleId, printings, art }) => {
-      const { section } = context;
-      const canResolveFinish = section === "main_deck" || section === "sideboard" || section === "commander";
-      // A vacant library copy gets rotating art, including after sideboarding.
-      const canUseCanonical = canResolveFinish && (section === "commander" || !hasAutomaticBasicLandArt(oracleId));
-      const match = art ?? (canUseCanonical
-        ? await getCanonicalFinishPrinting(oracleId, printings)
-        : undefined);
-      return { context, art, match, canResolveFinish };
-    }));
-    if (expired()) return validatedBase;
-    const inputs: FinishInput[] = [];
-    const finishRows: { context: EntryContext; match: FinishPrintingEntry; art: PrintingEntry | null; finishIndex?: number }[] = [];
-    for (const { context, art, match, canResolveFinish } of matches) {
-      if (!match) continue;
-      const intent = context.finishIntent;
-      const finishIndex = canResolveFinish && (intent !== undefined || match.finishes !== undefined)
-        ? inputs.push({
-          intent, games: match.games, finishes: match.finishes, promo_types: match.promo_types,
-        }) - 1 : undefined;
-      finishRows.push({ context, match, art, finishIndex });
-    }
-    if (inputs.length === 0) return validatedBase;
-    const reply = await adapter.resolveDeckPrintingFinishes(inputs);
-    if (expired()) return validatedBase;
-    const finishes = decodeFinishes(reply, inputs.length);
-    if (!finishes || finishes.every((finish) => finish === "nonfoil")) return validatedBase;
-    const candidate: CanonicalDeckPrinting[] = [];
-    for (const { context, match, art, finishIndex } of finishRows) {
-      const finish = finishIndex === undefined ? undefined : finishes[finishIndex];
-      if (art || (finish && finish !== "nonfoil")) {
-        appendPrinting(candidate, context, match, finish === "nonfoil" ? undefined : finish);
+    let ordinaryRows: DeckPrinting[] = [];
+    let nextCombined = 0;
+    let publishedCombined = 0;
+    async function publishCombined(
+      ordinary: DeckPrinting[],
+      commanders = commanderPrintingRows(commanderChoices),
+      ordinaryCheck?: Promise<void>,
+    ) {
+      if (expired()) return;
+      if (!commanders.length) return;
+      const auxiliary = ordinary.findIndex(({ section }) => section !== "main_deck" && section !== "sideboard");
+      const split = auxiliary === -1 ? ordinary.length : auxiliary;
+      const rows = [...ordinary.slice(0, split), ...commanders, ...ordinary.slice(split)];
+      if (JSON.stringify(rows) === JSON.stringify(validatedBase.printings)) return;
+      const revision = ++nextCombined;
+      await adapter.checkDeckPrintingsBounds(rows);
+      await ordinaryCheck;
+      if (!expired() && ordinary === ordinaryRows && revision > publishedCombined) {
+        publishedCombined = revision;
+        validatedBase = { ...deck, printings: rows };
       }
     }
-    await adapter.checkDeckPrintingsBounds(candidate);
-    return expired() ? validatedBase : { ...deck, printings: candidate };
+
+    const combinedWork: Promise<void>[] = [];
+    async function publishOrdinary() {
+      if (expired()) return;
+      const rows = printingRows(ordinaryChoices);
+      if (JSON.stringify(rows) === JSON.stringify(ordinaryRows)) return;
+      const commanders = commanderPrintingRows(commanderChoices);
+      const check = adapter.checkDeckPrintingsBounds(rows).then(() => {
+        if (expired()) return;
+        ordinaryRows = rows;
+        validatedBase = { ...deck, printings: rows };
+      });
+      // The ordinary snapshot has its own check and deadline. The combined
+      // sidecar also needs validation because the row limit applies to the whole list.
+      combinedWork.push(publishCombined(rows, commanders, check).catch(() => {}));
+      await check;
+      if (!expired()) {
+        const currentCommanders = commanderPrintingRows(commanderChoices);
+        if (JSON.stringify(currentCommanders) !== JSON.stringify(commanders)) {
+          combinedWork.push(publishCombined(rows, currentCommanders).catch(() => {}));
+        }
+      }
+    }
+
+    let commanderPublication = Promise.resolve();
+    function queueCommanderPublication() {
+      commanderPublication = commanderPublication.then(() => publishCombined(ordinaryRows)).catch(() => {});
+      return commanderPublication;
+    }
+    const commanderWork: Promise<void>[] = [];
+    const scheduledCommanderFinishes = new Set<PrintingChoice>();
+    function takeReadyCommanderArt() {
+      return commanderChoices.flatMap((choice) => {
+        if (!choice.art || scheduledCommanderFinishes.has(choice)) return [];
+        scheduledCommanderFinishes.add(choice);
+        return [{ choice, printing: choice.art }];
+      });
+    }
+    let commanderArtQueued = false;
+    function queueCommanderArt() {
+      if (commanderArtQueued) return;
+      commanderArtQueued = true;
+      // Batch selections already ready in this turn without waiting for any lookup.
+      commanderWork.push(Promise.resolve().then(async () => {
+        commanderArtQueued = false;
+        const selected = takeReadyCommanderArt();
+        const artPublication = queueCommanderPublication();
+        if (printingPolicy === "resolve-finishes") {
+          await resolveFinishes(selected);
+          await queueCommanderPublication();
+        }
+        await artPublication;
+      }).catch(() => {}));
+    }
+    async function selectArt(choice: PrintingChoice) {
+      const { context } = choice;
+      const { name, count, source } = context;
+      if (count <= 0) return;
+      try {
+        let lookup = identities.get(name);
+        if (!lookup) {
+          lookup = Promise.resolve(adapter.getCardFaceData(name));
+          identities.set(name, lookup);
+        }
+        const face = await lookup;
+        if (!face || typeof face !== "object" || expired()) return;
+        if (context.section === "commander"
+            && "round_trip_name" in face && typeof face.round_trip_name === "string") {
+          choice.roundTripName = face.round_trip_name;
+          if (commanderChoices.some(({ art, canonical }) => art || canonical)) {
+            void queueCommanderPublication();
+          }
+        }
+        if (!("scryfall_oracle_id" in face) || typeof face.scryfall_oracle_id !== "string"
+            || !face.scryfall_oracle_id) return;
+        const oracleId = face.scryfall_oracle_id;
+        let catalog = catalogs.get(oracleId);
+        if (!catalog) {
+          catalog = getCardPrintings(oracleId);
+          catalogs.set(oracleId, catalog);
+        }
+        const printings = await catalog;
+        if (expired()) return;
+        choice.art = selectSubmissionPrinting(oracleId, printings, snapshot.artChain, snapshot.artOverrides, source);
+        const lookupCanonical = () => getCanonicalFinishPrinting(oracleId, printings);
+        const needsCanonical = !choice.art && printingPolicy === "resolve-finishes" && canResolveFinish(context)
+          && (context.section === "commander" || !hasAutomaticBasicLandArt(oracleId));
+        if (context.section === "commander") {
+          if (choice.art) {
+            queueCommanderArt();
+          } else if (needsCanonical) {
+            commanderWork.push(
+              resolveCanonical(choice, lookupPrinting(lookupCanonical), queueCommanderPublication).catch(() => {}),
+            );
+          }
+        } else if (needsCanonical) {
+          // Canonical work starts after art publication.
+          canonicalLookups.set(choice, lookupCanonical);
+        }
+      } catch {
+        // Art metadata is optional. Retain any face identity already verified.
+      }
+    }
+
+    async function resolveFinishes(batch: { choice: PrintingChoice; printing: FinishPrintingEntry; canonical?: true }[]) {
+      const inputs: FinishInput[] = [];
+      const pending: typeof batch = [];
+      for (const item of batch) {
+        const { choice: { context }, printing } = item;
+        if (!canResolveFinish(context) || (context.finishIntent === undefined && printing.finishes === undefined)) continue;
+        inputs.push({
+          intent: context.finishIntent, games: printing.games, finishes: printing.finishes, promo_types: printing.promo_types,
+        });
+        pending.push(item);
+      }
+      if (!inputs.length || expired()) return;
+      const finishes = decodeFinishes(await adapter.resolveDeckPrintingFinishes(inputs), inputs.length);
+      if (!finishes || expired()) return;
+      for (const [index, { choice, printing, canonical }] of pending.entries()) {
+        choice.finish = finishes[index];
+        if (canonical) choice.canonical = printing;
+      }
+    }
+
+    async function lookupPrinting(lookup: () => Promise<FinishPrintingEntry | undefined>) {
+      if (expired()) return;
+      try {
+        return await lookup();
+      } catch {
+        // Leave this occurrence unannotated when its canonical printing is unavailable.
+      }
+    }
+    async function resolveCanonical(
+      choice: PrintingChoice,
+      pending: Promise<FinishPrintingEntry | undefined>,
+      publish: () => Promise<void>,
+    ) {
+      const printing = await pending;
+      if (!printing || expired()) return;
+      await resolveFinishes([{ choice, printing, canonical: true }]);
+      await publish();
+    }
+
+    async function prepareOrdinary() {
+      await Promise.all(ordinaryChoices.map(selectArt));
+      await publishOrdinary();
+      if (printingPolicy === "art-only" || expired()) return;
+
+      // Resolve ordinary finishes in one batch after publishing the art-only snapshot.
+      const matches = await Promise.all(ordinaryChoices.map(async (choice) => {
+        if (choice.art) return { choice, printing: choice.art };
+        const lookup = canonicalLookups.get(choice);
+        const printing = lookup && await lookupPrinting(lookup);
+        return printing ? { choice, printing, canonical: true as const } : undefined;
+      }));
+      await resolveFinishes(matches.filter((match) => match !== undefined));
+      await publishOrdinary();
+    }
+
+    const ordinaryWork = prepareOrdinary().catch(() => {});
+    const prepareCommanders = Promise.all(commanderChoices.map(selectArt)).then(async () => {
+      await Promise.all(commanderWork);
+      await commanderPublication;
+    });
+    await Promise.all([ordinaryWork, prepareCommanders]);
+    await Promise.all(combinedWork);
+    return validatedBase;
   }
 
   try {

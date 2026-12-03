@@ -1,4 +1,5 @@
 # These rows are the final 'broken' verdicts from a two-pass model census, not human review. Of 3,208 final-broken faces, 3,160 were judged broken in both passes, 47 changed from unsure to broken, and one had a failed first pass followed by a broken verdict (census summary).
+# Labeled manual rows supplement that historical census with observed runtime failures.
 # Source-evidence limitations: approximately 82.6% confirmation in the associated
 # check and approximately 6% undercount; not a claim of present-day engine accuracy.
 # Clauses contain census-cited clause text, not necessarily current Oracle sentences.
@@ -530,7 +531,6 @@ face = [
   { key = "display of dominance", class = "extra_effect", clauses = ["Permanents you control can't be the targets of blue or black spells your opponents control this turn."] },
   { key = "disrupting shoal", class = "wrong_count", clauses = ["Counter target spell if its mana value is X."] },
   { key = "dissonant wave", class = "dropped_qualifier", clauses = ["Counter target activated or triggered ability from a noncreature source."] },
-  { key = "distortion strike", class = "target_wrong", clauses = ["and can't be blocked this turn."] },
   { key = "divine deflection", class = "wrong_count", clauses = ["Prevent the next X damage that would be dealt to you and/or permanents you control this turn.", "If damage is prevented this way, Divine Deflection deals that much damage to any target."] },
   { key = "divine light", class = "wrong_object", clauses = ["Prevent all damage that would be dealt this turn to creatures you control."] },
   { key = "divine reckoning", class = "wrong_object", clauses = ["Destroy the rest."] },
@@ -1080,7 +1080,6 @@ face = [
   { key = "invasion of tolvada", class = "target_wrong", clauses = ["When this Siege enters, return target nonbattle permanent card from your graveyard to the battlefield."] },
   { key = "invent", class = "wrong_count", clauses = ["Search your library for an instant card and/or a sorcery card, reveal them, put them into your hand, then shuffle."] },
   { key = "inverter of truth", class = "dropped_qualifier", clauses = ["When this creature enters, exile all cards from your library face down"] },
-  { key = "invisible woman", class = "missing_effect", clauses = ["When you do, target creature gets +1/+0 until end of turn for each creature you control and can't be blocked this turn."] },
   { key = "invoke justice", class = "missing_effect", clauses = ["then distribute four +1/+1 counters among any number of creatures and/or Vehicles target player controls."] },
   { key = "invulnerability", class = "dropped_qualifier", clauses = ["The next time a source of your choice would deal damage to you this turn, prevent that damage."] },
   { key = "ior ruin expedition", class = "cost_wrong", clauses = ["Remove three quest counters from this enchantment and sacrifice it: Draw two cards."] },
@@ -1191,6 +1190,7 @@ face = [
   { key = "kiora, sovereign of the deep", class = "wrong_object", clauses = ["You may cast a spell with mana value less than X from among them without paying its mana cost.", "Put the rest on the bottom of your library in a random order."] },
   { key = "kiora, the tide's fury", class = "wrong_duration", clauses = ["Prevent all damage that would be dealt to and dealt by that permanent until your next turn."] },
   { key = "kirtar's desire", class = "wrong_object", clauses = ["Threshold — Enchanted creature can't block as long as there are seven or more cards in your graveyard."] },
+  { key = "kitesail larcenist", class = "other", clauses = ["For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with \"{T}, Sacrifice this artifact: Add one mana of any color\" and lose all other abilities."] },
   { key = "kitesail skirmisher", class = "target_wrong", clauses = ["Whenever this creature attacks, another target creature attacking the same player or planeswalker gains flying until end of turn."] },
   { key = "kithkin armor", class = "wrong_object", clauses = ["Sacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage."] },
   { key = "kitsune mystic", class = "wrong_object", clauses = ["At the beginning of the end step, if this creature is enchanted by two or more Auras, flip it."] },
@@ -1226,6 +1226,8 @@ face = [
   { key = "labro bot", class = "dropped_qualifier", clauses = ["When this creature enters, return target host card or card with augment from your graveyard to your hand."] },
   { key = "labyrinth raptor", class = "dropped_qualifier", clauses = ["Whenever a creature you control with menace becomes blocked, defending player sacrifices a creature of their choice that's blocking it."] },
   { key = "ladies' knight", class = "condition_wrong", clauses = ["Spells cast by players wearing at least one item of women's clothing cost {1} less to cast."] },
+  # Manual #8862: the seed-15 Lae'zel's Acrobatics integration fixture offers only one of two exiled cards.
+  { key = "lae'zel's acrobatics", class = "wrong_count", clauses = ["10—20 | Return those cards to the battlefield under their owner's control, then exile them again."] },
   { key = "lae'zel, vlaakith's champion", class = "dropped_qualifier", clauses = ["If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead."] },
   { key = "lake silencio", class = "wrong_object", clauses = ["If a creature dealt damage this way would die this turn, exile it instead."] },
   { key = "lancers en-kor", class = "wrong_duration", clauses = ["{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead."] },
@@ -2035,7 +2037,6 @@ face = [
   { key = "solitary sanctuary", class = "dropped_qualifier", clauses = ["Whenever you tap an untapped creature an opponent controls, put a +1/+1 counter on target creature you control."] },
   { key = "soltari guerrillas", class = "wrong_duration", clauses = ["{0}: The next time this creature would deal combat damage to an opponent this turn, it deals that damage to target creature instead."] },
   { key = "sonar strike", class = "target_wrong", clauses = ["Sonar Strike deals 4 damage to target attacking, blocking, or tapped creature."] },
-  { key = "song of blood", class = "dropped_qualifier", clauses = ["Whenever a creature attacks this turn, it gets +1/+0 until end of turn for each creature card put into your graveyard this way."] },
   { key = "song of seasons", class = "wrong_object", clauses = ["Put one of them onto the battlefield and put one of them into your graveyard."] },
   { key = "sonic shrieker", class = "condition_wrong", clauses = ["If a player is dealt damage this way, they discard a card."] },
   { key = "soovril, patient antiquarian", class = "dropped_qualifier", clauses = ["{T}: Put two time counters on target nonland card in exile that was put there from your graveyard this turn."] },
@@ -2214,7 +2215,6 @@ face = [
   { key = "tawnos's tinkering", class = "condition_wrong", clauses = ["If it isn't a creature, it becomes a 0/0 creature in addition to its other types."] },
   { key = "tawnos, urza's apprentice", class = "target_wrong", clauses = ["{U}{R}, {T}: Copy target activated or triggered ability you control from an artifact source."] },
   { key = "team spirit", class = "target_wrong", clauses = ["Creatures target player's team controls get +1/+1 until end of turn."] },
-  { key = "tears of rage", class = "wrong_count", clauses = ["Sacrifice those creatures at the beginning of the next end step."] },
   { key = "tectonic edge", class = "condition_wrong", clauses = ["Activate only if an opponent controls four or more lands."] },
   { key = "tectonic giant", class = "dropped_qualifier", clauses = ["Whenever this creature attacks or becomes the target of a spell an opponent controls, choose one —", "Choose one of them."] },
   { key = "tecutlan, the searing rift", class = "dropped_qualifier", clauses = ["Whenever you cast a permanent spell using mana produced by Tecutlan, discover X, where X is that spell's mana value."] },

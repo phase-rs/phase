@@ -2823,15 +2823,15 @@ pub(crate) fn reflexive_event_trigger(
 ) -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::WhenNextEvent {
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::WhenNextEvent {
                 trigger: Box::new(event.clone()),
                 or_trigger: None,
                 lifetime: crate::types::ability::DelayedTriggerLifetime::Reflexive,
             },
-            effect: Box::new(body),
-            uses_tracked_set: false,
-        },
+            body,
+            None,
+        ),
     )
 }
 
@@ -15802,7 +15802,7 @@ fn trigger_demonstrative_object_ref_for_condition(
 /// source's linked-exile pool as the plural-anaphor antecedent ONLY when the
 /// condition semantically ENTAILS a nonempty pool — a gate that can hold with
 /// zero linked cards ("if there are no cards exiled with ~", EQ 0) must not hand
-/// a plural "them" a provably-empty referent set. Entailment (counts are
+/// "them" or "those cards" a provably-empty referent set. Entailment (counts are
 /// cardinalities, >= 0), canonical orientation only (pool ref on lhs, Fixed rhs):
 ///   GE n (n>=1) | GT n (n>=0) | EQ n (n>=1) | NE 0  -> entails
 ///   LE / LT / EQ 0 / NE n>=1 / non-Fixed rhs        -> never entails

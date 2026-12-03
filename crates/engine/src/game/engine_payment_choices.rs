@@ -3578,7 +3578,9 @@ pub(crate) fn prepare_unless_selection_payment(
             }
         }
         AbilityCost::Sacrifice(sac_cost) => match &sac_cost.requirement {
-            SacrificeRequirement::Count { count } => {
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count },
+            } => {
                 let eligible = eligible_unless_sacrifice_permanents(
                     state,
                     player,
@@ -3640,7 +3642,11 @@ pub(crate) fn prepare_unless_selection_payment(
                 }
             }
             // No unless-cost producer emits "sacrifice all"; fail closed.
-            SacrificeRequirement::All => Ok(UnlessSelectionPrep::Unpayable),
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::AtLeast { .. },
+            }
+            | SacrificeRequirement::Variable
+            | SacrificeRequirement::All => Ok(UnlessSelectionPrep::Unpayable),
         },
         // Not a choice of objects: each is paid by its own unless-payment arm.
         // Exhaustive so a new selection cost needs a deliberate decision here.

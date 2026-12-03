@@ -107,7 +107,61 @@ describe("migrateSavedDecks — malformed records", () => {
   });
 });
 
+it("writes the printing captured by boot repair without notifying the storage watcher", () => {
+  const key = STORAGE_KEY_PREFIX + "YoshiP";
+  const commander = { name: "The Wandering Minstrel", sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil" };
+  const forest = { count: 48, name: "Forest" };
+  const island = { count: 50, name: "Island" };
+  const bolt = { count: 1, name: "Lightning Bolt", sourcePrinting: { setCode: "m11", collectorNumber: "149" } };
+  const raw = JSON.stringify({
+    format: "Commander", main: [forest, { count: 1, ...commander }, island], sideboard: [bolt], commander: [commander.name],
+  });
+  localStorage.setItem(key, raw);
+  const listener = vi.fn();
+  const stop = watchUserStorage(listener);
+  try {
+    migrateSavedDecks();
+    const repaired = localStorage.getItem(key)!;
+    expect(repaired).not.toBe(raw);
+    const saved = JSON.parse(repaired);
+    expect(JSON.stringify(saved.main)).toBe(JSON.stringify([forest, island]));
+    expect(JSON.stringify(saved.sideboard)).toBe(JSON.stringify([bolt]));
+    expect(saved.commander).toEqual([commander]);
+    expect(listener).not.toHaveBeenCalled();
+    migrateSavedDecks();
+    expect(localStorage.getItem(key)).toBe(repaired);
+  } finally {
+    stop();
+  }
+});
+
 describe("canonicalizeSavedDeckNames", () => {
+  it("rewrites the raw Commander name and deduplicates both ordinary sections in place", async () => {
+    const key = STORAGE_KEY_PREFIX + "Canonical YoshiP";
+    const gandalf = { count: 1, name: "Gandalf the Grey", sourcePrinting: { setCode: "ltr", collectorNumber: "207" } };
+    const bolt = { count: 1, name: "Lightning Bolt", sourcePrinting: { setCode: "m11", collectorNumber: "149" } };
+    const commander = { name: "the wandering minstrel", sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil" };
+    const forest = { count: 48, name: "Forest" };
+    const island = { count: 48, name: "Island" };
+    const raw = JSON.stringify({
+      format: "Commander",
+      main: [forest, { ...gandalf, name: gandalf.name.toLowerCase() }, gandalf, island],
+      sideboard: [{ ...bolt, name: bolt.name.toLowerCase() }, bolt],
+      commander: [commander],
+    });
+    localStorage.setItem(key, raw);
+    mocks.canonicalCardNames.mockImplementation(renameTo({
+      [commander.name]: "The Wandering Minstrel", [gandalf.name.toLowerCase()]: gandalf.name, [bolt.name.toLowerCase()]: bolt.name,
+    }));
+    await canonicalizeSavedDeckNames();
+    const rewritten = localStorage.getItem(key)!;
+    expect(rewritten).not.toBe(raw);
+    const record = JSON.parse(rewritten);
+    expect(JSON.stringify(record.main)).toBe(JSON.stringify([forest, { ...gandalf, count: 2 }, island]));
+    expect(JSON.stringify(record.sideboard)).toBe(JSON.stringify([{ ...bolt, count: 2 }]));
+    expect(record.commander).toEqual([{ ...commander, name: "The Wandering Minstrel" }]);
+  });
+
   it("rewrites saved decks to the engine's canonical names", async () => {
     localStorage.setItem(
       STORAGE_KEY_PREFIX + "A",

@@ -13580,6 +13580,11 @@ fn restamp_chosen_group_targets(ability: &mut ResolvedAbility) {
     /// permanents" reader see the first slot and silently lose the rest.
     fn declared_group_targets(node: &ResolvedAbility) -> GroupTargets {
         let mut targets = node.target_occurrences();
+        if per_player_target_fanout_population(node).is_some() {
+            // CR 601.2c: seat headers constrain the announced objects but
+            // aren't targets and must not be published to group readers.
+            targets.retain(|(target, _)| matches!(target, TargetRef::Object(_)));
+        }
         let mut child = node.sub_ability.as_deref();
         if let Some(next) = child {
             if next.instruction_join == Some(crate::types::ability::InstructionJoin::ListSlot) {

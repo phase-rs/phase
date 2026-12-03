@@ -65,6 +65,18 @@ describe("canonicalizeDeckNames", () => {
     expect(result.sticker_sheets).toEqual(["clown extruder"]);
   });
 
+  it("canonicalizes a printed commander without changing the bound source and finish", async () => {
+    const name = "The Wandering Minstrel";
+    const commander = {
+      name: name.toLowerCase(), sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil" as const,
+    };
+    canonicalCardNamesMock.mockImplementation(renameTo({ [commander.name]: name }));
+    const input: ParsedDeck = { main: [], sideboard: [], commander: [commander] };
+    expect(isCanonicalizableDeck(input)).toBe(true);
+    expect((await canonicalizeDeckNames(input)).commander).toEqual([{ ...commander, name }]);
+    expect(input.commander).toEqual([commander]);
+  });
+
   it("keeps a named printing separate from an unspecified printing after canonicalization", async () => {
     canonicalCardNamesMock.mockImplementation(
       renameTo({ "Revival/Revenge": "Revival // Revenge" }),

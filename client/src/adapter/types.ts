@@ -2811,7 +2811,14 @@ export type CombatTaxPending =
 // ── Additional Costs (kicker, blight, "or pay") ─────────────────────────
 
 export type AdditionalCost =
-  | { type: "Optional"; data: { cost: SerializedAbilityCost; repeatable?: boolean } }
+  | {
+      type: "Optional";
+      data: {
+        cost: SerializedAbilityCost;
+        repeatable?: boolean;
+        printed_additional_cost_ordinal?: number;
+      };
+    }
   | { type: "Kicker"; data: { costs: SerializedAbilityCost[]; repeatable?: boolean } }
   | { type: "Required"; data: SerializedAbilityCost }
   | { type: "Choice"; data: SerializedAbilityCost[] };

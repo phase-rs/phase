@@ -9,6 +9,7 @@ import { withSavedDeckLibrary } from "../../services/savedDeckTransaction";
 import { attemptSavedDeckWrite } from "../../services/savedDeckWriteFailure";
 import {
   assignOathbreakerSlots,
+  commanderNames,
   deriveImportedDeckName,
   detectAndParseDeck,
   expandParsedDeck,
@@ -125,7 +126,7 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
   const stageOathbreakerImport = async (started: number, deck: ParsedDeck, name: string) => {
     const candidateNames = Array.from(new Set([
       ...deck.main.map((entry) => entry.name),
-      ...(deck.commander ?? []),
+      ...commanderNames(deck.commander),
     ]));
     const eligibility = await Promise.all(
       candidateNames.map(async (candidate) => ({

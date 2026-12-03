@@ -1,4 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
+import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
 import { useTranslation } from "react-i18next";
 import type { GameFormat } from "../../adapter/types";
 import type { ParsedDeck, DeckEntry } from "../../services/deckParser";
@@ -18,7 +20,7 @@ import {
 } from "./CardEntryRow";
 import { mouseHoverPreview } from "./hoverPreview";
 import type { CardHoverHandler } from "./hoverPreview";
-import { groupAccent, groupKey, groupOrder, type GroupMode } from "./deckGrouping";
+import { commanderRowKey, groupAccent, groupKey, groupOrder, printingLabel, useDeckCardMenuTrigger, type CommanderTarget, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckListProps {
@@ -50,8 +52,11 @@ interface DeckListProps {
    *  is on a different tab. Empty in non-commander formats, so the section
    *  self-hides. */
   commanders?: string[];
+  commanderTargets?: CommanderTarget[];
+  onCommanderMenu?: (target: CommanderTarget, x: number, y: number) => void;
+  onOpenCommanderPicker?: (target: CommanderTarget, launcher: HTMLButtonElement) => void;
   /** Demotes a commander back into the main deck. Paired with `commanders`. */
-  onRemoveCommander?: (name: string) => void;
+  onRemoveCommander?: (card: string | CommanderTarget) => void;
   /** Card data used to classify each main-deck entry into its group. */
   cardDataCache: Map<string, ScryfallCard>;
   /** Whether the main deck is sub-grouped by card type or by color. */
@@ -65,10 +70,13 @@ function totalCards(entries: DeckEntry[]): number {
 
 interface CommanderRowProps {
   name: string;
+  target?: CommanderTarget;
+  onMenu?: DeckListProps["onCommanderMenu"];
+  onOpenPicker?: DeckListProps["onOpenCommanderPicker"];
   unsupported?: UnsupportedCard;
   scryfallId?: string;
   onCardHover?: CardHoverHandler;
-  onRemoveCommander?: (name: string) => void;
+  onRemoveCommander?: (card: string | CommanderTarget) => void;
 }
 
 /** One pinned commander row. A component (not inline JSX) so each row owns its
@@ -77,7 +85,7 @@ interface CommanderRowProps {
  *  main-deck row's. The lookup stays by the commander's own spelling —
  *  `unsupportedMap` carries every `entry_names` spelling the engine reports. */
 function CommanderRow({
-  name,
+  name, target, onMenu, onOpenPicker,
   unsupported,
   scryfallId,
   onCardHover,
@@ -85,16 +93,28 @@ function CommanderRow({
 }: CommanderRowProps) {
   const { t } = useTranslation(["deck-builder", "common"]);
   const [expanded, setExpanded] = useState(false);
-  const hoverInfo = { name, scryfallId };
+  const { t: translate } = useTranslation("deck-builder");
+  const entry = target?.entry;
+  const label = entry && printingLabel(entry, new Set(), translate, true);
+  const loaded = usePrintingsLoaded();
+  const oracleId = loaded && onOpenPicker ? resolveOracleIdSync(name) : undefined;
+  const hasAlternates = oracleId && hasAlternatePrintingsSync(oracleId);
+  const menu = useDeckCardMenuTrigger(target && onMenu && ((x, y) => onMenu(target, x, y)));
+  // A chosen printing names the art to preview; the canonical card id would
+  // outrank it, so it only stands in for a commander without one.
+  const hoverInfo = entry?.sourcePrinting
+    ? { name, sourcePrinting: entry.sourcePrinting }
+    : { name, scryfallId };
   return (
-    <div data-card-name={name.toLowerCase()}>
+    <div data-card-name={name.toLowerCase()} data-commander-row="" {...menu.handlers}>
       <div className="group flex items-center justify-between py-0.5 text-sm">
         <span
           className={`text-fuchsia-50 ${onCardHover ? "cursor-pointer" : ""}`}
-          onClick={() => onCardHover?.(hoverInfo)}
+          onClick={() => { if (!menu.firedRef.current) onCardHover?.(hoverInfo); }}
           {...mouseHoverPreview(onCardHover, hoverInfo)}
         >
           {name}
+          {label && <span className="ml-1 whitespace-nowrap text-[10px] text-gray-400">{label}</span>}
           {unsupported && (
             <UnsupportedExpandButton
               unsupported={unsupported}
@@ -103,10 +123,21 @@ function CommanderRow({
             />
           )}
         </span>
+        {target && onOpenPicker && hasAlternates && (
+          <button
+            type="button"
+            className="ml-1 rounded-sm bg-sky-500/60 px-1 text-xs text-sky-100 hover:bg-sky-500/80"
+            aria-label={t("card.chooseArtFor", { name })}
+            title={t("card.alternateArtTap")}
+            onClick={(event) => onOpenPicker(target, event.currentTarget)}
+          >
+            ✦
+          </button>
+        )}
         {onRemoveCommander && (
           <button
             type="button"
-            onClick={() => onRemoveCommander(name)}
+            onClick={() => onRemoveCommander(target ?? name)}
             className="ml-2 h-9 w-9 rounded text-red-400 hover:bg-red-900/40 lg:h-7 lg:w-7"
             aria-label={t("deckList.removeCommander", { name })}
             title={t("deckList.removeCommander", { name })}
@@ -137,11 +168,17 @@ export function DeckList({
   isCommanderEligible,
   onOpenArtPicker,
   commanders = [],
+  commanderTargets,
+  onCommanderMenu,
+  onOpenCommanderPicker,
   onRemoveCommander,
   cardDataCache,
   groupMode,
 }: DeckListProps) {
   const { t } = useTranslation(["deck-builder", "common", "menu"]);
+  const commanderRows = commanderTargets
+    ? commanderTargets.map((target) => ({ name: target.entry.name, key: commanderRowKey(target), target }))
+    : commanders.map((name) => ({ name, key: name, target: undefined }));
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importContextRevision = useRef(0);
   useLayoutEffect(() => () => {
@@ -302,16 +339,19 @@ export function DeckList({
           from the main count. Self-hides outside commander formats (commanders
           is empty). Designation still happens via the ♛ crown on eligible rows;
           this section only displays + demotes the current commander(s). */}
-      {commanders.length > 0 && (
+      {commanderRows.length > 0 && (
         <div className="mb-2 rounded-xl border border-fuchsia-300/25 bg-fuchsia-500/8 p-2">
           <div className="mb-1 flex items-center gap-1.5 text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-fuchsia-200/80">
             <span aria-hidden="true">♛</span>
             {t("deckList.commanderHeading")}
           </div>
-          {commanders.map((name) => (
+          {commanderRows.map(({ name, key, target }) => (
             <CommanderRow
-              key={name}
+              key={key}
               name={name}
+              target={target}
+              onMenu={onCommanderMenu}
+              onOpenPicker={onOpenCommanderPicker}
               unsupported={unsupportedMap.get(name)}
               scryfallId={cardDataCache.get(name)?.id}
               onCardHover={onCardHover}

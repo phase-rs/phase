@@ -1732,13 +1732,20 @@ function DrawnThisTurnTopdeckModal({
 
 function SacrificeModal({ data }: { data: PayCost["data"] }) {
   const { t } = useTranslation("game");
-  const isVariable = data.min_count !== data.count;
-  const subtitle = isVariable
-    ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
-    : t("cardChoice.sacrifice.subtitle", { count: data.count });
+  let subtitle = t("cardChoice.sacrifice.subtitle", { count: data.count });
+  if (data.min_count < data.count) {
+    subtitle =
+      data.min_count === 0
+        ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
+        : t("cardChoice.sacrifice.subtitleRange", {
+            min: data.min_count,
+            max: data.count,
+          });
+  }
   return (
     <PermanentCostModal
       data={data}
+      minSelections={data.min_count}
       choices={data.choices}
       title={t("cardChoice.sacrifice.title")}
       subtitle={subtitle}

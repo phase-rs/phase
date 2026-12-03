@@ -647,6 +647,90 @@ fn bind_transient_effect(
         }
     }
 
+    // CR 611.2c + CR 509.1b: bare "can't be blocked" over a broadcast
+    // population (overloaded Teleportal: "Each creature you control ... can't
+    // be blocked this turn") modifies the rules of the game rather than any
+    // characteristic, so it can reach creatures that enter after resolution
+    // (the printed ruling: creatures controlled when blockers are chosen
+    // can't be blocked). Keep the affected filter INTACT on one TCE so the
+    // layer pass re-evaluates WHICH OBJECTS it matches every derivation,
+    // instead of letting the broadcast branch below freeze it to a
+    // resolution-time `SpecificObject` set. Mirrors the
+    // `MustAttackAwayFromSource` branch above; like it, this one IS grafted
+    // onto objects (bare `CantBeBlocked` is not in the layer skip list), so
+    // combat keeps reading the grafted statics and no combat change is
+    // needed.
+    //
+    // The admission is POSITIVE (`names_enumerable_population`): only a
+    // genuine broadcast population keeps its filter intact. Targeted
+    // (Distortion Strike, Invisible Woman: `affected: ParentTarget`) and
+    // self (Devourer of Memory, Aetherling, Ghostly Pilferer, Kappa
+    // Cannoneer, Lochmere Serpent, Prismari Apprentice: `affected:
+    // SelfRef`) grants name no enumerable population and fall through to
+    // their existing arms, as do the `CantBeBlockedBy` /
+    // `CantBeBlockedExceptBy` family (whose opponent-relative members keep
+    // their own live read in `combat.rs`). The positive form is
+    // load-bearing for SelfRef in particular: the inherited-targets guard
+    // does NOT list SelfRef, so a negated guard would install the self
+    // grant intact and bypass the dedicated self-reference installer
+    // below — whose `SpecificObject` binding is what zone-exit pruning
+    // removes (CR 400.7: a blinked Devourer is a new object), while the
+    // layer matcher would keep resolving an intact SelfRef by storage id.
+    if modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::AddStaticMode {
+                mode: crate::types::statics::StaticMode::CantBeBlocked,
+            }
+        )
+    }) {
+        if let Some(affected) = static_def.affected.clone() {
+            if affected.names_enumerable_population() {
+                // CR 611.2c: a broadcast definition mixing bare evasion with
+                // characteristic/keyword grants (Glaring Spotlight: "Creatures
+                // you control gain hexproof until end of turn and can't be
+                // blocked this turn"; 2013-01-24 ruling: later creatures "won't
+                // have hexproof but they can't be blocked that turn") determines
+                // the two object sets independently. Only the evasion half keeps
+                // its filter intact for the live layer re-read; the remainder
+                // re-enters `bind_transient_effect` for resolution-time binding.
+                // Mirrors the rule/characteristic partition in the
+                // `is_live_object_rule_effect` branch below. A pure-evasion
+                // definition leaves `rest` empty and behaves as before.
+                let (live, rest): (Vec<_>, Vec<_>) = modifications.into_iter().partition(|m| {
+                    matches!(
+                        m,
+                        ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::CantBeBlocked,
+                        }
+                    )
+                });
+                install_transient(
+                    state,
+                    end_permission,
+                    ability,
+                    duration.clone(),
+                    affected,
+                    live,
+                    static_def.condition.clone(),
+                    bound_actor,
+                );
+                if !rest.is_empty() {
+                    bind_transient_effect(
+                        state,
+                        ability,
+                        static_def,
+                        target_filter,
+                        duration,
+                        end_permission,
+                        rest,
+                    );
+                }
+                return;
+            }
+        }
+    }
+
     // CR 611.2c + CR 613.11: Keep the affected filter intact on one TCE for
     // direct rules such as Veilstone Amulet's targeting prohibition and Hall of
     // Echoes's legend-rule exemption. Their enforcement re-evaluates the filter
@@ -836,6 +920,10 @@ fn bind_transient_effect(
     // (issue #2922: Mu Yanling +2).
     let application_filter =
         generic_effect_application_filter(target_filter, static_def.affected.as_ref());
+    // CR 608.2c: A chosen-group reader uses its restamped occurrences even
+    // when no targets survived announcement or validation.
+    let chosen_group_binding = ability.reads_chosen_group.is_some()
+        && matches!(application_filter, Some(TargetFilter::ParentTarget));
     let static_affected_references_target_player = target_filter.is_none()
         && static_def
             .affected
@@ -893,9 +981,10 @@ fn bind_transient_effect(
     // that scan `state.transient_continuous_effects` directly.
     // A `ControllerRef::TargetPlayer` affected filter is different: its player
     // target parameterizes a broadcast object filter and is resolved below.
-    if (!ability.targets.is_empty() || forwarded_parent_target || slot_anaphor_binding)
-        && direct_binding_uses_targets
-        && !static_affected_references_target_player
+    if chosen_group_binding
+        || ((!ability.targets.is_empty() || forwarded_parent_target || slot_anaphor_binding)
+            && direct_binding_uses_targets
+            && !static_affected_references_target_player)
     {
         let skip_companion_player_target = target_filter
             .is_some_and(crate::types::ability::filter_references_target_player)
@@ -905,7 +994,7 @@ fn bind_transient_effect(
             ability,
             application_filter,
             skip_companion_player_target,
-            inherited_object_target,
+            inherited_object_target || chosen_group_binding,
         ) {
             install_transient(
                 state,
@@ -1360,7 +1449,14 @@ fn transient_bound_filters(
         let Some(filter) = resolved_filter else {
             return Vec::new();
         };
-        if let Some(objects) = forwarded_result_object_targets(state, ability, filter) {
+        let forwarded_objects = if ability.reads_chosen_group.is_some()
+            && matches!(filter, TargetFilter::ParentTarget)
+        {
+            None
+        } else {
+            forwarded_result_object_targets(state, ability, filter)
+        };
+        if let Some(objects) = forwarded_objects {
             // CR 608.2c: A forward-result antecedent is independent of the
             // ability's declared targets. `ParentTargetSlot` indexes the raw
             // event-order list; broad `ParentTarget` filters only live objects
@@ -2711,6 +2807,100 @@ mod tests {
             state.transient_continuous_effects[0].affected,
             TargetFilter::SpecificObject { id: paid }
         );
+    }
+
+    // Resolver seam witnesses. These supply competing referents explicitly;
+    // the public Kitesail tests exercise real announcement and validation.
+    // The ability is synthetic: no printed card is known to give a chosen-group
+    // rider these competing referents. The nearest is Kitesail Larcenist, whose
+    // rider lasts for as long as it remains on the battlefield.
+    fn chosen_group_binding_witness(
+        with_cost: bool,
+        with_tracked_set: bool,
+        with_forwarding: bool,
+    ) {
+        use crate::types::ability::{
+            ChosenGroupId, CostPaidObjectSnapshot, ForwardedResultContext,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        let [source, chosen, competing] =
+            ["Kitesail Larcenist", "Grizzly Bears", "Sol Ring"].map(|name| {
+                create_object(
+                    &mut state,
+                    CardId(1),
+                    PlayerId(0),
+                    name.to_string(),
+                    Zone::Battlefield,
+                )
+            });
+        let mut ability = ResolvedAbility::new(
+            Effect::GenericEffect {
+                static_abilities: vec![StaticDefinition::continuous()
+                    .affected(TargetFilter::ParentTarget)
+                    .modifications(vec![ContinuousModification::AddSubtype {
+                        subtype: "Treasure".to_string(),
+                    }])],
+                duration: Some(Duration::UntilEndOfTurn),
+                target: None,
+                end_cost: None,
+            },
+            with_forwarding
+                .then_some(TargetRef::Object(chosen))
+                .into_iter()
+                .collect(),
+            source,
+            PlayerId(0),
+        );
+        ability.reads_chosen_group = Some(ChosenGroupId(1));
+        if with_cost {
+            ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+                object_id: competing,
+                lki: state.objects[&competing].snapshot_public_characteristics(),
+                incarnation: 0,
+            });
+        }
+        if with_tracked_set {
+            state
+                .tracked_object_sets
+                .insert(TrackedSetId(7), vec![competing]);
+            state.chain_tracked_set_id = Some(TrackedSetId(7));
+        }
+        if with_forwarding {
+            ability.context.forwarded_result_context = Some(Box::new(
+                ForwardedResultContext::from_object_ids(&state, &[competing]),
+            ));
+        }
+
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        let affected = state
+            .transient_continuous_effects
+            .iter()
+            .map(|effect| effect.affected.clone())
+            .collect::<Vec<_>>();
+        let expected = with_forwarding
+            .then_some(TargetFilter::SpecificObject { id: chosen })
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            affected, expected,
+            "the chosen group owns the rider population"
+        );
+    }
+
+    #[test]
+    fn generic_effect_chosen_group_empty_shadows_cost_paid_object() {
+        chosen_group_binding_witness(true, false, false);
+    }
+
+    #[test]
+    fn generic_effect_chosen_group_empty_shadows_tracked_set() {
+        chosen_group_binding_witness(false, true, false);
+    }
+
+    #[test]
+    fn generic_effect_chosen_group_shadows_forwarded_result() {
+        chosen_group_binding_witness(false, false, true);
     }
 
     /// CR 611.2c + CR 109.5 + CR 608.2k: a top-level `Or` affected union is SPLIT and each

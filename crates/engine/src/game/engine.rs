@@ -2705,6 +2705,7 @@ pub(crate) fn finalize_persisted_restore(
 ) -> Result<(), PersistedRestoreError> {
     finalize_rules_state(state);
     super::casting_costs::restore_conspire_payment_origin(state);
+    super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     restore_engine_derived_retarget_prompts(state)?;
@@ -9217,6 +9218,12 @@ pub(crate) fn drain_pending_cost_move_resume(
     if state.counter_cost_root_subtree() == CounterCostRootSubtree::Unfinished {
         return Ok(None);
     }
+    let spell_sacrifice_depth = casting_costs::spell_sacrifice_delivery_resume_depth(state);
+    if spell_sacrifice_depth.is_some_and(|depth| {
+        state.pending_replacement.is_some() || state.resolution_stack.len() > depth
+    }) {
+        return Ok(None);
+    }
     let eligible = match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { .. }
         | CostMoveDrainBoundary::ReplacementAbandoned { .. } => matches!(
@@ -9272,6 +9279,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     | PendingCostMoveResume::TurnFaceUpCostMove { .. }
             )
         ),
+        CostMoveDrainBoundary::PriorityBoundary if spell_sacrifice_depth.is_some() => true,
         CostMoveDrainBoundary::PriorityBoundary => {
             state.pending_replacement.is_none()
                 && matches!(
