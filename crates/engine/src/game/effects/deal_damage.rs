@@ -1313,7 +1313,7 @@ fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -
     }
 }
 
-/// CR 120.3d + CR 120.4c + CR 614.16: infect or wither damage to a creature
+/// CR 120.3d + CR 120.4c: infect or wither damage to a creature
 /// proposes a counter placement by the damage source's controller.
 fn creature_damage_counter_proposal(
     state: &GameState,
