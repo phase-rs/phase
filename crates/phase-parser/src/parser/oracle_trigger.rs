@@ -69,8 +69,9 @@ use super::oracle_static::{
     typed_filter_for_subtype,
 };
 use super::oracle_target::{
-    attachment_kinds_filter_prop, parse_attachment_kind_disjunction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, starts_with_type_list_continuation, starts_with_type_word,
+    attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    starts_with_type_list_continuation, starts_with_type_word,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -17195,6 +17196,25 @@ fn battlefield_scope_permanent(subject: &TargetFilter) -> TargetFilter {
     gate(subject)
 }
 
+/// CR 701.3a + CR 603.2e: host of an external-attachment trigger ("Whenever
+/// [an Aura] becomes attached to [host]"). A self-reference host stays
+/// `SelfRef` (Bramble Elemental, Brood Keeper); otherwise the host must be a
+/// fully consumed object type phrase ("a creature you control"). A player-axis
+/// or empty host (`Any`) fails closed, and so does any unconsumed qualifier
+/// (Eriette, the Beguiler's "with mana value less than or equal to that Aura's
+/// mana value"), so the trigger never widens past its printed host.
+fn parse_external_attach_host(remaining: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    if all_consuming(parse_attachment_self_host)
+        .parse(remaining)
+        .is_ok()
+    {
+        return Some(TargetFilter::SelfRef);
+    }
+    let (filter, rest) =
+        parse_type_phrase_folding_with_ctx(remaining, &mut ctx.clone_player_antecedents());
+    (rest.trim().is_empty() && is_object_host_filter(&filter)).then_some(filter)
+}
+
 fn parse_attachment_self_host(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -19336,14 +19356,8 @@ fn try_parse_event(
                         def.valid_target = Some(filter);
                     }
                 } else {
-                    // Pattern 2: "Whenever [an Aura] becomes attached to ~"
-                    if all_consuming(parse_attachment_self_host)
-                        .parse(remaining)
-                        .is_err()
-                    {
-                        return None;
-                    }
-                    def.valid_target = Some(TargetFilter::SelfRef);
+                    // Pattern 2: "Whenever [an Aura] becomes attached to [~ | object phrase]"
+                    def.valid_target = Some(parse_external_attach_host(remaining, ctx)?);
                 }
             }
         }

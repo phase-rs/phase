@@ -165,6 +165,7 @@ mod sigarda_tajuru_tamiyo_forced_action_protection;
 mod silumgar_scavenger_exploit_haste;
 mod sin_spiras_punishment_repeat;
 mod single_graveyard_cast_grant_9334;
+mod siona_attached_aura_trigger;
 mod siphon_insight_mana_rider;
 mod skitterfang_reflexive_without_counter;
 mod skullcrack_unpreventable_damage_halo_suppression;
