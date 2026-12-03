@@ -32187,6 +32187,7 @@ pub mod tests {
         });
 
         let prior_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Sorcery],
             supertypes: Vec::new(),
@@ -32204,6 +32205,7 @@ pub mod tests {
             prepared_copy_source: None,
         };
         let current_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: Vec::new(),
@@ -41980,6 +41982,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -41997,6 +42000,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Creature],
                     supertypes: vec![],
@@ -48764,6 +48768,7 @@ pub mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Sorcery],
                 supertypes: vec![],
@@ -48790,6 +48795,7 @@ pub mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -48817,6 +48823,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48834,6 +48841,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48864,6 +48872,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48881,6 +48890,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -48909,6 +48919,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48926,6 +48937,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -48943,6 +48955,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48971,6 +48984,7 @@ pub mod tests {
     fn nth_spell_you_trigger_matches_source_controller_spell_only() {
         fn spell_record() -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],

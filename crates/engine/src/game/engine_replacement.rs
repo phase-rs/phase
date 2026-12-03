@@ -2501,7 +2501,7 @@ fn handle_replacement_choice_inner(
                     // CR 305.1 + CR 603.2: a played land whose pre-entry
                     // shock/payment choice (`ReplacementResult::NeedsChoice`)
                     // paused this delivery parked its `LandPlayed` occurrence in
-                    // `deferred_entry_events` (`park_land_played_for_deferred_entry`).
+                    // `deferred_entry_events` (`park_pending_entry`).
                     // The land has now entered, so flush the parked events into
                     // this action's `events` for the priority-time trigger scan,
                     // so "play a land" observers (City of Traitors) fire against

@@ -1282,7 +1282,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     let Some(object) = state.objects.get(&object_id) else {
         return;
     };
-    let event = GameEvent::spell_cast(object, object.controller);
+    let event = GameEvent::spell_cast(state, object, object.controller);
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 

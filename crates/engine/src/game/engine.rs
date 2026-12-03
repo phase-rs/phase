@@ -19621,7 +19621,6 @@ fn finalize_committed_land_play(
     graveyard_permission_grant: Option<(ObjectId, Option<CastFrequency>)>,
     exile_play_authorization: Option<casting::ExileLandPlayAuthorization>,
     library_permission_source: Option<(ObjectId, CastFrequency)>,
-    events: &mut Vec<GameEvent>,
 ) {
     state.lands_played_this_turn += 1;
     record_land_played_from_zone(state, player, object_id, origin_zone);
@@ -19637,37 +19636,6 @@ fn finalize_committed_land_play(
         .expect("priority player exists");
     player_data.lands_played_this_turn += 1;
     priority::clear_priority_passes(state);
-    events.push(GameEvent::LandPlayed {
-        object_id,
-        player_id: player,
-        from_zone: origin_zone,
-        linked_exile: Vec::new(),
-    });
-}
-
-/// CR 305.1 + CR 603.2: Park a finalized `LandPlayed` event so it survives a
-/// paused land-entry continuation. The pre-entry shock/payment choice
-/// (`ReplacementResult::NeedsChoice`) and the delivery-tail counter-order choice
-/// (`ZoneDeliveryResult::NeedsChoice`) both hand back a non-`Priority` waiting
-/// state, so the `LandPlayed` occurrence `finalize_committed_land_play` emitted
-/// into the action's `events` is dropped before `process_triggers` can scan it.
-/// Parking a clone here lets the resume site flush it into the priority-time
-/// scan via `flush_deferred_entry_events_into_priority_scan` (issue #8738).
-fn park_land_played_for_deferred_entry(
-    state: &mut GameState,
-    player: PlayerId,
-    object_id: ObjectId,
-    origin_zone: Zone,
-) {
-    crate::game::engine_replacement::park_pending_entry(
-        state,
-        GameEvent::LandPlayed {
-            object_id,
-            player_id: player,
-            from_zone: origin_zone,
-            linked_exile: Vec::new(),
-        },
-    );
 }
 
 fn mark_land_played_from_zone(state: &mut GameState, object_id: ObjectId, zone: Zone) {
@@ -20222,6 +20190,12 @@ fn commit_land_play(
     library_permission_src: Option<(ObjectId, CastFrequency)>,
     events: &mut Vec<GameEvent>,
 ) -> LandPlayCommit {
+    let land_played = GameEvent::LandPlayed {
+        object_id,
+        player_id: player,
+        from_zone: origin_zone,
+        linked_exile: super::exile_links::paired_suppliers_for_play(state, object_id, origin_zone),
+    };
     // Route through the replacement pipeline (handles ETB replacements like shock lands)
     let mut proposed = crate::types::proposed_event::ProposedEvent::zone_change(
         object_id,
@@ -20344,12 +20318,9 @@ fn commit_land_play(
                             gy_permission_grant,
                             exile_play_authorization,
                             library_permission_src,
-                            events,
                         );
-                        // CR 305.1 + CR 603.2: the delivery-tail counter-order
-                        // pause drops the `LandPlayed` occurrence emitted above,
-                        // so park a clone for the resume to replay (issue #8738).
-                        park_land_played_for_deferred_entry(state, player, object_id, origin_zone);
+                        // CR 305.1 + CR 603.2: the resumed entry publishes the parked play.
+                        engine_replacement::park_pending_entry(state, land_played);
                         return LandPlayCommit::AwaitingEntryChoice(Box::new(
                             state.waiting_for.clone(),
                         ));
@@ -20383,10 +20354,8 @@ fn commit_land_play(
                 // The pre-entry `ReplacementResult::NeedsChoice` return (shock
                 // lands, "as this enters you may pay 2 life…") and the
                 // delivery-tail `ZoneDeliveryResult::NeedsChoice` return (entry
-                // counter-order pause) also emit `LandPlayed` and hand back a
-                // non-`Priority` waiting state, but they have no post-replacement
-                // drain, so no deferred capture runs here for them — each arm
-                // parks its own `LandPlayed` via `park_land_played_for_deferred_entry`.
+                // counter-order pause) park `LandPlayed` directly for their
+                // resume paths because there is no post-replacement drain.
                 finalize_committed_land_play(
                     state,
                     player,
@@ -20395,8 +20364,8 @@ fn commit_land_play(
                     gy_permission_grant,
                     exile_play_authorization,
                     library_permission_src,
-                    events,
                 );
+                events.push(land_played);
                 if let Some(next_waiting_for) =
                     engine_replacement::apply_pending_post_replacement_effect(
                         state,
@@ -20415,7 +20384,7 @@ fn commit_land_play(
             // Land play was prevented — don't increment counters
             return LandPlayCommit::Prevented;
         }
-        super::replacement::ReplacementResult::NeedsChoice(player) => {
+        super::replacement::ReplacementResult::NeedsChoice(chooser) => {
             // A replacement needs player choice (e.g., shock land "pay 2 life?").
             // Increment counters now — the land play is committed, only the ETB
             // effect is pending.
@@ -20427,15 +20396,12 @@ fn commit_land_play(
                 gy_permission_grant,
                 exile_play_authorization,
                 library_permission_src,
-                events,
             );
-            // CR 305.1 + CR 603.2: the pre-entry shock/payment pause drops the
-            // `LandPlayed` occurrence emitted above, so park a clone for the
-            // resume to replay once the land actually enters (issue #8738).
-            park_land_played_for_deferred_entry(state, player, object_id, origin_zone);
+            // CR 305.1 + CR 603.2: the resumed entry publishes the parked play.
+            engine_replacement::park_pending_entry(state, land_played);
 
             return LandPlayCommit::AwaitingEntryChoice(Box::new(
-                super::replacement::replacement_choice_waiting_for(player, state),
+                super::replacement::replacement_choice_waiting_for(chooser, state),
             ));
         }
     }
@@ -20448,8 +20414,9 @@ fn commit_land_play(
         gy_permission_grant,
         exile_play_authorization,
         library_permission_src,
-        events,
     );
+
+    events.push(land_played);
 
     // Player retains priority after playing a land
     LandPlayCommit::Entered

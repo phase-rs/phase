@@ -2436,7 +2436,8 @@ pub enum GameEvent {
 
 impl GameEvent {
     /// CR 601.2h + CR 601.2i: Capture the completed cast from its stack object.
-    pub(crate) fn spell_cast(
+    pub fn spell_cast(
+        state: &super::game_state::GameState,
         spell: &crate::game::game_object::GameObject,
         controller: PlayerId,
     ) -> Self {
@@ -2447,7 +2448,12 @@ impl GameEvent {
             cast_mana_value: Some(spell.spell_mana_value()),
             cast_mana_spent: Some(spell.mana_spent_to_cast_amount),
             cast_incarnation: Some(spell.incarnation),
-            linked_exile: Vec::new(),
+            linked_exile: spell
+                .cast_occurrence
+                .and_then(|occurrence| {
+                    crate::game::ledger::spell_cast_record_at(state, occurrence, spell.id)
+                })
+                .map_or_else(Vec::new, |record| record.linked_exile.clone()),
         }
     }
 

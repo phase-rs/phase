@@ -4991,6 +4991,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
     state.spells_cast_this_turn_by_player.insert(
         player,
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -13143,6 +13144,7 @@ fn self_cost_reduction_applies_from_graveyard() {
         PlayerId(0),
         crate::im::Vector::from(vec![
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Shock".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -13160,6 +13162,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 prepared_copy_source: None,
             },
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Opt".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -32016,6 +32019,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -32137,6 +32141,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier X Spell".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![],
@@ -32218,6 +32223,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(1),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier Instant".to_string(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -54254,6 +54260,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         vec![SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Already Cast Legend".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![Supertype::Legendary],
