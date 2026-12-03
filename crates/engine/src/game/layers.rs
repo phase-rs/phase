@@ -4992,12 +4992,13 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         QuantityRef::PropertyAggregate(aggregate) => {
             characteristic_source_reads_zone(aggregate.source(), zone)
         }
+        // CR 601.2a + CR 611.3a: Hand size excludes spells already announced.
+        QuantityRef::HandSize { .. } => zone == Zone::Hand,
         // Everything else reads player-level state, single-object state, battle-
         // field-only population, history records, choices, or tracked sets — none
         // depend on `zone` membership. Enumerated explicitly (no wildcard) so a
         // future zone-reading variant is forced through this classification.
-        QuantityRef::HandSize { .. }
-        | QuantityRef::LifeTotal { .. }
+        QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::StartingLifeTotal { .. }
         | QuantityRef::StartingDeckSize { .. }

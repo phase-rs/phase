@@ -13281,7 +13281,7 @@ fn chain_has_target_sink(ability: &ResolvedAbility) -> bool {
 /// The inheritance prerequisite must not invoke its own routing classifier.
 /// Preserve the pre-inheritance sink query: a rider's magnitude slot is a
 /// potential sink even when declaration routing will inherit it.
-fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
     if node_has_target_sink(ability) {
         return true;
     }

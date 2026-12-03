@@ -989,6 +989,9 @@ pub struct PriorityCastProbe {
     /// castability pass walks each route once and every spell only tests its
     /// own cost against the routes found so far.
     filter_land_routes: RefCell<FilterLandRouteCache>,
+    // These answers depend only on this probe's immutable state and caster.
+    spell_target_verdicts: RefCell<HashMap<ObjectId, bool>>,
+    choosable_spell_modes: RefCell<HashMap<ObjectId, Option<Vec<usize>>>>,
 }
 
 /// Incremental memo behind [`PriorityCastProbe::any_filter_land_route`]: a
@@ -1030,6 +1033,8 @@ impl PriorityCastProbe {
             state: flushed,
             source_cache,
             filter_land_routes: RefCell::default(),
+            spell_target_verdicts: RefCell::default(),
+            choosable_spell_modes: RefCell::default(),
         }
     }
 
@@ -16286,6 +16291,72 @@ mod spell_pt_projection_tests {
     }
 
     #[test]
+    fn targetless_modal_castability_does_not_project_spell() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "You See a Pair of Goblins", Zone::Hand, db);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        let runner = scenario.build();
+        let obj = &runner.state().objects[&spell];
+        assert_eq!(
+            obj.modal.as_ref().expect("printed modal spell").mode_count,
+            2
+        );
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now(runner.state(), P0, spell));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+    }
+
+    #[test]
+    fn priority_cast_probe_reuses_target_and_mode_projections() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let tangletrap = scenario.add_real_card(P0, "Tangletrap", Zone::Hand, db);
+        scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let runner = scenario.build();
+        let probe = PriorityCastProbe::new(runner.state(), P0);
+        let state = probe.state();
+        assert!(state.objects[&tangletrap].modal.is_some());
+
+        for spell in [bolt, tangletrap] {
+            SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+            for _ in 0..2 {
+                assert!(can_cast_object_now_with_probe(
+                    state,
+                    P0,
+                    spell,
+                    Some(&probe)
+                ));
+            }
+            assert_eq!(
+                SPELL_COST_PROJECTIONS.with(std::cell::Cell::get),
+                1,
+                "one projection for {}",
+                state.objects[&spell].name
+            );
+        }
+        assert_eq!(
+            castable_spell_modes_with_probe(state, tangletrap, P0, Some(&probe)),
+            Some(vec![0])
+        );
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
     fn cost_snapshot_only_projects_when_a_matching_reducer_reads_spell_pt() {
         use crate::parser::oracle_static::parse_static_line;
 
@@ -23254,7 +23325,21 @@ pub fn spell_has_legal_targets_with_probe(
     player: PlayerId,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    with_flushed_cast_state(state, player, probe, |flushed| {
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        if state.objects.get(&object_id).is_some_and(|obj| {
+            obj.modal.is_some() && !obj.card_types.subtypes.iter().any(|s| s == "Aura")
+        }) {
+            return castable_spell_modes_with_probe(state, object_id, player, Some(probe))
+                .is_some();
+        }
+        return *probe
+            .spell_target_verdicts
+            .borrow_mut()
+            .entry(object_id)
+            .or_insert_with(|| spell_has_legal_targets_in_flushed_state(state, object_id, player));
+    }
+    with_flushed_cast_state(state, player, None, |flushed| {
         spell_has_legal_targets_in_flushed_state(flushed, object_id, player)
     })
 }
@@ -23311,12 +23396,13 @@ pub fn legal_target_slots_for_castable_spell_with_probe(
             probe.state(),
             player,
             object_id,
+            Some(probe),
         )
         .unwrap_or_default();
     }
     let mut simulated = state.clone();
     super::layers::flush_layers(&mut simulated);
-    legal_target_slots_for_castable_spell_in_flushed_state(&simulated, player, object_id)
+    legal_target_slots_for_castable_spell_in_flushed_state(&simulated, player, object_id, None)
         .unwrap_or_default()
 }
 
@@ -23349,6 +23435,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
+    probe: Option<&PriorityCastProbe>,
 ) -> Result<Vec<TargetSelectionSlot>, EngineError> {
     if let Some(obj) = state.objects.get(&object_id) {
         // CR 715.3 / CR 720.3 / CR 712.11b: Adventure, Omen, and modal DFC
@@ -23363,11 +23450,11 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 601.2b: Alternative/additional cost choices are announced before
     // targets, so casts with multiple viable variants are target-ambiguous.
-    let choices = casting_variant_choice_set(state, player, object_id, None);
+    let choices = casting_variant_choice_set(state, player, object_id, probe);
     if choices.options.len() > 1 {
         return Ok(Vec::new());
     }
-    if !can_cast_object_now(state, player, object_id) {
+    if !can_cast_object_now_with_probe(state, player, object_id, probe) {
         return Ok(Vec::new());
     }
 
@@ -23414,8 +23501,36 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
         return Ok(Vec::new());
     };
 
+    let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
+    let is_mutate = obj.mutate_form.is_some();
+    if !is_aura
+        && !is_mutate
+        && !spell_ability_may_declare_targets(&resolved)
+        && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+
+    // CR 601.2a + CR 601.2c: Preview targets after the announced spell leaves its origin.
+    let projected;
+    let target_state = if spell_target_projection_needed(obj.zone) {
+        let Some((announced, _)) = project_spell_on_stack(
+            state,
+            player,
+            prepared.object_id,
+            Some(prepared.casting_variant),
+        ) else {
+            return Ok(Vec::new());
+        };
+        projected = announced;
+        &*projected
+    } else {
+        state
+    };
+    let obj = &target_state.objects[&prepared.object_id];
+
     // CR 303.4a: An Aura spell requires a target defined by its enchant ability.
-    if obj.card_types.subtypes.iter().any(|s| s == "Aura") {
+    if is_aura {
         return Ok(obj
             .keywords
             .iter()
@@ -23423,7 +23538,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
                 if let Keyword::Enchant(filter) = keyword {
                     Some(TargetSelectionSlot {
                         legal_targets: targeting::find_legal_targets(
-                            state,
+                            target_state,
                             filter,
                             player,
                             prepared.object_id,
@@ -23445,9 +23560,9 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 702.140a: A mutating creature spell targets a non-Human creature with
     // the same owner as the spell.
-    if obj.mutate_form.is_some() {
+    if is_mutate {
         let legal = targeting::find_legal_targets(
-            state,
+            target_state,
             &mutate_target_filter(),
             player,
             prepared.object_id,
@@ -23496,7 +23611,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 601.2c: Once all earlier casting choices are known, enumerate the
     // targets the spell requires.
-    let mut target_slots = build_target_slots(state, &resolved)?;
+    let mut target_slots = build_target_slots(target_state, &resolved)?;
     if !target_slots.is_empty() {
         // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
@@ -23519,12 +23634,23 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
         }
     }
     super::ability_utils::cap_distribution_target_slots(
-        state,
+        target_state,
         &resolved,
         distribute.as_ref(),
         &mut target_slots,
     );
     Ok(target_slots)
+}
+
+// CR 601.2a + CR 401.5: An announced spell is already on the stack.
+// A library cast offer must retain the visible top card during target checks.
+fn spell_target_projection_needed(origin: Zone) -> bool {
+    !matches!(origin, Zone::Stack | Zone::Library)
+}
+
+fn spell_ability_may_declare_targets(ability: &ResolvedAbility) -> bool {
+    super::ability_utils::chain_has_multi_target_node(ability)
+        || super::ability_utils::chain_has_potential_target_sink(ability)
 }
 
 fn spell_has_legal_targets_in_flushed_state(
@@ -23552,7 +23678,7 @@ fn spell_has_legal_targets_in_flushed_state(
     // target count can produce zero slots in the origin zone and change
     // after announcement, so still project those spells.
     if !is_aura
-        && !matches!(obj.zone, Zone::Stack | Zone::Library)
+        && spell_target_projection_needed(obj.zone)
         && combined_spell_ability_def(obj).is_some_and(|ability_def| {
             let resolved = build_resolved_from_def(&ability_def, obj.id, player);
             !super::ability_utils::chain_has_multi_target_node(&resolved)
@@ -23565,7 +23691,7 @@ fn spell_has_legal_targets_in_flushed_state(
     // CR 601.2a + CR 601.2c: Choose targets after the spell has left its
     // origin zone, so continuous effects see the announced spell.
     let projected;
-    let (state, obj) = if matches!(obj.zone, Zone::Stack | Zone::Library) {
+    let (state, obj) = if !spell_target_projection_needed(obj.zone) {
         (state, obj)
     } else {
         let Some((announced, _)) = project_spell_on_stack(state, player, object_id, None) else {
@@ -23678,8 +23804,47 @@ fn projected_castable_spell_modes(
     object_id: ObjectId,
     player: PlayerId,
 ) -> Option<Vec<usize>> {
+    let obj = state.objects.get(&object_id)?;
+    let modal = obj.modal.as_ref()?;
+    // CR 401.5: The next library card is still hidden during announcement.
+    // Keep the current top-card view, as in the non-modal target check.
+    if !spell_target_projection_needed(obj.zone) {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
+    // A fixed modal choice with no target declarations has the same legal
+    // choices in either zone. Constraints can read state or incarnation history.
+    if modal.constraints.is_empty()
+        && modal.dynamic_max_choices.is_none()
+        && super::ability_utils::modal_spell_mode_ability_refs(obj).all(|mode| {
+            let resolved = build_resolved_from_def(mode, object_id, player);
+            !spell_ability_may_declare_targets(&resolved)
+                && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+        })
+    {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
     let (projected, _) = project_spell_on_stack(state, player, object_id, None)?;
     castable_spell_modes_in_flushed_state(&projected, object_id, player)
+}
+
+fn castable_spell_modes_with_probe(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    probe: Option<&PriorityCastProbe>,
+) -> Option<Vec<usize>> {
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        return probe
+            .choosable_spell_modes
+            .borrow_mut()
+            .entry(object_id)
+            .or_insert_with(|| projected_castable_spell_modes(state, object_id, player))
+            .clone();
+    }
+    with_flushed_cast_state(state, player, None, |flushed| {
+        projected_castable_spell_modes(flushed, object_id, player)
+    })
 }
 
 /// CR 700.2a + CR 601.2b-c: The modes a modal spell could choose if it were
@@ -24705,9 +24870,8 @@ fn can_cast_prepared_now_with_probe(
     // manually during cost payment are counted as castable mana sources.
     if let Some(ref modal) = prepared.modal {
         if !modal.mode_costs.is_empty() {
-            let Some(choosable) = with_flushed_cast_state(state, player, probe, |flushed| {
-                projected_castable_spell_modes(flushed, obj.id, player)
-            }) else {
+            let Some(choosable) = castable_spell_modes_with_probe(state, obj.id, player, probe)
+            else {
                 return false;
             };
             return choosable.iter().any(|&mode| {
