@@ -89,7 +89,138 @@ const cards = [
     text: "Rough Divide — Whenever a creature you control attacks alone, it gains double strike until end of turn.\nWhenever Squall deals combat damage to a player, return target permanent card with mana value 3 or less from your graveyard to the battlefield.",
     layers: ["surge-strokes", "surge-patch-3"],
   },
+  {
+    recipe: "retro", name: "Sol Ring", oracle: "6ad8011d-3471-4369-9d68-b264cc027487",
+    printingId: "5b9fe249-9bda-462b-922c-f01c904c233a", set: "sld", number: "1664", finishes: ["nonfoil", "foil"],
+    promoTypes: [], games: ["paper"],
+    revision: "1783910871", typeLine: "Artifact",
+    setName: "Secret Lair Drop", releasedAt: "2024-07-29", borderColor: "black",
+    frameEffects: [], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/f/c/fc817e07-c1f3-469f-9cf7-0945dea7400f.jpg?1793021181",
+    mana: "{1}", cmc: 1.0, colors: [],
+    colorIdentity: [], keywords: [],
+    cardType: {"supertypes": [], "core_types": ["Artifact"], "subtypes": []},
+    manaCost: {"type": "Cost", "shards": [], "generic": 1},
+    power: null, toughness: null,
+    text: "{T}: Add {C}{C}.",
+    layers: ["retro-wash", "bloom", "mirror"],
+  },
+  {
+    recipe: "rainbow", name: "Bitterblossom", oracle: "fb868840-09fa-49b1-85cb-b08ad065e972",
+    printingId: "776b5cdd-a1e3-4b41-aeb4-d68f1dbaf56d", set: "sld", number: "1898", finishes: ["foil"],
+    promoTypes: ["rainbowfoil"], games: ["paper"],
+    revision: "1783906684", typeLine: "Kindred Enchantment — Faerie",
+    setName: "Secret Lair Drop", releasedAt: "2025-05-12", borderColor: "borderless",
+    frameEffects: ["inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/b/9/b9640cbf-b016-410e-9eff-e8924883517b.jpg?1783921908",
+    mana: "{1}{B}", cmc: 2.0, colors: ["B"],
+    colorIdentity: ["B"], keywords: [],
+    cardType: {"supertypes": [], "core_types": ["Kindred", "Enchantment"], "subtypes": ["Faerie"]},
+    manaCost: {"type": "Cost", "shards": ["Black"], "generic": 1},
+    power: null, toughness: null,
+    text: "At the beginning of your upkeep, you lose 1 life and create a 1/1 black Faerie Rogue creature token with flying.",
+    layers: ["rainbow-wash", "rainbow-arcs", "rainbow-sheen"],
+  },
+  {
+    recipe: "double_rainbow", name: "Howling Mine", oracle: "d26b27db-a567-4631-b4b6-7294222fbdd1",
+    printingId: "f62689d0-5957-41f4-aade-40a0ed4f2468", set: "brr", number: "83z", finishes: ["foil"],
+    promoTypes: ["serialized", "doublerainbow"], games: ["paper"],
+    revision: "1783919759", typeLine: "Artifact",
+    setName: "The Brothers' War Retro Artifacts", releasedAt: "2022-11-18", borderColor: "black",
+    frameEffects: [], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/d/7/d7ae7be5-9c44-4707-9450-5074412a4c9f.jpg?1793111944",
+    mana: "{2}", cmc: 2.0, colors: [],
+    colorIdentity: [], keywords: [],
+    cardType: {"supertypes": [], "core_types": ["Artifact"], "subtypes": []},
+    manaCost: {"type": "Cost", "shards": [], "generic": 2},
+    power: null, toughness: null,
+    text: "At the beginning of each player's draw step, if this artifact is untapped, that player draws an additional card.",
+    layers: ["wash-soft", "vertical-spectrum", "bloom"],
+  },
+  {
+    recipe: "halo", name: "Questing Beast", oracle: "b685757b-521e-4353-a233-97052359723d",
+    printingId: "de1c717a-ede7-4f6d-b9a9-da6cf0fd3d5d", set: "sld", number: "1263", finishes: ["foil"],
+    promoTypes: ["halofoil"], games: ["paper"],
+    revision: "1783916628", typeLine: "Legendary Creature — Beast",
+    setName: "Secret Lair Drop", releasedAt: "2023-04-23", borderColor: "black",
+    frameEffects: ["showcase", "legendary"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/e/4/e41cf82d-3213-47ce-a015-6e51a8b07e4f.jpg?1783932604",
+    mana: "{2}{G}{G}", cmc: 4.0, colors: ["G"],
+    colorIdentity: ["G"], keywords: ["Vigilance", "Haste", "Deathtouch"],
+    cardType: {"supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Beast"]},
+    manaCost: {"type": "Cost", "shards": ["Green", "Green"], "generic": 2},
+    power: 4, toughness: 4,
+    text: "Vigilance, deathtouch, haste\nQuesting Beast can't be blocked by creatures with power 2 or less.\nCombat damage that would be dealt by creatures you control can't be prevented.\nWhenever Questing Beast deals combat damage to an opponent, it deals that much damage to target planeswalker that player controls.",
+    layers: ["pale", "halo-bloom"],
+  },
+  {
+    recipe: "confetti", name: "Nature's Will", oracle: "9837287b-d821-4655-8f01-93fc6c7f0ecc",
+    printingId: "e1df9328-97ef-46aa-9d2c-897f62de0427", set: "wot", number: "102", finishes: ["foil"],
+    promoTypes: ["confettifoil", "boosterfun"], games: ["paper", "mtgo"],
+    revision: "1783914901", typeLine: "Enchantment",
+    setName: "Wilds of Eldraine: Enchanting Tales", releasedAt: "2023-09-08", borderColor: "borderless",
+    frameEffects: ["inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/7/5/75a291a0-db0d-4ccc-b7ae-240cafa41883.jpg?1783944286",
+    mana: "{2}{G}{G}", cmc: 4.0, colors: ["G"],
+    colorIdentity: ["G"], keywords: [],
+    cardType: {"supertypes": [], "core_types": ["Enchantment"], "subtypes": []},
+    manaCost: {"type": "Cost", "shards": ["Green", "Green"], "generic": 2},
+    power: null, toughness: null,
+    text: "Whenever one or more creatures you control deal combat damage to a player, tap all lands that player controls and untap all lands you control.",
+    layers: ["confetti-sweep", "bloom"],
+  },
+  {
+    recipe: "oil_slick", name: "Tyrranax Rex", oracle: "6e42da0c-151e-468d-91cb-5a5b117a9298",
+    printingId: "a0c9989f-6314-4bae-9404-430582af2bf5", set: "one", number: "355", finishes: ["foil"],
+    promoTypes: ["oilslick", "raisedfoil"], games: ["paper", "mtgo"],
+    revision: "1783917939", typeLine: "Creature — Phyrexian Dinosaur",
+    setName: "Phyrexia: All Will Be One", releasedAt: "2023-02-10", borderColor: "borderless",
+    frameEffects: ["inverted"], fullArt: false,
+    canonicalImage: "https://cards.scryfall.io/normal/front/0/f/0fb52b44-da5f-4f7a-a6c2-7924b855e051.jpg?1783918007",
+    mana: "{4}{G}{G}{G}", cmc: 7.0, colors: ["G"],
+    colorIdentity: ["G"], keywords: ["Toxic", "Haste", "Trample", "Ward"],
+    cardType: {"supertypes": [], "core_types": ["Creature"], "subtypes": ["Phyrexian", "Dinosaur"]},
+    manaCost: {"type": "Cost", "shards": ["Green", "Green", "Green"], "generic": 4},
+    power: 8, toughness: 8,
+    text: "This spell can't be countered.\nTrample, ward {4}, haste\nToxic 4 (Players dealt combat damage by this creature also get four poison counters.)",
+    layers: ["dark", "oil-sweep"],
+  },
+  {
+    recipe: "chocobo_track", name: "Island", oracle: "b2c6aa39-2d2a-459c-a555-fb48ba993373",
+    printingId: "95ef40f4-7d88-4fb6-bfdd-8d07c96e4ff8", set: "fic", number: "479", finishes: ["foil"],
+    promoTypes: ["chocobotrackfoil", "universesbeyond", "ffvii"], games: ["paper"],
+    revision: "1783904644", typeLine: "Basic Land — Island",
+    setName: "Final Fantasy Commander", releasedAt: "2025-12-05", borderColor: "black",
+    frameEffects: [], fullArt: true,
+    canonicalImage: "https://cards.scryfall.io/normal/front/1/3/1335d293-3dd2-4f13-bd2c-22181f4528ee.jpg?1791578424",
+    mana: "", cmc: 0.0, colors: [],
+    colorIdentity: ["U"], keywords: [],
+    cardType: {"supertypes": ["Basic"], "core_types": ["Land"], "subtypes": ["Island"]},
+    manaCost: {"type": "NoCost"},
+    power: null, toughness: null,
+    text: "({T}: Add {U}.)",
+    layers: ["pale", "bloom"],
+  },
 ] as const;
+
+const phaseChecks = {
+  retro: [".foil-mirror", "mask"],
+  rainbow: [".foil-rainbow-arcs", "opacity"],
+  double_rainbow: [".foil-vertical-spectrum", "mask"],
+  halo: [".foil-pale", "mask"],
+  confetti: [".foil-confetti-sweep", "mask"],
+  oil_slick: [".foil-oil-sweep", "mask"],
+  chocobo_track: [".foil-pale", "mask"],
+} as const satisfies Partial<Record<typeof cards[number]["recipe"], readonly [string, string]>>;
+
+function phaseCheck(recipe: typeof cards[number]["recipe"]) {
+  return Object.hasOwn(phaseChecks, recipe) ? phaseChecks[recipe as keyof typeof phaseChecks] : undefined;
+}
+
+const unmaskedLayers = new Set([
+  ".foil-galaxy-tint", ".foil-retro-wash", ".foil-rainbow-wash",
+  ".foil-rainbow-arcs", ".foil-wash-soft", ".foil-dark",
+]);
 
 function imageUrl(card: typeof cards[number]) {
   const [first, second] = card.printingId;
@@ -161,7 +292,7 @@ async function loadBoard(page: Page) {
   const state = {
     ...contract.data.state,
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
-    battlefield: objects.map(({ id }) => id), next_object_id: 20, next_timestamp: 20,
+    battlefield: objects.map(({ id }) => id), next_object_id: cards.length + 10, next_timestamp: cards.length + 10,
     waiting_for: { type: "Priority", data: { player: 0 } }, priority_player: 0,
     priority_passing_modes: { 0: "FullControl" },
   };
@@ -208,6 +339,28 @@ async function sample(overlay: Locator, selectors: readonly string[]) {
   }, selectors);
 }
 
+async function sampleKnownPhases(overlay: Locator, [selector, property]: NonNullable<ReturnType<typeof phaseCheck>>) {
+  return overlay.evaluate((node, { selector, property }) => {
+    const layer = node.querySelector(selector);
+    if (!layer) throw new Error(`Missing foil layer ${selector}`);
+    const style = getComputedStyle(node);
+    const period = Number(style.getPropertyValue("--foil-period")) * Number(style.getPropertyValue("--foil-period-scale"));
+    const offset = Number(style.getPropertyValue("--foil-offset"));
+    const element = node as HTMLElement;
+    const time = "--card-foil-time";
+    try {
+      return [.25, .375].map((phase) => {
+        // Override the clock input on this overlay only. Leave CSS to compute its phase.
+        element.style.setProperty(time, String((1 + phase - offset) * period));
+        const css = getComputedStyle(layer);
+        return { phase: style.getPropertyValue("--foil-phase").trim(), value: property === "mask" ? css.maskImage : Number(css.opacity) };
+      });
+    } finally {
+      element.style.removeProperty(time);
+    }
+  }, { selector, property });
+}
+
 test("exact foil recipes paint at a fixed phase under reduced motion and advance in moving mode", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const overlays = await loadBoard(page);
@@ -217,6 +370,14 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
     const selectors = card.layers.length
       ? card.layers.map((layer) => `.${card.recipe === "surge" ? "" : "foil-"}${layer}`)
       : [""];
+    const check = phaseCheck(card.recipe);
+    if (check) {
+      expect(await overlay.locator(":scope > span").evaluateAll((layers) =>
+        layers.map((layer) => layer.classList.item(0)))).toEqual(selectors.map((selector) => selector.slice(1)));
+      const [first, second] = await sampleKnownPhases(overlay, check);
+      expect(first.phase, card.recipe).toBe(".45");
+      expect(second, card.recipe).toEqual(first);
+    }
     const { first, later } = await sample(overlay, selectors);
     expect(first.phase, card.recipe).toBe(".45");
     expect(later, card.recipe).toEqual(first);
@@ -233,8 +394,15 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
       expect(layer.background !== "none" || layer.color !== "rgba(0, 0, 0, 0)", label).toBe(true);
       expect(layer.width, label).toBeGreaterThan(0);
       expect(layer.height, label).toBeGreaterThan(0);
-      if (card.recipe === "standard" || label === ".foil-galaxy-tint") {
+      if (card.recipe === "standard") {
         expect(layer.background, label).toContain("linear-gradient");
+      } else if (unmaskedLayers.has(label)) {
+        expect(layer.mask, label).toBe("none");
+        if (label === ".foil-dark") {
+          expect(layer.color, label).toBe("rgba(0, 0, 0, 0.42)");
+        } else {
+          expect(layer.background, label).toContain("gradient");
+        }
       } else {
         expect(layer.mask, label).not.toBe("none");
       }
@@ -242,6 +410,15 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
   }
 
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  for (const [index, card] of cards.entries()) {
+    const check = phaseCheck(card.recipe);
+    if (!check) continue;
+    const overlay = overlays[index];
+    await expect(overlay).toHaveAttribute("data-foil-motion", "moving");
+    const [first, second] = await sampleKnownPhases(overlay, check);
+    expect(second.value, card.recipe).not.toBe(first.value);
+  }
+
   const moving = [
     [0, ".foil-fracture-facets", "mask"],
     [1, ".foil-galaxy-stars-a", "opacity"],

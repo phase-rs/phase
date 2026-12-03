@@ -1,0 +1,115 @@
+/* Gradient and sweep recipes from the approved foil board. */
+.foil-retro-wash,
+.foil-rainbow-wash,
+.foil-rainbow-arcs,
+.foil-rainbow-sheen,
+.foil-wash-soft,
+.foil-confetti-sweep {
+  mix-blend-mode: color-dodge;
+}
+
+.foil-retro-wash,
+.foil-rainbow-sheen {
+  --foil-layer-opacity: .25;
+}
+
+.foil-mirror {
+  --foil-layer-opacity: .35;
+  background: rgb(255 255 255 / .75);
+}
+
+.card-foil-overlay[data-card-foil="rainbow"] {
+  --foil-period: 14000;
+  --foil-prism-unit: calc(var(--foil-width) / 180);
+  --foil-prism-x: calc((var(--foil-phase) * 780 - 300) * var(--foil-prism-unit));
+  --foil-prism-y: calc((var(--foil-phase) * 860 - 330) * var(--foil-prism-unit));
+}
+
+.foil-rainbow-wash { --foil-layer-opacity: .12; }
+
+.foil-rainbow-arcs {
+  --foil-layer-opacity: .35;
+  background: radial-gradient(circle at var(--foil-prism-x) var(--foil-prism-y),
+    rgb(255 255 255 / .9) 0,
+    rgb(255 255 255 / .45) calc(26 * var(--foil-prism-unit)),
+    rgb(255 90 90 / .6) calc(48 * var(--foil-prism-unit)),
+    rgb(255 200 60 / .6) calc(68 * var(--foil-prism-unit)),
+    rgb(120 255 120 / .6) calc(88 * var(--foil-prism-unit)),
+    rgb(60 200 255 / .6) calc(108 * var(--foil-prism-unit)),
+    rgb(150 90 255 / .6) calc(128 * var(--foil-prism-unit)),
+    rgb(255 90 90 / .5) calc(150 * var(--foil-prism-unit)),
+    rgb(255 200 60 / .5) calc(170 * var(--foil-prism-unit)),
+    rgb(120 255 120 / .5) calc(190 * var(--foil-prism-unit)),
+    rgb(60 200 255 / .42) calc(210 * var(--foil-prism-unit)),
+    rgb(150 90 255 / .35) calc(230 * var(--foil-prism-unit)),
+    transparent calc(260 * var(--foil-prism-unit)));
+}
+
+/* Four pulses per drift approximate the mockup's 3.6s pulse on a 14s sweep. */
+@supports (opacity: cos(1turn)) {
+  [data-foil-motion="moving"] > .foil-rainbow-arcs {
+    --foil-layer-opacity: calc(.30 - .15 * cos(calc(var(--foil-phase) * 4turn)));
+  }
+}
+
+.foil-rainbow-sheen {
+  mask-image: radial-gradient(circle at var(--foil-prism-x) var(--foil-prism-y),
+    #000 0, rgb(0 0 0 / .5) calc(140 * var(--foil-prism-unit)),
+    transparent calc(250 * var(--foil-prism-unit)));
+}
+
+.foil-wash-soft { --foil-layer-opacity: .42; }
+
+.foil-vertical-spectrum {
+  --foil-layer-opacity: .60;
+  background: linear-gradient(180deg, #ff5e5e, #ffb347, #fff176, #69f0ae, #40c4ff, #7c4dff, #ff4fd8, #ff5e5e);
+  background-size: 100% 70%;
+}
+
+.foil-beam-soft {
+  --foil-beam-center: calc(var(--foil-phase) * 160% - 30%);
+  mask-image: linear-gradient(90deg,
+    transparent calc(var(--foil-beam-center) - 28%),
+    rgb(0 0 0 / .45) calc(var(--foil-beam-center) - 10%),
+    #000 var(--foil-beam-center),
+    rgb(0 0 0 / .45) calc(var(--foil-beam-center) + 10%),
+    transparent calc(var(--foil-beam-center) + 28%));
+}
+
+.foil-pale {
+  --foil-layer-opacity: .45;
+  background: rgb(235 240 255 / .45);
+}
+
+.foil-narrow,
+.foil-narrow-soft {
+  --foil-narrow-center: calc(var(--foil-phase) * 190% - 45%);
+}
+
+.foil-narrow {
+  mask-image: linear-gradient(105deg,
+    transparent calc(var(--foil-narrow-center) - 18%),
+    #000 var(--foil-narrow-center),
+    transparent calc(var(--foil-narrow-center) + 18%));
+}
+
+.foil-halo-bloom,
+.foil-confetti-sweep {
+  --foil-layer-opacity: .45;
+}
+
+.foil-dark {
+  background: rgb(0 0 0 / .42);
+  mix-blend-mode: normal;
+}
+
+.foil-oil-sweep { --foil-layer-opacity: .60; }
+
+.foil-narrow-soft {
+  mask-image: linear-gradient(105deg,
+    transparent calc(var(--foil-narrow-center) - 33%),
+    rgb(0 0 0 / .45) calc(var(--foil-narrow-center) - 11%),
+    #000 var(--foil-narrow-center),
+    rgb(0 0 0 / .45) calc(var(--foil-narrow-center) + 11%),
+    transparent calc(var(--foil-narrow-center) + 33%));
+}

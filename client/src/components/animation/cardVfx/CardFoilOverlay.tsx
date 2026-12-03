@@ -7,6 +7,7 @@ import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
 import { displayFinish } from "../../../services/cardImageLookup.ts";
 import { cardImageRungs, getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
 import "./cardFoil.css";
+import "./cardFoilAdditional.css";
 
 const TIME_PROPERTY = "--card-foil-time";
 type Observe = () => void;
@@ -102,6 +103,13 @@ const foilLayers = {
     "foil-etched-matte", "foil-etched-frost", "foil-etched-metal", "foil-etched-glitter",
     "foil-etched-bloom foil-bloom foil-band",
   ],
+  retro: ["foil-retro-wash foil-spectrum", "foil-bloom foil-band", "foil-mirror foil-band"],
+  rainbow: ["foil-rainbow-wash foil-spectrum", "foil-rainbow-arcs", "foil-rainbow-sheen foil-spectrum"],
+  double_rainbow: ["foil-wash-soft foil-spectrum", "foil-vertical-spectrum foil-beam-soft", "foil-bloom foil-band"],
+  halo: ["foil-pale foil-narrow", "foil-halo-bloom foil-bloom foil-narrow"],
+  confetti: ["foil-confetti-sweep foil-spectrum foil-band", "foil-bloom foil-band"],
+  oil_slick: ["foil-dark", "foil-oil-sweep foil-spectrum foil-narrow-soft"],
+  chocobo_track: ["foil-pale foil-band", "foil-bloom foil-band"],
 } as const;
 
 function foilRecipe(finish: Finish) {
@@ -156,7 +164,7 @@ function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
     scale: style.scale,
     translate: style.translate,
   });
-  if (overlay.dataset.cardFoil === "surge") {
+  if (overlay.dataset.cardFoil === "surge" || overlay.dataset.cardFoil === "rainbow") {
     overlay.style.setProperty("--foil-width", overlay.style.width);
   }
 }
@@ -335,7 +343,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
           key={paint.revision}
           ref={overlayRef}
           aria-hidden="true"
-          className={recipe === "standard" ? "card-foil-overlay foil-standard" : "card-foil-overlay"}
+          className={recipe === "surge" ? "card-foil-overlay" : `card-foil-overlay ${recipe === "standard" ? "foil-standard" : "foil-layered"}`}
           data-card-foil={finish}
           data-foil-motion={moving ? "moving" : "static"}
           style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}

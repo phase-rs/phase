@@ -51,7 +51,7 @@
 }
 
 /* Blend each layer with the card using the aligned overlay's geometry. */
-.card-foil-overlay:where([data-card-foil="fracture"], [data-card-foil="galaxy"], [data-card-foil="etched"]) {
+.card-foil-overlay:where(.foil-layered) {
   display: contents;
 }
 
@@ -78,7 +78,7 @@
 }
 
 .card-foil-overlay[data-card-foil="surge"]::before,
-:where(.card-foil-overlay:is([data-card-foil="surge"], [data-card-foil="fracture"], [data-card-foil="galaxy"], [data-card-foil="etched"])) > span {
+:where(.card-foil-overlay:is([data-card-foil="surge"], .foil-layered)) > span {
   inset: inherit;
   width: inherit;
   height: inherit;
@@ -349,6 +349,6 @@
 
 .foil-etched-bloom { --foil-layer-opacity: .15; }
 
-.card-foil-overlay:where([data-card-foil="fracture"], [data-card-foil="galaxy"], [data-card-foil="etched"]) > span {
+.card-foil-overlay:where(.foil-layered) > span {
   opacity: calc(var(--foil-layer-opacity, 1) * var(--foil-motion-opacity, 1));
 }
