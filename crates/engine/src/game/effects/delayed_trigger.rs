@@ -10,7 +10,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BattlefieldDepartureSourceContext, DelayedTrigger, GameState, TriggerSourceContext,
 };
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::zones::Zone;
 
 /// CR 603.7e + CR 400.7: The source context a delayed triggered ability created
@@ -248,7 +248,23 @@ pub fn resolve(
     // preference above stays for payloads that merely inherit a referent
     // (`ParentTarget`) instead of naming the set.
     let tracked_set_id = if uses_tracked_set {
-        if matches!(
+        if let Some(id) = effect_def
+            .effect
+            .zone_move_tracked_set_id()
+            .filter(|id| id.0 != 0)
+        {
+            // CR 706.3b + CR 603.7c: a captured result-table operand keeps
+            // the creating resolution's population through replacement choices.
+            Some(id)
+        } else if condition.returns_exiled_event_subject(&effect_def.effect) {
+            // CR 400.7j + CR 609.3: only this exile's arrival can return. A
+            // present empty set binds normally. Without a publication there
+            // is no move to perform when the timer fires.
+            if state.chain_tracked_set_id.is_none() {
+                *effect_def.effect = Effect::NoOp;
+            }
+            state.chain_tracked_set_id
+        } else if matches!(
             &*effect_def.effect,
             Effect::ChangeZone {
                 target: TargetFilter::SelfRef,
@@ -605,7 +621,7 @@ pub fn resolve(
     //
     // Scoped to the ParentTarget arm: the event-subject arm computes its own
     // pins inline against the same operative test (see below).
-    let creation_time_provenance = condition_uses_creation_time_provenance(&condition);
+    let creation_time_provenance = condition.uses_creation_time_provenance();
     // CR 603.7a + CR 603.10a: the battlefield departure a phase-delayed ability was created under,
     // if any — single authority for the "that many" freeze partition and the lookback stamp below.
     let creation_departure_event: Option<GameEvent> = creation_time_provenance
@@ -907,6 +923,20 @@ pub fn resolve(
     } else {
         None
     };
+    if uses_tracked_set && ability.reads_return_result.is_none() {
+        // Only this first instruction can name the creating mill. Each attack
+        // still supplies its own subject when the delayed ability fires.
+        delayed_ability
+            .effect
+            .for_each_quantity_expr_mut(&mut |expr| {
+                snapshot_quantity_leaves(expr, &|qty| {
+                    let (filter, cause) = qty.mill_graveyard_count()?;
+                    Some(crate::game::quantity::creating_mill_graveyard_count(
+                        state, ability, filter, cause,
+                    ))
+                });
+            });
+    }
     snapshot_parent_dependent_quantities_in_ability_chain(
         &mut delayed_ability,
         state,
@@ -928,18 +958,46 @@ pub fn resolve(
     delayed_ability.context.outer_declared_players =
         crate::game::targeting::live_declared_players(state, ability);
     delayed_ability.context.creation_illegal_referents = illegal;
-    // CR 400.7 + CR 603.7c: a delayed move of a tracked set's exiled members
-    // ("When that token leaves the battlefield, put the exiled card into your
-    // hand") affects only the objects exiled by the creating effect. A member
-    // that left exile and came back is a new object and is not affected, so pin
-    // each member to the incarnation it has now.
-    let target_pins = if target_pins.is_empty() {
-        tracked_set_id
-            .map(|real_id| tracked_exile_member_pins(state, &delayed_ability, real_id))
-            .unwrap_or_default()
-    } else {
-        target_pins
-    };
+    // CR 400.7 + CR 603.7c: bind the original objects while the creating
+    // resolution still knows their incarnations in the expected zone.
+    let target_pins = tracked_set_id
+        .and_then(|id| {
+            match &mut delayed_ability.effect {
+                Effect::Sacrifice {
+                    target,
+                    count: crate::types::ability::SacrificeSelection::EntireReferent,
+                    ..
+                } if matches!(
+                    condition,
+                    DelayedTriggerCondition::AtNextPhase { .. }
+                        | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+                ) && matches!(&*target, TargetFilter::TrackedSet { id: bound } if *bound == id) =>
+                {
+                    // CR 603.7c + CR 400.7: capture membership as well as incarnation.
+                    // A later publication can extend the same set in place.
+                    let members = tracked_member_pins(state, id, Zone::Battlefield);
+                    let filters = members
+                        .iter()
+                        .map(|pin| TargetFilter::SpecificObject { id: pin.object_id })
+                        .collect();
+                    *target = TargetFilter::TrackedSetFiltered {
+                        id,
+                        filter: Box::new(identity_filter(filters, TargetFilter::None)),
+                        caused_by: None,
+                    };
+                    Some(members)
+                }
+                Effect::ChangeZoneAll {
+                    origin: None | Some(Zone::Exile),
+                    target: TargetFilter::TrackedSet { id: bound },
+                    ..
+                } if *bound == id && target_pins.is_empty() => {
+                    Some(tracked_member_pins(state, id, Zone::Exile))
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or(target_pins);
     delayed_ability.set_target_incarnations_recursive(target_pins);
     delayed_ability.set_unpinned_targets(snapshot_targets);
     // CR 115.10a: the creation-time referents are not chosen targets; a
@@ -1075,34 +1133,55 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 400.7 + CR 603.7c: Incarnation pins for the members of the bound tracked
-/// set that currently sit in exile, when the delayed payload moves exactly that
-/// set out of exile. Empty for every other payload shape.
-fn tracked_exile_member_pins(
+/// CR 400.7 + CR 603.7c: capture the bound members in their expected zone.
+fn tracked_member_pins(
     state: &GameState,
-    delayed_ability: &ResolvedAbility,
     real_id: TrackedSetId,
-) -> Vec<crate::types::identifiers::ObjectIncarnationRef> {
-    let moves_bound_set_from_exile = matches!(
-        &delayed_ability.effect,
-        Effect::ChangeZoneAll {
-            origin: None | Some(Zone::Exile),
-            target: TargetFilter::TrackedSet { id },
-            ..
-        } if *id == real_id
-    );
-    if !moves_bound_set_from_exile {
-        return Vec::new();
-    }
+    zone: Zone,
+) -> Vec<ObjectIncarnationRef> {
     state
         .tracked_object_sets
         .get(&real_id)
         .into_iter()
         .flatten()
-        .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.zone == Zone::Exile)
-        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        .filter_map(|id| {
+            if zone == Zone::Exile {
+                if let Some(pin) = published_exile_arrival(state, real_id, *id) {
+                    return Some(pin);
+                }
+            }
+            state
+                .objects
+                .get(id)
+                .filter(|object| object.zone == zone)
+                .map(ObjectIncarnationRef::from_object)
+        })
         .collect()
+}
+
+/// CR 400.7j + CR 603.7c: a later instruction can move the member again before
+/// installation. Keep the object its producer exiled, even when that pin is stale.
+fn published_exile_arrival(
+    state: &GameState,
+    set: TrackedSetId,
+    member: ObjectId,
+) -> Option<ObjectIncarnationRef> {
+    if state.tracked_set_member_causes.get(&set)?.get(&member)?
+        != &crate::types::ability::ThisWayCause::Exiled
+    {
+        return None;
+    }
+    let origin = state.tracked_set_member_origins.get(&set)?.get(&member)?;
+    let departure = ObjectIncarnationRef::of(member, origin.departure_incarnation);
+    let record = state.incarnation_departure_record(departure)?;
+    // An exile action can be redirected. Check where this exact departure landed.
+    if origin.departed_from == Zone::Exile
+        || record.from_zone != Some(origin.departed_from)
+        || record.to_zone != Zone::Exile
+    {
+        return None;
+    }
+    record.recorded_zone_change_successor()
 }
 
 /// CR 108.3: the owner of the first object in `targets`.
@@ -1402,26 +1481,6 @@ fn concretize_event_subject_leaves(filter: &mut TargetFilter) {
             *other = TargetFilter::ParentTarget;
         }
         _ => {}
-    }
-}
-
-/// CR 603.7c: Only phase-delayed triggers lose their event subject between
-/// creation and firing. Event-based delayed triggers, including one-shot
-/// `WhenNextEvent`, must resolve `TriggeringSource` from the event that
-/// actually fires them.
-fn condition_uses_creation_time_provenance(condition: &DelayedTriggerCondition) -> bool {
-    match condition {
-        DelayedTriggerCondition::AtNextPhase { .. }
-        | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
-        | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
-        | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. } => true,
-        DelayedTriggerCondition::WhenLeavesPlay { .. }
-        | DelayedTriggerCondition::WhenDies { .. }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
-        | DelayedTriggerCondition::WhenEntersBattlefield { .. }
-        | DelayedTriggerCondition::WhenDiesOrExiled { .. }
-        | DelayedTriggerCondition::WhenNextEvent { .. }
-        | DelayedTriggerCondition::WheneverEvent { .. } => false,
     }
 }
 
@@ -1887,8 +1946,12 @@ fn parent_targets_filter(parent_targets: &[TargetRef]) -> TargetFilter {
         })
         .collect();
 
+    identity_filter(targets, TargetFilter::Any)
+}
+
+fn identity_filter(targets: Vec<TargetFilter>, empty: TargetFilter) -> TargetFilter {
     match targets.as_slice() {
-        [] => TargetFilter::Any,
+        [] => empty,
         [target] => target.clone(),
         _ => TargetFilter::Or { filters: targets },
     }
@@ -2048,11 +2111,18 @@ fn snapshot_quantity_expr(
     ability: &ResolvedAbility,
     first_instruction_amount: Option<i32>,
 ) {
+    snapshot_quantity_leaves(expr, &|qty| {
+        snapshot_quantity_ref(qty, state, ability, first_instruction_amount)
+    });
+}
+
+fn snapshot_quantity_leaves(
+    expr: &mut QuantityExpr,
+    snapshot: &dyn Fn(&QuantityRef) -> Option<i32>,
+) {
     match expr {
         QuantityExpr::Ref { qty } => {
-            if let Some(value) =
-                snapshot_quantity_ref(qty, state, ability, first_instruction_amount)
-            {
+            if let Some(value) = snapshot(qty) {
                 *expr = QuantityExpr::Fixed { value };
             }
         }
@@ -2060,22 +2130,22 @@ fn snapshot_quantity_expr(
         | QuantityExpr::ClampMin { inner, .. }
         | QuantityExpr::Multiply { inner, .. }
         | QuantityExpr::DivideRounded { inner, .. } => {
-            snapshot_quantity_expr(inner, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(inner, snapshot);
         }
         QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
             for e in exprs.iter_mut() {
-                snapshot_quantity_expr(e, state, ability, first_instruction_amount);
+                snapshot_quantity_leaves(e, snapshot);
             }
         }
         QuantityExpr::Difference { left, right } => {
-            snapshot_quantity_expr(left, state, ability, first_instruction_amount);
-            snapshot_quantity_expr(right, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(left, snapshot);
+            snapshot_quantity_leaves(right, snapshot);
         }
         QuantityExpr::UpTo { max } => {
-            snapshot_quantity_expr(max, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(max, snapshot);
         }
         QuantityExpr::Power { exponent, .. } => {
-            snapshot_quantity_expr(exponent, state, ability, first_instruction_amount);
+            snapshot_quantity_leaves(exponent, snapshot);
         }
         QuantityExpr::Fixed { .. } => {}
     }
@@ -3231,23 +3301,20 @@ mod tests {
     #[test]
     fn only_phase_delayed_conditions_use_creation_time_provenance() {
         let trigger = || Box::new(TriggerDefinition::new(TriggerMode::Taps));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
-        ));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::End,
-                player: PlayerId(0),
-                gate: Default::default(),
-                binding: Default::default(),
-            }
-        ));
-        assert!(condition_uses_creation_time_provenance(
-            &DelayedTriggerCondition::AtBeginningOfAddedPhase {
-                phase: Phase::BeginCombat,
-                entry: Some(ExtraPhaseId(1)),
-            }
-        ));
+        assert!(DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+            .uses_creation_time_provenance());
+        assert!(DelayedTriggerCondition::AtNextPhaseForPlayer {
+            phase: Phase::End,
+            player: PlayerId(0),
+            gate: Default::default(),
+            binding: Default::default(),
+        }
+        .uses_creation_time_provenance());
+        assert!(DelayedTriggerCondition::AtBeginningOfAddedPhase {
+            phase: Phase::BeginCombat,
+            entry: Some(ExtraPhaseId(1)),
+        }
+        .uses_creation_time_provenance());
         for condition in [
             DelayedTriggerCondition::WhenLeavesPlay {
                 object_id: ObjectId(1),
@@ -3274,7 +3341,7 @@ mod tests {
                 expiry: Default::default(),
             },
         ] {
-            assert!(!condition_uses_creation_time_provenance(&condition));
+            assert!(!condition.uses_creation_time_provenance());
         }
     }
 
@@ -8296,18 +8363,7 @@ mod attached_set_delayed_tests {
         assert!(ability.targets.is_empty());
     }
 
-    /// CR 608.2c + CR 603.7c: a delayed payload's SINGULAR creation-source
-    /// anaphor ("exile it", Fortune, Loyal Steed) keeps its own referent even
-    /// when an unrelated tracked set is the most recently published one. The
-    /// source-filtered binding must not be widened to that whole set: only a
-    /// payload that NAMES the published set (a plural anaphor, which the parser
-    /// emits as `TrackedSet`) reads it.
-    ///
-    /// Revert probe: reinstate a creation-time "no declared referent ⇒ whole
-    /// set" rewrite here and the payload becomes a bare `TrackedSet`, so the
-    /// `TrackedSetFiltered { filter: ParentTarget }` assertion flips.
-    #[test]
-    fn singular_source_anaphor_does_not_absorb_an_unrelated_tracked_set() {
+    fn fortune_attacks_with_prior_set() -> (GameState, ResolvedAbility, TrackedSetId) {
         let parsed = crate::parser::oracle::parse_oracle_text(
             "When Fortune enters, scry 2.\nWhenever Fortune attacks while saddled, at end of combat, exile it and up to one creature that saddled it this turn, then return those cards to the battlefield under their owner's control.\nSaddle 1",
             "Fortune, Loyal Steed",
@@ -8356,14 +8412,53 @@ mod attached_set_delayed_tests {
         // the globally latest one, never a publisher of this resolution.
         state.chain_tracked_set_id = None;
 
-        let ability = ResolvedAbility::new(
-            (*execute.effect).clone(),
-            vec![],
-            ObjectId(100),
-            PlayerId(0),
-        );
-        let mut events = Vec::new();
-        resolve(&mut state, &ability, &mut events).expect("the delayed trigger installs");
+        let fortune = attacker(&mut state, PlayerId(0));
+        state.current_trigger_event = Some(GameEvent::AttackersDeclared {
+            attacker_ids: vec![fortune],
+            defending_player: PlayerId(1),
+            attacks: vec![],
+            declaration_records: vec![],
+        });
+        let ability = ResolvedAbility::new((*execute.effect).clone(), vec![], fortune, PlayerId(0));
+        (state, ability, foreign_set)
+    }
+
+    #[test]
+    fn singular_source_anaphor_does_not_absorb_an_unrelated_tracked_set() {
+        let (mut state, ability, foreign_set) = fortune_attacks_with_prior_set();
+        assert!(matches!(
+            ability.effect,
+            Effect::CreateDelayedTrigger {
+                uses_tracked_set: false,
+                ..
+            }
+        ));
+        let foreign = state.tracked_object_sets[&foreign_set][0];
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+        let delayed = &state.delayed_triggers[0].ability;
+        assert!(matches!(
+            delayed.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(delayed.targets, [TargetRef::Object(ability.source_id)]);
+        assert_ne!(ability.source_id, foreign);
+    }
+
+    #[test]
+    fn legacy_singular_parent_target_with_set_demand_keeps_its_source_filter() {
+        let (mut state, mut ability, foreign_set) = fortune_attacks_with_prior_set();
+        let Effect::CreateDelayedTrigger {
+            uses_tracked_set, ..
+        } = &mut ability.effect
+        else {
+            panic!("expected Fortune's installer")
+        };
+        *uses_tracked_set = true;
+        resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
         let delayed = state.delayed_triggers[0].ability.clone();
         let Effect::ChangeZoneAll {

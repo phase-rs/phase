@@ -197,6 +197,7 @@ fn fate_of_the_flammable_others_branch_excludes_targeted_chooser() {
     let Effect::DamageEachPlayer {
         amount,
         player_filter,
+        ..
     } = &*others_branch.effect
     else {
         panic!(

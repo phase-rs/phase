@@ -707,6 +707,19 @@ fn resolve_pending_replacement(
             waiting_for,
         ));
     }
+    // CR 400.6 + CR 616.1: A spell sacrifice consult also queues the
+    // approved move until the rest of its payment has been consulted.
+    if super::casting_costs::spell_sacrifice_consult_awaits_replacement_choice(state) {
+        let action_event_start = events.len();
+        let waiting_for =
+            super::casting_costs::answer_spell_sacrifice_consult(state, events, operation)?;
+        return Ok(settle_replacement_choice_wait(
+            state,
+            events,
+            action_event_start,
+            waiting_for,
+        ));
+    }
     // CR 616.1: retire the answered prompt once, before any nested consultation.
     let placeholder = WaitingFor::Priority {
         player: state.active_player,
@@ -2028,6 +2041,14 @@ fn handle_replacement_choice_inner(
                 ProposedEvent::LifeGain { player_id, .. } => Some(player_id),
                 _ => None,
             });
+    // CR 609.3 + CR 614.6: whether this answer settles a token creation. Its
+    // replacements are settled before any of its batches is delivered, so a
+    // creation the answer prevents has delivered nothing; the Prevented arm
+    // publishes that, captured before `continue_replacement` consumes the record.
+    let parked_token_creation = state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::CreateToken { .. }));
     // CR 701.21a + CR 614.1: An inner graveyard move can have parked after a
     // sacrifice was accepted. The resumed payload is only a ZoneChange, so
     // capture the enclosing sacrifice before `continue_replacement` consumes
@@ -2656,21 +2677,13 @@ fn handle_replacement_choice_inner(
                 // does not prevent the turn-up), so there is nothing to apply on
                 // the post-replacement Execute path here.
                 ProposedEvent::TurnFaceUp { .. } => {}
-                // CR 701.3a + CR 616.1: Attach accepted after a replacement
-                // ordering choice (2+ "as it becomes attached, choose …"
-                // definitions on the same attachment). Unreachable today — the
-                // parser pool has exactly one `ReplacementEvent::Attached`
-                // producer (Psychic Paper) — but wired for correctness if a
-                // future card shares the class. `source_id` for the
-                // `EffectResolved` push is approximated as `attachment_id`:
-                // `ProposedEvent::Attach` doesn't carry the original ability's
-                // source, which only differs from the attachment for a
-                // non-Equip "attach ~ to" effect (e.g. a triggered ability on
-                // another permanent) — no such card has BOTH that shape AND a
-                // second Attached-event replacement to order against today.
+                // CR 701.3a + CR 616.1: the replay delivers the original
+                // member. Its operation owns the verdict even though the
+                // EffectResolved event uses the attachment as its source.
                 ProposedEvent::Attach {
                     attachment_id,
                     target_id,
+                    operation,
                     ..
                 } => {
                     if let Some(waiting_for) = crate::game::effects::attach::deliver_attach(
@@ -2678,6 +2691,8 @@ fn handle_replacement_choice_inner(
                         attachment_id,
                         target_id,
                         attachment_id,
+                        operation,
+                        None,
                         events,
                     ) {
                         state.waiting_for = waiting_for;
@@ -3301,6 +3316,13 @@ fn handle_replacement_choice_inner(
             // while the clause is actually installed.
             if state.pending_simultaneous_token_clause.is_some() {
                 super::replacement::abort_simultaneous_token_clause(state);
+            } else if parked_token_creation {
+                // CR 609.3: nothing was created, so the previous result must not read as this one's.
+                // Mirrors the synchronous Prevented arm of the token resolver
+                // (`token::resolve_with_host_override`). Reached today when Esix, Fractal Bloom's
+                // offer is accepted with no other creature to copy (an engine path; that offer
+                // itself is a known defect, #11498).
+                state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute
             // can keep the combat batch parked, but the gain has no answer

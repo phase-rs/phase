@@ -59,26 +59,23 @@ export function getCardImageSrcSetProps(
   src: string | null | undefined,
   explicitRungs?: ImageRungs,
 ): CardImageSrcSetProps | undefined {
-  if (!src) return undefined;
-  if (explicitRungs?.small && explicitRungs.normal) {
-    return {
-      srcSet:
-        `${explicitRungs.small} ${IMAGE_SIZE_WIDTHS.small}w, `
-        + `${explicitRungs.normal} ${IMAGE_SIZE_WIDTHS.normal}w`,
-      sizes: "auto, 200px",
-      loading: "lazy",
-      ...RUNG_INTRINSIC_SIZE,
-    };
-  }
-  const size = imageUrlSize(src);
-  // `art_crop` is a crop, not a scaled variant — its rungs are different images.
-  if (size === null || size === "art_crop") return undefined;
+  const rungs = cardImageRungs(src, explicitRungs);
+  if (!rungs) return undefined;
   return {
-    srcSet:
-      `${deriveImageUrl(src, "small")} ${IMAGE_SIZE_WIDTHS.small}w, `
-      + `${deriveImageUrl(src, "normal")} ${IMAGE_SIZE_WIDTHS.normal}w`,
+    srcSet: `${rungs.small} ${IMAGE_SIZE_WIDTHS.small}w, ${rungs.normal} ${IMAGE_SIZE_WIDTHS.normal}w`,
     sizes: "auto, 200px",
     loading: "lazy",
     ...RUNG_INTRINSIC_SIZE,
   };
+}
+
+/** The two offered URLs, in the same order used for responsive selection. */
+export function cardImageRungs(src: string | null | undefined, explicitRungs?: ImageRungs): Required<ImageRungs> | undefined {
+  if (!src) return undefined;
+  if (explicitRungs?.small && explicitRungs.normal) {
+    return { small: explicitRungs.small, normal: explicitRungs.normal };
+  }
+  const size = imageUrlSize(src);
+  if (size === null || size === "art_crop") return undefined;
+  return { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") };
 }

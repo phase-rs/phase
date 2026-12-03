@@ -61,6 +61,7 @@ fn assert_replicate_prompt(runner: &GameRunner, expected_ordinal: u32, expected_
     let AdditionalCost::Optional {
         cost,
         repeatability,
+        ..
     } = cost
     else {
         panic!("expected optional Replicate cost, got {cost:?}");
