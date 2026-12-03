@@ -61,3 +61,64 @@ fn finality_without_a_recipient_still_reduces_all_creatures() {
         );
     }
 }
+
+#[test]
+fn lilianas_scrounger_triggers_with_or_without_an_eligible_planeswalker() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::counter::CounterType;
+    use engine::types::zones::Zone;
+
+    let db = crate::support::shared_card_db().expect("Liliana of the Veil fixture");
+    for has_liliana in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        let scrounger = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Liliana's Scrounger",
+                3,
+                2,
+                "At the beginning of each end step, if a creature died this turn, you may put a loyalty counter on a Liliana planeswalker you control.",
+            )
+            .id();
+        let liliana = has_liliana
+            .then(|| scenario.add_real_card(P0, "Liliana of the Veil", Zone::Battlefield, db));
+        let bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Black, ManaType::Black, ManaType::Colorless]
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .to_vec(),
+        );
+
+        let mut runner = scenario.build();
+        let outcome = runner.cast(murder).target_objects(&[bear]).resolve();
+        outcome.assert_zone(&[bear], Zone::Graveyard);
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, scrounger);
+        runner.resolve_top();
+        if let Some(liliana) = liliana {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, source_id, .. }
+                    if source_id == scrounger
+            ));
+            let before = runner.state().objects[&liliana].counters[&CounterType::Loyalty];
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .unwrap();
+            assert_eq!(
+                runner.state().objects[&liliana].counters[&CounterType::Loyalty],
+                before + 1
+            );
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}

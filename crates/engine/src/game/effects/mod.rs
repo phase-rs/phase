@@ -9374,6 +9374,13 @@ pub(super) fn resolve_optional_effect_decision(
     resolve_optional_effect_decision_step(state, ability, choice, events, depth).map(|_| ())
 }
 
+/// CR 608.2d: accepting an optional counter placement retains its feasibility
+/// requirement through the subsequent recipient choice.
+pub(super) fn lower_accepted_optional_effect(ability: &mut ResolvedAbility) {
+    ability.accepted_optional = counters::awaits_resolution_recipient_choice(ability);
+    ability.optional = false;
+}
+
 fn resolve_optional_effect_decision_step(
     state: &mut GameState,
     mut ability: ResolvedAbility,
@@ -9465,7 +9472,11 @@ fn resolve_optional_effect_decision_step(
         );
     }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
-    ability.optional = false;
+    if choice == AutoMayChoice::Accept {
+        lower_accepted_optional_effect(&mut ability);
+    } else {
+        ability.optional = false;
+    }
     // CR 608.2c: the enclosing repeat driver owns progression. This answer
     // performs only its current iteration, retaining optionality on the parent.
     ability.repeat_until = None;
@@ -11304,6 +11315,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
+        accepted_optional: _, // resolution-only acceptance
         unless_pay,
         modal,
         mode_abilities,
@@ -16264,6 +16276,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
+        accepted_optional: _,            // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
         instruction_join: _, // CR 608.2c instruction-identity marker, read only by the instruction scope
@@ -18095,16 +18108,22 @@ pub(super) fn publish_settled_mill_to_continuation_reader(
     }
 }
 
-/// CR 608.2d: the objects a parked untargeted `TargetOnly` choice ("choose a
-/// creature you control") may pick NOW, when that choice owns the open
+/// CR 608.2d: the objects a parked untargeted choice or counter placement
+/// may pick now, when that instruction owns the open
 /// `ChooseFromZoneChoice` prompt. The candidates stored on the prompt were
 /// scanned when it was raised; objects can leave or change controller while it
 /// is open (CR 800.4a: a player who leaves the game takes the objects they own,
 /// and control effects they owned end), and a player can't choose an illegal or
 /// impossible option. `None` when the open prompt is not such a choice.
 pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Option<Vec<ObjectId>> {
-    let (chain, target) = open_resolution_object_choice(state)?;
-    Some(resolution_choice_candidates(state, chain, target, |_| true))
+    let chain = open_resolution_object_choice(state)?;
+    match &chain.effect {
+        Effect::TargetOnly { target } => {
+            Some(resolution_choice_candidates(state, chain, target, |_| true))
+        }
+        Effect::PutCounter { .. } => Some(counters::resolution_recipient_candidates(state, chain)),
+        _ => None,
+    }
 }
 
 /// CR 109.5 + CR 608.2c + CR 800.4a: the player an open resolution-time object
@@ -18118,7 +18137,12 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
 pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     state: &mut GameState,
 ) -> Option<PlayerId> {
-    open_resolution_object_choice(state)?;
+    let chain = open_resolution_object_choice(state)?;
+    // CR 608.2c: a scoped placement asks that seat, even when another player
+    // controls the resolving ability.
+    if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
+        return None;
+    }
     rebind_parked_ability_to_live_controller(state, |state| {
         Some(
             state
@@ -18146,15 +18170,17 @@ fn rebind_parked_ability_to_live_controller(
     Some(live)
 }
 
-fn open_resolution_object_choice(state: &GameState) -> Option<(&ResolvedAbility, &TargetFilter)> {
+fn open_resolution_object_choice(state: &GameState) -> Option<&ResolvedAbility> {
     if !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }) {
         return None;
     }
     let chain = &state.active_ability_continuation_frame()?.pending.chain;
-    let Effect::TargetOnly { target } = &chain.effect else {
-        return None;
+    let awaits_choice = match &chain.effect {
+        Effect::TargetOnly { .. } => awaits_resolution_object_choice(chain),
+        Effect::PutCounter { .. } => counters::awaits_resolution_recipient_choice(chain),
+        _ => false,
     };
-    awaits_resolution_object_choice(chain).then_some((chain.as_ref(), target))
+    awaits_choice.then_some(chain.as_ref())
 }
 
 /// CR 608.2c + CR 608.2d: once its resolution-time object choice is answered,

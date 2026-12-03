@@ -2171,8 +2171,9 @@ pub(super) fn awaits_resolution_recipient_choice(ability: &ResolvedAbility) -> b
         && super::awaits_resolution_object_choice(ability)
 }
 
-/// CR 608.2d + CR 614.17b: the objects a resolution-time counter placement
-/// can choose, including the mandatory prohibitions on the proposed placement.
+/// CR 608.2d + CR 614.17b: optional counter placements require a recipient
+/// that can receive the counters. CR 609.3: mandatory placements still choose
+/// a recipient so later instructions can affect it even if the placement fails.
 pub(super) fn resolution_recipient_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2185,6 +2186,9 @@ pub(super) fn resolution_recipient_candidates(
     else {
         return Vec::new();
     };
+    if !ability.optional && ability.optional_for.is_none() && !ability.accepted_optional {
+        return super::resolution_choice_candidates(state, ability, target, |_| true);
+    }
     let counter_count = counter_addition_quantity(state, ability, count);
     let prohibitions = replacement::CounterPlacementProhibitions::active(state);
     super::resolution_choice_candidates(state, ability, target, |id| {

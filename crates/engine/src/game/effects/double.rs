@@ -398,6 +398,7 @@ mod tests {
             may_trigger_origin: None,
             optional_targeting: false,
             optional: false,
+            accepted_optional: false,
             optional_player: None,
             optional_for: None,
             multi_target: None,

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ResolvedAbility gains accepted_optional (CR 608.2d): an accepted optional counter placement carries its can-receive-counters requirement into the resolution-time recipient prompt. An older peer defaults it to false and offers recipients that can't get counters (Orzhov Advokist, Agitator Ant)."
+}
