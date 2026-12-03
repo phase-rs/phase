@@ -1190,6 +1190,7 @@ face = [
   { key = "kiora, sovereign of the deep", class = "wrong_object", clauses = ["You may cast a spell with mana value less than X from among them without paying its mana cost.", "Put the rest on the bottom of your library in a random order."] },
   { key = "kiora, the tide's fury", class = "wrong_duration", clauses = ["Prevent all damage that would be dealt to and dealt by that permanent until your next turn."] },
   { key = "kirtar's desire", class = "wrong_object", clauses = ["Threshold — Enchanted creature can't block as long as there are seven or more cards in your graveyard."] },
+  { key = "kitesail larcenist", class = "other", clauses = ["For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with \"{T}, Sacrifice this artifact: Add one mana of any color\" and lose all other abilities."] },
   { key = "kitesail skirmisher", class = "target_wrong", clauses = ["Whenever this creature attacks, another target creature attacking the same player or planeswalker gains flying until end of turn."] },
   { key = "kithkin armor", class = "wrong_object", clauses = ["Sacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage."] },
   { key = "kitsune mystic", class = "wrong_object", clauses = ["At the beginning of the end step, if this creature is enchanted by two or more Auras, flip it."] },

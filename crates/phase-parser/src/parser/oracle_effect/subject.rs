@@ -5410,6 +5410,34 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
     }
 }
 
+/// CR 608.2c: True when the trigger subject names a player rather than an
+/// object — bare `Player` ("Whenever a player attacks you") or a typed filter
+/// with no type filters but a controller ref ("Whenever an opponent …"). A
+/// player anaphor in that trigger's body names the triggering player. Single
+/// authority shared by the "they" pronoun, the "that player's library" filter,
+/// and the attach-recipient anaphor.
+pub(super) fn trigger_subject_is_player(ctx: &ParseContext) -> bool {
+    match &ctx.subject {
+        Some(TargetFilter::Typed(tf)) => tf.type_filters.is_empty() && tf.controller.is_some(),
+        Some(TargetFilter::Player) => true,
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 702.5d: The player an attach recipient "that player" names
+/// ("Whenever a player attacks you, you may attach this Aura to that player",
+/// Archnemesis). The relative-player scope binding comes first; otherwise a
+/// player trigger subject names the triggering player.
+///
+/// Returns only `TriggeringPlayer`, the one player host the attach resolver
+/// reads from the resolving trigger; every other binding yields `None` so the
+/// caller keeps its established recipient parse.
+pub(super) fn attach_player_anaphor(ctx: &ParseContext) -> Option<TargetFilter> {
+    let anaphor = relative_player_scope_anaphor_filter(ctx)
+        .or_else(|| trigger_subject_is_player(ctx).then_some(TargetFilter::TriggeringPlayer))?;
+    matches!(anaphor, TargetFilter::TriggeringPlayer).then_some(anaphor)
+}
+
 fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> TargetFilter {
     // CR 608.2c + CR 611.2c: an iterated-player frame (a fan-out vote body, an
     // each-player or each-upkeep scope) is the referent of a bare "they" unless
@@ -5451,10 +5479,7 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
     }
     match &ctx.subject {
         // Player-type trigger subject: no type_filters, has controller ref
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
+        _ if trigger_subject_is_player(ctx) => TargetFilter::TriggeringPlayer,
         // Object-type trigger subject: the trigger's SOURCE is "they" only when no
         // nearer antecedent exists.
         //

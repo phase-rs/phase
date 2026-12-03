@@ -3020,9 +3020,16 @@ pub(super) fn parse_targeted_action_ast(
         // CR 115.1 + Whitemane Lion ruling: Use `parse_target_with_syntax` so
         // the "target"-keyword vs descriptor discriminator flows back from
         // this parse alone, with no cross-clause residue to clear.
-        let (mut target, target_syntax, _count_for_shape) = match counted_return {
-            Some((target, c)) => (target, TargetSyntax::TargetKeyword, c),
-            None => {
+        let condition_pool = super::intervening_if_return_pool(target_text, ctx);
+        let returns_condition_pool = condition_pool.is_some();
+        let (mut target, target_syntax, _count_for_shape) = match (counted_return, condition_pool) {
+            (Some((target, c)), _) => (target, TargetSyntax::TargetKeyword, c),
+            (None, Some(pool)) => (
+                pool,
+                TargetSyntax::Descriptor,
+                QuantityExpr::Fixed { value: 0 },
+            ),
+            (None, None) => {
                 // CR 400.7j + CR 608.2c + CR 608.2d: "return the other to the
                 // battlefield tapped" immediately after this ability's OWN
                 // cost-paid exile choice (Coin of Fate). "The other" is the
@@ -3122,6 +3129,7 @@ pub(super) fn parse_targeted_action_ast(
         // when the printed phrase is singular. Lower it through the existing
         // set-wide ChangeZoneAll path so copied ETB abilities return every card.
         let is_mass = is_mass
+            || returns_condition_pool
             || count.is_some()
             || (returns_to_hand && matches!(&target, TargetFilter::ExiledBySource));
         let origin = super::infer_origin_zone(rest_lower)
@@ -3152,7 +3160,7 @@ pub(super) fn parse_targeted_action_ast(
         // stamp when `parse_type_phrase_folding` did not already capture the origin zone
         // itself ("... creature card from your graveyard" parses the zone + owner
         // inline) — re-stamping an already-zoned filter would double-scope it.
-        let target = if target.extract_in_zone().is_none() {
+        let target = if !returns_condition_pool && target.extract_in_zone().is_none() {
             super::add_inferred_origin_constraints_to_target(target, origin, rest_lower)
         } else {
             target
@@ -9549,6 +9557,16 @@ fn parse_attach_recipient<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetF
         {
             return (bound, &trimmed[lower.len()..]);
         }
+        // CR 608.2c + CR 702.5d + CR 508.3e: a "that player" host names the
+        // player the trigger is about — an Aura that can enchant a player is
+        // attached to that player ("Whenever a player attacks you, you may
+        // attach this Aura to that player", Archnemesis). Without a player
+        // referent the phrase keeps its established recipient parse.
+        if parse_that_player_attach_recipient(lower.trim()).is_ok() {
+            if let Some(player) = super::subject::attach_player_anaphor(ctx) {
+                return (player, &trimmed[lower.len()..]);
+            }
+        }
     }
     (target, rest)
 }
@@ -9571,6 +9589,16 @@ fn parse_gendered_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
 
 fn parse_neuter_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
     all_consuming(|i| parse_word_bounded(i, "it")).parse(input)
+}
+
+/// The whole-phrase "that player" attach recipient (an optional sentence-final
+/// period is tolerated, as the recipient text may carry it).
+fn parse_that_player_attach_recipient(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(terminated(
+        |i| parse_word_bounded(i, "that player"),
+        opt(tag(".")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 301.5: Resolve an Attach effect's `attachment` argument.
@@ -14271,12 +14299,10 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
         return TargetFilter::TriggeringPlayer;
     }
 
-    match &ctx.subject {
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
-        _ => TargetFilter::ParentTarget,
+    if super::subject::trigger_subject_is_player(ctx) {
+        TargetFilter::TriggeringPlayer
+    } else {
+        TargetFilter::ParentTarget
     }
 }
 
@@ -23695,6 +23721,59 @@ mod tests {
                     count: AttachCardinality::One
                 },
             }
+        );
+    }
+
+    /// CR 608.2c + CR 702.5d: "that player" in a player-subject attack trigger
+    /// is the attacking player, so the Aura's host is `TriggeringPlayer` — not
+    /// the object-only `ParentTarget` it used to fall through to.
+    #[test]
+    fn archnemesis_attaches_to_the_attacking_player() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Enchant opponent\nWhenever you attack enchanted player, that player loses 2 life. You draw a card and gain 2 life.\nWhenever a player attacks you, you may attach this Aura to that player.",
+            "Archnemesis",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let drain = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Archnemesis attack-enchanted-player execute");
+        assert!(
+            matches!(
+                &*drain.effect,
+                Effect::LoseLife {
+                    target: Some(TargetFilter::DefendingPlayer {
+                        reading: AttackRelationReading::AsDeclared
+                    }),
+                    ..
+                }
+            ),
+            "first trigger unchanged, got {:?}",
+            drain.effect
+        );
+
+        let attach_trigger = &parsed.triggers[1];
+        assert!(
+            attach_trigger.optional,
+            "\"you may\" makes the attach optional"
+        );
+        let attach = attach_trigger
+            .execute
+            .as_deref()
+            .expect("Archnemesis attacks-you execute");
+        assert!(
+            matches!(
+                &*attach.effect,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: TargetFilter::TriggeringPlayer,
+                    ..
+                }
+            ),
+            "got {:?}",
+            attach.effect
         );
     }
 

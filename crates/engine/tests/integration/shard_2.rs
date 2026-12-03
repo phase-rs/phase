@@ -301,6 +301,7 @@ mod coin_flip_branch_targets;
 mod coin_flip_until_loss_loop;
 mod coin_of_fate;
 mod colfenor_the_last_yew;
+mod colfenors_urn;
 mod collect_evidence_effect_resolution;
 mod collect_evidence_self;
 mod collector_ouphe_mana_ability_prohibition;
