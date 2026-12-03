@@ -9,13 +9,13 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
     CombatDamageScope, ContinuousModification, ControllerRef, CopyTargetPurpose,
-    DamageModification, DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope,
-    DrawReplacementScope, Duration, Effect, EffectScope, EntryAttackDestination,
-    ManaSpendPermission, PermissionGrantee, PlayerFilter, PostReplacementContinuation,
-    PreventionAmount, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
-    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ResolvedAbility, RoundingMode, ShieldKind, SplitDamagePortion, TapStateChange,
-    TargetFilter, TargetRef,
+    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
+    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
+    EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
+    PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
+    QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
+    ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -3647,7 +3647,7 @@ fn redirect_damage_event(
                         source_name: source_name.clone(),
                         source_incarnation,
                         context: None,
-                        already_gated: false,
+                        gate: DamagePortionGate::Pending,
                     });
                     return if remaining_amount == 0 {
                         ApplyResult::Prevented

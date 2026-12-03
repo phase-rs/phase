@@ -16,7 +16,7 @@ use crate::game::replacement;
 use crate::game::sba;
 use crate::game::triggers;
 use crate::game::turns;
-use crate::types::ability::{DamageContextSnapshot, ShieldKind, TargetRef};
+use crate::types::ability::{DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -3553,9 +3553,12 @@ fn drain_combat_lifelink(
         // and the answer's resume fires them (`resume_combat_damage_replacements`,
         // whose `replacement` is `None` here, re-enters this drain with nothing
         // else owed).
-        if let BatchRiderDrainOutcome::Paused { published_entries } =
-            fire_batch_prevention_riders(state, &prevention_tally, false, &mut record.batch_events)
-        {
+        if let BatchRiderDrainOutcome::Paused { published_entries } = fire_batch_prevention_riders(
+            state,
+            &prevention_tally,
+            DamageBatchOrigin::BatchInstruction,
+            &mut record.batch_events,
+        ) {
             if state.game_end.is_none() {
                 record.prevention_tally = prevention_tally
                     .into_iter()
@@ -3675,7 +3678,7 @@ fn aggregate_prevention_definition(
 pub(crate) fn fire_batch_prevention_riders(
     state: &mut GameState,
     prevention_tally: &[PreventedDamageEntry],
-    attribute_to_dealer: bool,
+    origin: DamageBatchOrigin,
     events: &mut Vec<GameEvent>,
 ) -> BatchRiderDrainOutcome {
     // CR 615.13 + CR 120.3: the tally arrives sorted with each shield's entries
@@ -3707,14 +3710,14 @@ pub(crate) fn fire_batch_prevention_riders(
         // `ReplacementId`. Publish the aggregate application and resolve the
         // group without dispatch. Sourceless like any floating prevention.
         if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-            push_prevented_events(group, ObjectId(0), attribute_to_dealer, events);
+            push_prevented_events(group, ObjectId(0), origin, events);
             continue;
         }
         let rid = group[0].key.as_replacement_id();
 
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
-            push_prevented_events(group, rid.source, attribute_to_dealer, events);
+            push_prevented_events(group, rid.source, origin, events);
             continue;
         }
 
@@ -3753,7 +3756,7 @@ pub(crate) fn fire_batch_prevention_riders(
         // publish here like every other shield (the applier suppresses its
         // per-portion emit inside a batch), so one application covering
         // several simultaneous portions is one trigger, not one per portion.
-        push_prevented_events(group, rid.source, attribute_to_dealer, events);
+        push_prevented_events(group, rid.source, origin, events);
 
         // CR 615.5: Resolve the prevention's additional effect ("for each 1
         // damage prevented this way, create a token"). Stamp the aggregate
@@ -3818,7 +3821,7 @@ pub(crate) fn fire_batch_prevention_riders(
 fn push_prevented_events(
     group: &[PreventedDamageEntry],
     shield_host: ObjectId,
-    attribute_to_dealer: bool,
+    origin: DamageBatchOrigin,
     events: &mut Vec<GameEvent>,
 ) {
     for entry in group {
@@ -3830,7 +3833,7 @@ fn push_prevented_events(
             continue;
         }
         let source_id = match entry.damage_source {
-            Some(source) if attribute_to_dealer => source,
+            Some(source) if !matches!(origin, DamageBatchOrigin::BatchInstruction) => source,
             _ => shield_host,
         };
         events.push(GameEvent::DamagePrevented {

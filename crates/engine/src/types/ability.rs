@@ -2032,24 +2032,60 @@ pub struct DeferredDamageChoice {
     pub auto_choice_tail: Option<crate::types::game_state::ReplacementAutoChoiceTail>,
 }
 
-/// CR 120.3f + CR 702.15e: one simultaneous life gain for one source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SplitLifelinkSource {
-    pub source: ObjectId,
-    pub incarnation: Option<u64>,
-    pub controller: PlayerId,
-    pub delivered: u32,
-}
-
 /// CR 101.4 + CR 616.1: lifelink results already offered or still owed by a
 /// noncombat damage batch whose replacements produced multiple portions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitLifelinkResults {
-    pub remaining: Vec<SplitLifelinkSource>,
+    pub remaining: Vec<crate::types::game_state::PendingLifelinkGain>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub awaiting: Option<SplitLifelinkSource>,
+    pub awaiting: Option<PlayerId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub staged: Vec<crate::types::game_state::PendingLifelinkGain>,
+}
+
+/// Where a batch came from determines how it reports prevented damage and
+/// whether it owes an ability completion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamageBatchOrigin {
+    #[default]
+    BatchInstruction,
+    IndividualDamageInstruction,
+    InternalDamage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifelink_credit: Option<crate::types::game_state::PendingLifelinkGain>,
+    },
+}
+
+/// CR 120.4a: A cap-capable instruction partitions its intrinsic excess once,
+/// after the original replacement choices and before the damage results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamageExcessPhase {
+    #[default]
+    Ordinary,
+    RequiresPartition,
+    Partitioned,
+}
+
+/// CR 702.15e: Split damage results must be gathered once per source, even
+/// if a replacement effect prevents one of the resulting portions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamageBatchSplit {
+    #[default]
+    Intact,
+    Split,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageBatchSchedule {
+    pub origin: DamageBatchOrigin,
+    pub excess: DamageExcessPhase,
+    pub split: DamageBatchSplit,
+}
+
+impl DamageBatchSchedule {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// CR 616.1 + CR 615.5: a parked two-phase damage batch's outstanding work besides its
@@ -2079,24 +2115,11 @@ pub struct ParkedDamageBatch {
     /// many pauses it spans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prevention_tally: Vec<crate::types::game_state::PreventedDamageEntry>,
-    /// Damage moved from the per-event resolver keeps its prevention attribution.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub prevention_uses_dealer: bool,
+    #[serde(default, skip_serializing_if = "DamageBatchSchedule::is_default")]
+    pub schedule: DamageBatchSchedule,
     /// CR 616.1: context of the exact portion whose answer this batch awaits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaited_context: Option<NamedDamageSource>,
-    /// CR 120.4b: the owner had live capped redirection when it opened.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub capped_owner: bool,
-    /// CR 702.15e: whether the damage event gained another portion during replacement.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub split_occurred: bool,
-    /// CR 120.4a: the owner already partitioned its intrinsic excess, if any.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub excess_prepared: bool,
-    /// An internal damage step has no original ability instruction to complete.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub internal_step: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifelink: Option<SplitLifelinkResults>,
 }
@@ -2110,6 +2133,20 @@ pub struct EventOutcomes {
     pub losers: Vec<PlayerId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub winners: Vec<PlayerId>,
+}
+
+/// Whether the portion has passed the pre-replacement damage gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamagePortionGate {
+    #[default]
+    Pending,
+    Passed,
+}
+
+impl DamagePortionGate {
+    fn is_pending(&self) -> bool {
+        *self == Self::Pending
+    }
 }
 
 /// CR 614.9 + CR 614.5: the part of a portion a capped redirect ("The next 1 damage that would be
@@ -2131,8 +2168,8 @@ pub struct SplitDamagePortion {
     pub source_incarnation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<NamedDamageSource>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub already_gated: bool,
+    #[serde(default, skip_serializing_if = "DamagePortionGate::is_pending")]
+    pub gate: DamagePortionGate,
 }
 
 fn is_zero_i32(value: &i32) -> bool {

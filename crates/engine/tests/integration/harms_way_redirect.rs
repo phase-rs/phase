@@ -12,8 +12,8 @@ use engine::game::effects::deal_damage;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityKind, ControllerRef, DamageRedirectTarget, Effect, QuantityExpr, ResolvedAbility,
-    TargetFilter, TargetRef,
+    AbilityKind, ControllerRef, DamageKindFilter, DamageRedirectTarget, Effect, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -471,7 +471,7 @@ fn answer_partial_redirect(
     source: ObjectId,
     wall: ObjectId,
     life_before: i32,
-    is_combat: bool,
+    kind: DamageKindFilter,
 ) {
     let WaitingFor::ReplacementChoice {
         player, candidates, ..
@@ -504,6 +504,7 @@ fn answer_partial_redirect(
         WaitingFor::Priority { .. }
     ));
     assert!(runner.state().stack.is_empty());
+    let is_combat = kind == DamageKindFilter::CombatOnly;
     let prevention_source = if is_combat { prevention_host } else { source };
     assert!(result.events.iter().any(|event| matches!(
         event,
@@ -556,7 +557,13 @@ fn partial_redirect_preserves_the_spell_recipients_replacement_choice() {
         .unwrap();
     strike_commit.resolve();
 
-    answer_partial_redirect(&mut runner, strike, wall, life_before, false);
+    answer_partial_redirect(
+        &mut runner,
+        strike,
+        wall,
+        life_before,
+        DamageKindFilter::NoncombatOnly,
+    );
     assert_eq!(runner.state().objects[&strike].zone, Zone::Graveyard);
 }
 
@@ -590,7 +597,13 @@ fn partial_redirect_preserves_the_combat_recipients_replacement_choice_after_loa
         serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
     let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
     let mut runner = GameRunner::from_state(restored.into_game_state().unwrap());
-    answer_partial_redirect(&mut runner, attacker, wall, life_before, true);
+    answer_partial_redirect(
+        &mut runner,
+        attacker,
+        wall,
+        life_before,
+        DamageKindFilter::CombatOnly,
+    );
 }
 
 const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
@@ -717,6 +730,210 @@ const PARIAH: &str = "Enchant creature\nAll damage that would be dealt to you is
 const PHIAL: &str = "If you would draw a card while you have no cards in hand, draw two cards instead.\nIf you would gain life while you have 5 or less life, you gain twice that much life instead.\n{T}: Add one mana of any color.";
 const CONSTRICTOR: &str = "If one or more counters would be put on an artifact or creature you control, that many plus one of each of those kinds of counters are put on that permanent instead.\nIf you would get one or more counters, you get that many plus one of each of those kinds of counters instead.";
 const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
+
+const VAMPIRE_NIGHTHAWK: &str = "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)";
+const DAYBREAK_CHAPLAIN: &str =
+    "Lifelink (Damage dealt by this creature also causes you to gain that much life.)";
+const PIT_FIGHT: &str = "Target creature you control fights another target creature. (Each deals damage equal to its power to the other.)";
+
+fn pass_to_redirect_seat(runner: &mut GameRunner, seat: PlayerId) {
+    for _ in 0..3 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player } if player == seat => return,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            ref other => panic!("unexpected prompt before {seat:?} received priority: {other:?}"),
+        }
+    }
+    panic!("{seat:?} never received priority");
+}
+
+fn gain_at_order_prompt(runner: &GameRunner, player: PlayerId) -> u32 {
+    use engine::types::proposed_event::ProposedEvent;
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ReplacementChoice { player: chooser, .. } if chooser == player),
+        "expected the gain-order choice for {player:?}, got {:?}",
+        runner.state().waiting_for
+    );
+    let pending = runner.state().pending_replacement.as_ref().unwrap();
+    let ProposedEvent::LifeGain {
+        player_id, amount, ..
+    } = pending.proposed
+    else {
+        panic!("the order choice must be for a life gain");
+    };
+    assert_eq!(player_id, player);
+    amount
+}
+
+/// CR 104.3a + CR 120.4b + CR 120.4c + CR 702.15b: a player can concede
+/// during the gain choice. Damage already dealt to that player still counts
+/// toward the gain, although the departed player cannot lose life from it.
+#[test]
+fn partial_redirect_keeps_the_committed_hit_after_its_recipient_concedes() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 0);
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 5);
+    let nighthawk = scenario
+        .add_creature(P0, "Vampire Nighthawk", 2, 3)
+        .from_oracle_text_with_keywords(&["Flying", "Deathtouch", "Lifelink"], VAMPIRE_NIGHTHAWK)
+        .id();
+    let chaplain = scenario
+        .add_creature(P1, "Daybreak Chaplain", 1, 3)
+        .from_oracle_text_with_keywords(&["Lifelink"], DAYBREAK_CHAPLAIN)
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let prey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let phial = scenario
+        .add_artifact_from_oracle(P0, "Phial of Galadriel", PHIAL)
+        .id();
+    scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
+    let mut runner = scenario.build();
+
+    runner.cast(growth).target_object(nighthawk).resolve();
+    pass_to_redirect_seat(&mut runner, P1);
+    let shield = runner.cast(harms_way).target_player(P2).resolve();
+    assert!(
+        matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == P1 && options.contains(&nighthawk))
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: nighthawk })
+        .unwrap();
+    pass_to_redirect_seat(&mut runner, P0);
+    let fight = runner
+        .cast(prey)
+        .target_objects(&[nighthawk, chaplain])
+        .resolve();
+    let mut events = fight.events().to_vec();
+    assert_eq!(gain_at_order_prompt(&runner, P0), 5);
+
+    let mut runner = reload_redirect(&runner);
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P2 })
+            .unwrap()
+            .events,
+    );
+    assert!(!engine::game::players::is_alive(runner.state(), P2));
+    assert_eq!(gain_at_order_prompt(&runner, P0), 5);
+    events.extend(choose_real_gain(&mut runner, P0, phial));
+    assert_eq!(runner.life(P0), 16);
+    let hits: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|record| record.source_id == nighthawk)
+        .map(|record| (record.target.clone(), record.amount))
+        .collect();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.contains(&(TargetRef::Player(P2), 2)));
+    assert!(hits.contains(&(TargetRef::Object(chaplain), 3)));
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Player(P2), amount: 2, .. } if *source_id == nighthawk
+    )).count(), 1);
+    assert!(!events.iter().any(|event| matches!(event,
+        GameEvent::LifeChanged { player_id: P2, amount, .. } if *amount < 0
+    )));
+    assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
+}
+
+/// CR 104.3a + CR 101.4 + CR 702.15e: a staged gain does not outlive its
+/// recipient while the surviving player's later gain choice is pending.
+#[test]
+fn partial_redirect_discards_a_staged_gain_for_a_departed_player() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 0);
+    scenario.at_phase(Phase::PreCombatMain);
+    let nighthawk = scenario
+        .add_creature(P0, "Vampire Nighthawk", 2, 3)
+        .from_oracle_text_with_keywords(&["Flying", "Deathtouch", "Lifelink"], VAMPIRE_NIGHTHAWK)
+        .id();
+    let chaplain = scenario
+        .add_creature(P2, "Daybreak Chaplain", 1, 3)
+        .from_oracle_text_with_keywords(&["Lifelink"], DAYBREAK_CHAPLAIN)
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let fight = scenario
+        .add_spell_to_hand_from_oracle(P2, "Pit Fight", true, PIT_FIGHT)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P2, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let doublers = [P0, P2].map(|player| {
+        scenario.add_enchantment_from_oracle(player, "Leyline of Hope", LEYLINE_OF_HOPE);
+        scenario
+            .add_creature(player, "Rhox Faithmender", 1, 5)
+            .from_oracle_text_with_keywords(&["Lifelink"], RHOX_FAITHMENDER)
+            .id()
+    });
+    let mut runner = scenario.build();
+
+    runner.cast(growth).target_object(nighthawk).resolve();
+    pass_to_redirect_seat(&mut runner, P2);
+    let shield = runner.cast(harms_way).target_player(P1).resolve();
+    assert!(
+        matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == P2 && options.contains(&nighthawk))
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: nighthawk })
+        .unwrap();
+    pass_to_redirect_seat(&mut runner, P2);
+    runner
+        .cast(fight)
+        .target_objects(&[chaplain, nighthawk])
+        .resolve();
+    assert_eq!(gain_at_order_prompt(&runner, P0), 5);
+    let mut events = choose_real_gain(&mut runner, P0, doublers[0]);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(gain_at_order_prompt(&runner, P2), 1);
+
+    let mut runner = reload_redirect(&runner);
+    events.extend(
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .unwrap()
+            .events,
+    );
+    assert!(!engine::game::players::is_alive(runner.state(), P0));
+    assert_eq!(gain_at_order_prompt(&runner, P2), 1);
+    events.extend(choose_real_gain(&mut runner, P2, doublers[1]));
+    let gains: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id, amount, ..
+            } if *amount > 0 => Some((*player_id, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gains, [(P2, 3)]);
+    assert_eq!(runner.life(P1), 18);
+    assert_eq!(runner.life(P2), 23);
+    assert_eq!(runner.state().objects[&fight].zone, Zone::Graveyard);
+}
 
 fn reload_redirect(runner: &GameRunner) -> GameRunner {
     let encoded =
