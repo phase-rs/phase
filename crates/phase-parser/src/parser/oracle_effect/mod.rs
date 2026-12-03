@@ -35442,22 +35442,26 @@ fn chain_source_becomes_attachment(clauses: &[ClauseIr]) -> bool {
 
 /// CR 400.7j: the most recent emitted clause put a card onto the battlefield.
 fn prior_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
+    matches!(
+        prior_emitted_effect(clauses),
+        Some(
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            } | Effect::Dig {
+                destination: Some(Zone::Battlefield),
+                ..
+            }
+        )
+    )
+}
+
+fn prior_emitted_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
     clauses
         .iter()
         .rev()
         .find(|c| !matches!(c.disposition, ClauseDisposition::Continue { .. }))
-        .is_some_and(|c| {
-            matches!(
-                &c.parsed.effect,
-                Effect::ChangeZone {
-                    destination: Zone::Battlefield,
-                    ..
-                } | Effect::Dig {
-                    destination: Some(Zone::Battlefield),
-                    ..
-                }
-            )
-        })
+        .map(|c| &c.parsed.effect)
 }
 
 /// The player-declaring clauses of one chain being parsed, by clause index, with
@@ -56957,6 +56961,19 @@ fn parse_effect_chain_ir_body(
             // chain is attachable, so the pronoun cannot name the chosen target.
             source_becomes_attachment_in_chain: chain_source_becomes_attachment(builder.clauses()),
             prior_clause_moves_to_battlefield: prior_clause_moves_to_battlefield(builder.clauses()),
+            prior_battlefield_arrivals: matches!(
+                prior_emitted_effect(builder.clauses()),
+                Some(
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        ..
+                    } | Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+            )
+            .then_some(TargetFilter::ParentTarget),
             effect_chain_full_lower: ctx.effect_chain_full_lower.clone(),
             parent_target_is_chosen,
             // CR 608.2c + CR 601.2a: carry the chosen-target filter (with its

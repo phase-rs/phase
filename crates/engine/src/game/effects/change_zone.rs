@@ -4257,6 +4257,16 @@ pub fn resolve_all(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    resolve_all_with_arrivals(state, ability, events, &mut None, &mut None)
+}
+
+pub(super) fn resolve_all_with_arrivals(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    arrivals: &mut Option<Vec<crate::types::ability::BattlefieldArrival>>,
+    parked_group: &mut Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+) -> Result<(), EffectError> {
     // CR 610.3a / CR 610.3b: an "until" event that already occurred before this
     // mass move's initial zone change means nothing moves and no return link is
     // installed. That refusal is non-performance for this node's own "if you
@@ -4719,6 +4729,7 @@ pub fn resolve_all(
             // CR 603.10 + CR 611.2e: see the targeted population above.
             entry_collector: crate::game::effects::entry_occurrence_collector(state, Some(ability)),
         };
+        let group_id = tail.group_id;
         match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
             state,
             requests,
@@ -4727,7 +4738,10 @@ pub fn resolve_all(
             ctx.origin,
             events,
         ) {
-            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => return Ok(()),
+            crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                *parked_group = Some(group_id);
+                return Ok(());
+            }
             crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
                 let settled = crate::types::game_state::change_zone_settled_facts(
                     &group,
@@ -4735,6 +4749,13 @@ pub fn resolve_all(
                     &crate::types::game_state::ChangeZoneCountPolicy::MassAllMembers,
                     dest_zone,
                 );
+                if let Some(arrivals) = arrivals {
+                    *arrivals = settled
+                        .records
+                        .iter()
+                        .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                        .collect();
+                }
                 state.last_effect_count = Some(settled.policy_count);
                 if state
                     .active_change_zone_frame()
@@ -4867,6 +4888,7 @@ pub fn resolve_all(
                     &events[logical_group_event_start..],
                 )
                 .expect("paused ChangeZoneAll retains its explicit delivery prefix");
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 let paused_current = (!entry_target_choice).then(|| {
                     crate::game::zone_pipeline::parked_member_boundary(
                         state,
@@ -4933,6 +4955,7 @@ pub fn resolve_all(
                     &events[logical_group_event_start..],
                 )
                 .expect("paused ChangeZoneAll retains its explicit delivery prefix");
+                *parked_group = Some(logical_zone_change_group.logical_group_id);
                 state.push_change_zone_iteration(
                     crate::types::game_state::PendingChangeZoneIteration {
                         // CR 701.20d + CR 616.1: the whole-library reorder this
@@ -5018,6 +5041,11 @@ pub fn resolve_all(
     )
     .expect("completed ChangeZoneAll owns every terminal member outcome");
 
+    if let Some(arrivals) = arrivals {
+        *arrivals =
+            crate::types::game_state::selected_battlefield_arrivals(&logical_zone_change_group);
+    }
+
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -5078,6 +5106,107 @@ fn owner_scoped_nonbattlefield_mass_filter(
 
 #[cfg(test)]
 mod tests {
+    fn afterlife_arrival_handoff(priest_present: bool) {
+        use crate::game::ability_utils::build_resolved_from_def_with_targets;
+        use crate::game::scenario::GameScenario;
+        use crate::types::ability::BattlefieldArrival;
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        const AFTERLIFE: &str = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.";
+        const PRIEST: &str =
+            "Flash\nIf a nontoken creature would enter and it wasn't cast, exile it instead.";
+
+        let mut scenario = GameScenario::new();
+        let caster = PlayerId(0);
+        let other = PlayerId(1);
+        let source = scenario
+            .add_spell_to_hand_from_oracle(caster, "Afterlife from the Loam", false, AFTERLIFE)
+            .id();
+        let cards = [
+            scenario
+                .add_creature_to_graveyard(caster, "Grizzly Bears", 2, 2)
+                .id(),
+            scenario
+                .add_creature_to_graveyard(other, "Walking Corpse", 2, 2)
+                .id(),
+        ];
+        if priest_present {
+            scenario.add_creature_from_oracle(other, "Containment Priest", 2, 2, PRIEST);
+        }
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let departures = cards.map(|id| state.objects[&id].incarnation);
+        let parsed = crate::parser::parse_oracle_text(
+            AFTERLIFE,
+            "Afterlife from the Loam",
+            &["Delve".to_owned()],
+            &["Sorcery".to_owned()],
+            &[],
+        );
+        let mover = parsed.abilities[0].sub_ability.as_deref().expect("mover");
+        // Supply the two chosen occurrences at the producer boundary.
+        let mut ability = build_resolved_from_def_with_targets(
+            mover,
+            source,
+            caster,
+            cards.into_iter().map(TargetRef::Object).collect(),
+        );
+        ability.capture_target_incarnations_recursive(state);
+        assert!(super::super::forwards_arrival_population(&ability));
+        let mut events = Vec::new();
+        let step = super::super::resolve_effect_step(state, &ability, &mut events)
+            .expect("resolve the staged two-member move");
+        assert_eq!(step.progress, super::super::ResolutionProgress::Complete);
+        assert!(step.parked_zone_group.is_none());
+        let mut child = *ability.sub_ability.expect("embedded arrival rider");
+        super::super::bind_completed_arrival_population(
+            &mut child,
+            super::super::forwarded_battlefield_arrivals(
+                step.battlefield_arrivals.expect("typed producer handoff"),
+            ),
+        );
+        let mut forwarded = child
+            .context
+            .forwarded_result_context
+            .expect("settled result before the rider executes")
+            .battlefield_arrivals
+            .expect("typed child handoff");
+        forwarded.sort_by_key(|arrival| arrival.object.object_id);
+
+        // CR 614.6 + CR 400.7j: diverted moves yield no battlefield incarnation.
+        let expected_zone = if priest_present {
+            Zone::Exile
+        } else {
+            Zone::Battlefield
+        };
+        for (id, departed) in cards.into_iter().zip(departures) {
+            assert_eq!(state.objects[&id].zone, expected_zone);
+            assert_ne!(state.objects[&id].incarnation, departed);
+        }
+        let expected = if priest_present {
+            Vec::new()
+        } else {
+            cards
+                .into_iter()
+                .map(|id| BattlefieldArrival {
+                    object: ObjectIncarnationRef::of(id, state.objects[&id].incarnation),
+                    controller: caster,
+                })
+                .collect()
+        };
+        assert_eq!(forwarded, expected);
+    }
+
+    #[test]
+    fn afterlife_staged_move_forwards_both_battlefield_incarnations() {
+        afterlife_arrival_handoff(false);
+    }
+
+    #[test]
+    fn afterlife_staged_move_forwards_typed_empty_when_priest_diverts_both() {
+        afterlife_arrival_handoff(true);
+    }
+
     // Real cards: no printed card exhibits this shape (All oracle_text for '(return|put) (this
     // card|it) ...onto the battlefield attached to (target|that|it)': Arachnus Spinner, Bitterheart
     // Witch, Curse of Misfortunes, Sovereigns of Lost Alara. None has an announced host that can be
@@ -18622,6 +18751,7 @@ mod paused_pick_attach_host_tests {
         chain.context.pending_forwarded_zone_result =
             producer.map(|producer| PendingForwardedZoneResult {
                 producer,
+                producer_effect: None,
                 selected: None,
                 group: None,
             });

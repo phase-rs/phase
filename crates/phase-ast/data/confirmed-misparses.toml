@@ -2324,6 +2324,7 @@ face = [
   { key = "the unknown wizard", class = "missing_effect", clauses = ["As long as The Unknown Wizard is in the command zone or on the battlefield, other playtest cards you cast cost {1} less to cast.", "You may put a legendary playtest card from among them onto the battlefield.", "Put the rest on the bottom in a random order."] },
   { key = "the wandering minstrel", class = "wrong_object", clauses = ["Lands you control enter untapped."] },
   { key = "the war doctor", class = "dropped_qualifier", clauses = ["If a creature dealt damage this way would die this turn, exile it instead."] },
+  { key = "the war in heaven", class = "wrong_zone", clauses = ["Choose up to three target creature cards with total mana value 8 or less in your graveyard.", "Return each of them to the battlefield with a necrodermis counter on it."] },
   { key = "the watcher in the water", class = "trigger_wrong", clauses = ["Whenever you draw a card during an opponent's turn, create a 1/1 blue Tentacle creature token.", "Whenever a Tentacle you control dies, untap up to one target Kraken and put a stun counter on up to one target nonland permanent."] },
   { key = "the western cloud", class = "wrong_count", clauses = ["They each deal 1 damage to each creature and each planeswalker."] },
   { key = "the wilds", class = "condition_wrong", clauses = ["You create two Food tokens instead if the sacrificed creature's toughness was 4 or greater."] },
