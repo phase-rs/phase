@@ -2247,38 +2247,27 @@ fn turtle_revealed_ninja_cannot_attack_turn_revealed() {
         "only the veteran's 1 combat damage reaches the heroes"
     );
 }
-/// CR 608.2c + CR 616.1: Rampage finishes the redirected portion's choice
-/// before moving to the next creature in the Hero Event instruction.
-#[test]
-fn partial_redirect_rampage_resumes_before_running_later_steps() {
-    use engine::types::game_state::PersistedGameState;
-    use engine::types::proposed_event::ProposedEvent;
-
-    let mut state = hero_event_game();
-    let nomads = add_hero_creature(&mut state, HERO1, "Nomads en-Kor", 1);
-    let wall = add_hero_creature(&mut state, HERO1, "Wall", 0);
-    let later = add_hero_creature(&mut state, HERO2, "Later creature", 2);
-    let passage = [
-        add_hand_card(&mut state, HERO1, "Shielded Passage"),
-        add_hand_card(&mut state, HERO1, "Shielded Passage"),
-    ];
+fn install_rampage_redirect_defenses(
+    mut state: GameState,
+    nomads: ObjectId,
+    wall: ObjectId,
+    shield_name: &str,
+    shield_oracle: &str,
+    shield_count: usize,
+) -> GameRunner {
+    let shields: Vec<_> = (0..shield_count)
+        .map(|_| add_hand_card(&mut state, HERO1, shield_name))
+        .collect();
     let mut oracle = GameScenario::new();
     let parsed_nomads = oracle.add_creature(HERO1, "Nomads en-Kor", 1, 1)
         .from_oracle_text("{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.").id();
-    let parsed_passage = oracle
-        .add_spell_to_hand_from_oracle(
-            HERO1,
-            "Shielded Passage",
-            true,
-            "Prevent all damage that would be dealt to target creature this turn.",
-        )
+    let parsed_shield = oracle
+        .add_spell_to_hand_from_oracle(HERO1, shield_name, true, shield_oracle)
         .id();
     let fixture = oracle.build();
-    for (object, parsed) in [
-        (nomads, parsed_nomads),
-        (passage[0], parsed_passage),
-        (passage[1], parsed_passage),
-    ] {
+    for (object, parsed) in std::iter::once((nomads, parsed_nomads))
+        .chain(shields.iter().map(|object| (*object, parsed_shield)))
+    {
         let printed = &fixture.state().objects[&parsed];
         let actual = state.objects.get_mut(&object).unwrap();
         actual.abilities = printed.abilities.clone();
@@ -2288,7 +2277,6 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         actual.toughness = printed.toughness;
         actual.base_toughness = printed.base_toughness;
     }
-    let rampage = add_library_event(&mut state, "Event: Bebop's Rampage");
     let mut runner = GameRunner::from_state(state);
     let give_hero_priority = |runner: &mut GameRunner| {
         runner.state_mut().priority_player = HERO1;
@@ -2296,12 +2284,16 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
     };
     give_hero_priority(&mut runner);
     runner.activate(nomads, 0).target_object(wall).resolve();
-    for spell in passage {
+    for spell in shields {
         give_hero_priority(&mut runner);
         runner.cast(spell).target_object(wall).resolve();
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
     }
-    let mut events = begin_wave_with_budget(&mut runner, 1);
+    runner
+}
+
+fn start_rampage_and_wait_for_replacement(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = begin_wave_with_budget(runner, 1);
     for _ in 0..24 {
         match runner.state().waiting_for {
             WaitingFor::ReplacementChoice { .. } => break,
@@ -2315,6 +2307,30 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         runner.state().waiting_for,
         WaitingFor::ReplacementChoice { player: HERO1, .. }
     ));
+    events
+}
+
+/// CR 608.2c + CR 616.1: Rampage finishes the redirected portion's choice
+/// before moving to the next creature in the Hero Event instruction.
+#[test]
+fn partial_redirect_rampage_resumes_before_running_later_steps() {
+    use engine::types::game_state::PersistedGameState;
+    use engine::types::proposed_event::ProposedEvent;
+
+    let mut state = hero_event_game();
+    let nomads = add_hero_creature(&mut state, HERO1, "Nomads en-Kor", 1);
+    let wall = add_hero_creature(&mut state, HERO1, "Wall", 0);
+    let later = add_hero_creature(&mut state, HERO2, "Later creature", 2);
+    let rampage = add_library_event(&mut state, "Event: Bebop's Rampage");
+    let mut runner = install_rampage_redirect_defenses(
+        state,
+        nomads,
+        wall,
+        "Shielded Passage",
+        "Prevent all damage that would be dealt to target creature this turn.",
+        2,
+    );
+    let mut events = start_rampage_and_wait_for_replacement(&mut runner);
     let event_target = |runner: &GameRunner| match &runner
         .state()
         .pending_replacement
@@ -2361,6 +2377,140 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         |runner| panic!("unexpected later prompt: {:?}", runner.state().waiting_for),
     ));
     assert_wave_settled(&runner);
+    let damage: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                ..
+            } if *source_id == rampage => Some((*object, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(damage, [(nomads, 1), (later, 2)]);
+}
+
+/// CR 608.2c + CR 615.5 + CR 616.1: the saved Test of Faith rider owes its
+/// counter placement before Rampage can finish its damage step and move on.
+#[test]
+fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
+    use engine::types::game_state::PersistedGameState;
+    use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
+    use engine::types::resolution::ResolutionFrame;
+
+    let mut state = hero_event_game();
+    let nomads = add_hero_creature(&mut state, HERO1, "Nomads en-Kor", 1);
+    let wall = add_hero_creature(&mut state, HERO1, "Wall", 0);
+    let later = add_hero_creature(&mut state, HERO2, "Later creature", 2);
+    let scales = add_counter_enchantment(
+        &mut state,
+        HERO1,
+        "Hardened Scales",
+        "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+    );
+    let season = add_counter_enchantment(
+        &mut state,
+        HERO1,
+        "Doubling Season",
+        "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+    );
+    let rampage = add_library_event(&mut state, "Event: Bebop's Rampage");
+    let mut runner = install_rampage_redirect_defenses(
+        state,
+        nomads,
+        wall,
+        "Test of Faith",
+        "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature.",
+        1,
+    );
+    let mut events = start_rampage_and_wait_for_replacement(&mut runner);
+    for (base, already_placed) in [(1, 0), (2, 4)] {
+        let state = runner.state();
+        let pending = state.pending_hero_event.as_ref().unwrap();
+        assert_eq!(pending.event_id, rampage);
+        if base == 1 {
+            let owner = pending.damage_owner.expect("Rampage owns the paused split");
+            let mut frames = state.resolution_stack.iter();
+            assert!(frames.any(
+                |frame| matches!(frame, ResolutionFrame::AbilityContinuation(frame)
+                if frame.pending.chain.context.damage_delivery_owner == Some(owner)
+                    && matches!(frame.pending.chain.effect, Effect::ResumeDamageBatch { .. }))
+            ));
+            assert!(frames.any(|frame| matches!(frame, ResolutionFrame::PostReplacement(_))));
+        }
+        assert_eq!(state.objects[&later].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&later].damage_marked, 0);
+        assert_eq!(
+            state.objects[&wall]
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            already_placed
+        );
+        assert!(matches!(
+            state.pending_replacement.as_ref().map(|pending| &pending.proposed),
+            Some(ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object { object_id, counter_type: CounterType::Plus1Plus1, .. },
+                count, ..
+            }) if *object_id == wall && *count == base
+        ));
+        let restored: PersistedGameState = serde_json::from_str(
+            &serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap(),
+        )
+        .unwrap();
+        runner = GameRunner::from_state(restored.into_game_state().unwrap());
+        let WaitingFor::ReplacementChoice {
+            player: HERO1,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected the saved Test of Faith counter choice");
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == season));
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == scales)
+            .unwrap();
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .expect("answer the rider before the owned Rampage batch advances")
+                .events,
+        );
+    }
+
+    let mut answers = vec![];
+    events.extend(drive_wave_with_answers_collecting(
+        &mut runner,
+        &mut answers,
+        |runner| panic!("unexpected later prompt: {:?}", runner.state().waiting_for),
+    ));
+    assert_wave_settled(&runner);
+    assert!(runner.state().pending_hero_event.is_none());
+    assert_eq!(
+        runner.state().objects[&wall].counters[&CounterType::Plus1Plus1],
+        10
+    );
+    let counters: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type: CounterType::Plus1Plus1,
+                count,
+                ..
+            } if *object_id == wall => Some(*count),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counters, [4, 6]);
     let damage: Vec<_> = events
         .iter()
         .filter_map(|event| match event {

@@ -19827,7 +19827,7 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
                                 .as_ref()
                                 .and_then(|parked| parked.lifelink.as_ref())
                                 .and_then(|lifelink| lifelink.awaiting)
-                                .is_some_and(|gain| gain.controller == player_id)
+                                == Some(player_id)
                     }),
                 _ => false,
             };

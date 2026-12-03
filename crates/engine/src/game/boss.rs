@@ -1974,17 +1974,36 @@ pub(crate) fn drain_pending_hero_event(
     if let Some(owner) = pending.damage_owner {
         use crate::game::effects::{
             deal_damage::resolve_resume_damage_batch, resume_damage_delivery,
+            retire_answered_post_replacement_dispatch,
         };
-        let owned = state
-            .active_ability_continuation()
-            .is_some_and(|continuation| {
-                continuation.chain.context.damage_delivery_owner == Some(owner)
-                    && matches!(
-                        continuation.chain.effect,
-                        crate::types::ability::Effect::ResumeDamageBatch { .. }
-                    )
-            });
-        if !owned {
+        use crate::types::game_state::{DrainStatus, PendingContinuation};
+        use crate::types::resolution::ResolutionFrame;
+        let owns_batch = |continuation: &PendingContinuation| {
+            continuation.chain.context.damage_delivery_owner == Some(owner)
+                && matches!(
+                    continuation.chain.effect,
+                    crate::types::ability::Effect::ResumeDamageBatch { .. }
+                )
+        };
+        // CR 615.5 + CR 608.2c: an answered rider (Test of Faith's counters)
+        // can still be resident above this exact damage batch. Retire its
+        // dispatch without running the generic drain of the exposed parent:
+        // the Hero Event owns that batch and the remaining event steps.
+        if matches!(
+            state.resolution_stack.last(),
+            Some(ResolutionFrame::PostReplacement(drains))
+                if matches!(drains.resident().map(|drain| &drain.status), Some(DrainStatus::Paused))
+        ) && matches!(
+            state.resolution_stack.active_predecessor(),
+            Some(ResolutionFrame::AbilityContinuation(frame)) if owns_batch(&frame.pending)
+        ) {
+            retire_answered_post_replacement_dispatch(state, events);
+            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                state.pending_hero_event = Some(pending);
+                return HeroEventDrainOutcome::PausedForReplacement;
+            }
+        }
+        if !state.active_ability_continuation().is_some_and(owns_batch) {
             state.pending_hero_event = Some(pending);
             return HeroEventDrainOutcome::InvalidDamageContinuation;
         }

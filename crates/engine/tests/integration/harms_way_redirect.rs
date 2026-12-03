@@ -768,88 +768,125 @@ fn gain_at_order_prompt(runner: &GameRunner, player: PlayerId) -> u32 {
     amount
 }
 
-/// CR 104.3a + CR 120.4b + CR 120.4c + CR 702.15b: a player can concede
-/// during the gain choice. Damage already dealt to that player still counts
-/// toward the gain, although the departed player cannot lose life from it.
+/// CR 104.3a + CR 120.4b + CR 120.4c + CR 120.10 + CR 702.15b: the gain choice
+/// follows committed damage. A departing recipient keeps its damage history
+/// and excess allocation. It cannot lose life after leaving.
 #[test]
 fn partial_redirect_keeps_the_committed_hit_after_its_recipient_concedes() {
     const P2: PlayerId = PlayerId(2);
-    let mut scenario = GameScenario::new_n_player(3, 0);
-    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 5);
-    let nighthawk = scenario
-        .add_creature(P0, "Vampire Nighthawk", 2, 3)
-        .from_oracle_text_with_keywords(&["Flying", "Deathtouch", "Lifelink"], VAMPIRE_NIGHTHAWK)
-        .id();
-    let chaplain = scenario
-        .add_creature(P1, "Daybreak Chaplain", 1, 3)
-        .from_oracle_text_with_keywords(&["Lifelink"], DAYBREAK_CHAPLAIN)
-        .id();
-    let growth = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Giant Growth",
-            true,
-            "Target creature gets +3/+3 until end of turn.",
-        )
-        .id();
-    let prey = scenario
-        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
-        .id();
-    let harms_way = scenario
-        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
-        .id();
-    let phial = scenario
-        .add_artifact_from_oracle(P0, "Phial of Galadriel", PHIAL)
-        .id();
-    scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
-    let mut runner = scenario.build();
+    for (chaplain_controller, departing_player) in [(P1, Some(P2)), (P2, Some(P2)), (P2, None)] {
+        let mut scenario = GameScenario::new_n_player(3, 0);
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 5);
+        let nighthawk = scenario
+            .add_creature(P0, "Vampire Nighthawk", 2, 3)
+            .from_oracle_text_with_keywords(
+                &["Flying", "Deathtouch", "Lifelink"],
+                VAMPIRE_NIGHTHAWK,
+            )
+            .id();
+        let chaplain = scenario
+            .add_creature(chaplain_controller, "Daybreak Chaplain", 1, 3)
+            .from_oracle_text_with_keywords(&["Lifelink"], DAYBREAK_CHAPLAIN)
+            .id();
+        let growth = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Giant Growth",
+                true,
+                "Target creature gets +3/+3 until end of turn.",
+            )
+            .id();
+        let prey = scenario
+            .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+            .id();
+        let harms_way = scenario
+            .add_spell_to_hand_from_oracle(chaplain_controller, "Harm's Way", true, HARMS_WAY)
+            .id();
+        let phial = scenario
+            .add_artifact_from_oracle(P0, "Phial of Galadriel", PHIAL)
+            .id();
+        scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
+        let mut runner = scenario.build();
 
-    runner.cast(growth).target_object(nighthawk).resolve();
-    pass_to_redirect_seat(&mut runner, P1);
-    let shield = runner.cast(harms_way).target_player(P2).resolve();
-    assert!(
-        matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
-        if *player == P1 && options.contains(&nighthawk))
-    );
-    runner
-        .act(GameAction::ChooseDamageSource { source: nighthawk })
-        .unwrap();
-    pass_to_redirect_seat(&mut runner, P0);
-    let fight = runner
-        .cast(prey)
-        .target_objects(&[nighthawk, chaplain])
+        runner.cast(growth).target_object(nighthawk).resolve();
+        pass_to_redirect_seat(&mut runner, chaplain_controller);
+        let redirected = if chaplain_controller == P2 {
+            TargetRef::Object(chaplain)
+        } else {
+            TargetRef::Player(P2)
+        };
+        let cast = runner.cast(harms_way);
+        let shield = match &redirected {
+            TargetRef::Object(object) => cast.target_object(*object),
+            TargetRef::Player(player) => cast.target_player(*player),
+        }
         .resolve();
-    let mut events = fight.events().to_vec();
-    assert_eq!(gain_at_order_prompt(&runner, P0), 5);
-
-    let mut runner = reload_redirect(&runner);
-    events.extend(
+        assert!(
+            matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == chaplain_controller && options.contains(&nighthawk))
+        );
         runner
-            .act(GameAction::Concede { player_id: P2 })
-            .unwrap()
-            .events,
-    );
-    assert!(!engine::game::players::is_alive(runner.state(), P2));
-    assert_eq!(gain_at_order_prompt(&runner, P0), 5);
-    events.extend(choose_real_gain(&mut runner, P0, phial));
-    assert_eq!(runner.life(P0), 16);
-    let hits: Vec<_> = runner
-        .state()
-        .damage_dealt_this_turn
-        .iter()
-        .filter(|record| record.source_id == nighthawk)
-        .map(|record| (record.target.clone(), record.amount))
-        .collect();
-    assert_eq!(hits.len(), 2);
-    assert!(hits.contains(&(TargetRef::Player(P2), 2)));
-    assert!(hits.contains(&(TargetRef::Object(chaplain), 3)));
-    assert_eq!(events.iter().filter(|event| matches!(event,
-        GameEvent::DamageDealt { source_id, target: TargetRef::Player(P2), amount: 2, .. } if *source_id == nighthawk
+            .act(GameAction::ChooseDamageSource { source: nighthawk })
+            .unwrap();
+        pass_to_redirect_seat(&mut runner, P0);
+        let fight = runner
+            .cast(prey)
+            .target_objects(&[nighthawk, chaplain])
+            .resolve();
+        let mut events = fight.events().to_vec();
+        assert_eq!(gain_at_order_prompt(&runner, P0), 5);
+
+        let mut runner = reload_redirect(&runner);
+        if let Some(player_id) = departing_player {
+            events.extend(
+                runner
+                    .act(GameAction::Concede { player_id })
+                    .unwrap()
+                    .events,
+            );
+            assert!(!engine::game::players::is_alive(runner.state(), player_id));
+        }
+        assert_eq!(gain_at_order_prompt(&runner, P0), 5);
+        events.extend(choose_real_gain(&mut runner, P0, phial));
+        assert_eq!(runner.life(P0), 16);
+        let hits: Vec<_> = runner
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|record| record.source_id == nighthawk)
+            .collect();
+        assert_eq!(hits.len(), 2);
+        assert!(hits
+            .iter()
+            .any(|hit| hit.target == redirected && hit.amount == 2));
+        assert!(hits
+            .iter()
+            .any(|hit| hit.target == TargetRef::Object(chaplain) && hit.amount == 3));
+        assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target, amount: 2, .. } if *source_id == nighthawk && *target == redirected
     )).count(), 1);
-    assert!(!events.iter().any(|event| matches!(event,
-        GameEvent::LifeChanged { player_id: P2, amount, .. } if *amount < 0
-    )));
-    assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
+        if redirected == TargetRef::Object(chaplain) {
+            // CR 120.10: five damage from Nighthawk shares one lethal point.
+            assert_eq!(hits.iter().map(|hit| hit.excess).sum::<u32>(), 4);
+            let emitted_excess = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target,
+                        excess,
+                        ..
+                    } if *source_id == nighthawk && *target == redirected => Some(*excess),
+                    _ => None,
+                })
+                .sum::<u32>();
+            assert_eq!(emitted_excess, 4);
+        }
+        assert!(!events.iter().any(|event| matches!(event,
+            GameEvent::LifeChanged { player_id: P2, amount, .. } if *amount < 0
+        )));
+        assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
+    }
 }
 
 /// CR 104.3a + CR 101.4 + CR 702.15e: a staged gain does not outlive its

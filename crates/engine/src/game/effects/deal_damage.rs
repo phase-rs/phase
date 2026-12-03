@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     current_damage_delivery_owner, damage_deliveries_since, damage_delivery_mark,
@@ -789,9 +789,11 @@ fn damage_excess_beyond_lethal(
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct DamageSiblingTotals {
+    /// Damage already counted toward this recipient's lethal threshold.
     amount: u32,
+    /// Deathtouch damage in the same event sets the creature threshold.
     deathtouch_amount: u32,
 }
 
@@ -817,13 +819,9 @@ fn damage_excess_with_siblings(
                         let lethal = crate::game::combat_damage::lethal_damage_needed(
                             state,
                             *obj_id,
-                            context.has_deathtouch,
+                            context.has_deathtouch || siblings.deathtouch_amount > 0,
                         );
-                        let remaining = if siblings.deathtouch_amount > 0 {
-                            0
-                        } else {
-                            lethal.saturating_sub(siblings.amount)
-                        };
+                        let remaining = lethal.saturating_sub(siblings.amount);
                         excess = excess.max(actual_amount.saturating_sub(remaining));
                     }
 
@@ -915,10 +913,12 @@ pub(crate) fn apply_damage_after_replacement(
     let is_battle =
         recipient.is_some_and(|object| object.card_types.core_types.contains(&CoreType::Battle));
 
-    // CR 120.4a + CR 120.10: single excess calculation, before any result of
-    // this damage is applied.
+    // CR 120.4a + CR 120.10: use the simultaneous batch's allocation when
+    // present. An independent hit computes its excess before its own results.
     let excess = ctx
-        .prepared_excess
+        .committed_recipient
+        .map(|recipient| recipient.excess)
+        .or(ctx.prepared_excess)
         .unwrap_or_else(|| damage_excess_beyond_lethal(state, t, actual_amount, ctx));
 
     // CR 120.4a: an excess-redirect rider modifies the damage event so that only
@@ -2957,28 +2957,30 @@ fn run_damage_batch_phases(
 }
 
 /// CR 120.4b + CR 120.4c: once the batch begins consulting damage results, its
-/// simultaneous hits are dealt. Freeze each eligible recipient and the amount
-/// of each source's lifelink before a result choice lets a player leave.
+/// simultaneous hits are dealt. Freeze each eligible recipient, its excess
+/// and each source's lifelink before a result choice lets a player leave.
 fn commit_split_damage(
     state: &GameState,
     replaced: &mut Vec<(DamageContext, ProposedEvent)>,
     legacy_credit: Option<PendingLifelinkGain>,
 ) -> SplitLifelinkResults {
     let mut by_source = Vec::<((ObjectId, Option<u64>), PendingLifelinkGain)>::new();
+    let mut siblings = HashMap::<ObjectId, DamageSiblingTotals>::new();
     replaced.retain_mut(|(ctx, proposal)| {
         let ProposedEvent::Damage { target, amount, .. } = proposal else {
             return false;
         };
-        let Some(mut recipient) = split_damage_recipient(state, target) else {
+        let Some(recipient) = split_damage_recipient(state, target) else {
             return false;
         };
         if *amount == 0 {
             return false;
         }
-        recipient.excess = ctx
-            .prepared_excess
-            .unwrap_or_else(|| damage_excess_beyond_lethal(state, target, *amount, ctx));
         ctx.committed_recipient = Some(recipient);
+        if let (TargetRef::Object(object), true) = (target, ctx.has_deathtouch) {
+            let totals = siblings.entry(*object).or_default();
+            totals.deathtouch_amount = totals.deathtouch_amount.saturating_add(*amount);
+        }
         if ctx.has_lifelink {
             let identity = (ctx.source_id, ctx.source_incarnation);
             let amount = amount.saturating_add(if legacy_credit.is_some() {
@@ -3000,6 +3002,24 @@ fn commit_split_damage(
         }
         true
     });
+    // CR 120.10: simultaneous hits share each recipient's threshold. Charge
+    // the lethal portion once, in batch order, before any results alter it.
+    for (ctx, proposal) in replaced.iter_mut() {
+        let (ProposedEvent::Damage { target, amount, .. }, Some(mut recipient)) =
+            (&*proposal, ctx.committed_recipient)
+        else {
+            continue;
+        };
+        let TargetRef::Object(object) = target else {
+            continue;
+        };
+        let totals = siblings.entry(*object).or_default();
+        recipient.excess = ctx
+            .prepared_excess
+            .unwrap_or_else(|| damage_excess_with_siblings(state, target, *amount, ctx, *totals));
+        totals.amount = totals.amount.saturating_add(*amount);
+        ctx.committed_recipient = Some(recipient);
+    }
     let mut remaining: Vec<_> = by_source.into_iter().map(|(_, gain)| gain).collect();
     // An internal legacy overflow step has only the primary's source. Its
     // prior credit remains owed even when the entire overflow was prevented.
