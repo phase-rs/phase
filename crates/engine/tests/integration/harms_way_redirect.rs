@@ -994,6 +994,7 @@ fn partial_redirect_keeps_the_committed_hit_after_its_recipient_concedes() {
             .target_objects(&[nighthawk, chaplain])
             .resolve();
         let mut events = fight.events().to_vec();
+        let chaplain_incarnation = runner.state().objects[&chaplain].incarnation;
         assert_eq!(gain_at_order_prompt(&runner, P0), 5);
 
         let mut runner = reload_redirect(&runner);
@@ -1015,32 +1016,46 @@ fn partial_redirect_keeps_the_committed_hit_after_its_recipient_concedes() {
             .iter()
             .filter(|record| record.source_id == nighthawk)
             .collect();
-        assert_eq!(hits.len(), 2);
-        assert!(hits
+        let reported: Vec<_> = events
             .iter()
-            .any(|hit| hit.target == redirected && hit.amount == 2));
-        assert!(hits
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    excess,
+                    target_incarnation,
+                    ..
+                } if *source_id == nighthawk => {
+                    Some((target.clone(), *amount, *excess, *target_incarnation))
+                }
+                _ => None,
+            })
+            .collect();
+        let recorded: Vec<_> = hits
             .iter()
-            .any(|hit| hit.target == TargetRef::Object(chaplain) && hit.amount == 3));
-        assert_eq!(events.iter().filter(|event| matches!(event,
-        GameEvent::DamageDealt { source_id, target, amount: 2, .. } if *source_id == nighthawk && *target == redirected
-    )).count(), 1);
+            .map(|hit| {
+                (
+                    hit.target.clone(),
+                    hit.amount,
+                    hit.excess,
+                    hit.target_incarnation,
+                )
+            })
+            .collect();
+        assert_eq!(reported, recorded);
         if redirected == TargetRef::Object(chaplain) {
             // CR 120.10: five damage from Nighthawk shares one lethal point.
-            assert_eq!(hits.iter().map(|hit| hit.excess).sum::<u32>(), 4);
-            let emitted_excess = events
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::DamageDealt {
-                        source_id,
-                        target,
-                        excess,
-                        ..
-                    } if *source_id == nighthawk && *target == redirected => Some(*excess),
-                    _ => None,
-                })
-                .sum::<u32>();
-            assert_eq!(emitted_excess, 4);
+            assert_eq!(recorded, [(redirected, 5, 4, Some(chaplain_incarnation))]);
+        } else {
+            assert_eq!(recorded.len(), 2);
+            assert!(recorded.contains(&(redirected, 2, 0, None)));
+            assert!(recorded.contains(&(
+                TargetRef::Object(chaplain),
+                3,
+                2,
+                Some(chaplain_incarnation)
+            )));
         }
         assert!(!events.iter().any(|event| matches!(event,
             GameEvent::LifeChanged { player_id: P2, amount, .. } if *amount < 0
@@ -1489,23 +1504,34 @@ fn partial_redirect_reports_actual_excess_when_intrinsic_overflow_returns() {
             .filter(|record| record.source_id == baloth)
             .map(|record| (record.target.clone(), record.amount, record.excess))
             .collect::<Vec<_>>();
-        let overflow_target = if return_overflow {
-            TargetRef::Object(target)
+        let expected = if return_overflow {
+            vec![(TargetRef::Object(target), 7, 3)]
         } else {
-            TargetRef::Player(P1)
+            vec![
+                (TargetRef::Object(target), 4, 0),
+                (TargetRef::Player(P1), 3, 0),
+            ]
         };
-        assert_eq!(records.len(), 3);
-        assert!(records.contains(&(
-            TargetRef::Object(target),
-            1,
-            if return_overflow { 1 } else { 0 }
-        )));
-        assert!(records.contains(&(TargetRef::Object(target), 3, 0)));
-        assert!(records.contains(&(overflow_target, 3, if return_overflow { 2 } else { 0 })));
-        assert_eq!(
-            records.iter().map(|(_, _, excess)| excess).sum::<u32>(),
-            if return_overflow { 3 } else { 0 }
+        assert_eq!(records.len(), expected.len());
+        assert!(
+            expected.iter().all(|hit| records.contains(hit)),
+            "{records:?}"
         );
+        let reported: Vec<_> = outcome
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    excess,
+                    ..
+                } if *source_id == baloth => Some((target.clone(), *amount, *excess)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, records);
         let gains = outcome
             .events()
             .iter()
@@ -2196,4 +2222,473 @@ fn partial_redirect_reopens_order_at_changed_recipient_after_load() {
         })
         .collect();
     assert_eq!(prevented, [(TargetRef::Player(P0), 1)]);
+}
+
+/// CR 614.6 + CR 120.4b + CR 603.2c: damage redirected back to its original
+/// recipient is still one simultaneous occurrence for a source-led trigger.
+#[test]
+fn partial_redirect_converging_damage_triggers_once_per_source_and_recipient() {
+    use engine::game::effects::attach::attach_to;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let obliterator = scenario
+        .add_creature(P1, "Phyrexian Obliterator", 5, 5)
+        .from_oracle_text_with_keywords(
+            &["Trample"],
+            "Trample\nWhenever a source deals damage to this creature, that source's controller sacrifices that many permanents of their choice.",
+        )
+        .id();
+    let pariah = scenario
+        .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let jade = scenario
+        .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 7).id();
+    let passage = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shielded Passage", true, SHIELDED_PASSAGE)
+        .id();
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Strike", true, LIGHTNING_STRIKE)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let fodder = [0; 4].map(|_| scenario.add_vanilla(P0, 1, 1));
+    let mut runner = scenario.build();
+    let choose_strike = |runner: &mut GameRunner, wait: &WaitingFor| {
+        let WaitingFor::DamageSourceChoice {
+            player: P1,
+            options,
+            ..
+        } = wait
+        else {
+            panic!("P1 should choose the response's damage source, got {wait:?}");
+        };
+        assert!(options.contains(&strike));
+        runner
+            .act(GameAction::ChooseDamageSource { source: strike })
+            .unwrap();
+    };
+    attach_to(runner.state_mut(), pariah, obliterator);
+    assert!(runner.state().objects[&obliterator]
+        .attachments
+        .contains(&pariah));
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(
+        runner
+            .cast(passage)
+            .target_object(wall)
+            .resolve()
+            .zone_of(passage),
+        Zone::Graveyard
+    );
+    let _ = runner.cast(strike).target_object(obliterator).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    let response = runner.cast(harms_way).target_object(wall).resolve();
+    choose_strike(&mut runner, response.final_waiting_for());
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(runner
+        .state_mut()
+        .add_mana_to_pool(
+            P1,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        )
+        .is_some());
+    let response = runner.activate(jade, 0).target_object(wall).resolve();
+    choose_strike(&mut runner, response.final_waiting_for());
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("Wall's controller must choose between Jade Monolith and Shielded Passage");
+    };
+    assert_eq!(candidates.len(), 2);
+    let jade_index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "One-shot damage replacement")
+        .expect("Jade Monolith competes with the prevention on Wall");
+    let before = runner.state().pending_replacement.as_ref().unwrap();
+    assert!(matches!(
+        before.proposed,
+        engine::types::proposed_event::ProposedEvent::Damage { source_id, target: TargetRef::Object(object), amount: 2, .. }
+            if source_id == strike && object == wall
+    ));
+    let source_incarnation = Some(runner.state().objects[&strike].incarnation);
+    let target_incarnation = Some(runner.state().objects[&obliterator].incarnation);
+    let recipient = TargetRef::Object(obliterator);
+    for (index, expected) in [(jade_index, 3), (1 - jade_index, 1)] {
+        let mut branch = reload_redirect(&runner);
+        let result = branch.act(GameAction::ChooseReplacement { index }).unwrap();
+        assert_eq!(branch.state().objects[&strike].zone, Zone::Graveyard);
+        assert_eq!(damage_marked(&branch, wall), 0);
+        assert_eq!(damage_marked(&branch, obliterator), expected);
+        let recorded: Vec<_> = branch
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|record| record.source_id == strike)
+            .map(|record| {
+                (
+                    record.target.clone(),
+                    record.amount,
+                    record.source_incarnation,
+                    record.target_incarnation,
+                )
+            })
+            .collect();
+        let reported: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    source_incarnation,
+                    target_incarnation,
+                    ..
+                } if *source_id == strike => Some((
+                    target.clone(),
+                    *amount,
+                    *source_incarnation,
+                    *target_incarnation,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recorded,
+            [(
+                recipient.clone(),
+                expected,
+                source_incarnation,
+                target_incarnation
+            )]
+        );
+        assert_eq!(reported, recorded);
+        assert!(
+            matches!(branch.state().waiting_for, WaitingFor::Priority { .. }),
+            "unexpected wait {:?}",
+            branch.state().waiting_for
+        );
+        assert_eq!(
+            branch.state().stack.len(),
+            1,
+            "expected one Obliterator trigger"
+        );
+        let entry = branch.state().stack.back().unwrap();
+        assert!(matches!(&entry.kind,
+            StackEntryKind::TriggeredAbility { source_id, trigger_event: Some(GameEvent::DamageDealt { amount, source_id: damage_source, target, .. }), .. }
+                if *source_id == obliterator && *damage_source == strike && *target == recipient && *amount == expected));
+
+        branch.act(GameAction::PassPriority).unwrap();
+        branch.act(GameAction::PassPriority).unwrap();
+        let WaitingFor::EffectZoneChoice {
+            player: P0,
+            source_id,
+            count,
+            cards,
+            effect_kind: engine::types::ability::EffectKind::Sacrifice,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!(
+                "P0 should receive the only sacrifice choice, got {:?}",
+                branch.state().waiting_for
+            );
+        };
+        assert_eq!((*source_id, *count), (obliterator, expected as usize));
+        assert!(fodder.iter().all(|id| cards.contains(id)));
+        let (sacrificed, kept) = fodder.split_at(expected as usize);
+        branch
+            .act(GameAction::SelectCards {
+                cards: sacrificed.to_vec(),
+            })
+            .unwrap();
+        assert!(sacrificed
+            .iter()
+            .all(|id| branch.state().objects[id].zone == Zone::Graveyard));
+        assert!(kept
+            .iter()
+            .all(|id| branch.state().objects[id].zone == Zone::Battlefield));
+        assert!(branch.state().stack.is_empty());
+        assert!(matches!(
+            branch.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+/// CR 120.4c + CR 120.3d: one hit gives one placement, even after redirection
+/// divided its amount. Choosing the doubler first puts (3 × 2) + 1 counters.
+#[test]
+fn partial_redirect_converging_infect_offers_one_result_choice_after_reload() {
+    use engine::types::counter::CounterType;
+    use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elf = scenario.add_creature(P0, "Glistener Elf", 1, 1)
+        .from_oracle_text_with_keywords(&["Infect"], "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)")
+        .id();
+    scenario.with_counter(elf, CounterType::Plus1Plus1, 2);
+    let target = scenario.add_vanilla(P1, 0, 10);
+    let doubler = scenario
+        .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+        .id();
+    let constrictor = scenario
+        .add_creature(P1, "Winding Constrictor", 2, 3)
+        .from_oracle_text(CONSTRICTOR)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let prey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+        .id();
+    let mut runner = scenario.build();
+    pass_to_redirect_seat(&mut runner, P1);
+    let shield = runner.cast(harms_way).target_object(target).resolve();
+    assert!(matches!(shield.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&elf)));
+    runner
+        .act(GameAction::ChooseDamageSource { source: elf })
+        .unwrap();
+    pass_to_redirect_seat(&mut runner, P0);
+    let source_incarnation = Some(runner.state().objects[&elf].incarnation);
+    let target_incarnation = Some(runner.state().objects[&target].incarnation);
+    let fight = runner.cast(prey).target_objects(&[elf, target]).resolve();
+    let mut events = fight.events().to_vec();
+    let mut runner = reload_redirect(&runner);
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "P1 should order both counter replacements, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == constrictor));
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == doubler)
+        .unwrap();
+    let pending = runner.state().pending_replacement.as_ref().unwrap();
+    assert!(
+        matches!(&pending.proposed,
+        ProposedEvent::AddCounter { placement: CounterPlacement::Object { object_id, counter_type: CounterType::Minus1Minus1, .. }, count: 3, .. }
+            if *object_id == target),
+        "expected a single result for all three damage: {:?}",
+        pending.proposed
+    );
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .unwrap()
+            .events,
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the other replacement should apply without a second choice, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&target]
+            .counters
+            .get(&CounterType::Minus1Minus1),
+        Some(&7)
+    );
+    assert_eq!(damage_marked(&runner, target), 0);
+    let hits: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .map(|record| {
+            (
+                record.source_id,
+                record.target.clone(),
+                record.amount,
+                record.source_incarnation,
+                record.target_incarnation,
+            )
+        })
+        .collect();
+    assert_eq!(
+        hits,
+        [(
+            elf,
+            TargetRef::Object(target),
+            3,
+            source_incarnation,
+            target_incarnation
+        )]
+    );
+    let reported: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                source_incarnation,
+                target_incarnation,
+                ..
+            } => Some((
+                *source_id,
+                target.clone(),
+                *amount,
+                *source_incarnation,
+                *target_incarnation,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, hits);
+}
+
+/// CR 120.4b + CR 701.14a: redirected fight damage from two sources stays
+/// distinct at the common recipient, even when one source's portions converge.
+#[test]
+fn partial_redirect_converges_only_damage_from_the_same_fight_source() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_vanilla(P0, 5, 5);
+    let defender = scenario.add_vanilla(P1, 2, 10);
+    let p0_shield = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let p1_shield = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let prey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+        .id();
+    let mut runner = scenario.build();
+    let shield = runner.cast(p0_shield).target_object(defender).resolve();
+    choose_source(&mut runner, shield.final_waiting_for(), defender);
+    pass_to_redirect_seat(&mut runner, P1);
+    let shield = runner.cast(p1_shield).target_object(defender).resolve();
+    assert!(matches!(shield.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&attacker)));
+    runner
+        .act(GameAction::ChooseDamageSource { source: attacker })
+        .unwrap();
+    pass_to_redirect_seat(&mut runner, P0);
+    let fight = runner
+        .cast(prey)
+        .target_objects(&[attacker, defender])
+        .resolve();
+    assert_eq!(fight.zone_of(prey), Zone::Graveyard);
+    assert_eq!(fight.state().objects[&defender].damage_marked, 7);
+    assert_eq!(fight.state().objects[&attacker].damage_marked, 0);
+    let mut hits: Vec<_> = fight
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                ..
+            } if *object == defender => Some((*source_id, *amount)),
+            _ => None,
+        })
+        .collect();
+    hits.sort_unstable_by_key(|(_, amount)| *amount);
+    assert_eq!(hits, [(defender, 2), (attacker, 5)]);
+}
+
+/// CR 608.2c + CR 614.9 + CR 700.1: Nomads redirects one point of the first
+/// hit to itself. That hit and the second damage instruction are still two
+/// events, each for two damage from the same spell to the same creature.
+#[test]
+fn redirect_does_not_combine_successive_hits_from_the_same_spell() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::counter::CounterType;
+
+    let db = crate::support::shared_card_db().expect("Unite the Coalition needs the card export");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nomads = scenario.add_real_card(P0, "Nomads en-Kor", Zone::Battlefield, db);
+    let unite = scenario.add_real_card(P0, "Unite the Coalition", Zone::Hand, db);
+    scenario.with_counter(nomads, CounterType::Plus1Plus1, 5);
+    scenario.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+    scenario.with_library_top(P1, &["Card D", "Card E", "Card F"]);
+    let mut runner = scenario.build();
+    let activation = runner.activate(nomads, 0).target_object(nomads).resolve();
+    assert!(matches!(
+        activation.final_waiting_for(),
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().objects[&nomads]
+        .replacement_definitions
+        .iter_all()
+        .any(|shield| !shield.is_consumed));
+    for color in [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        assert!(runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .is_some());
+    }
+
+    // Mode 3 deals two damage to any target, mode 1 makes a player draw a card.
+    let result = runner
+        .cast(unite)
+        .modes(&[3, 3, 1, 1, 1])
+        .target_objects(&[nomads, nomads])
+        .target_players(&[P0, P0, P0])
+        .resolve();
+    assert_eq!(result.zone_of(unite), Zone::Graveyard);
+    assert_eq!(result.zone_of(nomads), Zone::Battlefield);
+    assert_eq!(result.hand_drawn(P0), 3);
+    assert_eq!(result.state().objects[&nomads].damage_marked, 4);
+    assert!(result.state().objects[&nomads]
+        .replacement_definitions
+        .iter_all()
+        .all(|shield| shield.is_consumed));
+    let hits: Vec<_> = result
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                ..
+            } if *source_id == unite && *object == nomads => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    let recorded: Vec<_> = result
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|record| record.source_id == unite && record.target == TargetRef::Object(nomads))
+        .map(|record| record.amount)
+        .collect();
+    assert_eq!(hits, [2, 2]);
+    assert_eq!(recorded, hits);
 }

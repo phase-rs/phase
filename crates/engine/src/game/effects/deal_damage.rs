@@ -3016,6 +3016,7 @@ fn commit_split_damage(
             remaining.push(credit);
         }
     }
+    merge_committed_damage(replaced);
     crate::game::combat_damage::reorder_ranked_slots(replaced, |(ctx, proposal)| {
         damage_result_may_prompt(state, ctx, proposal, CounterCause::ResolvingEffect)
             .then(|| damage_result_rank(state, proposal))
@@ -3025,6 +3026,82 @@ fn commit_split_damage(
         remaining,
         ..SplitLifelinkResults::default()
     }
+}
+
+/// CR 614.9 + CR 120.4b + CR 120.4c + CR 603.2c: redirection can bring
+/// portions of one simultaneous event back to the same recipient. Settle that
+/// source's damage there once, including any result replacement. Keep the
+/// first delivery slot and the excess apportioned before any results (CR 120.10).
+fn merge_committed_damage(replaced: &mut Vec<(DamageContext, ProposedEvent)>) {
+    if replaced.len() < 2 {
+        return;
+    }
+    let mut groups = HashMap::<_, Vec<usize>>::new();
+    let mut merged: Vec<(DamageContext, ProposedEvent)> = Vec::with_capacity(replaced.len());
+    for (context, proposal) in std::mem::take(replaced) {
+        let (
+            Some(incarnation),
+            Some(recipient),
+            ProposedEvent::Damage {
+                target,
+                amount,
+                is_combat: false,
+                ..
+            },
+        ) = (
+            context.source_incarnation,
+            context.committed_recipient,
+            &proposal,
+        )
+        else {
+            merged.push((context, proposal));
+            continue;
+        };
+        if context.excess_recipient.is_some()
+            || incarnation == crate::types::identifiers::LEGACY_INCARNATION
+            || (matches!(target, TargetRef::Object(_))
+                && recipient.incarnation.is_none_or(|incarnation| {
+                    incarnation == crate::types::identifiers::LEGACY_INCARNATION
+                }))
+        {
+            merged.push((context, proposal));
+            continue;
+        }
+        let group = groups
+            .entry((
+                context.source_id,
+                incarnation,
+                target.clone(),
+                recipient.incarnation,
+                recipient.controller,
+            ))
+            .or_default();
+        let snapshot = DamageContextSnapshot::from(&context);
+        let compatible_slot = group.iter().copied().find(|&index| {
+            let (prior, _) = &merged[index];
+            prior.source_name == context.source_name
+                && DamageContextSnapshot::from(prior) == snapshot
+        });
+        if let Some(index) = compatible_slot {
+            let (prior, prior_event) = &mut merged[index];
+            let (
+                Some(prior_recipient),
+                ProposedEvent::Damage {
+                    amount: prior_amount,
+                    ..
+                },
+            ) = (&mut prior.committed_recipient, prior_event)
+            else {
+                unreachable!("a merged slot always holds committed damage");
+            };
+            *prior_amount = prior_amount.saturating_add(*amount);
+            prior_recipient.excess = prior_recipient.excess.saturating_add(recipient.excess);
+        } else {
+            group.push(merged.len());
+            merged.push((context, proposal));
+        }
+    }
+    *replaced = merged;
 }
 
 fn split_damage_recipient(
