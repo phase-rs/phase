@@ -25849,6 +25849,10 @@ mod tests {
         );
     }
 
+    /// Synthetic sources: The Aetherspark ("The Aetherspark can't be attacked")
+    /// is the only printed permanent with this restriction, and it protects only
+    /// itself. The battle and the second planeswalker pin that the `affected`
+    /// filter, rather than the static's source, decides what is protected.
     #[test]
     fn get_valid_attack_targets_omits_prohibited_permanents() {
         use crate::game::{layers::evaluate_layers, perf_counters};
@@ -25888,6 +25892,8 @@ mod tests {
         assert!(targets.contains(&AttackTarget::Player(defender)));
     }
 
+    /// The static has The Aetherspark's shape ("As long as The Aetherspark is
+    /// attached to a creature, The Aetherspark can't be attacked").
     #[test]
     fn attacker_can_attack_target_rejects_prohibited_permanent() {
         let mut state = setup();

@@ -7,7 +7,7 @@ use engine::game::combat::{
 };
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
-use engine::game::layers::evaluate_layers;
+use engine::game::layers::{evaluate_layers, flush_layers};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter, TargetRef};
@@ -218,7 +218,9 @@ fn attachment_changes_declaration_legality_until_the_host_leaves() {
     }
 
     move_to_zone(runner.state_mut(), host, Zone::Graveyard, &mut Vec::new());
-    relayer(&mut runner);
+    // `flush_layers` re-derives characteristics only if the host's departure
+    // marked the layers dirty, so a missed invalidation fails the next checks.
+    flush_layers(runner.state_mut());
     assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&spark].attached_to, None);
     assert!(get_valid_attack_targets(runner.state()).contains(&spark_target));

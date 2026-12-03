@@ -47173,6 +47173,13 @@ fn quilled_greatwurm_keeps_controlled_creature_source_and_turn_window() {
     );
 }
 
+/// Synthetic heads: no printed card has an untyped window on a damage trigger
+/// head, or any window on a "this creature deals damage" head. The nearest
+/// printed cards are Quilled Greatwurm ("Whenever a creature you control deals
+/// combat damage during your turn") for the source-led route and Kashi-Tribe
+/// Elite ("Whenever this creature deals combat damage to a creature") for the
+/// subject-led route. The test pins that both routes decline a window they
+/// can't type instead of firing ungated.
 #[test]
 fn damage_event_heads_reject_untyped_windows_in_both_routes() {
     for subject in ["a creature you control", "this creature"] {

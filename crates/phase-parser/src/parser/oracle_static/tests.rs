@@ -67,6 +67,10 @@ fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_cond
     );
 }
 
+/// Synthetic line: no printed permanent has a qualified "can't be attacked".
+/// The nearest printed card is Island Sanctuary ("you can't be attacked except
+/// by creatures with flying and/or islandwalk"), which protects a player. The
+/// test pins that an exception never becomes the unqualified restriction.
 #[test]
 fn conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction() {
     let oracle = AETHERSPARK_STATIC_ORACLE.replace(
