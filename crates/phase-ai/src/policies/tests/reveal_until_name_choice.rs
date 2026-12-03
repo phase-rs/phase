@@ -81,6 +81,14 @@ enum Payoff {
     /// Laboratory Maniac on the battlefield, phased out by P0's own Slip Out
     /// the Back, so its draw replacement does not function.
     LabManiacPhasedOut,
+    /// Thassa's Oracle on the stack while P1 controls Torpor Orb, so its
+    /// enters trigger would never trigger.
+    OracleUnderTorporOrb,
+    /// Thassa's Oracle on the stack with P1's Unsubstantiate on top of it.
+    OracleBounced,
+    /// Laboratory Maniac on the battlefield with P1's Swords to Plowshares on
+    /// the stack targeting it.
+    LabManiacExiled,
     /// Laboratory Maniac on the battlefield.
     LabManiacInPlay,
 }
@@ -112,10 +120,21 @@ fn consultation_board_with(
             | Payoff::OracleTriggerOnStack
             | Payoff::OracleCountered
             | Payoff::OracleTriggerUnderPlatinumAngel
+            | Payoff::OracleUnderTorporOrb
+            | Payoff::OracleBounced
     )
     .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
-    let counterspell = (payoff == Payoff::OracleCountered)
-        .then(|| scenario.add_real_card(P1, "Counterspell", Zone::Hand, &db));
+    // P1's response to the payoff, cast once the payoff is in place.
+    let response = match payoff {
+        Payoff::OracleCountered => Some("Counterspell"),
+        Payoff::OracleBounced => Some("Unsubstantiate"),
+        Payoff::LabManiacExiled => Some("Swords to Plowshares"),
+        _ => None,
+    }
+    .map(|name| scenario.add_real_card(P1, name, Zone::Hand, &db));
+    if payoff == Payoff::OracleUnderTorporOrb {
+        scenario.add_real_card(P1, "Torpor Orb", Zone::Battlefield, &db);
+    }
     if payoff == Payoff::OracleTriggerUnderPlatinumAngel {
         scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, &db);
     }
@@ -123,8 +142,11 @@ fn consultation_board_with(
         .then(|| scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, &db));
     let fblthp = (payoff == Payoff::FblthpOnStack)
         .then(|| scenario.add_real_card(P0, FBLTHP, Zone::Hand, &db));
-    let lab_maniac = matches!(payoff, Payoff::LabManiacInPlay | Payoff::LabManiacPhasedOut)
-        .then(|| scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db));
+    let lab_maniac = matches!(
+        payoff,
+        Payoff::LabManiacInPlay | Payoff::LabManiacPhasedOut | Payoff::LabManiacExiled
+    )
+    .then(|| scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db));
     scenario.with_mana_pool(
         P0,
         [ManaType::Black, ManaType::Blue, ManaType::Blue]
@@ -132,10 +154,10 @@ fn consultation_board_with(
             .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
             .collect(),
     );
-    if counterspell.is_some() {
+    if response.is_some() {
         scenario.with_mana_pool(
             P1,
-            [ManaType::Blue, ManaType::Blue]
+            [ManaType::Blue, ManaType::Blue, ManaType::White]
                 .into_iter()
                 .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
                 .collect(),
@@ -180,25 +202,6 @@ fn consultation_board_with(
             "reach: Thassa's Oracle waits on the stack"
         );
     }
-    if let (Some(oracle), Some(counterspell)) = (oracle, counterspell) {
-        // P0 passes with the Oracle on the stack; P1 answers with Counterspell
-        // and passes, so P0 holds priority facing the counter.
-        runner
-            .act(GameAction::PassPriority)
-            .expect("passing priority is legal");
-        runner.cast(counterspell).target_object(oracle).commit();
-        runner
-            .act(GameAction::PassPriority)
-            .expect("passing priority is legal");
-        let state = runner.state();
-        assert_eq!(
-            state.stack.last().map(|entry| entry.controller),
-            Some(P1),
-            "reach: P1's Counterspell sits on top of the Oracle, got {:?}",
-            state.stack
-        );
-        assert_eq!(state.stack.len(), 2, "reach: Oracle and Counterspell");
-    }
     if matches!(
         payoff,
         Payoff::OracleTriggerOnStack | Payoff::OracleTriggerUnderPlatinumAngel
@@ -227,6 +230,36 @@ fn consultation_board_with(
                 .phase_status
                 .is_phased_out(),
             "reach: Slip Out the Back phased Laboratory Maniac out"
+        );
+    }
+    if let Some(response) = response {
+        let target = oracle
+            .or(lab_maniac)
+            .expect("a response needs a payoff to answer");
+        // P0 passes; P1 answers the payoff and passes, so P0 holds priority
+        // facing the response.
+        let stack_before = runner.state().stack.len();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority is legal");
+        runner.cast(response).target_object(target).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority is legal");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "reach: P0 faces P1's response, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            (
+                state.stack.len(),
+                state.stack.last().map(|entry| entry.controller)
+            ),
+            (stack_before + 1, Some(P1)),
+            "reach: P1's response sits on top of the stack, got {:?}",
+            state.stack
         );
     }
     if let Some(fblthp) = fblthp {
@@ -572,6 +605,38 @@ fn consultation_is_held_when_the_oracle_is_being_countered() {
 }
 
 #[test]
+fn consultation_is_held_when_the_oracle_is_being_bounced() {
+    // Unsubstantiate returns the Oracle spell to hand after Consultation
+    // resolves, so the Oracle never enters.
+    let (action, consult) = priority_action(Payoff::OracleBounced);
+    assert!(
+        !casts(&action, consult),
+        "with Unsubstantiate on the Oracle the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_while_an_opponent_has_torpor_orb() {
+    // CR 603.6a: under Torpor Orb the Oracle enters without triggering.
+    let (action, consult) = priority_action(Payoff::OracleUnderTorporOrb);
+    assert!(
+        !casts(&action, consult),
+        "under Torpor Orb the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_when_laboratory_maniac_is_being_exiled() {
+    // Swords to Plowshares exiles the Maniac before the AI's next draw.
+    let (action, consult) = priority_action(Payoff::LabManiacExiled);
+    assert!(
+        !casts(&action, consult),
+        "with Swords to Plowshares on Laboratory Maniac the AI must hold Demonic \
+         Consultation, chose {action:?}"
+    );
+}
+
+#[test]
 fn consultation_is_held_while_an_opponent_has_platinum_angel() {
     // CR 104.2b + CR 101.2: "your opponents can't win the game" beats the
     // Oracle trigger's win.
@@ -602,6 +667,9 @@ fn commit_gate_vetoes_every_blocked_payoff_and_allows_every_live_one() {
         (Payoff::OracleCountered, true),
         (Payoff::OracleTriggerUnderPlatinumAngel, true),
         (Payoff::LabManiacPhasedOut, true),
+        (Payoff::OracleUnderTorporOrb, true),
+        (Payoff::OracleBounced, true),
+        (Payoff::LabManiacExiled, true),
         (Payoff::OracleOnStack, false),
         (Payoff::OracleTriggerOnStack, false),
         (Payoff::LabManiacInPlay, false),

@@ -124,29 +124,12 @@ pub(crate) fn foreign_counter_target_of_ai(
     entry: &StackEntry,
     ai_player: PlayerId,
 ) -> Option<f64> {
-    foreign_counter_threatened_ai_objects(state, entry, ai_player).map(|threatened| {
-        threatened
-            .into_iter()
-            .map(|threatened| assess_spell_impact(state, threatened))
-            .fold(0.0_f64, f64::max)
-    })
-}
-
-/// CR 701.6a: the AI-controlled stack objects one of `entry`'s `Counter` nodes
-/// acts on and can counter — the walk [`foreign_counter_target_of_ai`] prices.
-/// `None` when no node of `entry` is a counter; an empty list when its counters
-/// threaten nothing of the AI's.
-pub(crate) fn foreign_counter_threatened_ai_objects<'a>(
-    state: &'a GameState,
-    entry: &StackEntry,
-    ai_player: PlayerId,
-) -> Option<Vec<&'a StackEntry>> {
     let counters = judged_reaches(state, entry, is_counter);
     if counters.is_empty() {
         return None;
     }
 
-    let mut threatened_objects = Vec::new();
+    let mut worth = 0.0_f64;
     for target in counters.iter().flat_map(|reach| &reach.acted_on) {
         let TargetRef::Object(target_id) = target else {
             continue;
@@ -154,11 +137,11 @@ pub(crate) fn foreign_counter_threatened_ai_objects<'a>(
         if let Some(threatened) = state.stack.iter().find(|e| e.id == *target_id) {
             // CR 101.2: a spell that can't be countered is not threatened.
             if threatened.controller == ai_player && spell_can_be_countered(state, *target_id) {
-                threatened_objects.push(threatened);
+                worth = worth.max(assess_spell_impact(state, threatened));
             }
         }
     }
-    Some(threatened_objects)
+    Some(worth)
 }
 
 /// When the AI is casting a counter spell, score the target stack entry by its

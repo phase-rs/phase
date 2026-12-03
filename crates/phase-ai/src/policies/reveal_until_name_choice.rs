@@ -53,7 +53,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use engine::game::functioning_abilities::active_replacements;
+use engine::game::functioning_abilities::{active_replacements, battlefield_active_statics};
 use engine::game::game_object::GameObject;
 use engine::game::static_abilities::player_has_cant_win;
 use engine::types::ability::{
@@ -62,9 +62,11 @@ use engine::types::ability::{
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
+use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::statics::{StaticMode, SuppressedTriggerEvent};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -72,9 +74,10 @@ use crate::cast_facts::is_cast_family_action;
 use crate::deck_knowledge::remaining_deck_view;
 use crate::features::DeckFeatures;
 
+use super::chalice_avoidance::spell_can_be_countered;
 use super::context::{collect_ability_effects, collect_resolved_abilities, PolicyContext};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
-use super::stack_awareness::foreign_counter_threatened_ai_objects;
+use super::stack_awareness::{removal_steps_acting_on, RemovalStep};
 
 pub struct RevealUntilNameChoicePolicy;
 
@@ -270,10 +273,13 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
     let on_stack = state.stack.iter().any(|entry| {
         entry.controller == player
             && match &entry.kind {
-                StackEntryKind::Spell { .. } => state
-                    .objects
-                    .get(&entry.source_id)
-                    .is_some_and(has_self_etb_library_count_win),
+                StackEntryKind::Spell { .. } => {
+                    state
+                        .objects
+                        .get(&entry.source_id)
+                        .is_some_and(has_self_etb_library_count_win)
+                        && !enters_triggers_suppressed(state)
+                }
                 StackEntryKind::TriggeredAbility { ability, .. } => {
                     collect_resolved_abilities(ability).into_iter().any(|node| {
                         matches!(node.effect, Effect::WinTheGame { .. })
@@ -284,7 +290,7 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
                 | StackEntryKind::KeywordAction { .. }
                 | StackEntryKind::CombatDamage { .. } => false,
             }
-            && !threatened_by_opposing_counter(state, entry, player)
+            && !threatened_by_opposing_removal(state, entry.id, player)
     });
     // CR 702.26b + CR 614.1a: only a functioning draw replacement wins; the
     // engine's own replacement authority drops phased-out permanents.
@@ -293,26 +299,49 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
             object.zone == Zone::Battlefield
                 && object.controller == player
                 && is_empty_library_draw_win(replacement)
+                && !threatened_by_opposing_removal(state, object.id, player)
         })
 }
 
-/// CR 701.6a: an opposing counter on the stack that acts on `payoff` and can
-/// counter it (Counterspell on a cast Thassa's Oracle, Stifle on its trigger).
-/// The payoff never reaches its win, so the library must not be emptied under
-/// it. Reuses `stack_awareness`'s single "which AI object does this foreign
-/// counter threaten" walk.
-fn threatened_by_opposing_counter(
-    state: &GameState,
-    payoff: &StackEntry,
-    player: PlayerId,
-) -> bool {
-    state
-        .stack
-        .iter()
-        .filter(|entry| entry.controller != player)
-        .filter_map(|entry| foreign_counter_threatened_ai_objects(state, entry, player))
-        .flatten()
-        .any(|threatened| threatened.id == payoff.id)
+/// An opposing stack node that acts on the payoff to remove it: a counter that
+/// can counter it (CR 701.6a: Counterspell on a cast Thassa's Oracle, Stifle on
+/// its trigger), or destruction, a bounce, a zone move or damage (Unsubstantiate
+/// on the Oracle spell, Swords to Plowshares on Laboratory Maniac). That node
+/// resolves after the reveal, so the payoff never wins and the library must not
+/// be emptied under it. Damage is counted without judging lethality: holding
+/// the card one more priority pass costs less than a wrong empty library.
+/// Reuses `stack_awareness`'s single "which nodes remove this object" walk.
+fn threatened_by_opposing_removal(state: &GameState, payoff: ObjectId, player: PlayerId) -> bool {
+    removal_steps_acting_on(state, payoff)
+        .into_iter()
+        .any(|(step, reach)| {
+            reach.node.controller != player
+                && match step {
+                    // CR 101.2: a spell that can't be countered is not threatened.
+                    RemovalStep::Counter => spell_can_be_countered(state, payoff),
+                    RemovalStep::Destroy
+                    | RemovalStep::Bounce
+                    | RemovalStep::ChangeZone { .. }
+                    | RemovalStep::Damage => true,
+                }
+        })
+}
+
+/// CR 603.6a: a functioning static that stops permanents entering
+/// from causing abilities to trigger (Torpor Orb, Hushbringer). A cast Thassa's
+/// Oracle's enters trigger would never trigger, so the spell is no payoff. Read
+/// conservatively — any such static, whatever its source or trigger-source
+/// filter — through the engine's own functioning-statics authority; holding
+/// Consultation where the trigger would in fact fire costs a turn, a wrong miss
+/// costs the game.
+fn enters_triggers_suppressed(state: &GameState) -> bool {
+    battlefield_active_statics(state).any(|(_, definition)| {
+        matches!(
+            &definition.mode,
+            StaticMode::SuppressTriggers { events, .. }
+                if events.contains(&SuppressedTriggerEvent::EntersBattlefield)
+        )
+    })
 }
 
 /// CR 603.6a: an enters trigger of the card itself ("When ~ enters") whose
