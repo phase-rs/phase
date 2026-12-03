@@ -668,6 +668,144 @@ fn partial_redirect_preserves_the_combat_recipients_replacement_choice_after_loa
 }
 
 const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
+
+/// CR 101.4 + CR 616.1: both combat damage results can ask for a replacement
+/// order. The redirected hit goes to the active player's creature.
+#[test]
+fn partial_redirect_orders_combat_counter_choices_by_recipient_after_reload() {
+    use engine::types::counter::CounterType;
+    use engine::types::mana::ManaColor;
+    use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
+
+    const VORINCLEX: &str = "Trample, haste\nIf you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elf = scenario
+        .add_creature(P0, "Glistener Elf", 1, 1)
+        .from_oracle_text_with_keywords(&["Infect"], "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)")
+        .id();
+    let crusader = scenario
+        .add_creature(P1, "Zhalfirin Crusader", 2, 2)
+        .from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER)
+        .id();
+    let [attacking_vorinclex, defending_vorinclex] = [P0, P1].map(|player| {
+        scenario
+            .add_creature_from_oracle(player, "Vorinclex, Monstrous Raider", 6, 6, VORINCLEX)
+            .id()
+    });
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let plains = [0, 1].map(|_| scenario.add_basic_land(P1, ManaColor::White));
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(elf, AttackTarget::Player(P1))])
+        .unwrap();
+    for _ in 0..2 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    runner.declare_blockers(&[(crusader, elf)]).unwrap();
+
+    pass_to_redirect_seat(&mut runner, P0);
+    runner.activate(forest, 0).resolve();
+    let growth_outcome = runner.cast(growth).target_object(elf).resolve();
+    assert_eq!(growth_outcome.zone_of(growth), Zone::Graveyard);
+    assert_eq!(runner.state().objects[&elf].power, Some(4));
+    pass_to_redirect_seat(&mut runner, P1);
+    for land in plains {
+        runner.activate(land, 0).resolve();
+    }
+    runner
+        .activate(crusader, 0)
+        .target_object(attacking_vorinclex)
+        .resolve();
+    assert!(runner.state().stack.is_empty());
+    runner.combat_damage();
+
+    let counter_order = |runner: &GameRunner, expected_player, target, amount, first| {
+        let WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected a combat counter choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        let pending = &runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .unwrap()
+            .proposed;
+        assert_eq!(
+            *player, expected_player,
+            "combat counter choice for {pending:?}"
+        );
+        assert!(
+            matches!(pending, ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object { object_id, counter_type: CounterType::Minus1Minus1, .. }, count, ..
+        } if *object_id == target && *count == amount),
+            "wrong counter event: {pending:?}"
+        );
+        assert_eq!(candidates.len(), 2);
+        candidates
+            .iter()
+            .position(|candidate| candidate.source_id == first)
+            .unwrap()
+    };
+    let first = counter_order(&runner, P0, attacking_vorinclex, 1, attacking_vorinclex);
+    runner
+        .act(GameAction::ChooseReplacement { index: first })
+        .unwrap();
+    let mut runner = reload_redirect(&runner);
+    assert_eq!(
+        runner.state().objects[&attacking_vorinclex]
+            .counters
+            .get(&CounterType::Minus1Minus1),
+        Some(&1)
+    );
+    let second = counter_order(&runner, P1, crusader, 3, defending_vorinclex);
+    let result = runner
+        .act(GameAction::ChooseReplacement { index: second })
+        .unwrap();
+    assert!(result
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::CounterAdded {
+        object_id, counter_type: CounterType::Minus1Minus1, count: 2, ..
+    } if *object_id == crusader)));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().pending_combat_lifelink.is_none());
+    let hits: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|record| record.source_id == elf)
+        .map(|record| (record.target.clone(), record.amount))
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            (TargetRef::Object(attacking_vorinclex), 1),
+            (TargetRef::Object(crusader), 3)
+        ]
+    );
+}
+
 const LEYLINE_OF_HOPE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf you would gain life, you gain that much life plus 1 instead.\nAs long as you have at least 7 life more than your starting life total, creatures you control get +2/+2.";
 const RHOX_FAITHMENDER: &str = "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nIf you would gain life, you gain twice that much life instead.";
 

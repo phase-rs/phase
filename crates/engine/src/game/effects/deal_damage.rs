@@ -38,7 +38,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
 use crate::types::player::{PlayerCounterKind, PlayerId};
-use crate::types::proposed_event::{CounterCause, ProposedEvent};
+use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -1313,6 +1313,57 @@ fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -
     }
 }
 
+/// CR 120.3d + CR 120.4c + CR 614.16: infect or wither damage to a creature
+/// proposes a counter placement by the damage source's controller.
+fn creature_damage_counter_proposal(
+    state: &GameState,
+    ctx: &DamageContext,
+    object_id: ObjectId,
+    amount: u32,
+    cause: CounterCause,
+) -> Option<ProposedEvent> {
+    if amount == 0 || !(ctx.has_infect || ctx.has_wither) {
+        return None;
+    }
+    let object = state.objects.get(&object_id)?;
+    if !object.card_types.core_types.contains(&CoreType::Creature) {
+        return None;
+    }
+    Some(ProposedEvent::AddCounter {
+        placement: CounterPlacement::Object {
+            actor: ctx.controller,
+            object_id,
+            counter_type: CounterType::Minus1Minus1,
+            cause,
+        },
+        count: amount,
+        applied: HashSet::new(),
+    })
+}
+
+/// CR 616.1 + CR 120.3d: ordering replacements for combat damage's creature
+/// counters belongs to the affected creature's controller, who may differ
+/// from the source controller putting them on it.
+pub(crate) fn combat_object_damage_result_chooser(
+    state: &GameState,
+    ctx: &DamageContext,
+    survivor: &ProposedEvent,
+) -> Option<PlayerId> {
+    let ProposedEvent::Damage {
+        target: TargetRef::Object(object),
+        amount,
+        ..
+    } = survivor
+    else {
+        return None;
+    };
+    let event =
+        creature_damage_counter_proposal(state, ctx, *object, *amount, CounterCause::Other)?;
+    let mut chooser = None;
+    replacement::visit_proposed_event_choosers(state, &event, &mut |player| chooser = Some(player));
+    chooser
+}
+
 /// CR 616.1 + CR 120.3 + CR 120.4c: can applying this combat damage survivor
 /// open a replacement choice over one of its RESULTS? A read-only mirror of
 /// the player arm of [`apply_damage_after_replacement`]: infect gives a poison
@@ -1321,8 +1372,9 @@ fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_combat: bool) -
 /// event `horde::mill_from_loss` proposes), and owed toxic adds a second
 /// poison `AddCounter` (CR 120.3g). True on the same pair of causes the
 /// lifelink gain reads (`ReplacementPromptCauses::may_open_player_choice`).
-/// Objects, phased-out players and `0` amounts have no player result and
-/// answer false. Not probed: the per-card `Moved` choices a Horde mill raises
+/// Creature infect and wither choices use the counter replacement authority
+/// above. Phased-out players and `0` amounts answer false. Not probed: the
+/// per-card `Moved` choices a Horde mill raises
 /// later (CR 614.6, e.g. Rest in Peace with Leyline of the Void); a leg whose
 /// only prompt is one of those does not settle an earlier player's gain first.
 /// "May", not "will": the candidate authority is consulted, not the answer.
@@ -1354,22 +1406,12 @@ fn damage_result_may_prompt(
     let is_combat = cause == CounterCause::Other;
     let player_id = match *target {
         TargetRef::Player(player) => player,
+        TargetRef::Object(_) if is_combat => {
+            return combat_object_damage_result_chooser(state, ctx, survivor).is_some();
+        }
         TargetRef::Object(object_id) => {
-            return !is_combat
-                && (ctx.has_infect || ctx.has_wither)
-                && state.objects.get(&object_id).is_some_and(|object| {
-                    object.card_types.core_types.contains(&CoreType::Creature)
-                })
-                && may_prompt(&ProposedEvent::AddCounter {
-                    placement: crate::types::proposed_event::CounterPlacement::Object {
-                        actor: ctx.controller,
-                        object_id,
-                        counter_type: CounterType::Minus1Minus1,
-                        cause,
-                    },
-                    count: amount,
-                    applied: HashSet::new(),
-                });
+            return creature_damage_counter_proposal(state, ctx, object_id, amount, cause)
+                .is_some_and(|event| may_prompt(&event));
         }
     };
     if state

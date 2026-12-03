@@ -3,10 +3,10 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, pre_replacement_damage_gate,
-    settle_parked_player_damage_results, tally_map_from_record_entries,
-    wither_infect_post_counter_core, DamageContext, DamageGateOutcome, DamagePostLossDrainOutcome,
-    DamageResult, PostCounterFlow,
+    apply_damage_after_replacement, combat_object_damage_result_chooser,
+    pre_replacement_damage_gate, settle_parked_player_damage_results,
+    tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
+    DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
 };
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
@@ -2521,35 +2521,27 @@ fn fold_combat_leg_amount(
     }
 }
 
-/// CR 510.2 + CR 616.1 + CR 101.4: order the simultaneous Phase C legs so the
-/// choices their results need are made in APNAP order. CR 616.1 gives a
-/// result's replacement choice to the affected player, and players choosing at
-/// the same time choose in APNAP order (CR 101.4). Phase B swallows choices,
-/// so only Phase C prompts, and it applies each leg's SURVIVOR event: a leg
-/// whose survivor deals damage to a player can pause on that player's choice
-/// (keyed by `apnap_team_rank` of that player — not the attacker's
-/// controller, the actor, nor the assignment's target, which a redirection
-/// shield can change). Legs whose survivor is `None` (fully prevented, applied
-/// as 0) or damages an object keep their slots; the player legs are
-/// stable-sorted among their own slots, so equal ranks (one player, or one
-/// shared-turn team) keep declaration order and 2-player / creature-only
-/// batches are unchanged.
+/// CR 510.2 + CR 616.1 + CR 101.4: order simultaneous result choices by the
+/// affected player of the surviving event after redirection. Player hits
+/// retain their rank for lifelink staging. Creature hits rank when their
+/// counter placement can prompt. The stable sort preserves order within
+/// a player or shared-turn team (CR 805.6) and leaves unranked slots in place.
 fn order_phase_c_legs_by_apnap(state: &GameState, legs: &mut [PendingCombatLeg]) {
-    reorder_ranked_slots(legs, |leg| survivor_player_rank(state, leg));
+    reorder_ranked_slots(legs, |leg| survivor_apnap_rank(state, leg));
 }
 
-/// CR 616.1 + CR 101.4: the APNAP rank of the player whose CR 616.1 choice a
-/// leg's results belong to: the player its SURVIVOR damages (a redirection
-/// changes the survivor, so a redirected leg is keyed by the receiver).
-/// `None` for a `None` survivor or one that damages an object.
-fn survivor_player_rank(state: &GameState, leg: &PendingCombatLeg) -> Option<usize> {
-    match &leg.survivor {
-        Some(ProposedEvent::Damage {
+/// CR 616.1 + CR 101.4: rank the post-replacement recipient or the player
+/// who chooses the order for the resulting creature counters.
+fn survivor_apnap_rank(state: &GameState, leg: &PendingCombatLeg) -> Option<usize> {
+    let survivor = leg.survivor.as_ref()?;
+    let player = match survivor {
+        ProposedEvent::Damage {
             target: TargetRef::Player(player),
             ..
-        }) => Some(crate::game::topology::apnap_team_rank(state, *player)),
-        _ => None,
-    }
+        } => *player,
+        _ => combat_object_damage_result_chooser(state, &DamageContext::from(leg.ctx), survivor)?,
+    };
+    Some(crate::game::topology::apnap_team_rank(state, player))
 }
 
 /// Stable-sort the ranked items among their own slots: unranked items keep
@@ -2714,18 +2706,18 @@ pub(crate) fn stage_damage_lifelink_gain(
 }
 
 /// CR 616.1 + CR 101.4 + CR 101.4c + CR 510.2 + CR 702.15b: before applying
-/// `legs[index]`, whose survivor damages the player ranked `rank`, stage the
-/// lifelink gains whose choices come first, in rank order:
+/// `legs[index]`, stage the lifelink gains whose choices come first. `rank`
+/// belongs to the damaged player or the chooser for the creature counters.
 /// - every choice-capable gain owned by a STRICTLY earlier-APNAP player, and
 ///   only when the leg's result can open a choice (`combat_leg_may_prompt`):
 ///   the damage and its lifelink gain are simultaneous results of the batch
 ///   (CR 510.2, CR 120.3f), so their choices are made in APNAP order;
-/// - Gains of an equal-rank player (the damaged player or a shared-turn
-///   teammate, CR 805.6) whose chooser has the same or an earlier rank, plus
+/// - For damage to a player, gains of the damaged player or a shared-turn
+///   teammate (CR 805.6) whose chooser has the same or an earlier rank, plus
 ///   choice-free gains. Staging the gain before the leg writes the board
-///   makes both read the pre-batch board. A
-///   gain's substitute runs during staging (CR 614.6), so it can end the game
-///   before the leg is applied (CR 104.1).
+///   makes both read the pre-batch board. A gain's substitute runs during
+///   staging (CR 614.6), so it can end the game before the leg is applied
+///   (CR 104.1).
 ///
 /// Final gains settle with the batch's other gains (`drain_combat_lifelink`).
 /// Totals per source are the gains folded so far plus the planned amounts of
@@ -2743,6 +2735,13 @@ fn stage_earlier_apnap_lifelink(
     events: &mut Vec<GameEvent>,
 ) -> Option<GainStagePause> {
     let leg_may_prompt = combat_leg_may_prompt(state, &legs[index]);
+    let damages_player = matches!(
+        &legs[index].survivor,
+        Some(ProposedEvent::Damage {
+            target: TargetRef::Player(_),
+            ..
+        })
+    );
     let mut totals = accums.lifelink_by_source.clone();
     for leg in &legs[index..] {
         let Some(controller) = leg.lifelink_controller else {
@@ -2767,7 +2766,7 @@ fn stage_earlier_apnap_lifelink(
             let chooser_rank = lifelink_gain_rank(state, controller, amount);
             let earlier = leg_may_prompt && chooser_rank.is_some_and(|chooser| chooser < rank);
             let scheduled_rank = chooser_rank.unwrap_or(gain_rank);
-            let same_team = gain_rank == rank && scheduled_rank <= rank;
+            let same_team = damages_player && gain_rank == rank && scheduled_rank <= rank;
             (earlier || same_team).then_some((scheduled_rank, source_id, controller, amount))
         })
         .collect();
@@ -2819,9 +2818,9 @@ fn planned_gain_queue(
 /// surfaces; a leg whose `-1/-1` counter placement pauses (a combat-flagged
 /// counter stash that was absent before this leg) folds eagerly and parks the
 /// same way; `None` survivors apply as 0 with bookkeeping, exactly as the
-/// never-paused path would. Before a leg that damages a player, the lifelink
-/// gains whose choices come first are staged (`stage_earlier_apnap_lifelink`),
-/// which can clear `lifelink_controller` markers on `legs[index..]`.
+/// never-paused path would. Stage earlier lifelink choices before player results
+/// and creature counter prompts, which can clear `lifelink_controller` markers
+/// on `legs[index..]`.
 fn run_phase_c_legs(
     state: &mut GameState,
     legs: &mut [PendingCombatLeg],
@@ -2829,10 +2828,8 @@ fn run_phase_c_legs(
     events: &mut Vec<GameEvent>,
 ) -> PhaseCRunOutcome {
     for index in 0..legs.len() {
-        // CR 616.1 + CR 101.4: this leg's results belong to the damaged
-        // player; an earlier-APNAP player's choice-capable gain (when the leg
-        // can prompt) and that player's own gains are staged first.
-        if let Some(rank) = survivor_player_rank(state, &legs[index]) {
+        // CR 616.1 + CR 101.4: stage gains whose choices precede this result.
+        if let Some(rank) = survivor_apnap_rank(state, &legs[index]) {
             if let Some(pause) =
                 stage_earlier_apnap_lifelink(state, legs, index, rank, accums, events)
             {
@@ -4556,17 +4553,16 @@ mod tests {
         assert_eq!(order, vec![(P1, 2), (P0, 3), (PlayerId(2), 2)]);
     }
 
-    /// CR 616.1 + CR 120.3: the leg-side gate. Without competing counter
-    /// replacements no leg can prompt; under the Vorinclex pair only the
-    /// infect leg at a player with a nonzero amount can (the positive
-    /// control), never a plain life-loss leg, a 0-amount leg or a leg at an
-    /// object. A phased-out player has no result.
+    /// CR 616.1 + CR 120.3: the Vorinclex pair makes positive infect damage
+    /// to a player or creature prompt. Plain damage, zero damage, and a
+    /// phased-out player or missing object do not yield a counter choice.
     #[test]
     fn combat_leg_may_prompt_reads_the_result_events() {
         let p1 = TargetRef::Player(P1);
-        let object = TargetRef::Object(ObjectId(901));
+        let absent_object = TargetRef::Object(ObjectId(901));
         for pair in [false, true] {
             let mut scenario = GameScenario::new();
+            let creature = TargetRef::Object(scenario.add_creature(P1, "Grizzly Bears", 2, 2).id());
             if pair {
                 for owner in [P0, P1] {
                     scenario
@@ -4591,10 +4587,19 @@ mod tests {
                 pair,
                 "infect, pair={pair}"
             );
+            assert_eq!(
+                probe(state, true, creature.clone(), 3),
+                pair,
+                "infect creature damage, pair={pair}"
+            );
+            assert!(
+                !probe(state, false, creature.clone(), 3),
+                "ordinary creature damage, pair={pair}"
+            );
             assert!(!probe(state, true, p1.clone(), 0), "amount 0, pair={pair}");
             assert!(
-                !probe(state, true, object.clone(), 3),
-                "object, pair={pair}"
+                !probe(state, true, absent_object.clone(), 3),
+                "absent object, pair={pair}"
             );
             assert!(
                 !combat_leg_may_prompt(
