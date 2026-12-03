@@ -14,7 +14,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -73,6 +73,14 @@ enum Payoff {
     /// Fblthp, Impossibly Lost cast and waiting on the stack: it wins on an
     /// empty library only from a combat-damage trigger, so it is no payoff.
     FblthpOnStack,
+    /// Thassa's Oracle on the stack with P1's Counterspell on top of it.
+    OracleCountered,
+    /// Thassa's Oracle's enters trigger on the stack while P1 controls
+    /// Platinum Angel ("your opponents can't win the game").
+    OracleTriggerUnderPlatinumAngel,
+    /// Laboratory Maniac on the battlefield, phased out by P0's own Slip Out
+    /// the Back, so its draw replacement does not function.
+    LabManiacPhasedOut,
     /// Laboratory Maniac on the battlefield.
     LabManiacInPlay,
 }
@@ -98,13 +106,25 @@ fn consultation_board_with(
     scenario.with_library_top(P0, &LIBRARY);
     let consult = scenario.add_real_card(P0, CONSULTATION, Zone::Hand, &db);
     let extra = extra(&mut scenario);
-    let oracle = matches!(payoff, Payoff::OracleOnStack | Payoff::OracleTriggerOnStack)
-        .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
+    let oracle = matches!(
+        payoff,
+        Payoff::OracleOnStack
+            | Payoff::OracleTriggerOnStack
+            | Payoff::OracleCountered
+            | Payoff::OracleTriggerUnderPlatinumAngel
+    )
+    .then(|| scenario.add_real_card(P0, ORACLE, Zone::Hand, &db));
+    let counterspell = (payoff == Payoff::OracleCountered)
+        .then(|| scenario.add_real_card(P1, "Counterspell", Zone::Hand, &db));
+    if payoff == Payoff::OracleTriggerUnderPlatinumAngel {
+        scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, &db);
+    }
+    let slip = (payoff == Payoff::LabManiacPhasedOut)
+        .then(|| scenario.add_real_card(P0, "Slip Out the Back", Zone::Hand, &db));
     let fblthp = (payoff == Payoff::FblthpOnStack)
         .then(|| scenario.add_real_card(P0, FBLTHP, Zone::Hand, &db));
-    if payoff == Payoff::LabManiacInPlay {
-        scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db);
-    }
+    let lab_maniac = matches!(payoff, Payoff::LabManiacInPlay | Payoff::LabManiacPhasedOut)
+        .then(|| scenario.add_real_card(P0, LAB_MANIAC, Zone::Battlefield, &db));
     scenario.with_mana_pool(
         P0,
         [ManaType::Black, ManaType::Blue, ManaType::Blue]
@@ -112,6 +132,15 @@ fn consultation_board_with(
             .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
             .collect(),
     );
+    if counterspell.is_some() {
+        scenario.with_mana_pool(
+            P1,
+            [ManaType::Blue, ManaType::Blue]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
@@ -151,7 +180,29 @@ fn consultation_board_with(
             "reach: Thassa's Oracle waits on the stack"
         );
     }
-    if payoff == Payoff::OracleTriggerOnStack {
+    if let (Some(oracle), Some(counterspell)) = (oracle, counterspell) {
+        // P0 passes with the Oracle on the stack; P1 answers with Counterspell
+        // and passes, so P0 holds priority facing the counter.
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority is legal");
+        runner.cast(counterspell).target_object(oracle).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority is legal");
+        let state = runner.state();
+        assert_eq!(
+            state.stack.last().map(|entry| entry.controller),
+            Some(P1),
+            "reach: P1's Counterspell sits on top of the Oracle, got {:?}",
+            state.stack
+        );
+        assert_eq!(state.stack.len(), 2, "reach: Oracle and Counterspell");
+    }
+    if matches!(
+        payoff,
+        Payoff::OracleTriggerOnStack | Payoff::OracleTriggerUnderPlatinumAngel
+    ) {
         // Both players pass: the Oracle resolves and its enters trigger goes on
         // the stack, with P0 (the active player) receiving priority first.
         for _ in 0..2 {
@@ -169,6 +220,15 @@ fn consultation_board_with(
             state.stack
         );
     }
+    if let (Some(slip), Some(lab_maniac)) = (slip, lab_maniac) {
+        runner.cast(slip).target_object(lab_maniac).resolve();
+        assert!(
+            runner.state().objects[&lab_maniac]
+                .phase_status
+                .is_phased_out(),
+            "reach: Slip Out the Back phased Laboratory Maniac out"
+        );
+    }
     if let Some(fblthp) = fblthp {
         runner.cast(fblthp).free_cast().commit();
         assert_eq!(
@@ -183,9 +243,15 @@ fn consultation_board_with(
 /// [`consultation_board`], then Consultation is cast and resolves up to its
 /// card-name prompt.
 fn consultation_name_prompt(payoff: Payoff) -> GameState {
+    consultation_name_prompt_runner(payoff).state().clone()
+}
+
+/// [`consultation_name_prompt`], keeping the runner parked at the prompt.
+fn consultation_name_prompt_runner(payoff: Payoff) -> GameRunner {
     let (mut runner, consult) = consultation_board(payoff);
     let stack_below = runner.state().stack.len();
-    let state = runner.cast(consult).resolve().state().clone();
+    runner.cast(consult).resolve();
+    let state = runner.state();
     assert!(
         matches!(
             state.waiting_for,
@@ -206,7 +272,7 @@ fn consultation_name_prompt(payoff: Payoff) -> GameState {
         Zone::Stack,
         "reach: Consultation is mid-resolution"
     );
-    state
+    runner
 }
 
 fn casts(action: &Option<GameAction>, spell: ObjectId) -> bool {
@@ -356,16 +422,24 @@ fn consultation_is_held_under_a_library_win_that_is_not_an_enters_trigger() {
 
 /// The policy's own verdict on the first legal candidate `pick` selects.
 fn gate_verdict(state: &GameState, pick: impl Fn(&GameAction) -> bool) -> PolicyVerdict {
+    let candidate = engine::ai_support::candidate_actions(state)
+        .into_iter()
+        .find(|candidate| pick(&candidate.action))
+        .expect("reach: the gated action is a legal candidate");
+    policy_verdict(state, &candidate)
+}
+
+/// The policy's own verdict on `candidate` at `state`.
+fn policy_verdict(
+    state: &GameState,
+    candidate: &engine::ai_support::CandidateAction,
+) -> PolicyVerdict {
     use crate::context::AiContext;
     use crate::policies::context::{PolicyContext, SearchDepth};
     use crate::policies::reveal_until_name_choice::RevealUntilNameChoicePolicy;
     use crate::policies::TacticalPolicy;
     use engine::ai_support::AiDecisionContext;
 
-    let candidate = engine::ai_support::candidate_actions(state)
-        .into_iter()
-        .find(|candidate| pick(&candidate.action))
-        .expect("reach: the gated action is a legal candidate");
     let config = create_config(AiDifficulty::VeryHard, Platform::Native);
     let mut context = AiContext::empty(&config.weights);
     context.player = P0;
@@ -376,7 +450,7 @@ fn gate_verdict(state: &GameState, pick: impl Fn(&GameAction) -> bool) -> Policy
     let ctx = PolicyContext {
         state,
         decision: &decision,
-        candidate: &candidate,
+        candidate,
         ai_player: P0,
         config: &config,
         context: &context,
@@ -481,5 +555,135 @@ fn commit_gate_leaves_spoils_of_the_vault_to_the_name_scorer() {
             spoils
         ))),
         "Spoils of the Vault exiles nothing first; it must reach the name scorer, not the veto"
+    );
+}
+
+// ─── F1: a set-up win that is already blocked is no payoff ──────────────────
+
+#[test]
+fn consultation_is_held_when_the_oracle_is_being_countered() {
+    // CR 701.6a: Counterspell resolves after Consultation, so the Oracle never
+    // enters and its win never checks the emptied library.
+    let (action, consult) = priority_action(Payoff::OracleCountered);
+    assert!(
+        !casts(&action, consult),
+        "with Counterspell on the Oracle the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_while_an_opponent_has_platinum_angel() {
+    // CR 104.2b + CR 101.2: "your opponents can't win the game" beats the
+    // Oracle trigger's win.
+    let (action, consult) = priority_action(Payoff::OracleTriggerUnderPlatinumAngel);
+    assert!(
+        !casts(&action, consult),
+        "under Platinum Angel the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn consultation_is_held_while_laboratory_maniac_is_phased_out() {
+    // CR 702.26b: a phased-out Laboratory Maniac's replacement does not function.
+    let (action, consult) = priority_action(Payoff::LabManiacPhasedOut);
+    assert!(
+        !casts(&action, consult),
+        "with Laboratory Maniac phased out the AI must hold Demonic Consultation, chose {action:?}"
+    );
+}
+
+#[test]
+fn commit_gate_vetoes_every_blocked_payoff_and_allows_every_live_one() {
+    // Every position is checked before failing, so a regression names all the
+    // payoffs it misjudges.
+    let misjudged: Vec<(Payoff, bool)> = [
+        (Payoff::None, true),
+        (Payoff::FblthpOnStack, true),
+        (Payoff::OracleCountered, true),
+        (Payoff::OracleTriggerUnderPlatinumAngel, true),
+        (Payoff::LabManiacPhasedOut, true),
+        (Payoff::OracleOnStack, false),
+        (Payoff::OracleTriggerOnStack, false),
+        (Payoff::LabManiacInPlay, false),
+    ]
+    .into_iter()
+    .filter(|&(payoff, vetoed)| is_reject(&commit_gate_verdict(payoff)) != vetoed)
+    .collect();
+    assert!(
+        misjudged.is_empty(),
+        "the gate must veto exactly the positions where emptying the library does not win; \
+         misjudged (payoff, should_veto): {misjudged:?}"
+    );
+}
+
+// ─── F3: the miss preference decides the combo ──────────────────────────────
+
+fn name_score(state: &GameState, name: &str) -> f64 {
+    let candidate = engine::ai_support::CandidateAction {
+        action: GameAction::ChooseOption {
+            choice: name.to_string(),
+        },
+        metadata: engine::ai_support::ActionMetadata::for_actor(
+            Some(P0),
+            engine::ai_support::TacticalClass::Selection,
+        ),
+    };
+    match policy_verdict(state, &candidate) {
+        PolicyVerdict::Score { delta, .. } => delta,
+        PolicyVerdict::Reject { reason } => panic!("unexpected Reject: {reason:?}"),
+    }
+}
+
+#[test]
+fn name_scores_prefer_a_miss_only_when_the_library_win_is_set_up() {
+    // "Swamp" has six copies left in the library; "Lightning Bolt" has none.
+    let tutor = consultation_name_prompt(Payoff::None);
+    assert!(
+        name_score(&tutor, "Swamp") > name_score(&tutor, "Lightning Bolt"),
+        "as a tutor, a name in the library must outscore an absent one"
+    );
+    for payoff in [
+        Payoff::OracleOnStack,
+        Payoff::OracleTriggerOnStack,
+        Payoff::LabManiacInPlay,
+    ] {
+        let combo = consultation_name_prompt(payoff);
+        assert!(
+            name_score(&combo, "Lightning Bolt") > name_score(&combo, "Swamp"),
+            "{payoff:?}: with the win set up, an absent name must outscore one in the library"
+        );
+    }
+}
+
+#[test]
+fn thassas_oracle_line_wins_after_the_ai_names_its_card() {
+    // Play the line out: from Consultation's name prompt under a cast Thassa's
+    // Oracle, every decision is the AI's own, through the reveal, the Oracle's
+    // resolution and its enters trigger, until the game ends.
+    let mut runner = consultation_name_prompt_runner(Payoff::OracleOnStack);
+    let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+    let mut rng = SmallRng::seed_from_u64(7);
+    for _ in 0..64 {
+        let state = runner.state();
+        if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+            break;
+        }
+        let actor = state
+            .waiting_for
+            .acting_player()
+            .expect("an undecided game has a deciding player");
+        let action = choose_action(state, actor, &config, &mut rng)
+            .unwrap_or_else(|| panic!("{actor:?} has no action at {:?}", state.waiting_for));
+        runner.act(action).expect("the AI's chosen action is legal");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(winner)
+            } if winner == P0
+        ),
+        "the Thassa's Oracle + Demonic Consultation line must win for P0, ended at {:?}",
+        runner.state().waiting_for
     );
 }

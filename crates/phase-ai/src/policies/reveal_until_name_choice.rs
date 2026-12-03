@@ -53,14 +53,16 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
+use engine::game::functioning_abilities::active_replacements;
 use engine::game::game_object::GameObject;
+use engine::game::static_abilities::player_has_cant_win;
 use engine::types::ability::{
     AbilityCondition, AbilityDefinition, ChoiceType, CountScope, Effect, QuantityExpr, QuantityRef,
-    ReplacementCondition, TargetFilter, ZoneRef,
+    ReplacementCondition, ReplacementDefinition, TargetFilter, ZoneRef,
 };
 use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
@@ -72,6 +74,7 @@ use crate::features::DeckFeatures;
 
 use super::context::{collect_ability_effects, collect_resolved_abilities, PolicyContext};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
+use super::stack_awareness::foreign_counter_threatened_ai_objects;
 
 pub struct RevealUntilNameChoicePolicy;
 
@@ -259,6 +262,11 @@ fn probability_found(copies: u32, library_size: u32, exiled_first: u32) -> f64 {
 
 /// True when emptying the AI's library now wins it the game (see module docs).
 pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bool {
+    // CR 104.2b + CR 101.2: an effect that says a player can't win (Platinum
+    // Angel, for its controller's opponents) beats the payoff's win.
+    if player_has_cant_win(state, player) {
+        return false;
+    }
     let on_stack = state.stack.iter().any(|entry| {
         entry.controller == player
             && match &entry.kind {
@@ -276,13 +284,35 @@ pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bo
                 | StackEntryKind::KeywordAction { .. }
                 | StackEntryKind::CombatDamage { .. } => false,
             }
+            && !threatened_by_opposing_counter(state, entry, player)
     });
+    // CR 702.26b + CR 614.1a: only a functioning draw replacement wins; the
+    // engine's own replacement authority drops phased-out permanents.
     on_stack
-        || state.battlefield.iter().any(|id| {
-            state.objects.get(id).is_some_and(|object| {
-                object.controller == player && has_empty_library_draw_win(object)
-            })
+        || active_replacements(state).any(|(_, object, replacement)| {
+            object.zone == Zone::Battlefield
+                && object.controller == player
+                && is_empty_library_draw_win(replacement)
         })
+}
+
+/// CR 701.6a: an opposing counter on the stack that acts on `payoff` and can
+/// counter it (Counterspell on a cast Thassa's Oracle, Stifle on its trigger).
+/// The payoff never reaches its win, so the library must not be emptied under
+/// it. Reuses `stack_awareness`'s single "which AI object does this foreign
+/// counter threaten" walk.
+fn threatened_by_opposing_counter(
+    state: &GameState,
+    payoff: &StackEntry,
+    player: PlayerId,
+) -> bool {
+    state
+        .stack
+        .iter()
+        .filter(|entry| entry.controller != player)
+        .filter_map(|entry| foreign_counter_threatened_ai_objects(state, entry, player))
+        .flatten()
+        .any(|threatened| threatened.id == payoff.id)
 }
 
 /// CR 603.6a: an enters trigger of the card itself ("When ~ enters") whose
@@ -327,29 +357,24 @@ fn reads_own_library_count(condition: &AbilityCondition) -> bool {
 /// CR 614.1a: "If you would draw a card while your library has no cards in
 /// it, you win the game instead" (Laboratory Maniac, Jace, Wielder of
 /// Mysteries).
-fn has_empty_library_draw_win(object: &GameObject) -> bool {
-    object
-        .replacement_definitions
-        .iter_unchecked()
-        .any(|replacement| {
-            matches!(replacement.event, ReplacementEvent::Draw)
-                && replacement.condition.as_ref().is_some_and(|condition| {
-                    matches!(
-                        condition,
-                        ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. }
-                            if is_own_library_count(lhs) || is_own_library_count(rhs)
-                    )
-                })
-                && replacement.execute.as_deref().is_some_and(|execute| {
-                    visit_ability_def(execute, &mut |effect: &Effect| {
-                        if matches!(effect, Effect::WinTheGame { .. }) {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        }
-                    })
-                    .is_break()
-                })
+fn is_empty_library_draw_win(replacement: &ReplacementDefinition) -> bool {
+    matches!(replacement.event, ReplacementEvent::Draw)
+        && replacement.condition.as_ref().is_some_and(|condition| {
+            matches!(
+                condition,
+                ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. }
+                    if is_own_library_count(lhs) || is_own_library_count(rhs)
+            )
+        })
+        && replacement.execute.as_deref().is_some_and(|execute| {
+            visit_ability_def(execute, &mut |effect: &Effect| {
+                if matches!(effect, Effect::WinTheGame { .. }) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break()
         })
 }
 
