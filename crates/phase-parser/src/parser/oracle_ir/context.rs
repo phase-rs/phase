@@ -564,6 +564,23 @@ pub enum ConditionObjectAntecedent {
     BlockedAttacker,
 }
 
+/// CR 608.2k: which grammatical positions `ParseContext::object_pronoun_ref`
+/// may bind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectPronounRole {
+    /// Antecedent may bind both subject-position ("it deals ...") and
+    /// object-position ("destroy it") pronouns.
+    #[default]
+    SubjectAndObject,
+    /// Antecedent is strictly the trigger's grammatical object recipient
+    /// (active-voice "Whenever ~ deals combat damage to a creature", e.g. Phage;
+    /// the planeswalker-recipient form is a synthetic parser control whose
+    /// nearest printed clause is Questing Beast's "deals combat damage to an
+    /// opponent"): object-position pronouns bind to it, while subject-position
+    /// "it" falls through to `ctx.subject` (the dealer).
+    ObjectOnly,
+}
+
 /// Unified parsing context — threaded through all parser branches for
 /// pronoun/reference resolution ("it", "that creature", "that many").
 ///
@@ -722,6 +739,19 @@ pub struct ParseContext {
     /// set this to `TriggeringSource` so "Whenever you cast a spell, put it ..."
     /// moves the spell on the stack, not the trigger source or a parent target.
     pub object_pronoun_ref: Option<TargetFilter>,
+    /// CR 608.2c: the member of the per-member iteration ("For each of those
+    /// tokens, …") the clause being parsed runs under — `Some(ParentTarget)`
+    /// only inside a clause peeled by the published-population for-each arm of
+    /// the effect-chain chunk loop, `None` everywhere else. Deliberately NOT
+    /// derived from `object_pronoun_ref` or a chain's prior typed referent: it
+    /// names exactly the iterated member, so a consumer gated on it (the
+    /// put-onto-the-battlefield "attached to it" host) cannot capture a
+    /// self-reference or an earlier chain referent. Never serialized.
+    pub iterated_member_ref: Option<TargetFilter>,
+    /// CR 608.2k: Grammatical positions that `object_pronoun_ref` may bind
+    /// (`SubjectAndObject` by default; `ObjectOnly` for active-voice damage
+    /// triggers so subject-position "it deals ..." still binds to the dealer).
+    pub object_pronoun_role: ObjectPronounRole,
     /// CR 509.3c + CR 608.2k: what `object_pronoun_ref` names, when the pinned
     /// `TargetFilter` alone doesn't say it. `ParentTarget` is also the ordinary
     /// "it" of a spell's earlier target; under a bare "becomes blocked" trigger
@@ -810,16 +840,11 @@ pub struct ParseContext {
     /// again before every chunk, so a value left by the last chunk is never read;
     /// never serialized.
     pub clause_subject_chooser: Option<ClauseChooser>,
-    /// CR 608.2c + CR 701.16a: Transient per-chunk `repeat_for` lifted from a
-    /// fieldless-effect subject-predicate that carries a "for each <filter> …
-    /// this way" SUFFIX count (Declaration in Stone's "investigate for each
-    /// nontoken creature exiled this way"). `Effect::Investigate` has no count
-    /// slot and the suffix `for each` handler is CopySpell-only, so the count is
-    /// otherwise dropped. `lower_subject_predicate_ast` records it here; the
-    /// effect-chain loop folds it into the chunk's `repeat_for` (→
-    /// `AbilityDefinition.repeat_for`), composing with `player_scope` via the
-    /// resolver's outermost-repeat driver. Set and consumed within a single
-    /// chunk parse; never serialized.
+    /// CR 608.2c + CR 608.2h: Transient repeat count for an instruction whose
+    /// effect has no count field. Includes Investigate's "for each ... this
+    /// way" suffix and CopySpell's "copy all" stack population. The effect-chain
+    /// loop consumes this value into `AbilityDefinition.repeat_for` for the
+    /// current chunk. Never serialized.
     pub pending_repeat_for: Option<QuantityExpr>,
     /// CR 701.38a + CR 608.2c: A count a re-parsing caller already bound for a
     /// count head whose binder it stripped before re-parsing (the vote tally's
@@ -1626,9 +1651,14 @@ impl ParseContext {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let prev = self.object_pronoun_ref.replace(antecedent);
+        let prev_role = std::mem::replace(
+            &mut self.object_pronoun_role,
+            ObjectPronounRole::SubjectAndObject,
+        );
         let prev_antecedent = self.condition_object_antecedent.take();
         let result = f(self);
         self.object_pronoun_ref = prev;
+        self.object_pronoun_role = prev_role;
         self.condition_object_antecedent = prev_antecedent;
         result
     }
@@ -1698,6 +1728,7 @@ mod tests {
         for enclosing in [None, Some(TargetFilter::TriggeringSource)] {
             let mut ctx = ParseContext {
                 object_pronoun_ref: enclosing.clone(),
+                object_pronoun_role: ObjectPronounRole::ObjectOnly,
                 condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
                 ..ParseContext::default()
             };
@@ -1705,6 +1736,7 @@ mod tests {
                 (
                     ctx.object_pronoun_ref.clone(),
                     ctx.condition_object_antecedent,
+                    ctx.object_pronoun_role,
                 )
             });
             assert_eq!(
@@ -1718,6 +1750,11 @@ mod tests {
                 "the companion antecedent label is cleared for the span"
             );
             assert_eq!(
+                seen.2,
+                ObjectPronounRole::SubjectAndObject,
+                "the companion pronoun role resets to SubjectAndObject for the nearer pin"
+            );
+            assert_eq!(
                 ctx.object_pronoun_ref, enclosing,
                 "the enclosing antecedent must be restored, including when it was None"
             );
@@ -1725,6 +1762,11 @@ mod tests {
                 ctx.condition_object_antecedent,
                 Some(ConditionObjectAntecedent::BlockedAttacker),
                 "and so must its companion label"
+            );
+            assert_eq!(
+                ctx.object_pronoun_role,
+                ObjectPronounRole::ObjectOnly,
+                "and so must its companion pronoun role"
             );
         }
     }

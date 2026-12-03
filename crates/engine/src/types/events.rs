@@ -1562,6 +1562,15 @@ pub enum GameEvent {
         /// object.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_incarnation: Option<u64>,
+        /// CR 400.7 + CR 608.2h: the incarnation of the object that was dealt
+        /// damage when `target` is `TargetRef::Object(_)`. If the damaged
+        /// creature is blinked and dealt an identical hit by the same source
+        /// before an earlier recipient-sourced trigger (e.g., Pain for All,
+        /// Arcbond) resolves, this distinguishes the original damaged
+        /// incarnation from the later one. `None` for player targets and on
+        /// legacy events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_incarnation: Option<u64>,
     },
     /// CR 615: Damage was prevented (by a prevention shield or protection).
     /// Enables "when damage is prevented" triggers.
@@ -1904,6 +1913,19 @@ pub enum GameEvent {
     },
     TurnedFaceUp {
         object_id: ObjectId,
+        /// CR 400.7 + CR 608.2h: the permanent's battlefield incarnation at the
+        /// instant it was turned face up, so a trigger referencing "that creature"
+        /// (e.g., Pyrotechnic Performer) resolves departed or blinked LKI for the
+        /// turned-up incarnation rather than a later object sharing `object_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incarnation: Option<u64>,
+        /// CR 109.2: the zone the object occupied when turned face up
+        /// (`Zone::Battlefield` for permanents, `Zone::Exile` for Clone Shell /
+        /// The Creation of Avacyn, `Zone::Command` for hidden-agenda conspiracies).
+        /// Only `Zone::Battlefield` occurrences satisfy "whenever a permanent /
+        /// creature is turned face up" triggers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
     },
     /// CR 701.27b: A face-up permanent was turned face down by a resolving effect
     /// (Cyber Conversion). Distinct from `Transformed` — turning face down and
@@ -2816,6 +2838,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let serialized = serde_json::to_string(&event).unwrap();
         let deserialized: GameEvent = serde_json::from_str(&serialized).unwrap();

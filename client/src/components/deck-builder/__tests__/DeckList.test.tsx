@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameFormat } from "../../../adapter/types";
 import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
+import { deckEntryKey } from "../../../services/deckParser";
+import type { CommanderTarget } from "../deckGrouping";
 import { DeckList } from "../DeckList";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 
@@ -575,4 +577,39 @@ describe("DeckList unsupported card reasons", () => {
     expectReasons(alphaFirst, "Synthetic Card Alpha", /synthetic clause alpha/i);
     expectReasons(alphaFirst, "Synthetic Card Beta", /synthetic clause beta/i);
   });
+});
+
+it("keeps identical Commander rows independently addressable", () => {
+  const entry = { name: "Rograkh, Son of Rohgahh", count: 1, sourcePrinting: { setCode: "cmr", collectorNumber: "197" } };
+  const commanderTargets: CommanderTarget[] = [0, 1].map((index) => ({
+    entry, section: "commander", id: index, index, editor: 1, revision: 0, expectedKey: deckEntryKey(entry),
+  }));
+  const onRemoveCommander = vi.fn();
+  render(<DeckList deck={emptyDeck} commanderTargets={commanderTargets}
+    onRemoveCommander={onRemoveCommander} onRemoveCard={vi.fn()} onIncrementCard={vi.fn()}
+    canIncrementCard={() => true} onMoveCard={vi.fn()} onImport={vi.fn()} cardDataCache={new Map()} groupMode="type" />);
+  const buttons = screen.getAllByRole("button", { name: `Remove ${entry.name} as commander` });
+  fireEvent.click(buttons[1]);
+  expect(onRemoveCommander).toHaveBeenCalledExactlyOnceWith(commanderTargets[1]);
+});
+
+it("previews a printed commander row with its own printing, not the canonical card", () => {
+  const gandalf = { name: "Gandalf the Grey", count: 1, sourcePrinting: { setCode: "ltr", collectorNumber: "322" }, finishIntent: "foil" as const };
+  const rograkh = { name: "Rograkh, Son of Rohgahh", count: 1 };
+  const commanderTargets: CommanderTarget[] = [gandalf, rograkh].map((entry, index) => ({
+    entry, section: "commander", id: index, index, editor: 1, revision: 0, expectedKey: deckEntryKey(entry),
+  }));
+  const cardDataCache = new Map([
+    [gandalf.name, { id: "canonical-gandalf" }],
+    [rograkh.name, { id: "canonical-rograkh" }],
+  ]) as unknown as Map<string, never>;
+  const onCardHover = vi.fn();
+  render(<DeckList deck={emptyDeck} commanderTargets={commanderTargets} onCardHover={onCardHover}
+    onRemoveCard={vi.fn()} onIncrementCard={vi.fn()} canIncrementCard={() => true} onMoveCard={vi.fn()}
+    onImport={vi.fn()} cardDataCache={cardDataCache} groupMode="type" />);
+  fireEvent.pointerEnter(screen.getByText(gandalf.name), { pointerType: "mouse" });
+  expect(onCardHover).toHaveBeenLastCalledWith({ name: gandalf.name, sourcePrinting: gandalf.sourcePrinting });
+  // A commander with no chosen printing keeps the canonical card.
+  fireEvent.pointerEnter(screen.getByText(rograkh.name), { pointerType: "mouse" });
+  expect(onCardHover).toHaveBeenLastCalledWith({ name: rograkh.name, scryfallId: "canonical-rograkh" });
 });

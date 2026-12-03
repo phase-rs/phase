@@ -1468,8 +1468,18 @@ pub fn get_card_face_data(name: &str) -> JsValue {
         let Some(db) = db.as_ref() else {
             return JsValue::NULL;
         };
+        #[derive(Serialize)]
+        struct FaceData<'a> {
+            #[serde(flatten)]
+            face: &'a engine::types::CardFace,
+            round_trip_name: String,
+        }
+
         match db.get_face_by_name(name) {
-            Some(face) => to_js(face),
+            Some(face) => to_js(&FaceData {
+                face,
+                round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+            }),
             None => JsValue::NULL,
         }
     })

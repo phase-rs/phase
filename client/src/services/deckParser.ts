@@ -14,10 +14,51 @@ export interface DeckEntry {
   finishIntent?: FinishIntent;
 }
 
+export type CommanderEntry = string | Omit<DeckEntry, "count">;
+
+export function commanderName(entry: CommanderEntry): string {
+  return typeof entry === "string" ? entry : entry.name;
+}
+
+export function commanderNames(entries: CommanderEntry[] | undefined): string[] {
+  return entries?.map(commanderName) ?? [];
+}
+
+export function commanderDeckEntry(entry: CommanderEntry): DeckEntry {
+  return typeof entry === "string" ? { count: 1, name: entry } : { ...entry, count: 1 };
+}
+
+export function isCommanderEntryArray(value: unknown): value is CommanderEntry[] {
+  return Array.isArray(value) && value.every((entry: unknown) => {
+    if (typeof entry === "string") return true;
+    if (!entry || typeof entry !== "object" || !("name" in entry) || typeof entry.name !== "string") return false;
+    if ("sourcePrinting" in entry && entry.sourcePrinting !== undefined) {
+      const source = entry.sourcePrinting;
+      if (!source || typeof source !== "object"
+          || !("setCode" in source) || typeof source.setCode !== "string"
+          || !("collectorNumber" in source) || typeof source.collectorNumber !== "string"
+          || !hasUsablePrinting({ setCode: source.setCode, collectorNumber: source.collectorNumber })) return false;
+    }
+    return !("finishIntent" in entry) || entry.finishIntent === undefined
+      || normalizedFinishIntent(entry.finishIntent) !== undefined;
+  });
+}
+
+function normalizeCommanderEntry(entry: CommanderEntry): CommanderEntry {
+  const [normalized] = normalizeEntries([commanderDeckEntry(entry)]);
+  return toCommanderEntry(normalized);
+}
+
+export function toCommanderEntry({ name, sourcePrinting, finishIntent }: DeckEntry): CommanderEntry {
+  return sourcePrinting || finishIntent
+    ? { name, ...(sourcePrinting && { sourcePrinting }), ...(finishIntent && { finishIntent }) }
+    : name;
+}
+
 export interface ParsedDeck {
   main: DeckEntry[];
   sideboard: DeckEntry[];
-  commander?: string[];
+  commander?: CommanderEntry[];
   sticker_sheets?: string[];
   planar_deck?: string[];
   scheme_deck?: string[];
@@ -33,7 +74,10 @@ export interface DeckVisualIdentity {
 
 export function representativeDeckVisual(deck: ParsedDeck): DeckVisualIdentity | null {
   const commander = deck.commander?.[0];
-  if (commander) return { name: commander };
+  if (commander) {
+    const { name, sourcePrinting } = commanderDeckEntry(commander);
+    return { name, ...(sourcePrinting && { sourcePrinting: { ...sourcePrinting } }) };
+  }
   const entry = deck.main.find((card) => !BASIC_LAND_NAMES.has(card.name));
   if (!entry) return null;
   return {
@@ -85,7 +129,7 @@ export function expandParsedDeck(deck: ParsedDeck): ExpandedDeck {
   return {
     main_deck: expandEntries(deck.main),
     sideboard: expandEntries(deck.sideboard),
-    commander: deck.commander ?? [],
+    commander: commanderNames(deck.commander),
     planar_deck: deck.planar_deck ?? [],
     scheme_deck: deck.scheme_deck ?? [],
     sticker_sheets: deck.sticker_sheets ?? [],
@@ -326,11 +370,11 @@ export function deriveImportedDeckName(content: string, deck: ParsedDeck): strin
   }
 
   if (deck.commander?.length === 1) {
-    return `${deck.commander[0]} Deck`;
+    return `${commanderName(deck.commander[0])} Deck`;
   }
 
   if (deck.commander?.length === 2) {
-    return `${deck.commander[0]} & ${deck.commander[1]} Deck`;
+    return `${commanderName(deck.commander[0])} & ${commanderName(deck.commander[1])} Deck`;
   }
 
   if (
@@ -358,47 +402,77 @@ export function looksCommanderSingleton(entries: DeckEntry[]): boolean {
 }
 
 export function removeOneCopy(entries: DeckEntry[], card: string | DeckEntry): DeckEntry[] {
+  return takeOneCopy(entries, card).remainder;
+}
+
+export function takeOneCopy(
+  entries: DeckEntry[],
+  card: string | DeckEntry,
+): { selected?: DeckEntry; remainder: DeckEntry[] } {
   const key = typeof card === "string" ? undefined : deckEntryKey(card);
   const name = typeof card === "string" ? card.toLowerCase() : undefined;
   const index = entries.findIndex((entry) =>
     entry.count > 0 && (key === undefined ? entry.name.toLowerCase() === name : deckEntryKey(entry) === key),
   );
-  if (index === -1) return entries;
-  return entries.flatMap((entry, i) =>
-    i !== index ? [entry] : entry.count > 1 ? [{ ...entry, count: entry.count - 1 }] : [],
-  );
+  if (index === -1) return { remainder: entries };
+  return {
+    selected: entries[index],
+    remainder: entries.flatMap((entry, i) =>
+      i !== index ? [entry] : entry.count > 1 ? [{ ...entry, count: entry.count - 1 }] : [],
+    ),
+  };
 }
 
-export function addOneCopy(entries: DeckEntry[], name: string): DeckEntry[] {
-  const selected = entries.findIndex((entry) => entry.name === name);
-  const unmarked: DeckEntry = { name, count: 1 };
-  if (selected === -1) return [...entries, unmarked];
+export function addOneCopy(entries: DeckEntry[], card: CommanderEntry): DeckEntry[] {
+  const name = commanderName(card);
+  const copy: DeckEntry = { name, count: 1 };
+  if (typeof card === "string" || (!card.sourcePrinting && !card.finishIntent)) {
+    const first = entries.find((entry) => entry.name === name);
+    if (!first) return [...entries, copy];
+    if (first.sourcePrinting) copy.sourcePrinting = first.sourcePrinting;
+  } else {
+    if (card.sourcePrinting) copy.sourcePrinting = card.sourcePrinting;
+    if (card.finishIntent) copy.finishIntent = card.finishIntent;
+  }
 
-  const { sourcePrinting } = entries[selected];
-  if (sourcePrinting) unmarked.sourcePrinting = sourcePrinting;
-  const printingKey = deckEntryPrintingKey(unmarked);
-  const unmarkedKey = deckEntryKey(unmarked);
-  const index = entries.findIndex((entry) => deckEntryKey(entry) === unmarkedKey);
+  const key = deckEntryKey(copy);
+  const index = entries.findIndex((entry) => deckEntryKey(entry) === key);
   if (index !== -1) {
     return entries.map((entry, i) => i === index ? { ...entry, count: entry.count + 1 } : entry);
   }
 
-  let groupEnd = selected + 1;
+  const printingKey = deckEntryPrintingKey(copy);
+  const groupStart = entries.findIndex((entry) => deckEntryPrintingKey(entry) === printingKey);
+  if (groupStart === -1) return [...entries, copy];
+  let groupEnd = groupStart + 1;
   while (groupEnd < entries.length && deckEntryPrintingKey(entries[groupEnd]) === printingKey) {
     groupEnd += 1;
   }
-  return [...entries.slice(0, groupEnd), unmarked, ...entries.slice(groupEnd)];
+  return [...entries.slice(0, groupEnd), copy, ...entries.slice(groupEnd)];
+}
+
+function bindCommander(entry: CommanderEntry, selected: DeckEntry | undefined): CommanderEntry {
+  if (!selected) return entry;
+  const declaration = commanderDeckEntry(entry);
+  if (declaration.sourcePrinting) return entry;
+  return toCommanderEntry({
+    ...declaration,
+    sourcePrinting: selected.sourcePrinting,
+    finishIntent: declaration.finishIntent ?? selected.finishIntent,
+  });
 }
 
 export function removeCommandersFromMain(deck: ParsedDeck): ParsedDeck {
   if (!deck.commander?.length) return deck;
 
   let main = deck.main;
-  for (const commander of deck.commander) {
-    main = removeOneCopy(main, commander);
-  }
+  const commander = deck.commander.map((entry) => {
+    const { remainder, selected } = takeOneCopy(main, commanderName(entry));
+    main = remainder;
+    return bindCommander(entry, selected);
+  });
 
-  return { ...deck, main };
+  return { ...deck, main, commander };
 }
 
 /**
@@ -412,11 +486,14 @@ export function assignOathbreakerSlots(
   signatureSpell: string,
 ): ParsedDeck {
   const normalized = repairParsedDeck(deck);
-  const mainWithoutOathbreaker = removeOneCopy(normalized.main, oathbreaker);
+  const declaration = normalized.commander?.find((entry) =>
+    commanderName(entry).toLowerCase() === oathbreaker.toLowerCase(),
+  ) ?? oathbreaker;
+  const { remainder, selected } = takeOneCopy(normalized.main, oathbreaker);
   return {
     ...normalized,
-    main: removeOneCopy(mainWithoutOathbreaker, signatureSpell),
-    commander: [oathbreaker],
+    main: removeOneCopy(remainder, signatureSpell),
+    commander: [bindCommander(declaration, selected)],
     signature_spell: [signatureSpell],
   };
 }
@@ -435,7 +512,7 @@ function normalizeParsedDeck(
   };
 
   if (deck.commander?.length) {
-    normalized.commander = deck.commander.map(normalizeCardName);
+    normalized.commander = deck.commander.map(normalizeCommanderEntry);
   }
 
   if (deck.companion) {
@@ -457,7 +534,7 @@ function normalizeParsedDeck(
     && looksCommanderSingleton(canonical.main)
     && [...countDeckEntriesByName(canonical.sideboard).values()].every((count) => count === 1)
   ) {
-    canonical.commander = canonical.sideboard.map((entry) => entry.name);
+    canonical.commander = canonical.sideboard.map(toCommanderEntry);
     canonical.sideboard = [];
   }
 
@@ -578,7 +655,7 @@ export function parseDeckFile(content: string): ParsedDeck {
   }
 
   if (commanderEntries.length > 0) {
-    deck.commander = commanderEntries.map((e) => e.name);
+    deck.commander = commanderEntries.map(toCommanderEntry);
   }
 
   return normalizeParsedDeck(deck, {
@@ -666,7 +743,7 @@ export function parseMtgaDeck(content: string): ParsedDeck {
   }
 
   if (commanderEntries.length > 0) {
-    deck.commander = commanderEntries.map((e) => e.name);
+    deck.commander = commanderEntries.map(toCommanderEntry);
   }
 
   return normalizeParsedDeck(deck, {
@@ -746,8 +823,8 @@ export function exportDeckFile(deck: ParsedDeck): string {
 
   if (deck.commander && deck.commander.length > 0) {
     lines.push("[Commander]");
-    for (const name of deck.commander) {
-      lines.push(`1 ${name}`);
+    for (const entry of deck.commander) {
+      lines.push(formatPrintedEntry(commanderDeckEntry(entry), "mtga"));
     }
   }
 
@@ -806,8 +883,8 @@ export function exportMtgaDeck(deck: ParsedDeck): string {
 
   if (deck.commander && deck.commander.length > 0) {
     lines.push("Commander");
-    for (const name of deck.commander) {
-      lines.push(`1 ${name}`);
+    for (const entry of deck.commander) {
+      lines.push(formatPrintedEntry(commanderDeckEntry(entry), "mtga"));
     }
     lines.push("");
   }

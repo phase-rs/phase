@@ -22,19 +22,20 @@ use super::ability::is_zero_usize;
 use super::ability::{
     default_target_filter_permanent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
-    AdditionalCostInstance, AdditionalCostInstancePayment, AttackSubject, BeholdCostAction,
-    CastTimingPermission, CastVariantPaid, CastingPermission, CategoryChooserScope, ChoiceType,
-    ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute, CoinFlipResult, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition,
-    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
-    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
-    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
+    AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
+    CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
+    CoinFlipResult, ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope,
+    CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection,
+    DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef,
+    ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -3929,8 +3930,16 @@ impl DamageRecord {
 
     /// The runtime join for a damage event's recipient (CR 400.7 + CR 608.2k).
     /// Excess and characteristic snapshots are not part of this reader's key.
+    /// When the event stamps `target_incarnation`, require it to match too.
     pub(crate) fn matches_damage_event(&self, event: &GameEvent) -> bool {
+        let GameEvent::DamageDealt {
+            target_incarnation, ..
+        } = event
+        else {
+            return false;
+        };
         DamageEventKey::from_event(event).is_some_and(|key| self.event_key() == key)
+            && target_incarnation.is_none_or(|inc| self.target_incarnation == Some(inc))
     }
 }
 
@@ -4310,6 +4319,10 @@ pub struct PendingContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_kind: Option<EffectKind>,
     /// CR 303.4f: Attach host captured before SearchChoice overwrites parent targets.
+    /// CR 303.4i: also the specified host of a paused untargeted pick, parked on
+    /// the pick's own record (`effects::resolve_chain_body`) and taken
+    /// once at its `EffectZoneChoice` answer
+    /// (`change_zone::take_paused_pick_attach_host`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_attach_host: Option<AttachTarget>,
     /// CR 608.2: The resolving ability's trigger-event context, snapshotted at
@@ -4693,6 +4706,8 @@ pub struct StagedSpellCopy {
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger_event_batch: Option<Vec<GameEvent>>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -9439,12 +9454,74 @@ impl PendingBatchDeliveries {
             }
             Self::validate_staged_member(member)?;
         }
-        // One batch is one operation family.
+        for (host, child) in &staged.replacement_destructions {
+            if staged.stage != BatchDeliveryStage::Approving {
+                return Err("replacement destruction queued outside approval".into());
+            }
+            let Some(parent) = members.iter().find(|member| member.identity == *host) else {
+                return Err("replacement destruction has no owning host".into());
+            };
+            let ProposedEvent::Destroy {
+                object_id,
+                source,
+                applied,
+                ..
+            } = &child.expected_event
+            else {
+                return Err("replacement destruction is not an outer Destroy".into());
+            };
+            if *object_id != child.member.object_id
+                || applied.is_empty()
+                || child.terminal_completion.is_some()
+                || !child.delivery_events.is_empty()
+                || !matches!(parent.operation, StagedMemberOperation::Destroy(operation) if operation.source == *source)
+            {
+                return Err("replacement destruction lost its identity, history or source".into());
+            }
+        }
+        // CR 704.3 + CR 704.5f-h: only a typed SBA death population may mix
+        // zero-toughness moves with lethal/deathtouch destructions.
+        let state_based_deaths = matches!(
+            self.completion.as_ref(),
+            Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. })
+        );
+        if let Some(BatchCompletion::StateBasedDestroyPopulationSettled {
+            settled_deaths: Some(_),
+        }) = self.completion.as_ref()
+        {
+            return Err(
+                "a pending state-based destroy population already carries its settled deaths"
+                    .into(),
+            );
+        }
         let destroy_family = matches!(members[0].operation, StagedMemberOperation::Destroy(_));
         if members.iter().any(|member| {
             matches!(member.operation, StagedMemberOperation::Destroy(_)) != destroy_family
-        }) {
+        }) && !state_based_deaths
+        {
             return Err("staged batch mixes operation families".to_string());
+        }
+        if state_based_deaths {
+            for member in members {
+                // CR 704.5g-h: SBA destruction has no source and can regenerate.
+                if matches!(
+                    member.operation,
+                    StagedMemberOperation::Destroy(operation)
+                        if operation.source.is_some() || operation.cant_regenerate
+                ) {
+                    return Err(
+                        "a state-based destroy member carries an effect source or cant-regenerate"
+                            .into(),
+                    );
+                }
+                if member.expected_origin != Some(Zone::Battlefield)
+                    || member.request.destination != Zone::Graveyard
+                {
+                    return Err(
+                        "a state-based death member is not a battlefield-to-graveyard move".into(),
+                    );
+                }
+            }
         }
         if destroy_family
             && matches!(
@@ -9538,6 +9615,14 @@ impl PendingBatchDeliveries {
                 }
             }
             BatchDeliveryStage::Arranging | BatchDeliveryStage::Delivering => {
+                // Legacy destruction builds could save an unarranged SBA
+                // delivery. Current populations arrange only after AllConsulted.
+                let legacy_unarranged_sba = state_based_deaths
+                    && staged.stage == BatchDeliveryStage::Delivering
+                    && staged.arrangements.is_empty();
+                if legacy_unarranged_sba {
+                    return Ok(());
+                }
                 let groups = crate::game::zone_pipeline::staged_arrangement_groups(staged);
                 for arrangement in &staged.arrangements {
                     let inherited = self
@@ -9776,6 +9861,31 @@ impl PendingBatchDeliveries {
                 "a staged member carries the destroy approval before its outer consult".to_string(),
             );
         }
+        // CR 614.5 + CR 701.8a: the applied-set witness belongs only to this
+        // member's consulted, approved destruction, never to an abandoned slot.
+        if let Some(outer) = &member.approved_outer {
+            let owns_approved_destroy = matches!(
+                member.operation,
+                StagedMemberOperation::Destroy(StagedDestroyOperation {
+                    outer: StagedDestroyOuterApproval::Approved,
+                    ..
+                })
+            );
+            let consulted = matches!(
+                member.state,
+                StagedBatchMemberState::InnerConsulting
+                    | StagedBatchMemberState::Approved
+                    | StagedBatchMemberState::PreventedWithChild
+                    | StagedBatchMemberState::Terminal
+            );
+            let names_member = matches!(
+                outer, ProposedEvent::Destroy { object_id, .. }
+                    if *object_id == member.identity.object_id
+            );
+            if !owns_approved_destroy || !consulted || !names_member {
+                return Err("a staged member carries an outer approval it cannot own".into());
+            }
+        }
         match member.state {
             StagedBatchMemberState::Unconsulted => {
                 if member.approved_event.is_some()
@@ -9894,8 +10004,8 @@ impl PendingBatchDeliveries {
         Ok(())
     }
 
-    /// CR 608.2c + CR 616.1: finish every consultation before arrangement or
-    /// delivery. This is the exhaustive member-state/stage table:
+    /// CR 608.2c + CR 616.1: consultations precede arrangement and delivery.
+    /// Legacy SBA saves may retain an unconsulted suffix, resumed at approval.
     ///
     /// | Member state | Approving: before / at-or-after cursor | Arranging or Delivering: before / at-or-after cursor |
     /// | --- | --- | --- |
@@ -9913,6 +10023,10 @@ impl PendingBatchDeliveries {
     fn validate_staged_stage(&self, staged: &StagedBatchDelivery) -> Result<(), String> {
         let members = &staged.members;
         let approving = staged.stage == BatchDeliveryStage::Approving;
+        let state_based_deaths = matches!(
+            self.completion.as_ref(),
+            Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. })
+        );
         if let Some(asking) = staged.asking {
             let Some(member) = members.iter().find(|member| member.identity == asking) else {
                 return Err("the asking staged member is not in the cohort".to_string());
@@ -9945,7 +10059,9 @@ impl PendingBatchDeliveries {
             let allowed = match member.state {
                 // Before the cursor, an unconsulted member waits on another
                 // member's decision or is consulted again after a departure.
-                StagedBatchMemberState::Unconsulted => approving,
+                StagedBatchMemberState::Unconsulted => {
+                    approving || (state_based_deaths && index >= staged.cursor)
+                }
                 StagedBatchMemberState::OuterConsulting
                 | StagedBatchMemberState::InnerConsulting
                 | StagedBatchMemberState::PreventedWithChild => {
@@ -10331,7 +10447,7 @@ pub struct PendingBatchZoneMoveRequest {
 /// existing per-member loop and drain remain its authority. `Some` is created
 /// only when a batch is admitted to the staged driver and then owns the whole
 /// lifecycle for that batch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StagedBatchDelivery {
     pub stage: BatchDeliveryStage,
     /// Delivery order. A positioned mass placement expands merged members
@@ -10359,6 +10475,37 @@ pub struct StagedBatchDelivery {
         serialize_with = "crate::types::deterministic_serde::option_hash_set"
     )]
     pub population_devour_snapshot: Option<HashSet<ObjectId>>,
+    /// CR 702.89a + CR 400.6: replacement-created destructions awaiting
+    /// admission to this owner's approval sweep, not inline delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacement_destructions: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
+    /// Derived lookup only. Cache warmth is neither persisted nor game state.
+    #[serde(skip)]
+    pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
+}
+
+impl PartialEq for StagedBatchDelivery {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            stage,
+            members,
+            cursor,
+            asking,
+            arrangements,
+            arrangement_cursor,
+            population_devour_snapshot,
+            replacement_destructions,
+            destruction_member_index: _,
+        } = self;
+        *stage == other.stage
+            && *members == other.members
+            && *cursor == other.cursor
+            && *asking == other.asking
+            && *arrangements == other.arrangements
+            && *arrangement_cursor == other.arrangement_cursor
+            && *population_devour_snapshot == other.population_devour_snapshot
+            && *replacement_destructions == other.replacement_destructions
+    }
 }
 
 /// The three distinct stages of one admitted batch. Consultation and
@@ -10370,8 +10517,8 @@ pub enum BatchDeliveryStage {
     Delivering,
 }
 
-/// The operation family a staged member belongs to. A batch is
-/// homogeneous: every member is one variant or the other.
+/// CR 704.3: operation families are homogeneous except a simultaneous SBA
+/// death check, which mixes zero-toughness moves and lethal destructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StagedMemberOperation {
     /// An ordinary replaceable zone move; the member's request IS the event.
@@ -10386,7 +10533,9 @@ pub enum StagedMemberOperation {
 /// CR 701.8a + CR 702.12b: the outer destruction a staged member re-proposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedDestroyOperation {
-    pub source: ObjectId,
+    /// CR 704.5g-h: source-less for SBA destruction. Old numeric ids decode as Some.
+    #[serde(default)]
+    pub source: Option<ObjectId>,
     pub cant_regenerate: bool,
     /// CR 701.8a: whether the outer destruction survived its replacement consult.
     #[serde(default)]
@@ -10433,6 +10582,9 @@ pub struct StagedBatchMember {
     /// every R4b member decode as `ZoneMove`.
     #[serde(default)]
     pub operation: StagedMemberOperation,
+    /// CR 701.8a + CR 614.5: exact outer approval and its applied replacements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_outer: Option<ProposedEvent>,
     /// CR 616.1: approved replacement work retained until member delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_post_replacement: Option<PostReplacementDrainStack>,
@@ -10445,6 +10597,23 @@ pub struct StagedBatchMember {
     /// Aura), so it is not consulted until that decision resolves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked: bool,
+}
+
+impl StagedBatchMember {
+    /// CR 701.8a + CR 614.6: only a retained outer approval supplies
+    /// destruction, including the existing inner-prevention contract.
+    pub(crate) fn completed_destruction(&self) -> Option<(ObjectId, Option<ObjectId>)> {
+        match self.operation {
+            StagedMemberOperation::Destroy(StagedDestroyOperation {
+                source,
+                outer: StagedDestroyOuterApproval::Approved,
+                ..
+            }) if self.state != StagedBatchMemberState::Abandoned => {
+                Some((self.identity.object_id, source))
+            }
+            StagedMemberOperation::Destroy(_) | StagedMemberOperation::ZoneMove => None,
+        }
+    }
 }
 
 /// CR 616.1 + CR 101.4: a staged member's replacement decision exactly as the
@@ -10744,15 +10913,20 @@ pub(crate) fn settle_batch_delivery_outcome(
             *settled_destroyed = Some(
                 members
                     .iter()
-                    .filter(|member| {
-                        matches!(
-                            member.operation,
-                            StagedMemberOperation::Destroy(StagedDestroyOperation {
-                                outer: StagedDestroyOuterApproval::Approved,
-                                ..
-                            })
-                        ) && member.state != StagedBatchMemberState::Abandoned
-                    })
+                    .filter_map(|member| member.completed_destruction().map(|(id, _)| id))
+                    .collect(),
+            );
+        }
+        BatchCompletion::StateBasedDestroyPopulationSettled { settled_deaths } => {
+            // CR 704.3 + CR 704.5f-h: retain the whole non-abandoned death set.
+            assert!(
+                settled_deaths.is_none(),
+                "state-based destroy population settled twice"
+            );
+            *settled_deaths = Some(
+                members
+                    .iter()
+                    .filter(|member| member.state != StagedBatchMemberState::Abandoned)
                     .map(|member| member.identity.object_id)
                     .collect(),
             );
@@ -11454,6 +11628,15 @@ pub enum BatchCompletion {
         pending_return_result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settled_destroyed: Option<Vec<ObjectId>>,
+    },
+    /// CR 701.8a + CR 608.2c: report-only destruction outside an effect
+    /// population. Its caller owns the result; completion publishes nothing.
+    DestroyEventsOnlySettled,
+    /// CR 704.3 + CR 704.5f-h: one mixed SBA death population. Settlement
+    /// fills the death list once; completion stamps its retained occurrences.
+    StateBasedDestroyPopulationSettled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settled_deaths: Option<Vec<ObjectId>>,
     },
     /// CR 608.2c + CR 614.1 + CR 603.10a: one admitted ChangeZone population
     /// settled. The tail carries the producer's finish parameters; `settled`
@@ -12689,6 +12872,11 @@ pub enum DeferredSpellSacrifice {
     Selected {
         object_id: ObjectId,
         filter: TargetFilter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<AdditionalCostInstanceKey>,
+        /// First deferred entry of a payment with no additional-cost instance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payment_start: Option<usize>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
@@ -13068,6 +13256,10 @@ pub struct PendingCast {
     /// per-variant payments in `SpellContext::kickers_paid`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_queue: Vec<AdditionalCostInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_cost_prompt: Option<AdditionalCostInstanceKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paying_additional_cost: Option<AdditionalCostInstanceKey>,
     /// CR 601.2b + CR 702.48c: Source of the currently pending additional-cost
     /// component. This disambiguates same-shaped costs when a later object
     /// selection resumes payment.
@@ -13541,6 +13733,25 @@ pub struct ManaAbilityCostCursor {
     pub parent: Option<Box<ManaAbilityCostParent>>,
 }
 
+/// Replacement consultation outcomes retained across a spell sacrifice payment's pauses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingSpellSacrificeBatch {
+    /// Ordered payments as ranges into the continuation's chosen objects.
+    pub payments: Vec<std::ops::Range<usize>>,
+    /// The payment currently being consulted or delivered.
+    pub payment_index: usize,
+    /// One slot per consulted member in payment order. `None` records a
+    /// completed consultation that produced no move.
+    pub deliveries: VecDeque<Option<PendingSacrificeDelivery>>,
+    /// The number of outcome slots consumed from this payment during delivery.
+    #[serde(default)]
+    pub next_delivery_offset: usize,
+    /// A delivery can pause inside its post-replacement work. Resume only
+    /// after the child frames above this depth have retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_resume_at_depth: Option<usize>,
+}
+
 /// CR 601.2h + CR 602.2b + CR 616.1: The typed terminal path for a
 /// replacement-paused sacrifice cost. Selected sacrifices remove their
 /// activation-cost component; a SelfRef sacrifice resumes the automatic
@@ -13553,6 +13764,10 @@ pub enum PendingSacrificeCostCompletion {
     FinalizeSpell {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Box<FinalizePrePaymentChecks>,
+        /// Approved moves await the rest of the replacement consultations.
+        /// Absent on legacy cursors that were already delivering sequentially.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<Box<PendingSpellSacrificeBatch>>,
     },
     SelectedNonSelf,
     SelfRef,
@@ -13641,8 +13856,9 @@ pub enum PendingCostMoveResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<Box<PendingCast>>,
         chosen: Vec<ObjectId>,
-        /// Index into `chosen` whose sacrifice completes or is prevented by
-        /// the replacement action. Resumption continues at the next index.
+        /// Index into `chosen` whose sacrifice or consult the replacement
+        /// action settles. For a batch paused during delivery this is
+        /// `chosen.len()`, since every consult is already complete.
         paused_at_index: usize,
         completion: PendingSacrificeCostCompletion,
         /// CR 603.2 + CR 603.10a: Cost events emitted in earlier actions of
@@ -14268,6 +14484,8 @@ impl PendingCast {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -19815,6 +20033,726 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
     Ok(())
 }
 
+/// CR 120.1 + CR 120.2b + CR 608.2k: Recover or reject legacy v0.138.0 persisted
+/// `Effect::DamageEachPlayer { damage_source: None, .. }` and
+/// `Effect::DamageAll { damage_source: None, .. }` abilities that belong to a
+/// non-self damage-dealing trigger (including registered and stacked delayed
+/// triggers such as Arcbond).
+///
+/// Saves written by v0.138.0 predate `DamageEachPlayer::damage_source` and
+/// `DamageSource::EventTarget`, so queued/registered triggers from cards such
+/// as Sorcerer Class Level 3, Ingris Stingerquill, Hawkeye's Bow, Champion of
+/// the Path, Pyrotechnic Performer, Kediss, Super State, Pain for All, Origin
+/// of Thor, and Arcbond deserialize with `damage_source: None`. Leaving `None`
+/// would silently misattribute the damage to the host permanent/spell instead
+/// of the triggering spell/creature/target/recipient.
+///
+/// For each `DamageEachPlayer` or `DamageAll` node with `damage_source: None`
+/// in a queued, suspended, departed, or registered delayed ability chain:
+/// 1. Look up the source object's live definitions (`trigger_definitions`,
+///    `base_trigger_definitions`, `abilities`, including `CreateDelayedTrigger`
+///    payloads) for a matching clause carrying an explicit `damage_source: Some(expected)`.
+/// 2. If the saved object itself is from v0.138.0 (its definitions also omit
+///    `damage_source`), fall back to the closed pre-v0.139 non-self card tables
+///    keyed by source name.
+/// 3. For fired/queued/suspended carriers, verify the restored carrier holds
+///    the required event/target authority (stamping unambiguous legacy
+///    incarnations) and recover `damage_source = Some(expected)`; if authority
+///    is absent or ambiguous, fail restore explicitly instead of misattributing
+///    damage to the host. For unfired registered `state.delayed_triggers` and
+///    in-flight `Effect::CreateDelayedTrigger` templates, recover
+///    `damage_source = Some(expected)` so subsequent firings carry the right
+///    dealer when `triggers.rs` clones the payload onto the stack.
+/// 4. Legitimately self-sourced `DamageEachPlayer` / `DamageAll` abilities
+///    (Impact Tremors, Voldaren Epicure, Purphoros, Pyroclasm, etc.) stay
+///    `damage_source: None`.
+pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
+    state: &mut GameState,
+) -> Result<(), String> {
+    use crate::types::ability::{
+        AbilityDefinition, DamageSource, PlayerFilter, QuantityExpr, TargetFilter,
+    };
+    use crate::types::Effect;
+
+    if state.viewer_projection.is_some() {
+        return Ok(());
+    }
+
+    fn legacy_named_damage_each_player_source(source_name: &str) -> Option<DamageSource> {
+        match source_name {
+            "Sorcerer Class"
+            | "Ingris Stingerquill"
+            | "Hawkeye's Bow"
+            | "Champion of the Path"
+            | "Pyrotechnic Performer"
+            | "Kediss, Emberclaw Familiar"
+            | "Super State" => Some(DamageSource::TriggeringSource),
+            "Pain for All" => Some(DamageSource::EventTarget),
+            "Origin of Thor" => Some(DamageSource::Target),
+            _ => None,
+        }
+    }
+
+    fn legacy_named_damage_all_source(source_name: &str) -> Option<DamageSource> {
+        match source_name {
+            "Arcbond" => Some(DamageSource::EventTarget),
+            _ => None,
+        }
+    }
+
+    struct SourceMeta {
+        name: String,
+        explicit_damage_each_player: Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        explicit_damage_all: Vec<(
+            QuantityExpr,
+            TargetFilter,
+            Option<PlayerFilter>,
+            DamageSource,
+        )>,
+    }
+
+    fn collect_all_explicit_clauses(
+        def: &AbilityDefinition,
+        out_each_player: &mut Vec<(QuantityExpr, PlayerFilter, DamageSource)>,
+        out_all: &mut Vec<(
+            QuantityExpr,
+            TargetFilter,
+            Option<PlayerFilter>,
+            DamageSource,
+        )>,
+    ) {
+        match def.effect.as_ref() {
+            Effect::DamageEachPlayer {
+                amount,
+                player_filter,
+                damage_source: Some(src),
+            } => {
+                out_each_player.push((amount.clone(), player_filter.clone(), *src));
+            }
+            Effect::DamageAll {
+                amount,
+                target,
+                player_filter,
+                damage_source: Some(src),
+            } => {
+                out_all.push((amount.clone(), target.clone(), player_filter.clone(), *src));
+            }
+            Effect::CreateDelayedTrigger { effect, .. } => {
+                collect_all_explicit_clauses(effect, out_each_player, out_all);
+            }
+            _ => {}
+        }
+        if let Some(sub) = def.sub_ability.as_deref() {
+            collect_all_explicit_clauses(sub, out_each_player, out_all);
+        }
+        if let Some(els) = def.else_ability.as_deref() {
+            collect_all_explicit_clauses(els, out_each_player, out_all);
+        }
+    }
+
+    let mut source_meta: HashMap<ObjectId, SourceMeta> = HashMap::new();
+    for (&id, obj) in state.objects.iter() {
+        let mut explicit_damage_each_player = Vec::new();
+        let mut explicit_damage_all = Vec::new();
+        for entry in obj.trigger_definitions.iter_all() {
+            if let Some(exec) = entry.definition.execute.as_deref() {
+                collect_all_explicit_clauses(
+                    exec,
+                    &mut explicit_damage_each_player,
+                    &mut explicit_damage_all,
+                );
+            }
+        }
+        for def in obj.base_trigger_definitions.iter() {
+            if let Some(exec) = def.execute.as_deref() {
+                collect_all_explicit_clauses(
+                    exec,
+                    &mut explicit_damage_each_player,
+                    &mut explicit_damage_all,
+                );
+            }
+        }
+        for def in obj.abilities.iter() {
+            collect_all_explicit_clauses(
+                def,
+                &mut explicit_damage_each_player,
+                &mut explicit_damage_all,
+            );
+        }
+        source_meta.insert(
+            id,
+            SourceMeta {
+                name: obj.name.clone(),
+                explicit_damage_each_player,
+                explicit_damage_all,
+            },
+        );
+    }
+    for (&id, lki) in state.lki_cache.iter() {
+        source_meta.entry(id).or_insert_with(|| SourceMeta {
+            name: lki.name.clone(),
+            explicit_damage_each_player: Vec::new(),
+            explicit_damage_all: Vec::new(),
+        });
+    }
+
+    let lookup_source_name = |source_id: ObjectId,
+                              trigger_source: Option<&TriggerSourceContext>,
+                              fallback_source_name: Option<&str>|
+     -> String {
+        source_meta
+            .get(&source_id)
+            .map(|m| m.name.clone())
+            .or_else(|| trigger_source.map(|src| src.lki.name.clone()))
+            .or_else(|| {
+                fallback_source_name
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    };
+
+    let lookup_expected_effect = |source_id: ObjectId,
+                                  trigger_source: Option<&TriggerSourceContext>,
+                                  fallback_source_name: Option<&str>,
+                                  effect: &Effect|
+     -> Option<(String, DamageSource)> {
+        let meta = source_meta.get(&source_id);
+        let source_name = lookup_source_name(source_id, trigger_source, fallback_source_name);
+        match effect {
+            Effect::DamageEachPlayer {
+                amount,
+                player_filter,
+                damage_source: None,
+            } => {
+                if let Some(meta) = meta {
+                    let mut matched = Vec::new();
+                    for (def_amount, def_pf, src) in &meta.explicit_damage_each_player {
+                        if def_amount == amount && def_pf == player_filter && !matched.contains(src)
+                        {
+                            matched.push(*src);
+                        }
+                    }
+                    if matched.len() == 1 {
+                        return Some((source_name, matched[0]));
+                    }
+                }
+                legacy_named_damage_each_player_source(&source_name)
+                    .map(|expected| (source_name, expected))
+            }
+            Effect::DamageAll {
+                amount,
+                target,
+                player_filter,
+                damage_source: None,
+            } => {
+                if let Some(meta) = meta {
+                    let mut matched = Vec::new();
+                    for (def_amount, def_target, def_pf, src) in &meta.explicit_damage_all {
+                        if def_amount == amount
+                            && def_target == target
+                            && def_pf == player_filter
+                            && !matched.contains(src)
+                        {
+                            matched.push(*src);
+                        }
+                    }
+                    if matched.len() == 1 {
+                        return Some((source_name, matched[0]));
+                    }
+                }
+                legacy_named_damage_all_source(&source_name).map(|expected| (source_name, expected))
+            }
+            _ => None,
+        }
+    };
+
+    fn apply_recovered_damage_source(
+        effect: &mut Effect,
+        source_name: &str,
+        expected: DamageSource,
+    ) {
+        match effect {
+            Effect::DamageEachPlayer {
+                amount,
+                damage_source,
+                ..
+            } => {
+                *damage_source = Some(expected);
+                // CR 608.2h + CR 120.2b: v0.138.0 saves for Champion of the Path and
+                // Pyrotechnic Performer serialized both `damage_source: None` and
+                // `Power { scope: Source }`. Upgrade the stale self-power scope to
+                // `EventSource` alongside `damage_source` so restored triggers read
+                // the triggering creature's power rather than the host's.
+                if matches!(
+                    source_name,
+                    "Champion of the Path" | "Pyrotechnic Performer"
+                ) {
+                    if let QuantityExpr::Ref {
+                        qty:
+                            crate::types::ability::QuantityRef::Power {
+                                scope: scope @ crate::types::ability::ObjectScope::Source,
+                            },
+                    } = amount
+                    {
+                        *scope = crate::types::ability::ObjectScope::EventSource;
+                    }
+                }
+            }
+            Effect::DamageAll { damage_source, .. } => {
+                *damage_source = Some(expected);
+            }
+            _ => {}
+        }
+    }
+
+    fn recover_unfired_definition(
+        def: &mut AbilityDefinition,
+        source_id: ObjectId,
+        fallback_source_name: Option<&str>,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        if let Some((source_name, expected)) =
+            lookup_expected(source_id, None, fallback_source_name, def.effect.as_ref())
+        {
+            if expected == DamageSource::EachTarget {
+                return Err(format!(
+                    "legacy persisted delayed trigger template from '{source_name}' \
+                     cannot carry DamageSource::EachTarget"
+                ));
+            }
+            apply_recovered_damage_source(def.effect.as_mut(), &source_name, expected);
+        }
+        if let Effect::CreateDelayedTrigger { effect, .. } = def.effect.as_mut() {
+            recover_unfired_definition(effect, source_id, fallback_source_name, lookup_expected)?;
+        }
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            recover_unfired_definition(sub, source_id, fallback_source_name, lookup_expected)?;
+        }
+        if let Some(els) = def.else_ability.as_deref_mut() {
+            recover_unfired_definition(els, source_id, fallback_source_name, lookup_expected)?;
+        }
+        Ok(())
+    }
+
+    fn recover_unfired_resolved_chain(
+        node: &mut ResolvedAbility,
+        fallback_source_id: ObjectId,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        let lookup = lookup_expected(
+            node.source_id,
+            node.trigger_source.as_ref(),
+            None,
+            &node.effect,
+        )
+        .or_else(|| {
+            (fallback_source_id != node.source_id)
+                .then(|| {
+                    lookup_expected(
+                        fallback_source_id,
+                        node.trigger_source.as_ref(),
+                        None,
+                        &node.effect,
+                    )
+                })
+                .flatten()
+        });
+        if let Some((source_name, expected)) = lookup {
+            if expected == DamageSource::EachTarget {
+                return Err(format!(
+                    "legacy persisted delayed trigger from '{source_name}' \
+                     cannot carry DamageSource::EachTarget"
+                ));
+            }
+            apply_recovered_damage_source(&mut node.effect, &source_name, expected);
+        }
+        if let Effect::CreateDelayedTrigger { effect, .. } = &mut node.effect {
+            recover_unfired_definition(effect, node.source_id, None, lookup_expected)?;
+        }
+        for (_, child) in node.child_links_mut() {
+            recover_unfired_resolved_chain(child, fallback_source_id, lookup_expected)?;
+        }
+        Ok(())
+    }
+
+    struct LiveIncarnationAuthority<'a> {
+        live_objects: HashMap<ObjectId, (Zone, u64)>,
+        left_battlefield: HashSet<ObjectId>,
+        left_stack: HashSet<ObjectId>,
+        damage_records: &'a im::Vector<DamageRecord>,
+    }
+
+    let authority = LiveIncarnationAuthority {
+        live_objects: state
+            .objects
+            .iter()
+            .map(|(&id, obj)| (id, (obj.zone, obj.incarnation)))
+            .collect(),
+        left_battlefield: state
+            .zone_changes_this_turn
+            .iter()
+            .filter(|rec| rec.from_zone == Some(Zone::Battlefield))
+            .map(|rec| rec.object_id)
+            .collect(),
+        left_stack: state
+            .zone_changes_this_turn
+            .iter()
+            .filter(|rec| rec.from_zone == Some(Zone::Stack))
+            .map(|rec| rec.object_id)
+            .collect(),
+        damage_records: &state.damage_dealt_this_turn,
+    };
+
+    fn recover_chain(
+        node: &mut ResolvedAbility,
+        mut trigger_event: Option<&mut GameEvent>,
+        fallback_source_name: Option<&str>,
+        parent_has_object_target: bool,
+        authority: &LiveIncarnationAuthority<'_>,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        let has_object_target = parent_has_object_target
+            || node
+                .targets
+                .iter()
+                .any(|t| matches!(t, TargetRef::Object(_)))
+            || node.context.target_damage_source.is_some();
+
+        let expected_update = lookup_expected(
+            node.source_id,
+            node.trigger_source.as_ref(),
+            fallback_source_name,
+            &node.effect,
+        );
+
+        if let Some((source_name, expected)) = expected_update {
+            let authorized = match expected {
+                DamageSource::TriggeringSource => match trigger_event.as_deref_mut() {
+                    Some(GameEvent::TurnedFaceUp {
+                        object_id,
+                        incarnation,
+                        zone,
+                    }) => {
+                        if zone.is_some_and(|z| z != Zone::Battlefield) {
+                            return Err(format!(
+                                "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                 originated off the battlefield ({zone:?}) for object {object_id:?}"
+                            ));
+                        }
+                        if incarnation.is_some() {
+                            true
+                        } else {
+                            // CR 400.7 + CR 608.2h + CR 500.2: v0.138.0 saves omitted
+                            // `incarnation` and `zone` on `TurnedFaceUp`. Because a
+                            // stack/pending trigger cannot outlive its turn, the live
+                            // battlefield object is unambiguously the triggered
+                            // incarnation iff it is still on the battlefield and has
+                            // no `Battlefield -> *` departure recorded this turn
+                            // (same-turn `Stack -> Battlefield` cast LKI is allowed).
+                            let unambiguous_live = authority
+                                .live_objects
+                                .get(object_id)
+                                .copied()
+                                .filter(|(z, _)| *z == Zone::Battlefield)
+                                .filter(|_| !authority.left_battlefield.contains(object_id));
+                            if let Some((_, live_inc)) = unambiguous_live {
+                                *incarnation = Some(live_inc);
+                                *zone = Some(Zone::Battlefield);
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                     lacks incarnation authority for departed/moved object {object_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(GameEvent::SpellCast {
+                        object_id,
+                        cast_incarnation,
+                        ..
+                    }) => {
+                        if cast_incarnation.is_some() {
+                            true
+                        } else {
+                            let unambiguous_live = authority
+                                .live_objects
+                                .get(object_id)
+                                .copied()
+                                .filter(|(z, _)| *z == Zone::Stack)
+                                .filter(|_| !authority.left_stack.contains(object_id));
+                            if let Some((_, live_inc)) = unambiguous_live {
+                                *cast_incarnation = Some(live_inc);
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted SpellCast trigger from '{source_name}' \
+                                     lacks cast_incarnation authority for departed/moved object {object_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(event) => {
+                        crate::game::targeting::extract_source_from_event(event).is_some()
+                    }
+                    None => false,
+                },
+                DamageSource::EventTarget => match trigger_event.as_deref_mut() {
+                    Some(
+                        ev @ GameEvent::DamageDealt {
+                            target: TargetRef::Object(_),
+                            ..
+                        },
+                    ) => {
+                        let (target_id, already_stamped) = match &*ev {
+                            GameEvent::DamageDealt {
+                                target: TargetRef::Object(id),
+                                target_incarnation,
+                                ..
+                            } => (*id, target_incarnation.is_some()),
+                            _ => unreachable!(),
+                        };
+                        if already_stamped {
+                            true
+                        } else {
+                            let mut distinct_incs = Vec::new();
+                            for rec in authority.damage_records {
+                                if rec.matches_damage_event(ev) {
+                                    if let Some(inc) = rec.target_incarnation {
+                                        if !distinct_incs.contains(&inc) {
+                                            distinct_incs.push(inc);
+                                        }
+                                    }
+                                }
+                            }
+                            let resolved_inc = match distinct_incs.as_slice() {
+                                [only_inc] => Some(*only_inc),
+                                [] => authority
+                                    .live_objects
+                                    .get(&target_id)
+                                    .copied()
+                                    .filter(|(z, _)| *z == Zone::Battlefield)
+                                    .filter(|_| !authority.left_battlefield.contains(&target_id))
+                                    .map(|(_, live_inc)| live_inc),
+                                _ => None,
+                            };
+                            if let Some(inc) = resolved_inc {
+                                if let GameEvent::DamageDealt {
+                                    target_incarnation, ..
+                                } = ev
+                                {
+                                    *target_incarnation = Some(inc);
+                                }
+                                true
+                            } else {
+                                return Err(format!(
+                                    "legacy persisted DamageDealt trigger from '{source_name}' \
+                                     lacks unambiguous target_incarnation authority for object {target_id:?}"
+                                ));
+                            }
+                        }
+                    }
+                    Some(event) => {
+                        crate::game::targeting::extract_target_object_from_event(event).is_some()
+                    }
+                    None => false,
+                },
+                DamageSource::Target => has_object_target,
+                DamageSource::EachTarget | DamageSource::Referent { .. } => {
+                    return Err(format!(
+                        "legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
+                    ));
+                }
+            };
+            if !authorized {
+                return Err(format!(
+                    "legacy persisted damage trigger from '{source_name}' lacks \
+                     damage_source authority to recover DamageSource::{expected:?}"
+                ));
+            }
+            apply_recovered_damage_source(&mut node.effect, &source_name, expected);
+        }
+
+        if let Effect::CreateDelayedTrigger { effect, .. } = &mut node.effect {
+            recover_unfired_definition(
+                effect,
+                node.source_id,
+                fallback_source_name,
+                lookup_expected,
+            )?;
+        }
+
+        for (_, child) in node.child_links_mut() {
+            recover_chain(
+                child,
+                trigger_event.as_deref_mut(),
+                fallback_source_name,
+                has_object_target,
+                authority,
+                lookup_expected,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn recover_stack_entry(
+        entry: &mut StackEntry,
+        authority: &LiveIncarnationAuthority<'_>,
+        lookup_expected: &impl Fn(
+            ObjectId,
+            Option<&TriggerSourceContext>,
+            Option<&str>,
+            &Effect,
+        ) -> Option<(String, DamageSource)>,
+    ) -> Result<(), String> {
+        match &mut entry.kind {
+            StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                source_name,
+                ..
+            } => recover_chain(
+                ability,
+                trigger_event.as_mut(),
+                Some(source_name.as_str()),
+                false,
+                authority,
+                lookup_expected,
+            ),
+            StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } => recover_chain(ability, None, None, false, authority, lookup_expected),
+            StackEntryKind::ActivatedAbility { ability, .. } => {
+                recover_chain(ability, None, None, false, authority, lookup_expected)
+            }
+            StackEntryKind::Spell { ability: None, .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => Ok(()),
+        }
+    }
+
+    for entry in state
+        .stack
+        .iter_mut()
+        .chain(state.resolving_stack_entry.iter_mut())
+    {
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
+    }
+    for (_, entry) in state.departed_triggered_abilities.iter_mut() {
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
+    }
+    for (_, entry) in state.departed_activated_abilities.iter_mut() {
+        recover_stack_entry(entry, &authority, &lookup_expected_effect)?;
+    }
+    for (_, records) in state.departed_stack_spells.iter_mut() {
+        for (_, record) in records.iter_mut() {
+            recover_stack_entry(&mut record.entry, &authority, &lookup_expected_effect)?;
+        }
+    }
+    for delayed in &mut state.delayed_triggers {
+        recover_unfired_resolved_chain(
+            &mut delayed.ability,
+            delayed.source_id,
+            &lookup_expected_effect,
+        )?;
+    }
+    if let Some(pending) = state.pending_trigger.as_deref_mut() {
+        recover_chain(
+            &mut pending.ability,
+            pending.trigger_event.as_mut(),
+            None,
+            false,
+            &authority,
+            &lookup_expected_effect,
+        )?;
+    }
+    for context in &mut state.deferred_triggers {
+        recover_chain(
+            &mut context.pending.ability,
+            context.pending.trigger_event.as_mut(),
+            None,
+            false,
+            &authority,
+            &lookup_expected_effect,
+        )?;
+    }
+    if let Some(order) = state.pending_trigger_order.as_mut() {
+        for group in &mut order.groups {
+            for context in &mut group.triggers {
+                recover_chain(
+                    &mut context.pending.ability,
+                    context.pending.trigger_event.as_mut(),
+                    None,
+                    false,
+                    &authority,
+                    &lookup_expected_effect,
+                )?;
+            }
+        }
+    }
+    let ambient_event = &mut state.current_trigger_event;
+    for frame in state.resolution_stack.ability_continuations_mut() {
+        recover_chain(
+            &mut frame.pending.chain,
+            ambient_event.as_mut(),
+            None,
+            false,
+            &authority,
+            &lookup_expected_effect,
+        )?;
+    }
+    if let Some(search) = state.pending_scoped_library_search.as_mut() {
+        recover_chain(
+            &mut search.ability,
+            ambient_event.as_mut(),
+            None,
+            false,
+            &authority,
+            &lookup_expected_effect,
+        )?;
+        if let Some(after_scope) = search.after_scope.as_deref_mut() {
+            recover_chain(
+                after_scope,
+                ambient_event.as_mut(),
+                None,
+                false,
+                &authority,
+                &lookup_expected_effect,
+            )?;
+        }
+    }
+    // CR 601.2c + CR 603.7b: Recover unfired `CreateDelayedTrigger` payloads
+    // carried by in-flight `PendingCast` carriers (e.g., Arcbond paused at
+    // `WaitingFor::TargetSelection` or `WaitingFor::ManaPayment`).
+    for owner in PendingCastOwner::ALL {
+        if let Some(pending) = state.pending_cast_at_mut(owner) {
+            recover_unfired_resolved_chain(
+                &mut pending.ability,
+                pending.object_id,
+                &lookup_expected_effect,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> Result<(), String> {
     if state.next_return_result_occurrence_id == 0 {
         return Err("return-result occurrence allocator is zero".to_string());
@@ -22186,6 +23124,107 @@ impl GameState {
         Ok(())
     }
 
+    fn validate_restored_spell_sacrifice_batch(&self) -> Result<(), String> {
+        use crate::types::proposed_event::ProposedEvent;
+
+        let Some(PendingCostMoveResume::SacrificeForCost {
+            pending,
+            chosen,
+            paused_at_index,
+            completion:
+                PendingSacrificeCostCompletion::FinalizeSpell {
+                    batch: Some(batch), ..
+                },
+            ..
+        }) = &self.pending_cost_move_resume
+        else {
+            return Ok(());
+        };
+        if pending.is_none() {
+            return Err("paused payment has no pending cast".into());
+        }
+        let mut end = 0;
+        for payment in &batch.payments {
+            if payment.start != end || payment.is_empty() || payment.end > chosen.len() {
+                return Err("payment ranges do not partition the chosen sacrifices".into());
+            }
+            end = payment.end;
+        }
+        if end != chosen.len() {
+            return Err("payment ranges do not cover the chosen sacrifices".into());
+        }
+        // The batch is persisted only while paused. A completed batch is
+        // consumed synchronously by spell finalization.
+        let payment = batch
+            .payments
+            .get(batch.payment_index)
+            .ok_or("paused batch has no current payment")?;
+        let consulted_end = if let Some(depth) = batch.delivery_resume_at_depth {
+            // Delivery pauses use the end of chosen as their cursor sentinel.
+            if *paused_at_index != chosen.len()
+                || depth > self.resolution_stack.len()
+                || batch.next_delivery_offset == 0
+            {
+                return Err("invalid sacrifice delivery pause cursor".into());
+            }
+            payment.end
+        } else {
+            if !payment.contains(paused_at_index) {
+                return Err("sacrifice consult cursor is outside the current payment".into());
+            }
+            if batch.next_delivery_offset != 0 {
+                return Err("sacrifice consultation has already consumed delivery slots".into());
+            }
+            if !self
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|replacement| {
+                    replacement.affects_sacrifice_of(chosen[*paused_at_index])
+                })
+            {
+                return Err(
+                    "sacrifice consult cursor does not match the pending replacement".into(),
+                );
+            }
+            *paused_at_index
+        };
+        let remaining = chosen[payment.start..consulted_end]
+            .get(batch.next_delivery_offset..)
+            .ok_or("sacrifice delivery cursor is outside the consulted payment")?;
+        if batch.deliveries.len() != remaining.len() {
+            return Err("sacrifice outcomes do not cover the consulted payment suffix".into());
+        }
+        for (&chosen_id, outcome) in remaining.iter().zip(&batch.deliveries) {
+            let Some(delivery) = outcome else {
+                // The outer Sacrifice event has no registered replacements.
+                // An inner move that was prevented has an explicit InnerPrevented outcome.
+                if crate::game::targeting::is_phased_in_battlefield_permanent(self, chosen_id) {
+                    return Err("missing approved outcome for a consulted sacrifice".into());
+                }
+                continue;
+            };
+            let object_id = match &delivery.sacrifice {
+                PendingSacrificeMove::Sacrifice {
+                    object_id,
+                    zone_event:
+                        ProposedEvent::ZoneChange {
+                            object_id: moved, ..
+                        },
+                    ..
+                } if object_id == moved => *object_id,
+                PendingSacrificeMove::InnerPrevented { object_id, .. }
+                | PendingSacrificeMove::DirectMove {
+                    zone_event: ProposedEvent::ZoneChange { object_id, .. },
+                } => *object_id,
+                _ => return Err("invalid approved sacrifice move".into()),
+            };
+            if chosen_id != object_id {
+                return Err("queued sacrifice is outside the consulted payment order".into());
+            }
+        }
+        Ok(())
+    }
+
     /// CR 614.12a + CR 616.1: an accepted entry `MayCost` retained behind a
     /// leg's replacement choice
     /// ([`PendingCostMoveResume::ReplacementMayCostInnerChoice`]) is restored
@@ -22554,7 +23593,22 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
 
-        for entry in self.stack.iter().chain(&self.resolving_stack_entry) {
+        let staged_entries = self
+            .resolution_stack
+            .iter()
+            .flat_map(|frame| match frame {
+                ResolutionFrame::RepeatFor(repeat) => {
+                    repeat.staged_copies.as_deref().unwrap_or_default()
+                }
+                _ => &[],
+            })
+            .map(|copy| &copy.entry);
+        for entry in self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .chain(staged_entries)
+        {
             let reason = match &entry.kind {
                 StackEntryKind::CombatDamage { .. } => {
                     "combat damage on the stack is not resolvable in this build"
@@ -23018,6 +24072,8 @@ pub enum PersistedRestoreError {
     UnsupportedStackObject(&'static str),
     #[error("persisted payment transaction is invalid: {0}")]
     InvalidPaymentTransaction(String),
+    #[error("persisted spell sacrifice batch is invalid: {0}")]
+    InvalidSpellSacrificeBatch(String),
     #[error("persisted restore finalization policy mismatch: {0}")]
     FinalizationPolicyMismatch(&'static str),
     #[error("persisted state runtime rehydration failed: {0}")]
@@ -23450,6 +24506,19 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             checkpoint.state.validate_persisted_staged_copy_ids()?;
+        }
+        state
+            .validate_restored_spell_sacrifice_batch()
+            .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint
+                .state
+                .validate_restored_spell_sacrifice_batch()
+                .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
         }
         state
             .validate_payment_transaction()
@@ -30843,6 +31912,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, $field:ident) => {
         $view.$field.clone_from(&$live.$field);
     };
@@ -31287,6 +32357,10 @@ declare_game_state! {
     /// CR 608.2c: transient insertion anchor for the population producer tail.
     #[serde(skip)]
     pub staged_population_parent: Option<StagedPopulationParent>,
+    /// CR 400.6 + CR 702.89a: lexical simultaneous-destruction reconciliation.
+    /// Consumed before publishing a pause; neither serialized nor compared.
+    #[serde(skip)]
+    pub(crate) replacement_destructions: Option<ReplacementDestructionConsult>,
     /// CR 614.12a + CR 707.9 + CR 603.2: the park. Entry occurrences whose
     /// collection is deferred, written by every producer that pauses an entry:
     /// an as-enters continuation's bracket, a mid-entry choice's capture
@@ -35653,7 +36727,9 @@ fn visit_batch_completion_chains<'a>(
         | BatchCompletion::ForEachCategoryExileComplete { ability, .. } => {
             f(ability, SuspendedChainEvent::Ambient)
         }
-        BatchCompletion::ChangeZonePopulationSettled { .. } => Ok(()),
+        BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::DestroyEventsOnlySettled
+        | BatchCompletion::StateBasedDestroyPopulationSettled { .. } => Ok(()),
         // CR 701.23a + CR 608.2c: a settled search delivery resumes its scoped
         // "after the search" tail.
         BatchCompletion::LibrarySearchDeliverySettled { resume }
@@ -36653,6 +37729,7 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state);
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
@@ -36701,6 +37778,7 @@ impl GameStateDecode {
         normalize_delayed_trigger_allocators(&mut state)?;
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
+        validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state);
         normalize_restored_loop_shortcut_offer(&mut state);
         // NO viewer-projection guard here, deliberately. This is the TRANSPORT decode
@@ -38181,6 +39259,10 @@ pub struct PendingReplacement {
     /// `PermanentSacrificed` event that sacrifice triggers observe (CR 603.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sacrifice_provenance: Option<PendingSacrificeProvenance>,
+    /// CR 701.8a + CR 702.89a: report owed by an approved destruction whose
+    /// inner move paused. The terminal resume consumes this subject and source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destroy_provenance: Option<PendingDestroyProvenance>,
     pub candidates: Vec<ReplacementId>,
     /// CR 616.1: the other candidates of the ordering prompt from which this
     /// optional candidate's turn to apply was selected. They still apply to
@@ -38212,7 +39294,7 @@ pub struct PendingReplacement {
     #[serde(default)]
     pub exile_controller: Option<PlayerId>,
     #[serde(default)]
-    pub exile_duration: Option<crate::types::ability::Duration>,
+    pub exile_duration: Option<Box<crate::types::ability::Duration>>,
     /// Preserve source-linked exile bookkeeping while a zone change waits on
     /// a CR 616.1 replacement choice.
     #[serde(default)]
@@ -38401,6 +39483,13 @@ impl GameState {
 }
 
 impl PendingReplacement {
+    pub(crate) fn affects_sacrifice_of(&self, object_id: ObjectId) -> bool {
+        self.sacrifice_provenance
+            .map(|provenance| provenance.object_id)
+            .or_else(|| self.proposed.affected_object_id())
+            == Some(object_id)
+    }
+
     /// CR 616.1f: a record re-parked while its predecessor (stamped with
     /// `predecessor_policy`) was being answered keeps the ingress stamp. Copies
     /// `Reject` onto a record still at the default and never downgrades a
@@ -38482,6 +39571,19 @@ impl PendingReplacement {
 pub struct PendingSacrificeProvenance {
     pub object_id: ObjectId,
     pub player_id: PlayerId,
+}
+
+/// CR 400.6: simultaneous destructions of one incarnation share one result.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReplacementDestructionConsult {
+    pub pending: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
+}
+
+/// CR 701.8a + CR 702.89a: approved destruction awaiting its inner move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDestroyProvenance {
+    pub object_id: ObjectId,
+    pub source_id: Option<ObjectId>,
 }
 
 /// CR 703.4q + CR 616.1 + CR 614.1a: One step-end mana handler entry pending
@@ -43234,6 +44336,7 @@ impl GameState {
             entering_aura_authority: None,
             replacement_may_cost_paused: false,
             staged_population_parent: None,
+            replacement_destructions: None,
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
             pending_token_battlefield_entry: None,
@@ -44246,6 +45349,7 @@ impl GameState {
             &affected,
             &modifications,
             bindings,
+            creating_ability,
         )
         .then(|| {
             self.install_started_transient_continuous_effect(
@@ -44284,6 +45388,7 @@ impl GameState {
                 affected,
                 modifications,
                 bindings,
+                None,
             )
         });
         if all_begin {
@@ -44311,6 +45416,7 @@ impl GameState {
     /// has left the game. Tests a candidate on the settled board before any
     /// allocation, journaling or installation; replay installs verbatim
     /// through `apply_resolved_continuous_effect` and never reaches here.
+    #[allow(clippy::too_many_arguments)]
     fn transient_effect_begins(
         &mut self,
         source_id: ObjectId,
@@ -44319,6 +45425,7 @@ impl GameState {
         affected: &TargetFilter,
         modifications: &[ContinuousModification],
         bindings: TransientContinuousEffectBindings,
+        creating_ability: Option<&ResolvedAbility>,
     ) -> bool {
         // CR 800.4b: an object never changes to the control of a player who has left the game.
         if modifications
@@ -44332,8 +45439,20 @@ impl GameState {
             return true;
         }
         crate::game::layers::flush_layers(self);
+        let source_incarnation = creating_ability.and_then(|ability| {
+            ability
+                .trigger_source_incarnation()
+                .or(ability.announced_source_incarnation)
+                .or(ability.source_incarnation)
+        });
         crate::game::layers::resolved_duration_begins(
-            self, duration, controller, source_id, affected, bindings,
+            self,
+            duration,
+            controller,
+            source_id,
+            affected,
+            bindings,
+            source_incarnation,
         )
     }
 
@@ -45262,12 +46381,23 @@ impl GameState {
                     referenced_lki.insert(ObjectIncarnationRef::of(*object_id, incarnation));
                 }
             }
-            // CR 400.7 + CR 608.2h: tap and damage events name specific
+            // CR 400.7 + CR 608.2h: tap, turn-face-up, spell-cast (`cast_incarnation`,
+            // e.g. Sorcerer Class / Eshki, Temur's Roar), and damage events name specific
             // incarnations; pending triggers still read their full departure
             // snapshots, not the latest history for a new object with the same id.
             if let GameEvent::PermanentTapped {
                 object_id: source_id,
                 incarnation: Some(incarnation),
+                ..
+            }
+            | GameEvent::TurnedFaceUp {
+                object_id: source_id,
+                incarnation: Some(incarnation),
+                ..
+            }
+            | GameEvent::SpellCast {
+                object_id: source_id,
+                cast_incarnation: Some(incarnation),
                 ..
             }
             | GameEvent::DamageDealt {
@@ -45277,6 +46407,14 @@ impl GameState {
             } = event
             {
                 referenced_lki.insert(ObjectIncarnationRef::of(*source_id, *incarnation));
+            }
+            if let GameEvent::DamageDealt {
+                target: TargetRef::Object(target_id),
+                target_incarnation: Some(incarnation),
+                ..
+            } = event
+            {
+                referenced_lki.insert(ObjectIncarnationRef::of(*target_id, *incarnation));
             }
             if let GameEvent::CombatDamageDealtToPlayer {
                 source_incarnations,
@@ -45649,18 +46787,34 @@ impl GameState {
                     incarnation: Some(incarnation),
                     ..
                 }
+                | GameEvent::TurnedFaceUp {
+                    object_id,
+                    incarnation: Some(incarnation),
+                    ..
+                }
                 | GameEvent::SpellCast {
                     object_id,
                     cast_incarnation: Some(incarnation),
                     ..
                 } => f(*object_id, incarnation),
-                // CR 400.7 + CR 608.2h (#9754): the source stamp a damage event
-                // carries is the same class of pin as a tap stamp.
+                // CR 400.7 + CR 608.2h (#9754): the source and target stamps a
+                // damage event carries are the same class of pin as a tap stamp.
                 GameEvent::DamageDealt {
                     source_id,
-                    source_incarnation: Some(incarnation),
+                    source_incarnation,
+                    target,
+                    target_incarnation,
                     ..
-                } => f(*source_id, incarnation),
+                } => {
+                    if let Some(incarnation) = source_incarnation.as_mut() {
+                        f(*source_id, incarnation);
+                    }
+                    if let (TargetRef::Object(target_id), Some(incarnation)) =
+                        (target, target_incarnation.as_mut())
+                    {
+                        f(*target_id, incarnation);
+                    }
+                }
                 GameEvent::CombatDamageDealtToPlayer {
                     source_incarnations,
                     ..
@@ -45687,10 +46841,6 @@ impl GameState {
                 // decide here whether loop normalization renumbers it.
                 GameEvent::PermanentTapped {
                     incarnation: None, ..
-                }
-                | GameEvent::DamageDealt {
-                    source_incarnation: None,
-                    ..
                 }
                 | GameEvent::AttackerBecameBlocked {
                     attacker_incarnation: None,
@@ -45778,7 +46928,9 @@ impl GameState {
                 | GameEvent::Flipped { .. }
                 | GameEvent::Specialized { .. }
                 | GameEvent::DayNightChanged { .. }
-                | GameEvent::TurnedFaceUp { .. }
+                | GameEvent::TurnedFaceUp {
+                    incarnation: None, ..
+                }
                 | GameEvent::TurnedFaceDown { .. }
                 | GameEvent::CardsRevealed { .. }
                 | GameEvent::ChosenNumbersRevealed { .. }
@@ -47425,6 +48577,7 @@ impl GameState {
             // CR 608.2c: a logical zone-change group id and a stack depth, no
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
+            replacement_destructions: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
             layers_read_current_step: _,
@@ -49058,6 +50211,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_combat_lifelink: _,
         replacement_may_cost_paused: _,
         staged_population_parent: _,
+        replacement_destructions: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
         pending_token_battlefield_entry: _,
@@ -62621,6 +63775,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             Some(GameEvent::DamageDealt {
                 source_id: dealer,
                 source_incarnation: Some(selected + shift),
+                target_incarnation: None,
                 target: TargetRef::Object(recipient),
                 amount: 1,
                 is_combat: false,
@@ -64092,6 +65247,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability.context.creation_lookback_event = Some(Box::new(GameEvent::DamageDealt {
                     source_id: x,
                     source_incarnation: Some(named),
+                    target_incarnation: None,
                     target: crate::types::ability::TargetRef::Player(PlayerId(1)),
                     amount: 1,
                     is_combat: false,
@@ -64298,6 +65454,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         is_combat: false,
                         excess: 0,
                         source_incarnation: Some(named),
+                        target_incarnation: None,
                     }),
                 );
             }
@@ -65460,6 +66617,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     is_combat: false,
                     excess: 0,
                     source_incarnation: named,
+                    target_incarnation: None,
                 }),
             );
             state
@@ -65798,6 +66956,144 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(empty.normalize_for_loop().lki_by_incarnation.is_empty());
     }
 
+    /// CR 400.7 + CR 608.2h: stamped `SpellCast` (`cast_incarnation`) and `TurnedFaceUp`
+    /// (`incarnation`) trigger events on the stack retain their exact `lki_by_incarnation`
+    /// snapshots across `normalize_for_loop()`, while unreferenced history entries are pruned.
+    #[test]
+    fn normalize_for_loop_retains_spell_cast_and_turned_face_up_lki() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum LkiCarrierKind {
+            SpellCast,
+            TurnedFaceUp,
+        }
+
+        let make_state = |event_kind: LkiCarrierKind, live: u64, named: u64| {
+            let (mut state, x) = records_naming(live, &[]);
+            let mut selected = state.objects[&x].snapshot_public_characteristics();
+            selected.controller = PlayerId(1);
+            selected.power = Some(5);
+            selected.toughness = Some(4);
+            let mut unreferenced = selected.clone();
+            unreferenced.controller = PlayerId(0);
+            unreferenced.power = Some(9);
+            let newer = live - 1;
+            assert_ne!(
+                named, newer,
+                "reach: selected and unreferenced incarnations differ"
+            );
+            let history = state.lki_by_incarnation.entry(x).or_default();
+            history.insert(named, selected.clone());
+            history.insert(newer, unreferenced.clone());
+            state.lki_cache.insert(x, unreferenced);
+
+            let event = match event_kind {
+                LkiCarrierKind::SpellCast => GameEvent::SpellCast {
+                    card_id: CardId(60),
+                    controller: PlayerId(1),
+                    object_id: x,
+                    cast_mana_value: Some(4),
+                    cast_mana_spent: Some(4),
+                    cast_incarnation: Some(named),
+                },
+                LkiCarrierKind::TurnedFaceUp => GameEvent::TurnedFaceUp {
+                    object_id: x,
+                    incarnation: Some(named),
+                    zone: Some(Zone::Battlefield),
+                },
+            };
+            push_trigger(&mut state, x, draw_one(x), Some(event));
+            (state, x, selected)
+        };
+
+        for event_kind in [LkiCarrierKind::SpellCast, LkiCarrierKind::TurnedFaceUp] {
+            let (stale, x, selected) = make_state(event_kind, 4, 2);
+            let (later, _, _) = make_state(event_kind, 92, 90);
+            assert_ne!(
+                stale, later,
+                "reach: raw {event_kind:?} histories use different minted stamps"
+            );
+            assert!(
+                normalized_equal(&stale, &later),
+                "{event_kind:?} selected snapshot must survive later-mint equivalence"
+            );
+
+            let normalized = stale.normalize_for_loop();
+            let StackEntryKind::TriggeredAbility {
+                trigger_event: Some(event),
+                ..
+            } = &normalized.stack[0].kind
+            else {
+                panic!("normalization must preserve the {event_kind:?} trigger event");
+            };
+            let stamp = match (event_kind, event) {
+                (
+                    LkiCarrierKind::SpellCast,
+                    GameEvent::SpellCast {
+                        object_id,
+                        cast_incarnation: Some(stamp),
+                        ..
+                    },
+                ) => {
+                    assert_eq!(*object_id, x);
+                    *stamp
+                }
+                (
+                    LkiCarrierKind::TurnedFaceUp,
+                    GameEvent::TurnedFaceUp {
+                        object_id,
+                        incarnation: Some(stamp),
+                        ..
+                    },
+                ) => {
+                    assert_eq!(*object_id, x);
+                    *stamp
+                }
+                (_, other) => panic!("unexpected normalized {event_kind:?} event: {other:?}"),
+            };
+            assert_ne!(stamp, normalized.objects[&x].incarnation);
+            let history = normalized
+                .lki_by_incarnation
+                .get(&x)
+                .unwrap_or_else(|| panic!("{event_kind:?}-selected history must survive pruning"));
+            assert_eq!(
+                history.len(),
+                1,
+                "unreferenced newer history for {event_kind:?} must be pruned"
+            );
+            assert_eq!(
+                history.get(&stamp),
+                Some(&selected),
+                "the exact {event_kind:?} snapshot must survive normalization"
+            );
+            assert!(loop_states_equal(
+                &normalized,
+                &normalized.normalize_for_loop()
+            ));
+
+            // Negative reach-guard: when the trigger event carries no incarnation pin,
+            // neither snapshot is referenced and `lki_by_incarnation` is pruned empty.
+            let mut unpinned = stale.clone();
+            match &mut unpinned.stack[0].kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event:
+                        Some(GameEvent::SpellCast {
+                            cast_incarnation, ..
+                        }),
+                    ..
+                } => *cast_incarnation = None,
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::TurnedFaceUp { incarnation, .. }),
+                    ..
+                } => *incarnation = None,
+                _ => unreachable!("the fixture has one {event_kind:?} trigger"),
+            }
+            assert!(
+                unpinned.normalize_for_loop().lki_by_incarnation.is_empty(),
+                "unpinned {event_kind:?} must prune all unreferenced lki_by_incarnation entries"
+            );
+        }
+    }
+
     // Controlled selected-snapshot fixtures: only the departed damage source's
     // exact history carries the remembered pin, never its live row or latest LKI.
     fn relational_remembered_damage_frame(
@@ -65843,6 +67139,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_combat: false,
                 excess: 0,
                 source_incarnation: Some(2 + shift),
+                target_incarnation: None,
             }),
         );
         (state, source, remembered, selected)
@@ -66423,6 +67720,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         local_target_pins: vec![],
                         keyed_target_incarnations: vec![],
                         declared_player: None,
+                        chain_tracked_set_id: None,
                     })),
                     _ => unreachable!(),
                 });
@@ -69714,9 +71012,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(state.exile.is_empty());
     }
 
-    /// CR 800.4a + CR 701.8a: concession pruning leaves a Destroy member
-    /// `Abandoned` without clearing its outer approval flag. That is a legal
-    /// producer state and must pass the staged validator.
+    /// CR 800.4a + CR 701.8a: legacy abandoned members may retain the approval
+    /// flag, but never the exact `approved_outer` witness; they settle nothing.
     #[test]
     fn abandoned_destroy_member_with_outer_approval_validates() {
         let member = StagedBatchMember {
@@ -69754,10 +71051,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             pending_outcome: None,
             terminal: None,
             operation: StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source: ObjectId(1),
+                source: Some(ObjectId(1)),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Approved,
             }),
+            approved_outer: None,
             approved_post_replacement: None,
             held_decision: None,
             blocked: false,
@@ -69815,6 +71113,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             pending_outcome: None,
             terminal,
             operation: StagedMemberOperation::ZoneMove,
+            approved_outer: None,
             approved_post_replacement: None,
             held_decision: None,
             blocked: false,
@@ -69830,14 +71129,14 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ] {
             let mut member = cursor_member(1, state, None, false);
             member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source: ObjectId(999),
+                source: Some(ObjectId(999)),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Unapproved,
             });
             PendingBatchDeliveries::validate_staged_member(&member)
                 .expect("an unapproved outer destruction can await consultation");
             member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source: ObjectId(999),
+                source: Some(ObjectId(999)),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Approved,
             });
@@ -69846,6 +71145,60 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 "outer approval cannot precede consultation in {state:?}"
             );
         }
+    }
+
+    /// CR 614.5 + CR 701.8a: exact approval belongs to its own consulted destruction.
+    #[test]
+    fn approved_outer_requires_the_members_own_approved_destroy() {
+        let outer = ProposedEvent::Destroy {
+            object_id: ObjectId(1),
+            source: Some(ObjectId(999)),
+            cant_regenerate: false,
+            applied: HashSet::new(),
+        };
+        let operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
+            source: Some(ObjectId(999)),
+            cant_regenerate: false,
+            outer: StagedDestroyOuterApproval::Approved,
+        });
+        for (state, terminal, approved) in [
+            (StagedBatchMemberState::InnerConsulting, None, false),
+            (StagedBatchMemberState::PreventedWithChild, None, false),
+            (StagedBatchMemberState::Approved, None, true),
+            (
+                StagedBatchMemberState::Terminal,
+                Some(ZoneMoveCompletion::Prevented),
+                false,
+            ),
+        ] {
+            let mut member = cursor_member(1, state, terminal, approved);
+            member.operation = operation;
+            if state == StagedBatchMemberState::PreventedWithChild {
+                member.pending_outcome = Some(StagedMemberOutcome::Prevented);
+            }
+            member.approved_outer = Some(outer.clone());
+            PendingBatchDeliveries::validate_staged_member(&member).unwrap();
+        }
+        let mut member = cursor_member(1, StagedBatchMemberState::InnerConsulting, None, false);
+        member.approved_outer = Some(outer.clone());
+        assert!(PendingBatchDeliveries::validate_staged_member(&member).is_err());
+        member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
+            outer: StagedDestroyOuterApproval::Unapproved,
+            source: Some(ObjectId(999)),
+            cant_regenerate: false,
+        });
+        assert!(PendingBatchDeliveries::validate_staged_member(&member).is_err());
+        member.operation = operation;
+        member.approved_outer = Some(ProposedEvent::Destroy {
+            object_id: ObjectId(2),
+            source: Some(ObjectId(999)),
+            cant_regenerate: false,
+            applied: HashSet::new(),
+        });
+        assert!(PendingBatchDeliveries::validate_staged_member(&member).is_err());
+        member.approved_outer = Some(outer);
+        member.state = StagedBatchMemberState::Unconsulted;
+        assert!(PendingBatchDeliveries::validate_staged_member(&member).is_err());
     }
 
     #[test]
@@ -69889,7 +71242,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             match member_state {
                 StagedBatchMemberState::OuterConsulting => {
                     member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                        source: ObjectId(999),
+                        source: Some(ObjectId(999)),
                         cant_regenerate: false,
                         outer: StagedDestroyOuterApproval::Unapproved,
                     });
@@ -69938,7 +71291,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     // CR 616.1: the outer Destroy consult can approve retained
                     // work before the independent inner zone-change choice.
                     member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                        source: ObjectId(999),
+                        source: Some(ObjectId(999)),
                         cant_regenerate: false,
                         outer: StagedDestroyOuterApproval::Approved,
                     });
@@ -70014,6 +71367,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 arrangement_cursor: 0,
                 population_devour_snapshot: None,
                 asking: None,
+                replacement_destructions: Vec::new(),
+                destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
         }
@@ -70625,6 +71980,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
                 additional_cost_queue: Vec::new(),
+                additional_cost_prompt: None,
+                paying_additional_cost: None,
                 additional_cost_source: SpellCostSource::Other,
                 additional_cost_payment_mode: None,
                 deferred_modal_choice: None,
@@ -70906,6 +72263,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 cost: crate::types::ability::AbilityCost::Blight {
                     count: crate::types::ability::BlightCount::Fixed(1),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             },
             times_kicked: 0,
@@ -71376,6 +72734,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -76001,6 +77361,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
@@ -77841,6 +79202,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingSacrificeCostCompletion::FinalizeSpell {
                                 phyrexian_choices: None,
                                 pre_payment_checks: Box::new(pre_payment_checks()),
+                                batch: None,
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
@@ -78876,5 +80238,733 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+    }
+}
+
+#[cfg(test)]
+mod legacy_damage_each_player_source_restore_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        DamageSource, Effect, PlayerFilter, QuantityExpr, ResolvedAbility,
+    };
+    use crate::types::format::FormatConfig;
+    use crate::types::identifiers::CardId;
+
+    fn push_legacy_damage_each_player_trigger(
+        state: &mut GameState,
+        source_id: ObjectId,
+        source_name: &str,
+        trigger_event: Option<GameEvent>,
+    ) {
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            source_id,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id,
+                ability: Box::new(ability),
+                condition: None,
+                trigger_event,
+                description: None,
+                source_name: source_name.to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+    }
+
+    /// CR 120.1 + CR 120.2b + CR 608.2k: A v0.138.0-shaped persisted `GameState`
+    /// with Sorcerer Class Level 3's trigger on the stack (no `"damage_source"`
+    /// key on `Effect::DamageEachPlayer`) must:
+    /// (a) recover `Some(DamageSource::TriggeringSource)` when the triggering
+    ///     `SpellCast` event is present, so resolving the restored trigger
+    ///     attributes damage to the triggering spell rather than Sorcerer Class;
+    /// (b) fail restore explicitly when the triggering event authority is absent
+    ///     instead of silently misattributing damage to Sorcerer Class.
+    #[test]
+    fn v0138_sorcerer_class_stack_trigger_recovers_source_or_fails_without_authority() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 138);
+        let sorcerer_class = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Sorcerer Class".to_string(),
+            Zone::Battlefield,
+        );
+        let cast_spell = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Lightning Bolt".to_string(),
+            Zone::Stack,
+        );
+        let cast_incarnation = state.objects[&cast_spell].incarnation;
+        let spell_cast = GameEvent::SpellCast {
+            card_id: CardId(2),
+            controller: PlayerId(0),
+            object_id: cast_spell,
+            cast_mana_value: Some(1),
+            cast_mana_spent: Some(1),
+            cast_incarnation: Some(cast_incarnation),
+        };
+        push_legacy_damage_each_player_trigger(
+            &mut state,
+            sorcerer_class,
+            "Sorcerer Class",
+            Some(spell_cast),
+        );
+
+        let raw = serde_json::to_value(&state).expect("v0.138 fixture serializes");
+        assert!(
+            raw["stack"][0]["kind"]["data"]["ability"]["effect"]
+                .get("damage_source")
+                .is_none(),
+            "reach-guard: serialized legacy fixture omits damage_source"
+        );
+
+        // Both persisted-resolution and raw-GameState decode paths recover TriggeringSource.
+        for restored in [
+            GameStateDecode::decode_persisted_resolution_state(
+                raw.clone(),
+                GameStateDecodeMode::PersistedRaw,
+            )
+            .expect("persisted restore recovers TriggeringSource"),
+            serde_json::from_value::<GameState>(raw.clone())
+                .expect("raw GameState restore recovers TriggeringSource"),
+        ] {
+            let StackEntryKind::TriggeredAbility {
+                ability,
+                trigger_event,
+                ..
+            } = &restored.stack[0].kind
+            else {
+                panic!("expected TriggeredAbility on restored stack");
+            };
+            assert!(
+                matches!(
+                    ability.effect,
+                    Effect::DamageEachPlayer {
+                        damage_source: Some(DamageSource::TriggeringSource),
+                        ..
+                    }
+                ),
+                "Sorcerer Class Level 3 trigger must recover TriggeringSource, got {:?}",
+                ability.effect
+            );
+            // Verify resolving the recovered trigger attributes damage to the cast spell.
+            let mut exec_state = restored.clone();
+            exec_state.current_trigger_event = trigger_event.clone();
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut exec_state, ability, &mut events, 0)
+                .expect("recovered Sorcerer Class trigger resolves");
+            assert_eq!(exec_state.players[1].life, 18);
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target: TargetRef::Player(PlayerId(1)),
+                        amount: 2,
+                        ..
+                    } if *source_id == cast_spell
+                )),
+                "CR 120.1: recovered Sorcerer Class damage must be attributed to cast_spell, got {events:?}"
+            );
+        }
+
+        // Without trigger_event authority, restore must explicitly reject rather than misattribute.
+        let mut missing_authority = GameState::new(FormatConfig::standard(), 2, 139);
+        let sc = create_object(
+            &mut missing_authority,
+            CardId(1),
+            PlayerId(0),
+            "Sorcerer Class".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut missing_authority, sc, "Sorcerer Class", None);
+        let missing_raw =
+            serde_json::to_value(&missing_authority).expect("missing-authority fixture serializes");
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            missing_raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted restore must reject Sorcerer Class trigger without event authority");
+        assert!(
+            persisted_err.contains("damage_source authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(missing_raw)
+            .expect_err("raw decode must reject Sorcerer Class trigger without event authority");
+        assert!(
+            raw_err.to_string().contains("damage_source authority"),
+            "unexpected error: {raw_err}"
+        );
+    }
+
+    /// CR 120.1: Legitimately self-sourced `DamageEachPlayer` (Impact Tremors)
+    /// without `"damage_source"` deserializes cleanly as `None`.
+    #[test]
+    fn self_sourced_damage_each_player_deserializes_with_none() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 140);
+        let impact_tremors = create_object(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Impact Tremors".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut state, impact_tremors, "Impact Tremors", None);
+        let raw = serde_json::to_value(&state).expect("Impact Tremors fixture serializes");
+
+        let restored = GameStateDecode::decode_persisted_resolution_state(
+            raw,
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect("self-sourced Impact Tremors trigger restores cleanly");
+        let StackEntryKind::TriggeredAbility { ability, .. } = &restored.stack[0].kind else {
+            panic!("expected TriggeredAbility");
+        };
+        assert!(matches!(
+            ability.effect,
+            Effect::DamageEachPlayer {
+                damage_source: None,
+                ..
+            }
+        ));
+    }
+
+    /// CR 120.1: Persisted `GameState` JSON carrying
+    /// `DamageEachPlayer { "damage_source": "EachTarget" }` returns an explicit
+    /// deserialization error without panicking.
+    #[test]
+    fn persisted_damage_each_player_each_target_returns_error_without_panicking() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 141);
+        let source = create_object(
+            &mut state,
+            CardId(11),
+            PlayerId(0),
+            "Impact Tremors".to_string(),
+            Zone::Battlefield,
+        );
+        push_legacy_damage_each_player_trigger(&mut state, source, "Impact Tremors", None);
+        let mut raw = serde_json::to_value(&state).expect("fixture serializes");
+        raw["stack"][0]["kind"]["data"]["ability"]["effect"]["damage_source"] =
+            serde_json::json!("EachTarget");
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must reject EachTarget on DamageEachPlayer");
+        assert!(
+            persisted_err.contains("DamageSource::EachTarget"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw decode must reject EachTarget on DamageEachPlayer");
+        assert!(
+            raw_err.to_string().contains("DamageSource::EachTarget"),
+            "unexpected error: {raw_err}"
+        );
+    }
+
+    /// CR 608.2h + CR 120.2b: A v0.138.0-shaped persisted save carrying a queued
+    /// Pyrotechnic Performer (3/2) trigger with `damage_source: None` AND stale
+    /// `Power { scope: Source }` for a turned-up 4/5 Glacial Stalker must recover
+    /// BOTH `damage_source: Some(TriggeringSource)` and `Power { EventSource }`,
+    /// so resolving the restored trigger deals 4 damage attributed to the Stalker
+    /// (not 3 from Pyrotechnic Performer).
+    #[test]
+    fn v0138_pyrotechnic_performer_restore_upgrades_self_power_to_event_source_power() {
+        use crate::types::ability::{ObjectScope, QuantityRef};
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 142);
+        let performer = create_object(
+            &mut state,
+            CardId(20),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&performer).unwrap();
+            obj.power = Some(3);
+            obj.toughness = Some(2);
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(2);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        // Simulate casting Glacial Stalker onto the battlefield from the stack
+        // earlier this turn (which records Stack exit LKI in `lki_by_incarnation`
+        // without any battlefield departure): v0.138.0 recovery must still accept
+        // this live permanent and stamp its current battlefield incarnation.
+        let stalker = create_object(
+            &mut state,
+            CardId(21),
+            PlayerId(0),
+            "Glacial Stalker".to_string(),
+            Zone::Stack,
+        );
+        {
+            let mut enter_events = Vec::new();
+            crate::game::zones::move_to_zone(
+                &mut state,
+                stalker,
+                Zone::Battlefield,
+                &mut enter_events,
+            );
+        }
+        assert!(
+            state.lki_by_incarnation.contains_key(&stalker),
+            "reach-guard: same-turn Stack->Battlefield cast populated Stack exit LKI"
+        );
+        let stalker_incarnation = {
+            let obj = state.objects.get_mut(&stalker).unwrap();
+            obj.power = Some(4);
+            obj.toughness = Some(5);
+            obj.base_power = Some(4);
+            obj.base_toughness = Some(5);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.incarnation
+        };
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            performer,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: performer,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: performer,
+                ability: Box::new(legacy_ability),
+                condition: None,
+                trigger_event: Some(GameEvent::TurnedFaceUp {
+                    object_id: stalker,
+                    incarnation: Some(stalker_incarnation),
+                    zone: Some(Zone::Battlefield),
+                }),
+                description: None,
+                source_name: "Pyrotechnic Performer".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        let mut raw = serde_json::to_value(&state).expect("v0.138.0 Performer fixture serializes");
+        // Simulate exact v0.138.0 wire shape where `TurnedFaceUp` carried neither
+        // `incarnation` nor `zone`.
+        if let Some(data) = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"].as_object_mut()
+        {
+            data.remove("incarnation");
+            data.remove("zone");
+        }
+        assert!(
+            raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                .get("incarnation")
+                .is_none()
+                && raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                    .get("zone")
+                    .is_none(),
+            "reach-guard: v0.138.0 wire fixture omits TurnedFaceUp incarnation and zone"
+        );
+        let mut restored = GameStateDecode::decode_persisted_resolution_state(
+            raw,
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect("v0.138.0 Pyrotechnic Performer save with unambiguous live Stalker must recover cleanly");
+
+        let StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event,
+            ..
+        } = &restored.stack[0].kind
+        else {
+            panic!("expected TriggeredAbility");
+        };
+        assert_eq!(
+            *trigger_event,
+            Some(GameEvent::TurnedFaceUp {
+                object_id: stalker,
+                incarnation: Some(stalker_incarnation),
+                zone: Some(Zone::Battlefield),
+            }),
+            "unambiguous live v0.138.0 TurnedFaceUp recovery must stamp live incarnation and Battlefield zone"
+        );
+        assert!(
+            matches!(
+                ability.effect,
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::EventSource,
+                        },
+                    },
+                    player_filter: PlayerFilter::Opponent,
+                    damage_source: Some(DamageSource::TriggeringSource),
+                }
+            ),
+            "expected recovered TriggeringSource + Power(EventSource), got {:?}",
+            ability.effect
+        );
+        let recovered_ability = (**ability).clone();
+        restored.current_trigger_event = trigger_event.clone();
+        let mut events = Vec::new();
+        crate::game::effects::deal_damage::resolve_each_player(
+            &mut restored,
+            &recovered_ability,
+            &mut events,
+        )
+        .expect("recovered Pyrotechnic Performer trigger resolves");
+        assert_eq!(
+            restored.players[1].life, 16,
+            "CR 608.2h: recovered Performer trigger must deal Stalker's power (4), not Performer's (3)"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                GameEvent::DamageDealt {
+                    source_id,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount: 4,
+                    ..
+                } if *source_id == stalker
+            )),
+            "CR 120.1: recovered Performer damage must be attributed to stalker, got {events:?}"
+        );
+    }
+
+    /// CR 400.7 + CR 608.2h: A v0.138.0 Pyrotechnic Performer save whose
+    /// `TurnedFaceUp` event omitted `incarnation` and `zone`, and whose turned-up
+    /// Glacial Stalker was subsequently Cloudshifted (leaving departed exit LKI
+    /// with Lifelink and a new live incarnation without Lifelink), lacks
+    /// unambiguous incarnation authority. Restore MUST return `Err` on both
+    /// decode entry points rather than silently reading the returned Stalker.
+    #[test]
+    fn v0138_pyrotechnic_performer_cloudshifted_stalker_save_is_refused() {
+        use crate::types::ability::{ObjectScope, QuantityRef};
+        use crate::types::card_type::CoreType;
+        use crate::types::keywords::Keyword;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 143);
+        let performer = create_object(
+            &mut state,
+            CardId(30),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&performer).unwrap();
+            obj.power = Some(3);
+            obj.toughness = Some(2);
+            obj.base_power = Some(3);
+            obj.base_toughness = Some(2);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let stalker = create_object(
+            &mut state,
+            CardId(31),
+            PlayerId(0),
+            "Glacial Stalker".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&stalker).unwrap();
+            obj.power = Some(4);
+            obj.toughness = Some(5);
+            obj.base_power = Some(4);
+            obj.base_toughness = Some(5);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.keywords.push(Keyword::Lifelink);
+        }
+        let old_incarnation = state.objects[&stalker].incarnation;
+
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_ability = ResolvedAbility::new(
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            },
+            vec![],
+            performer,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: performer,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: performer,
+                ability: Box::new(legacy_ability),
+                condition: None,
+                trigger_event: Some(GameEvent::TurnedFaceUp {
+                    object_id: stalker,
+                    incarnation: Some(old_incarnation),
+                    zone: Some(Zone::Battlefield),
+                }),
+                description: None,
+                source_name: "Pyrotechnic Performer".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        // Simulate Cloudshift: Stalker leaves the battlefield to Exile (recording
+        // exit LKI with Lifelink) and returns as a new incarnation without Lifelink.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, stalker, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, stalker, Zone::Battlefield, &mut events);
+        state.objects.get_mut(&stalker).unwrap().keywords.clear();
+        assert_ne!(
+            state.objects[&stalker].incarnation, old_incarnation,
+            "reach-guard: Cloudshift created a new live incarnation"
+        );
+
+        let mut raw = serde_json::to_value(&state).expect("cloudshifted fixture serializes");
+        if let Some(data) = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"].as_object_mut()
+        {
+            data.remove("incarnation");
+            data.remove("zone");
+        }
+        assert!(
+            raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+                .get("incarnation")
+                .is_none(),
+            "reach-guard: v0.138.0 wire fixture omits TurnedFaceUp incarnation"
+        );
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must refuse unstamped TurnedFaceUp after Cloudshift");
+        assert!(
+            persisted_err.contains("incarnation authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw GameState decode must refuse unstamped TurnedFaceUp after Cloudshift");
+        assert!(
+            raw_err.to_string().contains("incarnation authority"),
+            "unexpected error: {raw_err}"
+        );
+    }
+
+    #[test]
+    fn v0138_arcbond_ambiguous_blinked_damage_save_is_refused() {
+        use crate::types::ability::{
+            FilterProp, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+        };
+        use crate::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 144);
+        let arcbond = create_object(
+            &mut state,
+            CardId(40),
+            PlayerId(0),
+            "Arcbond".to_string(),
+            Zone::Graveyard,
+        );
+        let shock = create_object(
+            &mut state,
+            CardId(41),
+            PlayerId(0),
+            "Shock".to_string(),
+            Zone::Graveyard,
+        );
+        let nighthawk = create_object(
+            &mut state,
+            CardId(42),
+            PlayerId(0),
+            "Vampire Nighthawk".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&nighthawk).unwrap();
+            obj.power = Some(2);
+            obj.toughness = Some(3);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(3);
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let first_inc = state.objects[&nighthawk].incarnation;
+
+        // First Shock hit on incarnation 1.
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: shock,
+            source_controller: PlayerId(0),
+            target: TargetRef::Object(nighthawk),
+            target_controller: PlayerId(0),
+            target_incarnation: Some(first_inc),
+            source_incarnation: None,
+            amount: 2,
+            is_combat: false,
+            source_name: "Shock".to_string(),
+            source_core_types: vec![CoreType::Instant],
+            source_subtypes: vec![],
+            source_supertypes: vec![],
+            source_keywords: vec![],
+            source_power: None,
+            source_toughness: None,
+            source_colors: vec![],
+            source_mana_value: 1,
+            source_controller_snapshot: PlayerId(0),
+            source_owner: PlayerId(0),
+            source_zone: Zone::Stack,
+            excess: 0,
+        });
+
+        // Cloudshift Nighthawk to incarnation 2, then record an identical Shock hit.
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, nighthawk, Zone::Exile, &mut events);
+        crate::game::zones::move_to_zone(&mut state, nighthawk, Zone::Battlefield, &mut events);
+        let second_inc = state.objects[&nighthawk].incarnation;
+        assert_ne!(second_inc, first_inc);
+        state.damage_dealt_this_turn.push_back(DamageRecord {
+            source_id: shock,
+            source_controller: PlayerId(0),
+            target: TargetRef::Object(nighthawk),
+            target_controller: PlayerId(0),
+            target_incarnation: Some(second_inc),
+            source_incarnation: None,
+            amount: 2,
+            is_combat: false,
+            source_name: "Shock".to_string(),
+            source_core_types: vec![CoreType::Instant],
+            source_subtypes: vec![],
+            source_supertypes: vec![],
+            source_keywords: vec![],
+            source_power: None,
+            source_toughness: None,
+            source_colors: vec![],
+            source_mana_value: 1,
+            source_controller_snapshot: PlayerId(0),
+            source_owner: PlayerId(0),
+            source_zone: Zone::Stack,
+            excess: 0,
+        });
+
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        let legacy_arcbond = ResolvedAbility::new(
+            Effect::DamageAll {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: None,
+                    properties: vec![FilterProp::Another],
+                }),
+                player_filter: Some(PlayerFilter::All),
+                damage_source: None,
+            },
+            vec![],
+            arcbond,
+            PlayerId(0),
+        );
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: arcbond,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: arcbond,
+                ability: Box::new(legacy_arcbond),
+                condition: None,
+                trigger_event: Some(GameEvent::DamageDealt {
+                    source_id: shock,
+                    target: TargetRef::Object(nighthawk),
+                    amount: 2,
+                    is_combat: false,
+                    excess: 0,
+                    source_incarnation: None,
+                    target_incarnation: Some(first_inc),
+                }),
+                description: None,
+                source_name: "Arcbond".to_string(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+            .stack_trigger_firings
+            .insert(entry_id, TriggerFiring::Ordinary);
+
+        let mut raw = serde_json::to_value(&state).expect("ambiguous Arcbond fixture serializes");
+        let ev_data = raw["stack"][0]["kind"]["data"]["trigger_event"]["data"]
+            .as_object_mut()
+            .expect("trigger_event data object");
+        assert!(
+            ev_data.remove("target_incarnation").is_some(),
+            "reach-guard: stripped target_incarnation to match v0.138.0 wire shape"
+        );
+
+        let persisted_err = GameStateDecode::decode_persisted_resolution_state(
+            raw.clone(),
+            GameStateDecodeMode::PersistedRaw,
+        )
+        .expect_err("persisted decode must refuse ambiguous unstamped Arcbond DamageDealt");
+        assert!(
+            persisted_err.contains("target_incarnation authority"),
+            "unexpected error: {persisted_err}"
+        );
+        let raw_err = serde_json::from_value::<GameState>(raw)
+            .expect_err("raw GameState decode must refuse ambiguous unstamped Arcbond DamageDealt");
+        assert!(
+            raw_err.to_string().contains("target_incarnation authority"),
+            "unexpected error: {raw_err}"
+        );
     }
 }

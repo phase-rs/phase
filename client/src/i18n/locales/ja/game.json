@@ -1783,6 +1783,7 @@
       "labelConfirm": "確認 ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "{{min}}～{{max}}個のパーマネントを生け贄に捧げる",
       "title": "生け贄に捧げる",
       "subtitle_one": "{{count}}個のパーマネントを生け贄に捧げるものを選択",
       "subtitle_other": "{{count}}個のパーマネントを生け贄に捧げるものを選択"
@@ -1894,7 +1895,8 @@
     },
     "spellCopyOrder": {
       "title": "コピーの順番",
-      "subtitle": "次にコピーをスタックに置く呪文を選ぶ"
+      "subtitle": "次にコピーをスタックに置く呪文や能力を選ぶ",
+      "unknownEntry": "呪文や能力"
     },
     "memberOrder": {
       "title": "カードの順序",

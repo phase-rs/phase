@@ -26,12 +26,13 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-use engine::types::ObjectId;
+use engine::types::{ObjectId, TargetRef};
 
 const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
@@ -62,7 +63,9 @@ fn lady_loki_deals_mv_difference_to_each_opponent() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, red_pool(4));
 
-    scenario.add_creature_from_oracle(P0, "Lady Loki, Agent of Chaos", 5, 5, LADY_LOKI);
+    let loki = scenario
+        .add_creature_from_oracle(P0, "Lady Loki, Agent of Chaos", 5, 5, LADY_LOKI)
+        .id();
 
     // Triggering instant, mana value 4 ({3}{R}).
     let spell = {
@@ -114,6 +117,32 @@ fn lady_loki_deals_mv_difference_to_each_opponent() {
         outcome.life_delta(P0),
         0,
         "Lady Loki damages each OPPONENT only; the caster is unaffected"
+    );
+
+    // CR 120.1: Every noncombat DamageDealt event from Lady Loki's trigger must
+    // attribute to Lady Loki herself (damage_source: None), never to the exiled spell.
+    let player_hits: Vec<(ObjectId, PlayerId, u32, bool)> = outcome
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(pid),
+                amount,
+                is_combat,
+                ..
+            } => Some((*source_id, *pid, *amount, *is_combat)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        player_hits,
+        vec![(loki, P1, 3, false), (loki, P2, 3, false)],
+        "CR 120.1: Lady Loki's trigger must deal 3 noncombat damage from Lady Loki (never the exiled spell)"
+    );
+    assert!(
+        player_hits.iter().all(|(src, _, _, _)| *src != spell),
+        "exiled triggering spell must never be attributed as the damage source"
     );
 
     // The dig exiled both the land and the nonland hit (CR 400.7 via ExileFromTopUntil).
@@ -343,6 +372,7 @@ fn lady_loki_parses_nested_payoff_chain() {
     let Effect::DamageEachPlayer {
         amount,
         player_filter,
+        damage_source,
     } = damage.effect.as_ref()
     else {
         panic!(
@@ -350,6 +380,10 @@ fn lady_loki_parses_nested_payoff_chain() {
             damage.effect
         );
     };
+    assert_eq!(
+        *damage_source, None,
+        "CR 120.1: Lady Loki herself deals the damage (damage_source must be None)"
+    );
     assert_eq!(
         *player_filter,
         PlayerFilter::Opponent,

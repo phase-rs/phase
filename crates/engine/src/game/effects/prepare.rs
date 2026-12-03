@@ -326,16 +326,15 @@ pub(crate) fn open_copy_target_selection(
         Some(super::copy_choice::CopyWalkStep::Complete(picks)) => {
             // No slot needs a player choice (every slot auto-skipped): apply
             // the production announcement assignment directly.
-            let post = super::copy_choice::finalized_copy_ability(state, &walk, picks)
+            let post = super::copy_choice::finalized_copy_targets(state, &walk, picks)
                 .map_err(|e| format!("{e:?}"))?;
-            if let Some((post, ability)) = post.zip(
-                state
+            if let Some(post) = post {
+                let entry = state
                     .stack
                     .iter_mut()
-                    .find(|e| e.id == copy_id)
-                    .and_then(|entry| entry.ability_mut()),
-            ) {
-                *ability = post;
+                    .find(|entry| entry.id == copy_id)
+                    .expect("the copy is still on the stack");
+                post.write_to(entry).map_err(|e| format!("{e:?}"))?;
             }
             Ok(false)
         }
@@ -2744,6 +2743,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(state.objects[&dealer].incarnation),
+            target_incarnation: None,
         };
 
         let stale = damage(&state);
@@ -2796,6 +2796,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: Some(dealer_epoch),
+            target_incarnation: None,
         };
         let ability = ResolvedAbility::new(
             Effect::BecomePrepared {

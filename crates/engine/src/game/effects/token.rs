@@ -5350,7 +5350,7 @@ fn first_player_host(ability: &ResolvedAbility) -> Option<AttachTarget> {
 
 /// Convert a resolved `TargetRef` into an `AttachTarget` host. Player and Object
 /// hosts both reach the apply path (CR 303.4 allows player-host Auras).
-fn target_ref_to_attach_target(target: TargetRef) -> AttachTarget {
+pub(crate) fn target_ref_to_attach_target(target: TargetRef) -> AttachTarget {
     match target {
         TargetRef::Object(id) => AttachTarget::Object(id),
         TargetRef::Player(id) => AttachTarget::Player(id),

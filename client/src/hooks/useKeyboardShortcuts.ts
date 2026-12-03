@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import {
   canExportAuthoritativeState,
@@ -14,6 +14,19 @@ import {
   copyGameStateDebugSnapshot,
   exportAuthoritativeGameStateZip,
 } from "../services/gameStateExport";
+
+function isActivationKey(key: string): boolean {
+  return key === "Enter" || key === " " || key === "Spacebar";
+}
+
+/**
+ * Keeps Enter/Space on a control that stands in for a dialog but renders
+ * outside it (e.g. a peek restore tab), so they activate the control instead of
+ * also reaching the global game shortcuts. Every other key still propagates.
+ */
+export function keepActivationKeysLocal(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (isActivationKey(event.key)) event.stopPropagation();
+}
 
 /**
  * Registers global keyboard shortcuts for the game.
@@ -80,7 +93,7 @@ export function useKeyboardShortcuts({
 
       // Nested dialog/stack controls must not also invoke global game shortcuts.
       if (
-        (e.key === "Enter" || e.key === " " || e.key === "Spacebar") &&
+        isActivationKey(e.key) &&
         target instanceof Element &&
         target.closest("[role=dialog], [data-stack-entry]") !== null
       ) {

@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
+import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
+import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
@@ -1264,17 +1266,60 @@ function EmpowerJaceChoiceModal({ data }: { data: EmpowerJaceChoice["data"] }) {
 // SelectCards.
 function MemberOrderChoiceModal({ data }: { data: MemberOrderChoice["data"] }) {
   const { t } = useTranslation("game");
-  const copyBatch = data.purpose === "SpellCopies";
+  if (data.purpose === "SpellCopies") {
+    return <CopyOrderChoiceModal choices={data.choices} />;
+  }
   return (
     <SingleObjectPickModal
-      title={t(
-        copyBatch ? "cardChoice.spellCopyOrder.title" : "cardChoice.memberOrder.title",
-      )}
-      subtitle={t(
-        copyBatch ? "cardChoice.spellCopyOrder.subtitle" : "cardChoice.memberOrder.subtitle",
-      )}
+      title={t("cardChoice.memberOrder.title")}
+      subtitle={t("cardChoice.memberOrder.subtitle")}
       choices={data.choices}
     />
+  );
+}
+
+function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
+  const { t } = useTranslation("game");
+  const dispatch = useGameDispatch();
+  const derived = useGameStore((s) => s.gameState?.derived);
+
+  return (
+    <ChoiceOverlay
+      title={t("cardChoice.spellCopyOrder.title")}
+      subtitle={t("cardChoice.spellCopyOrder.subtitle")}
+    >
+      <ScrollableCardStrip>
+        {choices.map((id) => {
+          const live = derived?.stack_entry_details?.[id];
+          const row = live ?? derived?.departed_copy_order_details?.[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              className={menuButtonClass({
+                tone: "slate",
+                className: "w-56 shrink-0 flex-col !items-start gap-1 whitespace-normal text-left",
+              })}
+              onClick={() => dispatch({ type: "SelectCards", data: { cards: [id] } })}
+            >
+              <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
+              {row && <span className="text-xs">
+                {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
+              </span>}
+              {row?.ability_description && (
+                <span className="text-sm">{row.ability_description}</span>
+              )}
+              {live?.targets?.map(({ label }, index) => (
+                <span key={index} className="text-sm">{label}</span>
+              ))}
+              {live?.trigger_context?.map(({ label }, index) => (
+                <TriggerContextLabel key={index} label={label} />
+              ))}
+            </button>
+          );
+        })}
+      </ScrollableCardStrip>
+    </ChoiceOverlay>
   );
 }
 
@@ -1732,13 +1777,20 @@ function DrawnThisTurnTopdeckModal({
 
 function SacrificeModal({ data }: { data: PayCost["data"] }) {
   const { t } = useTranslation("game");
-  const isVariable = data.min_count !== data.count;
-  const subtitle = isVariable
-    ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
-    : t("cardChoice.sacrifice.subtitle", { count: data.count });
+  let subtitle = t("cardChoice.sacrifice.subtitle", { count: data.count });
+  if (data.min_count < data.count) {
+    subtitle =
+      data.min_count === 0
+        ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
+        : t("cardChoice.sacrifice.subtitleRange", {
+            min: data.min_count,
+            max: data.count,
+          });
+  }
   return (
     <PermanentCostModal
       data={data}
+      minSelections={data.min_count}
       choices={data.choices}
       title={t("cardChoice.sacrifice.title")}
       subtitle={subtitle}

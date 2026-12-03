@@ -651,9 +651,9 @@ pub(crate) enum CostChannel {
     /// A cost the source's own text imposes as an *additional cost to cast a
     /// spell* (CR 118.8): the body of an "As an additional cost to cast this
     /// spell, …" line, read by `oracle_casting::parse_additional_cost_line`.
-    /// Differs from [`Self::SourceCost`] on exactly one axis: a variable
-    /// "Exile X <type> cards from your graveyard" leg is the announced-X marker
-    /// `EXILE_COST_X` (CR 107.3a + CR 601.2b), not the numeric fallback's 0.
+    /// A variable "Exile X <type> cards from your graveyard" leg is the
+    /// announced-X marker `EXILE_COST_X` (CR 107.3a + CR 601.2b). Sacrifice
+    /// costs on this channel can carry a positive minimum (CR 118.8).
     /// Every pronoun rule is identical to `SourceCost` and `ActivatedAbility`.
     SpellAdditionalCost,
     /// An optional payment a resolving ability's own instruction offers

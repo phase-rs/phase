@@ -4748,7 +4748,14 @@ fn parse_subject_application_for(
             });
         }
         return Some(SubjectApplication {
-            affected: resolve_it_pronoun(ctx),
+            affected: if consumer == AnaphorConsumer::Other
+                && ctx.object_pronoun_role
+                    == crate::parser::oracle_ir::context::ObjectPronounRole::ObjectOnly
+            {
+                super::resolve_subject_only_it_pronoun(ctx)
+            } else {
+                resolve_it_pronoun(ctx)
+            },
             target: None,
             multi_target: None,
             inherits_parent: false,
@@ -5403,6 +5410,34 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
     }
 }
 
+/// CR 608.2c: True when the trigger subject names a player rather than an
+/// object — bare `Player` ("Whenever a player attacks you") or a typed filter
+/// with no type filters but a controller ref ("Whenever an opponent …"). A
+/// player anaphor in that trigger's body names the triggering player. Single
+/// authority shared by the "they" pronoun, the "that player's library" filter,
+/// and the attach-recipient anaphor.
+pub(super) fn trigger_subject_is_player(ctx: &ParseContext) -> bool {
+    match &ctx.subject {
+        Some(TargetFilter::Typed(tf)) => tf.type_filters.is_empty() && tf.controller.is_some(),
+        Some(TargetFilter::Player) => true,
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 702.5d: The player an attach recipient "that player" names
+/// ("Whenever a player attacks you, you may attach this Aura to that player",
+/// Archnemesis). The relative-player scope binding comes first; otherwise a
+/// player trigger subject names the triggering player.
+///
+/// Returns only `TriggeringPlayer`, the one player host the attach resolver
+/// reads from the resolving trigger; every other binding yields `None` so the
+/// caller keeps its established recipient parse.
+pub(super) fn attach_player_anaphor(ctx: &ParseContext) -> Option<TargetFilter> {
+    let anaphor = relative_player_scope_anaphor_filter(ctx)
+        .or_else(|| trigger_subject_is_player(ctx).then_some(TargetFilter::TriggeringPlayer))?;
+    matches!(anaphor, TargetFilter::TriggeringPlayer).then_some(anaphor)
+}
+
 fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> TargetFilter {
     // CR 608.2c + CR 611.2c: an iterated-player frame (a fan-out vote body, an
     // each-player or each-upkeep scope) is the referent of a bare "they" unless
@@ -5444,10 +5479,7 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
     }
     match &ctx.subject {
         // Player-type trigger subject: no type_filters, has controller ref
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
+        _ if trigger_subject_is_player(ctx) => TargetFilter::TriggeringPlayer,
         // Object-type trigger subject: the trigger's SOURCE is "they" only when no
         // nearer antecedent exists.
         //
@@ -5905,6 +5937,8 @@ fn try_split_pump_compound(
     {
         duration = duration.or(choice_duration);
         Some(Box::new(choice))
+    } else if let Some(sub) = build_restriction_remainder_sub_ability(application, remainder, ctx) {
+        Some(Box::new(sub))
     } else {
         let lowered = super::parse_effect_chain_with_provenance(remainder, AbilityKind::Spell);
         history.extend(lowered.history.into_iter().map(|record| {
@@ -5972,6 +6006,49 @@ fn build_keyword_choice_sub_ability(
         ),
         choice_duration,
     ))
+}
+
+/// CR 608.2c + CR 611.2c: build the restriction-predicate half of a pump
+/// compound ("gets +1/+0 until end of turn AND can't be blocked this turn")
+/// as a sub-ability bound to the pumped subject. Routes through the shared
+/// `build_restriction_clause` authority (which fails closed with `None` on a
+/// non-restriction remainder, sending the caller to the general chain parse)
+/// instead of parsing the remainder subject-less — a subject-less
+/// `GenericEffect` carries target None + affected None and installs nothing
+/// at runtime (Distortion Strike, Invisible Woman).
+///
+/// The sub inherits the head's declared target (the Emergent Growth
+/// `target: ParentTarget` precedent): a declared slot becomes the
+/// inherited-target anaphor so no second slot is announced, while an
+/// untargeted subject keeps its own binding (broadcast population, SelfRef).
+/// Context-ref targets (TriggeringSource, …) decline — their chain bindings
+/// are not settled here — and fall back to the general chain parse.
+///
+/// CR 611.2a duration recovery: the shell peels the sentence-final duration
+/// before this split runs, so the remainder arrives window-less; the stated
+/// duration is reapplied through the single chain-distribution authority
+/// (`stamp_governed_chain_duration`), which yields to a window the remainder
+/// stated itself.
+fn build_restriction_remainder_sub_ability(
+    application: &SubjectApplication,
+    remainder: &str,
+    ctx: &ParseContext,
+) -> Option<AbilityDefinition> {
+    if !matches!(application.target, None | Some(TargetFilter::Typed(_))) {
+        return None;
+    }
+    let clause = build_restriction_clause(application.clone(), remainder)?;
+    let (mut def, _) =
+        super::ability_definition_from_clause(crate::types::ability::AbilityKind::Spell, clause);
+    if let Effect::GenericEffect { target, .. } = def.effect.as_mut() {
+        if target.is_some() {
+            *target = Some(TargetFilter::ParentTarget);
+        }
+    }
+    if let Some(stated) = ctx.stated_clause_duration.as_ref() {
+        crate::parser::oracle_ir::ast::stamp_governed_chain_duration(&mut def, stated);
+    }
+    Some(def)
 }
 
 /// True when the full clause text names a parser that declines the grant and
@@ -15726,6 +15803,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 1 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             },
             "(d) \"It deals 1 damage to each opponent\" parses as the spell's own damage"
         );

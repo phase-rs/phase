@@ -147,8 +147,9 @@ export function printingLabel(
   entry: DeckEntry,
   repeatedNames: ReadonlySet<string>,
   translate: (key: "card.finishFoil" | "card.finishEtched" | "card.finishSurge") => string,
+  showPrinting = false,
 ): string | undefined {
-  const printing = entry.sourcePrinting && (entry.finishIntent || repeatedNames.has(entry.name))
+  const printing = entry.sourcePrinting && (showPrinting || entry.finishIntent || repeatedNames.has(entry.name))
     ? `${entry.sourcePrinting.setCode.toUpperCase()} ${entry.sourcePrinting.collectorNumber}`
     : undefined;
   const finish = entry.finishIntent === "foil" ? translate("card.finishFoil")
@@ -159,9 +160,34 @@ export function printingLabel(
 }
 
 
-export interface DeckCardTarget {
+export interface CommanderTarget {
+  entry: DeckEntry;
+  section: "commander";
+  editor: number;
+  revision: number;
+  id: number;
+  index: number;
+  expectedKey: string;
+}
+
+export type DeckCardTarget = CommanderTarget | {
   entry: DeckEntry;
   section: "main" | "sideboard";
+};
+
+export function commanderRowKey(target: CommanderTarget): string {
+  return `${target.editor}:${target.id}`;
+}
+
+export function isCurrentDeckCardTarget(
+  target: DeckCardTarget | undefined,
+  commanders: readonly CommanderTarget[],
+): boolean {
+  if (target?.section !== "commander") return true;
+  const current = commanders[target.index];
+  return current !== undefined && current.editor === target.editor
+    && current.revision === target.revision && current.id === target.id
+    && current.expectedKey === target.expectedKey;
 }
 
 export type ChangeDeckCardPrinting = (
