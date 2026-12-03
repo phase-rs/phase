@@ -9759,19 +9759,24 @@ fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
 /// by `resolving_carrier_parity_is_coherent` and reported on the settle path
 /// rather than gating it.
 pub(crate) fn resolution_instructions_are_done(state: &GameState) -> bool {
-    state.resolving_stack_entry.is_some()
-        // CR 118.12a + CR 608.2c: the unless instruction is still resolving
-        // while its payer chooses or supplies a cost. These payment prompts
-        // own the pending effect directly, without an ability-continuation frame.
-        && !matches!(
-            state.waiting_for,
-            WaitingFor::UnlessPayment { .. }
-                | WaitingFor::UnlessPaymentChooseCost { .. }
-                | WaitingFor::WardDiscardChoice { .. }
-                | WaitingFor::WardSacrificeChoice { .. }
-                | WaitingFor::UnlessBounceChoice { .. }
-                | WaitingFor::UnlessBlightChoice { .. }
-        )
+    let Some(entry) = &state.resolving_stack_entry else {
+        return false;
+    };
+    // CR 118.12a + CR 701.6a: an unpaid counter is still an instruction of
+    // this stack object until the payer answers. The payment owns that
+    // pending effect across cost selection, even without a continuation frame.
+    let owns_pending_counter = matches!(
+        &state.waiting_for,
+        WaitingFor::UnlessPayment { pending_effect, .. }
+            | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
+            | WaitingFor::WardDiscardChoice { pending_effect, .. }
+            | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+            | WaitingFor::UnlessBounceChoice { pending_effect, .. }
+            | WaitingFor::UnlessBlightChoice { pending_effect, .. }
+            if pending_effect.source_id == entry.source_id
+                && matches!(pending_effect.effect, Effect::Counter { .. } | Effect::CounterAll { .. })
+    );
+    !owns_pending_counter
         && state.active_ability_continuation().is_none()
         && state.active_spell_resolution().is_none()
         && state.pending_cast.is_none()
