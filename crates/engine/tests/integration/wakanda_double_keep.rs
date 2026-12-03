@@ -15,7 +15,7 @@
 //!   * `Effect::Dig.enter_with_counters` (CR 122.6 + CR 614.1c) carries the
 //!     keep clause's "with ... counter(s) on it" tail, resolved at apply time
 //!     like the ChangeZone twin.
-//!   * `Effect::Dig.second_keep` (CR 701.20e + CR 608.2c) carries the second
+//!   * `Effect::Dig.second_keep` (CR 701.20a + CR 608.2c) carries the second
 //!     from-among selection; the kept delivery's completion raises a second
 //!     `DigChoice` over the remainder instead of routing rest, mirroring how
 //!     the Telling Time-class rest split parks its follow-up prompt.
@@ -26,17 +26,17 @@
 //!
 //! Pacifism (Enchantment — Aura, Scryfall-verified): "Enchant creature" /
 //! "Enchanted creature can't attack or block." The paused-entry regression
-//! keeps a Pacifism-shaped Aura (Enchantment core + Aura subtype +
-//! Enchant(creature) keyword) so the first keep pauses on a CR 303.4f
-//! attachment choice while a second keep is still pending.
+//! keeps the printed card so the first keep pauses on a CR 303.4f attachment
+//! choice while a second keep is still pending.
 
 use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::coverage::card_face_gaps;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
-use engine::types::ability::{TargetFilter, TargetRef, TypedFilter};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
@@ -47,6 +47,8 @@ use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// Verbatim Oracle text — a paraphrase can take a different parser branch and
 /// go green while the real card stays broken.
@@ -89,28 +91,6 @@ fn counters_of(runner: &GameRunner, id: ObjectId) -> std::collections::HashMap<C
     runner.state().objects[&id].counters.clone()
 }
 
-/// Put a Pacifism-shaped Aura card into P0's library: Enchantment core, Aura
-/// subtype, and an Enchant(creature) keyword (the dig_rest_pile recipe).
-/// CR 303.4f: with two legal hosts this Aura's battlefield entry pauses for
-/// an attachment choice.
-fn add_library_aura(runner: &mut GameRunner, name: &str) -> ObjectId {
-    let card_id = CardId(runner.state().next_object_id);
-    let id = create_object(
-        runner.state_mut(),
-        card_id,
-        P0,
-        name.to_string(),
-        Zone::Library,
-    );
-    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-    obj.card_types.core_types = vec![CoreType::Enchantment];
-    obj.card_types.subtypes = vec!["Aura".to_string()];
-    obj.keywords.push(Keyword::Enchant(TargetFilter::Typed(
-        TypedFilter::creature(),
-    )));
-    id
-}
-
 /// Put a textless sorcery card into P0's library. A nonpermanent in the pile
 /// proves filter integrity on both prompts (it must be unselectable and its
 /// submit rejected twice). Synthetic filler, exempt from the verbatim-Oracle
@@ -130,7 +110,7 @@ fn add_library_sorcery(runner: &mut GameRunner) -> ObjectId {
 }
 
 /// Shared paused-entry setup: P0 casts printed Wakanda Forever!, keeps the
-/// Pacifism Aura to the battlefield, pauses on the CR 303.4f attachment
+/// printed Pacifism to the battlefield, pauses on the CR 303.4f attachment
 /// choice, and answers it — returning with the second `DigChoice` raised.
 struct PausedAuraSetup {
     runner: GameRunner,
@@ -154,11 +134,12 @@ fn setup_paused_aura_keep() -> PausedAuraSetup {
         scenario.add_spell_to_hand_from_oracle(P0, "Wakanda Forever!", false, WAKANDA_ORACLE);
     builder.with_mana_cost(wakanda_cost());
     let spell_id = builder.id();
+    let db = shared_card_db().expect("integration card database");
+    let aura = scenario.add_real_card(P0, "Pacifism", Zone::Library, db);
     let mut runner = scenario.build();
 
-    // `create_object` appends to the library's back, so the first-added card
-    // is the top: the window is [Pacifism, 4 creatures, sorcery].
-    let aura = add_library_aura(&mut runner, "Pacifism");
+    // Pacifism is the library's only card so far and `create_object` appends
+    // to the back: the window is [Pacifism, 4 creatures, sorcery].
     let mut creatures = Vec::new();
     for index in 0..4 {
         creatures.push(add_library_creature(&mut runner, &format!("Look{index}")));

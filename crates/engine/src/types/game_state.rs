@@ -25312,8 +25312,8 @@ pub enum WaitingFor {
         /// private access. Fixed where the prompt is constructed with
         /// snapshot semantics (the printed count clamped by the public pile
         /// size; the pile size for the unbounded sentinel), so the projected
-        /// count cannot encode private-pile eligibility. `None` (legacy
-        /// snapshots) falls back to `keep_count` in projection.
+        /// count cannot encode private-pile eligibility. `None` (a prompt
+        /// saved before this field existed) projects the public pile size.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         public_keep_count: Option<usize>,
         /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.

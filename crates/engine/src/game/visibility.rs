@@ -3022,13 +3022,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // payload is stripped wholesale. CR 400.2 + CR 402.3: the
                 // settled `prior_kept` length stays public (kept-to-hand
                 // counts are countable; kept-to-public-zone contents are
-                // visible) with identities blanked. Legacy snapshots without
-                // the carried count fall back to `keep_count`.
+                // visible) with identities blanked. A saved prompt from before
+                // the carried count existed shows the public pile size: its
+                // `keep_count` can encode how many hidden cards match.
                 filtered.waiting_for = WaitingFor::DigChoice {
                     player,
                     library_owner,
                     cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                    keep_count: public_keep_count.unwrap_or(keep_count),
+                    keep_count: public_keep_count.unwrap_or(cards.len()),
                     public_keep_count,
                     up_to,
                     selectable_cards: cards.iter().map(|_| ObjectId(0)).collect(),

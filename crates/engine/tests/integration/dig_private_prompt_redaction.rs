@@ -1250,10 +1250,12 @@ fn strategic_planning_unfiltered_prompt_projects_identical() {
 }
 
 /// R8: a legacy snapshot whose `DigChoice` JSON lacks `public_keep_count`
-/// still decodes (with `None`) and its projection falls back to the
-/// authoritative `keep_count`. Guard: with-field JSON decodes to `Some`.
+/// still decodes (with `None`), and other viewers see the public pile size
+/// rather than the authoritative `keep_count`, which an unbounded keep derives
+/// from the hidden eligible cards (CR 701.20e). Guard: with-field JSON decodes
+/// to `Some`.
 #[test]
-fn legacy_prompt_without_public_count_falls_back_to_authoritative() {
+fn legacy_prompt_without_public_count_projects_the_pile_size() {
     let mut pause = pg_first_prompt(1, 4);
     let auth = pause.runner.state().waiting_for.clone();
 
@@ -1293,8 +1295,7 @@ fn legacy_prompt_without_public_count_falls_back_to_authoritative() {
         other => panic!("expected DigChoice, got {other:?}"),
     }
 
-    // Projection of the legacy prompt falls back to the authoritative count
-    // while the private branch still projects the full pile.
+    // The four-card pile's size is projected, not the authoritative count of 1.
     pause.runner.state_mut().waiting_for = legacy;
     let opp = assert_non_chooser_routes_agree(pause.runner.state());
     match &opp {
@@ -1304,7 +1305,10 @@ fn legacy_prompt_without_public_count_falls_back_to_authoritative() {
             public_keep_count,
             ..
         } => {
-            assert_eq!(*keep_count, 1, "fallback to the authoritative count");
+            assert_eq!(
+                *keep_count, 4,
+                "the public pile size, not the eligible count"
+            );
             assert_placeholders(selectable_cards, 4, "opponent selectables");
             assert_eq!(*public_keep_count, None, "nothing carried, nothing shown");
         }
