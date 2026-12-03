@@ -2697,3 +2697,146 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
         .collect();
     assert_eq!(damage, [(nomads, 1)]);
 }
+
+/// CR 614.6 + CR 614.9 + CR 701.21a + CR 608.2c: Dralnu substitutes a
+/// sacrifice for the redirected point. Answering that choice must also
+/// finish Rampage's parked damage step before it hits the later creatures.
+#[test]
+fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
+    use engine::types::ability::EffectKind;
+    use engine::types::proposed_event::ProposedEvent;
+
+    let mut state = hero_event_game();
+    let dralnu = add_hero_creature(&mut state, HERO1, "Dralnu, Lich Lord", 3);
+    let nomads = add_hero_creature(&mut state, HERO1, "Nomads en-Kor", 1);
+    let later = add_hero_creature(&mut state, HERO2, "Later creature", 2);
+    let aven = add_hero_creature(&mut state, HERO1, "Aven Redeemer", 2);
+    let rampage = add_library_event(&mut state, "Event: Bebop's Rampage");
+
+    let mut oracle = GameScenario::new();
+    let printed_dralnu = oracle.add_creature_from_oracle(HERO1, "Dralnu, Lich Lord", 3, 3,
+        "If damage would be dealt to Dralnu, sacrifice that many permanents instead.\n{T}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost. (You may cast that card from your graveyard for its flashback cost. Then exile it.)").id();
+    let printed_nomads = oracle
+        .add_creature_from_oracle(
+            HERO1,
+            "Nomads en-Kor",
+            1,
+            1,
+            "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.",
+        )
+        .id();
+    let printed_aven = oracle
+        .add_creature(HERO1, "Aven Redeemer", 2, 2)
+        .from_oracle_text_with_keywords(
+            &["Flying"],
+            "Flying\n{T}: Prevent the next 2 damage that would be dealt to any target this turn.",
+        )
+        .id();
+    let fixture = oracle.build();
+    for (object, parsed) in [
+        (dralnu, printed_dralnu),
+        (nomads, printed_nomads),
+        (aven, printed_aven),
+    ] {
+        let printed = &fixture.state().objects[&parsed];
+        let actual = state.objects.get_mut(&object).unwrap();
+        actual.abilities = printed.abilities.clone();
+        actual.base_abilities = printed.base_abilities.clone();
+        actual.replacement_definitions = printed.replacement_definitions.clone();
+        actual.base_replacement_definitions = printed.base_replacement_definitions.clone();
+        actual.card_types = printed.card_types.clone();
+        actual.base_card_types = printed.base_card_types.clone();
+        actual.toughness = printed.toughness;
+        actual.base_toughness = printed.base_toughness;
+        actual.keywords = printed.keywords.clone();
+        actual.base_keywords = printed.base_keywords.clone();
+    }
+
+    let mut runner = GameRunner::from_state(state);
+    for source in [aven, nomads] {
+        runner.state_mut().priority_player = HERO1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: HERO1 };
+        runner.activate(source, 0).target_object(dralnu).resolve();
+    }
+    let mut events = start_rampage_and_wait_for_replacement(&mut runner);
+    let state = runner.state();
+    assert!(matches!(
+        state.pending_replacement.as_ref().map(|pending| &pending.proposed),
+        Some(ProposedEvent::Damage {
+            source_id, target: TargetRef::Object(object), amount: 2, ..
+        }) if *source_id == rampage && *object == dralnu
+    ));
+    let WaitingFor::ReplacementChoice { candidates, .. } = &state.waiting_for else {
+        panic!("Dralnu's direct hit must offer the prevention choice");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == dralnu));
+    let shield = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Prevent damage")
+        .expect("Aven Redeemer's shield is an alternative to Dralnu");
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index: shield })
+            .expect("exhaust the shield on Dralnu's direct hit")
+            .events,
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            target: TargetRef::Object(object), amount: 2, ..
+        } if *object == dralnu
+    )));
+
+    let state = runner.state();
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::EffectZoneChoice {
+                player: HERO1, cards, count: 1, effect_kind: EffectKind::Sacrifice, ..
+            } if cards.contains(&dralnu) && cards.contains(&nomads)
+        ),
+        "the redirected point must prompt for one sacrifice: {:?}",
+        state.waiting_for
+    );
+    assert!(state
+        .pending_hero_event
+        .as_ref()
+        .is_some_and(|pending| { pending.event_id == rampage && pending.damage_owner.is_some() }));
+    assert_eq!(state.objects[&dralnu].damage_marked, 0);
+    assert_eq!(state.objects[&later].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&later].damage_marked, 0);
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![dralnu],
+            })
+            .expect("finish Dralnu's replacement and resume Rampage")
+            .events,
+    );
+
+    assert_eq!(runner.state().objects[&dralnu].zone, Zone::Graveyard);
+    assert!(
+        runner.state().pending_hero_event.is_none(),
+        "Rampage must finish after SelectCards"
+    );
+    let mut answers = vec![];
+    events.extend(drive_wave_with_answers_collecting(
+        &mut runner,
+        &mut answers,
+        |runner| panic!("unexpected later prompt: {:?}", runner.state().waiting_for),
+    ));
+    assert_wave_settled(&runner);
+    let later_hit = events.iter().position(|event| matches!(
+        event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Object(object), amount: 2, .. }
+            if *source_id == rampage && *object == later
+    )).expect("Rampage hits the next creature after the sacrifice choice");
+    let sacrifice = events.iter().position(|event| matches!(
+        event,
+        GameEvent::PermanentSacrificed { object_id, player_id: HERO1 } if *object_id == dralnu
+    )).expect("Dralnu was sacrificed instead of taking the redirected damage");
+    assert!(sacrifice < later_hit);
+}
