@@ -379,20 +379,19 @@ fn combat_assignment_board(board: CombatBoard) -> (GameState, ObjectId, Vec<Obje
         Zone::Battlefield,
         db,
     );
-    // Build these blockers directly, with printed Oracle text for the banding case.
     let blockers = match board {
-        CombatBoard::LoneWolfBlocked => vec![scenario.add_creature(P1, "Horned Turtle", 1, 4).id()],
+        CombatBoard::LoneWolfBlocked => {
+            vec![scenario.add_real_card(P1, "Horned Turtle", Zone::Battlefield, db)]
+        }
         CombatBoard::BearsDoubleBlocked => (0..2)
-            .map(|_| scenario.add_creature(P1, "Horned Turtle", 1, 4).id())
+            .map(|_| scenario.add_real_card(P1, "Horned Turtle", Zone::Battlefield, db))
             .collect(),
-        CombatBoard::LastBlockerGone => vec![scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db)],
-        CombatBoard::BandingBlocker => vec![scenario
-            .add_creature(P1, "Benalish Hero", 1, 1)
-            .from_oracle_text_with_keywords(
-                &["Banding"],
-                "Banding (Any creatures with banding, and up to one without, can attack in a band. Bands are blocked as a group. If any creatures with banding you control are blocking or being blocked by a creature, you divide that creature's combat damage, not its controller, among any of the creatures it's being blocked by or is blocking.)",
-            )
-            .id()],
+        CombatBoard::LastBlockerGone => {
+            vec![scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db)]
+        }
+        CombatBoard::BandingBlocker => {
+            vec![scenario.add_real_card(P1, "Benalish Hero", Zone::Battlefield, db)]
+        }
     };
     let bolt = (board == CombatBoard::LastBlockerGone).then(|| {
         scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);

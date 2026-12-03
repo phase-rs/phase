@@ -19,12 +19,14 @@
 //!   3. End-to-end: both opponent nonbasic lands are destroyed and both opponent
 //!      creatures take 7 damage.
 
+use engine::game::engine::EngineError;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -575,4 +577,189 @@ fn announcer_offer_excludes_a_phased_out_opponent_at_both_mints() {
     }
     let stack_entry = runner.state().stack.last().expect("spell is on the stack");
     assert_eq!(stack_entry.controller, P0);
+}
+
+/// CR 601.2c + CR 115.1 + CR 800.4a: P1 concedes while P2 is announcing the
+/// second land. The already-decided slot 0 names P1's land, which leaves the
+/// game with P1, so the rebuilt walk restarts at slot 0 — whose announcer is the
+/// spell's controller (P0), not the opponent the pre-departure prompt was
+/// addressed to. A prompt that kept the stale actor would authorize P2 to answer
+/// P0's slot and reject P0's own answer.
+#[test]
+fn a_conceding_announced_land_rebuilds_the_prompt_to_the_controllers_slot() {
+    let db = super::support::shared_card_db().expect("printed Volcanic Offering fixture");
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let doomed = nonbasic_land(&mut scenario, P1, "Doomed P1 Land");
+    let land_a = nonbasic_land(&mut scenario, p2, "P2 Land A");
+    let land_b = nonbasic_land(&mut scenario, p2, "P2 Land B");
+    let creature_a = scenario.add_creature(p2, "P2 Creature A", 5, 5).id();
+    let creature_b = scenario.add_creature(p2, "P2 Creature B", 5, 5).id();
+
+    let spell = scenario.add_real_card(P0, "Volcanic Offering", Zone::Hand, db);
+    // The printed {4}{R} stays payable: five basic Mountains, four generic and
+    // one red, paid automatically on cast.
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+
+    let mut runner = scenario.build();
+    let spell_card = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: spell_card,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting the printed-cost instant must succeed");
+
+    // Both opponent-choice groups elect their announcer before slot 0 opens.
+    for effect in ["second land", "second creature"] {
+        match &runner.state().waiting_for {
+            WaitingFor::ChooseAnnouncingOpponent {
+                player, candidates, ..
+            } => {
+                assert_eq!(*player, P0, "the controller chooses ({effect})");
+                assert!(
+                    candidates.contains(&P1) && candidates.contains(&p2),
+                    "both opponents are candidates ({effect}), got {candidates:?}"
+                );
+            }
+            other => panic!("expected ChooseAnnouncingOpponent for {effect}, got {other:?}"),
+        }
+        runner
+            .act(GameAction::ChooseAnnouncingOpponent { opponent: p2 })
+            .expect("controller picks P2 as the announcer");
+    }
+
+    // Slot 0: P0 announces P1's nonbasic land.
+    assert_eq!(current_announcer(&runner.state().waiting_for), P0);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(doomed)),
+        })
+        .expect("controller announces P1's land");
+
+    // Slot 1 is P2's to announce; P1 concedes before P2 answers.
+    assert_eq!(current_announcer(&runner.state().waiting_for), p2);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the target prompt is open");
+
+    assert!(runner.state().players[P1.0 as usize].is_eliminated);
+    assert_ne!(
+        runner.state().objects[&doomed].zone,
+        Zone::Battlefield,
+        "CR 800.4a: P1's land left the game with P1"
+    );
+
+    let (player, current_slot, selected_slots, legal) = match runner.state().waiting_for.clone() {
+        WaitingFor::TargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => (
+            player,
+            selection.current_slot,
+            selection.selected_slots,
+            target_slots[selection.current_slot].legal_targets.clone(),
+        ),
+        other => panic!("the rebuilt cast prompt must survive the concession: {other:?}"),
+    };
+    assert_eq!(
+        player, P0,
+        "the rebuilt slot 0 is announced by the spell's controller, not the stale opponent"
+    );
+    assert_eq!(
+        current_slot, 0,
+        "the departed target's prefix restarts the walk"
+    );
+    assert!(
+        selected_slots.is_empty(),
+        "the stale prefix is discarded: {selected_slots:?}"
+    );
+    let mut legal_objects: Vec<_> = legal
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Object(object) => Some(*object),
+            _ => None,
+        })
+        .collect();
+    legal_objects.sort_unstable();
+    let mut expected = vec![land_a, land_b];
+    expected.sort_unstable();
+    assert_eq!(
+        legal_objects, expected,
+        "only P2's surviving lands are legal for slot 0"
+    );
+
+    // P2 is no longer authorized to answer P0's slot.
+    let mut probe = runner.state().clone();
+    let rejected = engine::game::engine::apply(
+        &mut probe,
+        p2,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(land_a)),
+        },
+    );
+    assert!(
+        matches!(rejected, Err(EngineError::WrongPlayer)),
+        "P2 must be rejected as the actor of the rebuilt slot 0"
+    );
+
+    // P0 answers slot 0, then P2 gets the opponent-chosen slots back.
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(land_a)),
+        })
+        .expect("controller announces the first surviving land");
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        p2,
+        "slot 1 is the opponent-chosen land"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(land_b)),
+        })
+        .expect("P2 announces the second land");
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        P0,
+        "slot 2 is the controller's creature"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(creature_a)),
+        })
+        .expect("controller announces its creature");
+    assert_eq!(
+        current_announcer(&runner.state().waiting_for),
+        p2,
+        "slot 3 is the opponent-chosen creature"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(creature_b)),
+        })
+        .expect("P2 announces the second creature");
+
+    let events = advance_until_stack_empty_and_collect_events(&mut runner);
+    assert_damage_dealt(&events, spell, TargetRef::Object(creature_a), 7, false);
+    assert_damage_dealt(&events, spell, TargetRef::Object(creature_b), 7, false);
+    for destroyed in [land_a, land_b, creature_a, creature_b] {
+        assert_eq!(
+            runner.state().objects[&destroyed].zone,
+            Zone::Graveyard,
+            "the surviving opponent's permanent was destroyed"
+        );
+    }
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { .. }
+    ));
 }
