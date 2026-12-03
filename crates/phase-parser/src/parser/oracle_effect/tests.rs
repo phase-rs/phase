@@ -16952,30 +16952,142 @@ fn effect_copy_retarget_plural_reaches_sibling_defs_banish_into_fable() {
     );
 }
 
-/// CR 707.10c: Ulalek, Fused Atrocity — copies all spells, THEN all other
-/// activated and triggered abilities: two sibling copy defs under one trigger.
+fn controlled_spell_population() -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            TargetFilter::StackSpell,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+        ],
+    }
+}
+
+fn controlled_ability_population() -> TargetFilter {
+    TargetFilter::StackAbility {
+        controller: Some(ControllerRef::You),
+        tag: None,
+        kind: None,
+    }
+}
+
+fn assert_bulk_copy(
+    node: &AbilityDefinition,
+    filter: TargetFilter,
+    retarget: CopyRetargetPermission,
+) {
+    assert_eq!(
+        *node.effect,
+        Effect::CopySpell {
+            target: TargetFilter::ParentTarget,
+            retarget,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+    assert_eq!(
+        node.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        })
+    );
+    assert_eq!(node.multi_target, None);
+    assert!(!node.optional_targeting);
+}
+
+/// CR 608.2c + CR 707.10c: the payment gates two consecutive untargeted
+/// populations, each carrying the plural retarget rider.
 #[test]
-fn effect_copy_retarget_plural_reaches_sibling_defs_ulalek() {
-    let (retargets, orphaned) = copy_retarget_scan_card(
+fn effect_bulk_copy_ulalek_lowers_payment_and_both_populations() {
+    let parsed = parse_oracle_text(
         "Devoid (This card has no color.)\n\
          Whenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells \
          you control, then copy all other activated and triggered abilities you control. \
          You may choose new targets for the copies. (Mana abilities can't be copied.)",
         "Ulalek, Fused Atrocity",
-        &["Creature"],
-        &["Eldrazi"],
+        &[],
+        &["Creature".into()],
+        &["Eldrazi".into()],
     );
-    assert_eq!(orphaned, 0, "orphaned_copy_retarget must not survive");
-    assert!(
-        retargets.len() >= 2,
-        "both the spell-copy and the ability-copy must be present, got {retargets:?}"
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", parsed.triggers);
+    };
+    let payment = trigger.execute.as_deref().expect("payment instruction");
+    assert_eq!(
+        *payment.effect,
+        Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Colorless; 2],
+                    generic: 0,
+                },
+            },
+            scale: None,
+            payer: TargetFilter::Controller,
+        }
     );
-    assert!(
-        retargets
-            .iter()
-            .all(|r| *r == CopyRetargetPermission::MayChooseNewTargets),
-        "the plural clause must retarget EVERY sibling copy, got {retargets:?}"
+    assert!(payment.optional);
+    assert_eq!(payment.multi_target, None);
+    let spells = payment.sub_ability.as_deref().expect("spell population");
+    let abilities = spells.sub_ability.as_deref().expect("ability population");
+    for (node, population) in [
+        (spells, controlled_spell_population()),
+        (abilities, controlled_ability_population()),
+    ] {
+        assert_bulk_copy(
+            node,
+            population,
+            CopyRetargetPermission::MayChooseNewTargets,
+        );
+        assert_eq!(
+            node.condition,
+            Some(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            })
+        );
+        assert!(node.else_ability.is_none());
+    }
+    assert_eq!(spells.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(abilities.sub_link, SubAbilityLink::ContinuationStep);
+    assert!(abilities.sub_ability.is_none());
+}
+
+#[test]
+fn effect_bulk_copy_controlled_stack_population_forms() {
+    for (text, filter) in [
+        (
+            "Copy all spells you control.",
+            controlled_spell_population(),
+        ),
+        (
+            "Copy all activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+        (
+            "Copy all other activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_bulk_copy(&def, filter, CopyRetargetPermission::KeepOriginalTargets);
+        assert!(def.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn effect_bulk_copy_preserves_single_target_spell_copy() {
+    let def = parse_effect_chain("Copy target spell.", AbilityKind::Spell);
+    assert_eq!(
+        *def.effect,
+        Effect::CopySpell {
+            target: TargetFilter::StackSpell,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
     );
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
 }
 
 /// CR 707.10c: Sea Gate Stormcaller — the delayed-trigger copy and the
@@ -31383,6 +31495,265 @@ fn pump_compound_with_must_be_blocked() {
         "Expected sub_ability GenericEffect with MustBeBlocked, got {:?}",
         sub.effect
     );
+}
+
+#[test]
+fn pump_compound_cant_be_blocked_remainder_binds_pumped_target() {
+    // Distortion Strike — verbatim Oracle text: "Target creature gets +1/+0
+    // until end of turn and can't be blocked this turn." The evasion
+    // remainder must bind the pumped target (affected ParentTarget, inheriting
+    // the head's declared slot) instead of parsing subject-less — a
+    // target-None/affected-None GenericEffect installs nothing at runtime
+    // (effect.rs: the None application filter arm is a no-op).
+    let parsed = parse_oracle_text(
+        "Target creature gets +1/+0 until end of turn and can't be blocked this turn.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)",
+        "Distortion Strike",
+        &["Rebound".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    let head = &parsed.abilities[0];
+    assert!(
+        matches!(&*head.effect, Effect::Pump { .. }),
+        "head must be Pump, got {:?}",
+        head.effect
+    );
+    let mut node = head.sub_ability.as_deref();
+    let mut saw_evasion = false;
+    while let Some(def) = node {
+        assert!(
+            !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+            "reach-guard: no Unimplemented allowed, got {:?}",
+            def.effect
+        );
+        if let Effect::GenericEffect {
+            static_abilities,
+            target,
+            duration: embedded,
+            ..
+        } = def.effect.as_ref()
+        {
+            for sd in static_abilities {
+                if matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked) {
+                    saw_evasion = true;
+                    assert_eq!(
+                        sd.affected,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion must bind the pumped target, got {:?}",
+                        sd.affected
+                    );
+                    assert_eq!(
+                        *target,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion sub must inherit (not redeclare) the target, got {target:?}"
+                    );
+                    // CR 611.2a: the shell-peeled "this turn" is recovered on
+                    // both carriers, matching the standalone restriction shape.
+                    assert_eq!(
+                        def.duration,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion sub keeps the stated window"
+                    );
+                    assert_eq!(
+                        *embedded,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion effect keeps the stated window"
+                    );
+                }
+            }
+        }
+        node = def.sub_ability.as_deref();
+    }
+    assert!(saw_evasion, "the evasion grant must survive the split");
+}
+
+#[test]
+fn invisible_woman_verbatim_binds_evasion_to_pumped_target() {
+    // Invisible Woman — verbatim Oracle text (Scryfall). Same pump-compound
+    // evasion shape inside a WhenYouDo reflexive: the "can't be blocked"
+    // grant must bind the pumped target creature.
+    let parsed = parse_oracle_text(
+        "At the beginning of combat on your turn, if you've cast a noncreature spell this turn, create a 0/3 colorless Wall creature token with defender and reach.\nWhenever you attack, you may pay {R}{G}{W}{U}. When you do, target creature gets +1/+0 until end of turn for each creature you control and can't be blocked this turn.",
+        "Invisible Woman",
+        &[],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Human".to_string(), "Hero".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 2, "both triggers must parse");
+    let mut saw_evasion = false;
+    for trigger in &parsed.triggers {
+        let mut node = trigger.execute.as_deref();
+        while let Some(def) = node {
+            assert!(
+                !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+                "reach-guard: no Unimplemented allowed, got {:?}",
+                def.effect
+            );
+            if let Effect::GenericEffect {
+                static_abilities,
+                target,
+                duration: embedded,
+                ..
+            } = def.effect.as_ref()
+            {
+                for sd in static_abilities {
+                    if matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked) {
+                        saw_evasion = true;
+                        assert_eq!(
+                            sd.affected,
+                            Some(TargetFilter::ParentTarget),
+                            "the evasion must bind the pumped target, got {:?}",
+                            sd.affected
+                        );
+                        assert_eq!(
+                            *target,
+                            Some(TargetFilter::ParentTarget),
+                            "the evasion sub must inherit (not redeclare) the target, got {target:?}"
+                        );
+                        // CR 611.2a: the evasion's trailing "this turn" is
+                        // retained on both duration carriers.
+                        assert_eq!(
+                            def.duration,
+                            Some(crate::types::ability::Duration::UntilEndOfTurn),
+                            "the evasion sub keeps its own window"
+                        );
+                        assert_eq!(
+                            *embedded,
+                            Some(crate::types::ability::Duration::UntilEndOfTurn),
+                            "the evasion effect keeps its own window"
+                        );
+                    }
+                }
+            }
+            node = def.sub_ability.as_deref();
+        }
+    }
+    assert!(saw_evasion, "the evasion grant must survive the split");
+}
+
+#[test]
+fn teleportal_verbatim_binds_evasion_to_pumped_target() {
+    // Teleportal — verbatim Oracle text (Scryfall): "Target creature you
+    // control gets +1/+0 until end of turn and can't be blocked this turn."
+    // Same pump-compound evasion shape as Distortion Strike, with a
+    // you-controlled pump subject. This pins the PRE-transform input to the
+    // printed overload path: the overload cast promotes the head to PumpAll
+    // and re-homes this rider onto the pump's population (asserted with the
+    // exact broadcast filter by the engine's overload transform test), so no
+    // synthetic broadcast sentence is needed here.
+    let parsed = parse_oracle_text(
+        "Target creature you control gets +1/+0 until end of turn and can't be blocked this turn.\nOverload {3}{U}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")",
+        "Teleportal",
+        &["Overload".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability");
+    let head = &parsed.abilities[0];
+    let Effect::Pump { target, .. } = head.effect.as_ref() else {
+        panic!("head must be Pump, got {:?}", head.effect);
+    };
+    assert!(
+        matches!(
+            target,
+            TargetFilter::Typed(tf)
+                if tf.type_filters == vec![crate::types::ability::TypeFilter::Creature]
+                    && tf.controller == Some(crate::types::ability::ControllerRef::You)
+                    && tf.properties.is_empty()
+        ),
+        "the pump subject is the you-controlled population the overload re-homes, got {target:?}"
+    );
+    let mut node = head.sub_ability.as_deref();
+    let mut saw_evasion = false;
+    while let Some(def) = node {
+        assert!(
+            !matches!(def.effect.as_ref(), Effect::Unimplemented { .. }),
+            "reach-guard: no Unimplemented allowed, got {:?}",
+            def.effect
+        );
+        if let Effect::GenericEffect {
+            static_abilities,
+            target,
+            duration: embedded,
+            ..
+        } = def.effect.as_ref()
+        {
+            for sd in static_abilities {
+                if matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked) {
+                    saw_evasion = true;
+                    assert_eq!(
+                        sd.affected,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion must bind the pumped target, got {:?}",
+                        sd.affected
+                    );
+                    assert_eq!(
+                        *target,
+                        Some(TargetFilter::ParentTarget),
+                        "the evasion sub must inherit (not redeclare) the target, got {target:?}"
+                    );
+                    // CR 611.2a: the shell-peeled "this turn" is recovered on
+                    // both carriers, matching the standalone restriction shape.
+                    assert_eq!(
+                        def.duration,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion sub keeps the stated window"
+                    );
+                    assert_eq!(
+                        *embedded,
+                        Some(crate::types::ability::Duration::UntilEndOfTurn),
+                        "the evasion effect keeps the stated window"
+                    );
+                }
+            }
+        }
+        node = def.sub_ability.as_deref();
+    }
+    assert!(saw_evasion, "the evasion grant must survive the split");
+}
+
+#[test]
+fn pump_compound_cant_be_blocked_self_subject_binds_source() {
+    // Devourer of Memory's trigger sentence: "this creature gets +1/+1
+    // until end of turn and can't be blocked this turn." The evasion sub
+    // binds the source itself (affected SelfRef) with no target slot.
+    let def = parse_effect_chain(
+        "this creature gets +1/+1 until end of turn and can't be blocked this turn",
+        crate::types::ability::AbilityKind::Spell,
+    );
+    assert!(
+        matches!(&*def.effect, Effect::Pump { .. }),
+        "Expected Pump as primary effect, got {:?}",
+        def.effect
+    );
+    let sub = def
+        .sub_ability
+        .as_ref()
+        .expect("Expected sub_ability for the evasion");
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("Expected GenericEffect sub, got {:?}", sub.effect);
+    };
+    assert!(
+        static_abilities
+            .iter()
+            .any(|sd| matches!(sd.mode, crate::types::statics::StaticMode::CantBeBlocked)),
+        "Expected CantBeBlocked grant, got {static_abilities:?}"
+    );
+    assert_eq!(*target, None, "a self grant declares no target slot");
+    for sd in static_abilities {
+        assert_eq!(
+            sd.affected,
+            Some(TargetFilter::SelfRef),
+            "a self-subject evasion binds the source, got {:?}",
+            sd.affected
+        );
+    }
 }
 
 /// CR 602.5 + CR 603.2a: Standalone EFFECT-form activation prohibition.
@@ -112938,25 +113309,110 @@ fn plural_sacrifice_selects_entire_admitted_last_created_cohorts() {
 }
 
 #[test]
-fn plural_sacrifice_keeps_deferred_routes_counted() {
-    use crate::types::ability::SacrificeSelection;
-
-    let tracked = TargetFilter::TrackedSet {
-        id: TrackedSetId(0),
-    };
-    for (name, card_type, target, oracle) in [
-        ("Depthshaker Titan", "Creature", Some(TargetFilter::ParentTarget), "When this creature enters, any number of target noncreature artifacts you control become 3/3 artifact creatures. Sacrifice them at the beginning of the next end step.\nEach artifact creature you control has melee, trample, and haste. (Whenever a creature with melee attacks, it gets +1/+1 until end of turn for each opponent you attacked this combat.)"),
-        ("Tears of Rage", "Instant", Some(tracked), "Cast this spell only during the declare attackers step.\nAttacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures. Sacrifice those creatures at the beginning of the next end step."),
-        ("Malik, Grim Manipulator", "Creature", None, "When Malik, Grim Manipulator enters, you and target opponent each secretly choose a creature that player controls. Then those choices are revealed, and that player sacrifices those creatures.\nWhenever an opponent sacrifices a creature, you create a Treasure token."),
-    ] {
-        let sacrifices = parsed_sacrifice_selections(oracle, name, card_type);
-        let one = SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 });
-        if let Some(target) = target {
-            assert_eq!(sacrifices, [(target, one)], "{name}");
-        } else {
-            assert!(!sacrifices.is_empty(), "{name}");
-            assert!(sacrifices.iter().all(|(_, count)| *count == one), "{name}: {sacrifices:?}");
+fn plural_sacrifice_preserves_declared_and_immediate_routes() {
+    let titan = parse_named_face("When this creature enters, any number of target noncreature artifacts you control become 3/3 artifact creatures. Sacrifice them at the beginning of the next end step.\nEach artifact creature you control has melee, trample, and haste. (Whenever a creature with melee attacks, it gets +1/+1 until end of turn for each opponent you attacked this combat.)", "Depthshaker Titan", &["Creature"]);
+    let root = titan.triggers[0].execute.as_deref().unwrap();
+    let mut declared_cleanup = false;
+    let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+        if let Effect::CreateDelayedTrigger {
+            effect,
+            uses_tracked_set,
+            ..
+        } = effect
+        {
+            assert!(!uses_tracked_set);
+            declared_cleanup = matches!(
+                effect.effect.as_ref(),
+                Effect::Sacrifice {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            );
         }
+        std::ops::ControlFlow::Continue(())
+    });
+    assert!(declared_cleanup);
+    let malik = parse_named_face("When Malik, Grim Manipulator enters, you and target opponent each secretly choose a creature that player controls. Then those choices are revealed, and that player sacrifices those creatures.\nWhenever an opponent sacrifices a creature, you create a Treasure token.", "Malik, Grim Manipulator", &["Creature"]);
+    let mut immediate_sacrifice = false;
+    let mut unsupported_producer = false;
+    let _ = crate::types::ability_visit::visit_ability_def(
+        malik.triggers[0].execute.as_deref().unwrap(),
+        &mut |effect| {
+            assert!(!matches!(effect, Effect::CreateDelayedTrigger { .. }));
+            immediate_sacrifice |= matches!(effect, Effect::Sacrifice { .. });
+            unsupported_producer |= matches!(effect, Effect::Unimplemented { .. });
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    assert!(immediate_sacrifice && unsupported_producer);
+}
+
+#[test]
+fn plural_sacrifice_requires_an_unambiguous_mass_antecedent() {
+    use crate::types::ability::SacrificeSelection;
+    let window = "Cast this spell only during the declare attackers step.";
+    let pump = "Attacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures.";
+    let cleanup = "Sacrifice those creatures at the beginning of the next end step.";
+    let tokens = "Create three 1/1 red Human creature tokens with haste.";
+    // The first row is printed Tears of Rage. No printed card combines its
+    // pump with the four variations below. They check that an explicit count,
+    // a competing producer or a different noun cannot acquire the pump's set.
+    // Thatcher Revolt supplies the printed token creation and token cleanup.
+    for (line, admitted, counted, token_producer) in [
+        (format!("{pump} {cleanup}"), true, false, false),
+        (
+            format!("{pump} Sacrifice one of them at the beginning of the next end step."),
+            false,
+            true,
+            false,
+        ),
+        (format!("{tokens} {pump} {cleanup}"), false, false, true),
+        (format!("{pump} {cleanup} {tokens}"), false, false, true),
+        (
+            format!("{pump} Sacrifice those tokens at the beginning of the next end step."),
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let parsed = parse_named_face(&format!("{window}\n{line}"), "Tears of Rage", &["Instant"]);
+        let mut saw_pump = false;
+        let mut saw_tokens = false;
+        let mut saw_cleanup = false;
+        for root in &parsed.abilities {
+            let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+                saw_pump |= matches!(effect, Effect::PumpAll { .. });
+                saw_tokens |= matches!(effect, Effect::Token { .. });
+                if let Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                    effect,
+                    uses_tracked_set,
+                } = effect
+                {
+                    let Effect::Sacrifice { target, count, .. } = effect.effect.as_ref() else {
+                        panic!("expected sacrifice in {line}")
+                    };
+                    saw_cleanup = true;
+                    let whole = matches!(
+                        target,
+                        TargetFilter::TrackedSet {
+                            id: TrackedSetId(0)
+                        }
+                    ) && *uses_tracked_set
+                        && *count == SacrificeSelection::EntireReferent;
+                    assert_eq!(whole, admitted, "{line}: {effect:?}");
+                    if counted {
+                        assert!(matches!(
+                            count,
+                            SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 })
+                        ));
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        assert!(saw_pump && saw_cleanup, "{line}");
+        assert_eq!(saw_tokens, token_producer, "{line}");
     }
 }
 
@@ -113850,7 +114306,9 @@ fn savage_order_grant_binds_the_found_dinosaur() {
     };
     assert!(matches!(
         sacrifice.requirement,
-        SacrificeRequirement::Count { count: 1 }
+        SacrificeRequirement::ObjectCount {
+            bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+        }
     ));
     let TargetFilter::Typed(filter) = &sacrifice.target else {
         panic!("a typed sacrifice filter: {:?}", sacrifice.target);
@@ -114355,22 +114813,6 @@ fn each_player_target_fanout_parser_parity_rows() {
     // SHA-256 of the full serialized ParsedAbilities at b5e0620a7e.
     let rows = [
         (
-            "Afterlife from the Loam",
-            r#"Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)
-For each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types."#,
-            ["Sorcery"].as_slice(),
-            [].as_slice(),
-            "ad08b546c56e6b45b754ab2d013d75ff9c95e82f15d982c414f151519a29e0dd",
-        ),
-        (
-            "Kitesail Larcenist",
-            r#"Flying, ward {1}
-When this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with "{T}, Sacrifice this artifact: Add one mana of any color" and lose all other abilities."#,
-            ["Creature"].as_slice(),
-            ["Human", "Pirate"].as_slice(),
-            "eaaeadf044d5749948e2add532d8ec294f9b8cabe7cb06dc736951e012374c54",
-        ),
-        (
             "Turf War",
             r#"When this enchantment enters, for each player, put a contested counter on target land that player controls.
 Whenever a creature deals combat damage to a player, if that player controls one or more lands with contested counters on them, that creature's controller gains control of one of those lands of their choice and untaps it."#,
@@ -114666,6 +115108,68 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
             }
         }
     }
+}
+
+#[test]
+fn each_player_chosen_graveyard_group_binds_its_mover() {
+    let parsed = parse_oracle_text(
+        "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.",
+        "Afterlife from the Loam",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let def = parsed.abilities.first().expect("Afterlife spell");
+    let Effect::TargetOnly { target } = def.effect.as_ref() else {
+        panic!("expected a stack target declaration, got {def:#?}");
+    };
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    assert!(super::lower::target_filter_is_explicit_target_player_graveyard_card(target));
+    let group = def.declares_chosen_group.expect("declared group");
+    let mover = def.sub_ability.as_deref().expect("move chosen cards");
+    assert_eq!(mover.reads_chosen_group, Some(group));
+    assert!(
+        matches!(
+            mover.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "{mover:#?}"
+    );
+    assert!(matches!(
+        mover.sub_ability.as_deref().expect("Zombie rider").effect.as_ref(),
+        Effect::Unimplemented { name, .. } if name == "unrecognized_clause_head"
+    ));
+}
+
+#[test]
+fn each_player_chosen_permanent_group_binds_its_continuous_rider() {
+    let parsed = parse_oracle_text(
+        r#"Flying, ward {1}
+When this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with "{T}, Sacrifice this artifact: Add one mana of any color" and lose all other abilities."#,
+        "Kitesail Larcenist",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    let def = parsed.triggers[0].execute.as_deref().expect("Kitesail ETB");
+    assert!(matches!(*def.effect, Effect::TargetOnly { .. }), "{def:#?}");
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    let group = def.declares_chosen_group.expect("declared group");
+    let rider = def
+        .sub_ability
+        .as_deref()
+        .expect("modify chosen permanents");
+    assert_eq!(rider.reads_chosen_group, Some(group));
+    assert!(
+        matches!(*rider.effect, Effect::GenericEffect { .. }),
+        "{rider:#?}"
+    );
 }
 
 /// CR 701.23a + CR 701.23e + CR 701.20a + CR 701.20b: a search that only

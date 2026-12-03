@@ -124,7 +124,7 @@ it.each([
   ]);
 });
 
-it("returns a name-only commander to the first printing group as an unmarked copy", () => {
+it("returns an imported bare declaration with the finish bound from the consumed copy", () => {
   const name = "Squall, SeeD Mercenary";
   const { result } = renderHook(() => useDeckBuilder({
     format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
@@ -141,8 +141,7 @@ it("returns a name-only commander to the first printing group as an unmarked cop
   act(() => result.current.handleRemoveCommander(name));
   expect(result.current.commanders).toEqual([]);
   expect(result.current.deck.main).toEqual([
-    marked,
-    { name, count: 1, sourcePrinting: marked.sourcePrinting },
+    { ...marked, count: marked.count + 1 },
     alternate,
   ]);
 });
@@ -490,4 +489,25 @@ it("adds an unmarked imported copy without merging it into explicitly chosen art
     { section: "main_deck", name, count: 1, printing: { set_code: "cmm", collector_number: "401" } },
     { section: "main_deck", name, count: 1, printing: { set_code: "cmm", collector_number: "612", finish: "etched" } },
   ]);
+});
+
+it.each(["exact merge", "printing sibling", "bare return"])("returns one Commander copy via %s", async (mode) => {
+  const name = "Gandalf the Grey";
+  const sourcePrinting = { setCode: "ltr", collectorNumber: "322" };
+  const normal = { name, count: 2, sourcePrinting };
+  const foil = { ...normal, finishIntent: "foil" as const };
+  const row = mode === "exact merge" ? foil : normal;
+  const { result } = renderHook(() => useDeckBuilder({
+    format: "Commander", onFormatChange: vi.fn(), searchFilters: {} as never,
+  }));
+  act(() => result.current.handleImport({
+    main: [row, { name: "Island", count: 97 }], sideboard: [],
+    commander: [mode === "bare return" ? name : { name, sourcePrinting, finishIntent: "foil" }],
+  }));
+  act(() => result.current.handleRemoveCommander(result.current.commanderTargets[0]));
+  const expected = mode === "printing sibling"
+    ? [row, { ...foil, count: 1 }, { name: "Island", count: 97 }]
+    : [{ ...row, count: 3 }, { name: "Island", count: 97 }];
+  expect(result.current.deck.main).toEqual(expected);
+  expect(result.current.currentDeck.commander).toBeUndefined();
 });

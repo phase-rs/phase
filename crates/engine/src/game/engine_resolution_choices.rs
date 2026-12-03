@@ -8275,6 +8275,13 @@ pub(super) fn handle_resolution_choice(
                             "EffectZoneChoice missing destination for zone move".to_string(),
                         )
                     })?;
+                    // CR 303.4i + CR 608.2c: the attach host the paused
+                    // untargeted pick parked on its own continuation frame
+                    // (taken once, so the tail's drain cannot reinstall it).
+                    // Every chosen card's entry below carries it, on the
+                    // staged batch and on the member loop alike.
+                    let enter_attached_to =
+                        effects::change_zone::take_paused_pick_attach_host(state, source_id);
                     let chosen_ids: Vec<_> = chosen.to_vec();
                     if dest_zone == Zone::Battlefield {
                         let selected = chosen_ids
@@ -8390,7 +8397,7 @@ pub(super) fn handle_resolution_choice(
                             face_down_profile: face_down_profile.clone(),
                             library_placement: library_position.clone(),
                             library_shuffle,
-                            enter_attached_to: None,
+                            enter_attached_to,
                             with_entry_effect: with_entry_effect.clone(),
                         };
                         let requests =
@@ -8443,6 +8450,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                                    triggers::DelayedDepartureHandoff::PinnedOnly,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -8501,7 +8509,7 @@ pub(super) fn handle_resolution_choice(
                             // CR 701.24a + CR 730.3: the parked choice carries
                             // whether its position is a terminal shuffle's.
                             library_shuffle,
-                            enter_attached_to: None,
+                            enter_attached_to,
                         };
                         let anticipated_pause =
                             effects::change_zone::anticipated_zone_change_delivery(
@@ -8600,7 +8608,7 @@ pub(super) fn handle_resolution_choice(
                                         with_entry_effect: ctx.with_entry_effect.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
-                                        enter_attached_to: None,
+                                        enter_attached_to: ctx.enter_attached_to,
                                         effect_kind,
                                     },
                                     member_child_boundary,
@@ -8678,7 +8686,7 @@ pub(super) fn handle_resolution_choice(
                                         with_entry_effect: ctx.with_entry_effect.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
-                                        enter_attached_to: None,
+                                        enter_attached_to: ctx.enter_attached_to,
                                         effect_kind,
                                     },
                                     member_child_boundary,
@@ -8719,6 +8727,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                            triggers::DelayedDepartureHandoff::PinnedOnly,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -9040,6 +9049,9 @@ pub(super) fn handle_resolution_choice(
                         with_entry_effect: with_entry_effect.clone(),
                         library_placement: None,
                         library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+                        // CR 118.1: a cost-payment exile is paid, not a forwarded Aura put;
+                        // no cost carries a host, so this ctx and the member iterations
+                        // below it never attach.
                         enter_attached_to: None,
                     };
                     let events_before_effect = events.len();
@@ -9230,6 +9242,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                        triggers::DelayedDepartureHandoff::PinnedOnly,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
@@ -12624,6 +12637,17 @@ pub(crate) fn run_batch_completion(
                 source_id: ability.source_id,
                 subject: None,
             });
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
+        BatchCompletion::DestroyEventsOnlySettled => {
+            // CR 701.8a + CR 608.2c: terminals report; the caller owns its result.
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
+        BatchCompletion::StateBasedDestroyPopulationSettled { settled_deaths } => {
+            // CR 704.3 + CR 603.10a: align occurrences, claims and witnesses.
+            let deaths =
+                settled_deaths.expect("state-based destroy population completion must be settled");
+            crate::game::sba::stamp_sba_departures(state, events, &deaths);
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
         BatchCompletion::ChangeZonePopulationSettled { tail, settled } => {

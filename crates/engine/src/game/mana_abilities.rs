@@ -3744,12 +3744,11 @@ fn advance_mana_ability_selection_cursor(
             );
         }
         AbilityCost::Sacrifice(cost) if !matches!(cost.target, TargetFilter::SelfRef) => {
-            let crate::types::ability::SacrificeRequirement::Count { count } = cost.requirement
-            else {
-                return Err(EngineError::InvalidAction(
+            let count = cost.requirement.fixed_count().ok_or_else(|| {
+                EngineError::InvalidAction(
                     "Unsupported sacrifice cost requirement for mana ability".to_string(),
-                ));
-            };
+                )
+            })?;
             cursor.next_sacrificed += count as usize;
         }
         // CR 601.2b: a chosen-count self-RemoveCounter leaf consumes exactly
@@ -4056,15 +4055,9 @@ fn pay_mana_ability_cost_component(
         }
         AbilityCost::Sacrifice(cost)
             if !matches!(cost.target, TargetFilter::SelfRef)
-                && matches!(
-                    cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { .. }
-                ) =>
+                && cost.requirement.fixed_count().is_some() =>
         {
-            let crate::types::ability::SacrificeRequirement::Count { count } = cost.requirement
-            else {
-                unreachable!("guarded above");
-            };
+            let count = cost.requirement.fixed_count().expect("guarded above");
             pay_selected_mana_ability_sacrifice_cost(
                 state,
                 pending,
@@ -5657,15 +5650,9 @@ where
         // legal and route through the sacrifice replacement pipeline.
         Some(AbilityCost::Sacrifice(cost))
             if !matches!(cost.target, TargetFilter::SelfRef)
-                && matches!(
-                    cost.requirement,
-                    crate::types::ability::SacrificeRequirement::Count { .. }
-                ) =>
+                && cost.requirement.fixed_count().is_some() =>
         {
-            let crate::types::ability::SacrificeRequirement::Count { count } = cost.requirement
-            else {
-                unreachable!("guarded above");
-            };
+            let count = cost.requirement.fixed_count().expect("guarded above");
             let target = &cost.target;
             for _ in 0..count {
                 let chosen_id = chosen_sacrificed_battlefield.next().ok_or_else(|| {
@@ -6847,9 +6834,7 @@ pub(crate) fn sacrifice_cost_choice(
     ability: &AbilityDefinition,
 ) -> Option<(usize, Vec<ObjectId>)> {
     let sacrifice = super::casting::find_non_self_sacrifice_cost(ability.cost.as_ref()?)?;
-    let crate::types::ability::SacrificeRequirement::Count { count } = sacrifice.requirement else {
-        return None;
-    };
+    let count = sacrifice.requirement.fixed_count()?;
     let filter = &sacrifice.target;
     let granter = ability.granting_object;
     // CR 118.10: a permanent committed to a pending spell sacrifice can't also
@@ -7494,6 +7479,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: ObjectId(7),
                 index: 0,
@@ -11636,6 +11622,8 @@ mod tests {
         pending
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
+                instance: None,
+                payment_start: None,
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });

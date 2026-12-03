@@ -2705,6 +2705,7 @@ pub(crate) fn finalize_persisted_restore(
 ) -> Result<(), PersistedRestoreError> {
     finalize_rules_state(state);
     super::casting_costs::restore_conspire_payment_origin(state);
+    super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
     restore_engine_derived_retarget_prompts(state)?;
@@ -9217,6 +9218,12 @@ pub(crate) fn drain_pending_cost_move_resume(
     if state.counter_cost_root_subtree() == CounterCostRootSubtree::Unfinished {
         return Ok(None);
     }
+    let spell_sacrifice_depth = casting_costs::spell_sacrifice_delivery_resume_depth(state);
+    if spell_sacrifice_depth.is_some_and(|depth| {
+        state.pending_replacement.is_some() || state.resolution_stack.len() > depth
+    }) {
+        return Ok(None);
+    }
     let eligible = match boundary {
         CostMoveDrainBoundary::ReplacementDelivered { .. }
         | CostMoveDrainBoundary::ReplacementAbandoned { .. } => matches!(
@@ -9272,6 +9279,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     | PendingCostMoveResume::TurnFaceUpCostMove { .. }
             )
         ),
+        CostMoveDrainBoundary::PriorityBoundary if spell_sacrifice_depth.is_some() => true,
         CostMoveDrainBoundary::PriorityBoundary => {
             state.pending_replacement.is_none()
                 && matches!(
@@ -11518,9 +11526,8 @@ pub(crate) fn advance_copy_walk(
     }
 }
 
-/// CR 707.10c: Finalize a `CopyRetarget` walk — write the validated copy
-/// ability (the retarget validator's result, or the production announcement
-/// assignment) back to the entry. A staged copy resumes its batch, which
+/// CR 707.10c: Finalize a `CopyRetarget` walk by writing the validated
+/// target assignment back to the copy. A staged copy resumes its batch, which
 /// publishes the copy and completion together. A live copy completes here
 /// and resumes any pending continuation.
 fn finalize_copy_walk(
@@ -11531,7 +11538,7 @@ fn finalize_copy_walk(
 ) -> Result<(), EngineError> {
     // CR 707.10c + CR 115.7d + CR 115.7e: the final set is checked as a whole
     // before anything is written; a violation rejects the submission atomically.
-    let post = effects::copy_choice::finalized_copy_ability(state, walk, picks)?;
+    let post = effects::copy_choice::finalized_copy_targets(state, walk, picks)?;
     if walk.mode == crate::types::game_state::CopyChoiceMode::Retarget
         && effects::copy_choice::staged_copy(state, walk.copy_id).is_some()
     {
@@ -11541,8 +11548,8 @@ fn finalize_copy_walk(
             .and_then(|copies| copies.last_mut())
             .expect("active staged copy")
             .entry;
-        if let Some((post, ability)) = post.zip(entry.ability_mut()) {
-            *ability = post;
+        if let Some(post) = post {
+            post.write_to(entry)?;
         }
         state.waiting_for = WaitingFor::Priority {
             player: walk.player,
@@ -11551,14 +11558,15 @@ fn finalize_copy_walk(
         return resume_pending_continuation_if_priority(state, events);
     }
 
-    if let Some((post, ability)) = post.zip(
-        state
+    if let Some(post) = post {
+        let entry = state
             .stack
             .iter_mut()
-            .find(|e| e.id == walk.copy_id)
-            .and_then(|entry| entry.ability_mut()),
-    ) {
-        *ability = post;
+            .find(|entry| entry.id == walk.copy_id)
+            .ok_or_else(|| {
+                EngineError::InvalidAction("Copy is no longer on the stack".to_string())
+            })?;
+        post.write_to(entry)?;
     }
     // CR 601.2i + CR 707.12: a cast copy's announcement is complete, so the
     // copy becomes cast now. A copy of a spell (Retarget) is not cast.
