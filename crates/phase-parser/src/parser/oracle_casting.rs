@@ -2302,6 +2302,7 @@ Trample";
                         zone,
                         filter,
                     },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
                 assert_eq!(zone, Some(crate::types::zones::Zone::Hand));
@@ -2325,6 +2326,7 @@ Trample";
                         zone,
                         filter,
                     },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
                 assert_eq!(zone, Some(crate::types::zones::Zone::Graveyard));

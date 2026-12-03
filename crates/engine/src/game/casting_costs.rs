@@ -38852,6 +38852,7 @@ its replicate cost was paid.)\nDraw a card.";
         );
         let additional_cost = AdditionalCost::Optional {
             cost: legacy,
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         };
         let symbolic_cost = ManaCost::Cost {
