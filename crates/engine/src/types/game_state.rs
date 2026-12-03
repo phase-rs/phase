@@ -7623,16 +7623,6 @@ pub struct PendingUnlessEffect {
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
 
-impl PendingUnlessEffect {
-    /// CR 800.4a: a physical payment already submitted can finish after the
-    /// noncard ability which asked for it ceased to exist.
-    pub(crate) fn detached_ability_left(&self, state: &GameState) -> bool {
-        self.terminal_report
-            .as_ref()
-            .is_some_and(|report| !report.is_live(state))
-    }
-}
-
 impl<'de> Deserialize<'de> for PendingUnlessEffect {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -21593,11 +21583,7 @@ fn validate_final_part_at_boundary(
         source: ObjectId,
     ) -> Result<(), String> {
         let entry = report.entry_id();
-        if !state
-            .players
-            .iter()
-            .any(|player| player.id == report.controller())
-            || report.source_id() != source
+        if report.source_id() != source
             || entry == source
             || entry.0 == 0
             || entry.0 >= state.next_object_id

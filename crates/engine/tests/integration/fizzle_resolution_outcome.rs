@@ -3197,8 +3197,8 @@ fn saruman_ward_settles_its_own_receipt_after_a_replaced_discard() {
     }
 }
 
-/// CR 800.4a + CR 800.4f: losing the payer makes the cost unpaid; losing
-/// the trigger's controller removes the stack object that was resolving.
+/// CR 800.4f + CR 608.2m: a departed payer cannot pay. A surviving payer
+/// can finish an already resolving trigger after its controller has left.
 fn quandary_concession_during_discard(departing: Option<engine::types::player::PlayerId>) {
     use engine::types::game_state::ZoneDeparture;
     use engine::types::player::PlayerId;
@@ -3261,13 +3261,6 @@ fn quandary_concession_during_discard(departing: Option<engine::types::player::P
             .expect("the chosen discard owns the original trigger's receipt");
         assert_eq!(receipt["object_id"], serde_json::json!(trigger));
         assert_eq!(receipt["source_id"], serde_json::json!(quandary));
-        assert_eq!(receipt["controller"], serde_json::json!(p2));
-        let mut unknown = wire;
-        unknown.pointer_mut(path).unwrap()["controller"] = serde_json::json!(PlayerId(3));
-        assert!(
-            restore(unknown).is_err(),
-            "the saved trigger controller must name a participant"
-        );
     }
     let saved = checked_state(r.state());
     let finish = |r: &mut GameRunner| {
@@ -3287,7 +3280,11 @@ fn quandary_concession_during_discard(departing: Option<engine::types::player::P
         }
         let mut answer = Vec::new();
         match departing {
-            None | Some(P1) => {
+            None | Some(P1) | Some(PlayerId(2)) => {
+                if departing == Some(p2) {
+                    assert!(departure.iter().any(|event| matches!(event,GameEvent::ZoneChanged{object_id,from:Some(Zone::Battlefield),record,..} if *object_id==quandary && record.departure==ZoneDeparture::LeftGame)));
+                    assert!(!engine::game::players::is_alive(r.state(), p2));
+                }
                 assert!(matches!(
                     r.state().waiting_for,
                     WaitingFor::ReplacementChoice {
@@ -3337,82 +3334,14 @@ fn quandary_concession_during_discard(departing: Option<engine::types::player::P
                     "the surviving trigger finished without a payment"
                 );
             }
-            Some(seat) => {
-                assert_eq!(seat, p2);
-                assert!(departure.iter().any(|event| matches!(event,GameEvent::ZoneChanged{object_id,from:Some(Zone::Battlefield),record,..}
-                    if *object_id==quandary && record.departure==ZoneDeparture::LeftGame)));
-                // A previously submitted card move can still own its replacement;
-                // its delivery cannot resolve the departed controller's trigger.
-                if matches!(
-                    r.state().waiting_for,
-                    WaitingFor::ReplacementChoice {
-                        player: P0,
-                        candidate_count: 2,
-                        ..
-                    }
-                ) {
-                    answer.extend(
-                        r.act(GameAction::ChooseReplacement { index: 0 })
-                            .unwrap()
-                            .events,
-                    );
-                }
-                let exits: Vec<_> = departure
-                    .iter()
-                    .chain(answer.iter())
-                    .filter_map(|event| match event {
-                        GameEvent::ZoneChanged {
-                            object_id,
-                            from,
-                            to,
-                            record,
-                        } if *object_id == card => Some((*from, *to, record.departure)),
-                        _ => None,
-                    })
-                    .collect();
-                match r.state().objects[&card].zone {
-                    Zone::Hand => {
-                        assert!(exits.is_empty());
-                        assert!(paid_discards(&answer, P0).is_empty());
-                    }
-                    Zone::Exile => assert_eq!(
-                        exits,
-                        [(Some(Zone::Hand), Zone::Exile, ZoneDeparture::Moved)]
-                    ),
-                    zone => panic!("unexpected chosen-card destination {zone:?}"),
-                }
-                assert!(
-                    matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
-                    "the retired trigger cannot request another payment choice"
-                );
-                assert_eq!(
-                    r.state()
-                        .stack
-                        .iter()
-                        .map(|entry| entry.id)
-                        .collect::<Vec<_>>(),
-                    [bolt],
-                    "only the original spell survives"
-                );
-                assert!(
-                    !departure.iter().chain(&answer).any(|event| matches!(
-                        event,
-                        GameEvent::LifeChanged {
-                            player_id: P0,
-                            amount: -5,
-                            ..
-                        }
-                    )),
-                    "the retired trigger cannot apply the unpaid consequence"
-                );
-                assert_eq!(r.life(P0), 20);
-                assert!(
-                    reports(&departure, trigger).is_empty() && reports(&answer, trigger).is_empty(),
-                    "the departed controller's trigger ceased to exist"
-                );
-            }
+            Some(seat) => panic!("unexpected departing seat {seat:?}"),
         }
         assert!(paid_discards(&departure, P0).is_empty());
+        assert!(!answer
+            .iter()
+            .chain(&departure)
+            .any(|event| matches!(event, GameEvent::LifeChanged { amount: -5, .. })));
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
         assert!(reports(&departure, bolt).is_empty() && reports(&answer, bolt).is_empty());
         assert_eq!(
             r.state().stack.iter().any(|entry| entry.id == bolt),
@@ -3436,7 +3365,7 @@ fn surviving_quandary_completes_when_discard_payer_leaves() {
 }
 
 #[test]
-fn departed_quandary_controller_cannot_finish_the_trigger() {
+fn resolving_quandary_finishes_after_its_controller_leaves() {
     quandary_concession_during_discard(Some(engine::types::player::PlayerId(2)));
 }
 

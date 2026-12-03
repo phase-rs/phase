@@ -10092,9 +10092,10 @@ pub(super) fn run_spell_final_part_if_due(
         if !super::stack::complete_parked_instructions(state, events) {
             return false;
         }
-        if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
-            return false;
-        }
+        // CR 608.2c + CR 707.10: an ability may have put new stack
+        // objects there as part of its instructions. Those objects do not
+        // keep this completed carrier alive. Any unfinished construction
+        // or payment is already checked by resolution_instructions_are_done.
         settle_resolving_stack_entry_after_continuation_resume(state);
         return true;
     }
