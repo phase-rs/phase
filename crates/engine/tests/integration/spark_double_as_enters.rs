@@ -2742,10 +2742,11 @@ mod feldon_tokens {
     /// of the simultaneous entry, after checking the completed battlefield.
     #[test]
     fn delayed_enters_observer_waits_for_the_completed_token_entry_event() {
+        let db = crate::support::shared_card_db().expect("integration card database");
         for persist in [false, true] {
             for suppress in [true, false] {
                 let (mut scenario, feldon) = setup();
-                scenario.add_enchantment_from_oracle(P0, "Doubling Season", SEASON);
+                scenario.add_real_card(P0, "Doubling Season", Zone::Battlefield, db);
                 let body_double = graveyard_body_double(&mut scenario);
                 let painter = scenario
                     .add_creature_to_graveyard(P0, "Painter's Servant", 1, 3)
@@ -2827,7 +2828,8 @@ mod feldon_tokens {
             .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
             .collect(),
         );
-        scenario.add_enchantment_from_oracle(P0, "Doubling Season", SEASON);
+        let db = crate::support::shared_card_db().expect("integration card database");
+        scenario.add_real_card(P0, "Doubling Season", Zone::Battlefield, db);
         let painter = scenario
             .add_creature_from_oracle(P0, "Painter's Servant", 1, 3, PAINTERS_SERVANT)
             .as_artifact_creature()

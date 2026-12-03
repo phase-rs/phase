@@ -1391,6 +1391,11 @@ pub fn resolve_lose(
     let Some(target_player_id) = resolve_life_loss_target(state, ability, target_filter) else {
         return Ok(());
     };
+    // CR 800.4 + CR 609.3: a player who leaves mid-resolution cannot lose
+    // life. Skip only this instruction, not its remaining siblings.
+    if !crate::game::players::is_alive(state, target_player_id) {
+        return Ok(());
+    }
 
     if apply_life_loss(state, target_player_id, amount.max(0) as u32, events).is_err() {
         return Ok(());

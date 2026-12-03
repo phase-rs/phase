@@ -1,9 +1,10 @@
 import type { TFunction } from "i18next";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
@@ -92,6 +93,7 @@ export function AttackTargetPicker({
   );
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
+  const titleId = useId();
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -375,16 +377,20 @@ export function AttackTargetPicker({
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
             (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
-            lived inside the scroll container. Mirrors DialogShell. `w-full` +
-            `max-w-*` lets the card shrink to fit narrow phones instead of forcing
-            a fixed 420px that would overflow. */}
+            lived inside the scroll container. Mirrors DialogShell, including
+            being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
+            to the card's controls and the PeekTab. `w-full` + `max-w-*` lets the
+            card shrink to fit narrow phones instead of forcing a fixed 420px
+            that would overflow. */}
         <div
           className={`relative w-full ${mode === "all" ? "max-w-[420px]" : "max-w-[760px]"}`}
+          role="dialog"
+          aria-labelledby={titleId}
         >
           <div className="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
             {/* Header — pinned, never scrolls */}
             <div className={`shrink-0 pt-5 ${sidePadding}`}>
-              <h3 className="mb-4 text-center text-lg font-bold text-gray-100">
+              <h3 id={titleId} className="mb-4 text-center text-lg font-bold text-gray-100">
                 {t("attackTargetPicker.heading")}
               </h3>
 
@@ -736,6 +742,7 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
     <motion.button
       type="button"
       onClick={onClick}
+      onKeyDown={keepActivationKeysLocal}
       aria-label={t("attackTargetPicker.restoreDialog")}
       title={t("attackTargetPicker.restoreDialogTitle")}
       initial={{ opacity: 0, scale: 0.9 }}

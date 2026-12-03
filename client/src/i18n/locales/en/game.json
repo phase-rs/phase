@@ -1899,7 +1899,8 @@
     },
     "spellCopyOrder": {
       "title": "Order the copies",
-      "subtitle": "Choose the spell whose copy goes on the stack next"
+      "subtitle": "Choose the spell or ability whose copy goes on the stack next",
+      "unknownEntry": "Spell or ability"
     },
     "memberOrder": {
       "title": "Order the cards",

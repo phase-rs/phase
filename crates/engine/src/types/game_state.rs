@@ -4706,6 +4706,8 @@ pub struct StagedSpellCopy {
     pub(crate) object: Option<Box<GameObject>>,
     pub(crate) original_id: ObjectId,
     pub(crate) copied_trigger_firing: Option<TriggerFiring>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger_event_batch: Option<Vec<GameEvent>>,
 }
 
 /// CR 705.2: The controller-relevant result of the most recent coin flip
@@ -11331,6 +11333,60 @@ pub struct CounterPopulation {
     pub(crate) countered: Vec<(ObjectId, Option<ThisWayCause>)>,
 }
 
+/// CR 701.20a + CR 701.20e + CR 608.2c: a Dig's pending SECOND keep (from a
+/// revealed or privately looked-at pile), resolved at apply time
+/// and carried from the first `DigChoice` through the kept delivery so it
+/// survives an arbitrary number of replacement re-parks. Consumed exactly
+/// once, by the `DigDeliveryStage::Kept` arm, which raises a second `DigChoice`
+/// over the remainder pile instead of routing rest. `None` on every
+/// single-keep dig.
+///
+/// Counts and counters are already resolved (mirroring how `DigChoice`
+/// carries a resolved `keep_count: usize`): CR 608.2h fixes values as the
+/// effect is applied, and the later completion site has no `ResolvedAbility`
+/// to resolve expressions against. `selectable_cards` is computed against the
+/// FULL looked-at pile at resolve time; the completion intersects it with the
+/// remainder the first keep left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigSecondKeepPrompt {
+    /// How many cards to keep the second time.
+    #[serde(default)]
+    pub keep_count: usize,
+    /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
+    #[serde(default)]
+    pub up_to: bool,
+    /// Second-keepable cards from the full pile — intersected with the
+    /// remainder at prompt time; the frontend greys out others.
+    #[serde(default)]
+    pub selectable_cards: Vec<ObjectId>,
+    /// Where second-kept cards go.
+    #[serde(default)]
+    pub destination: Option<Zone>,
+    /// CR 614.1 / CR 110.5b: second-kept cards entering the battlefield via
+    /// this dig are tapped.
+    #[serde(default)]
+    pub enter_tapped: bool,
+    /// CR 508.4: second-kept cards entering the battlefield via this dig
+    /// enter attacking.
+    #[serde(default)]
+    pub enters_attacking: bool,
+    /// CR 122.6 + CR 614.1c: counters the battlefield-routed second-kept
+    /// cards enter with, resolved to concrete counts at apply time.
+    #[serde(default)]
+    pub enter_with_counters: Vec<(CounterType, u32)>,
+    /// The first keep's settled selection, carried so the second prompt's
+    /// completion can publish the UNION of both keeps as this effect's kept
+    /// tracked set (CR 608.2c: later instructions naming "kept this way"
+    /// read every card the effect kept, not just the latest pick).
+    #[serde(default)]
+    pub prior_kept: Vec<ObjectId>,
+    /// Player whose library the looked-at cards came from — the completion
+    /// carries no `ResolvedAbility`, so the second prompt reads it here for
+    /// its own library math.
+    #[serde(default)]
+    pub library_owner: PlayerId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
     /// CR 701.6a: the victim was countered before its own move paused.
@@ -11643,6 +11699,12 @@ pub enum BatchCompletion {
         /// zone-change group can settle later, after a replacement-choice park.
         #[serde(default)]
         rest_delivery: DigRestDeliveryOutcome,
+        /// CR 701.20e + CR 608.2c: a pending second keep, consumed exactly
+        /// once by the `DigDeliveryStage::Kept` arm (see
+        /// [`DigSecondKeepPrompt`]). `None` on every path that routes rest
+        /// directly. Boxed: large and populated on one card shape only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<Box<DigSecondKeepPrompt>>,
     },
     /// CR 608.2c + CR 616.1: The rest half of a deterministic mass Dig settled
     /// after a replacement choice. Resume its selected-card delivery only now,
@@ -11655,6 +11717,10 @@ pub enum BatchCompletion {
         enter_tapped: EtbTapState,
         #[serde(default)]
         enters_attacking: bool,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed selected
+        /// cards enter with, resolved at apply time.
+        #[serde(default)]
+        enter_with_counters: Vec<(CounterType, u32)>,
     },
     /// CR 608.2c + CR 616.1: Every selected card of a deterministic mass Dig
     /// has settled. Publish only cards that actually reached `destination`, then
@@ -16537,6 +16603,9 @@ pub struct TargetSelectionProgress {
     pub selected_slots: Vec<Option<TargetRef>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub current_legal_targets: Vec<TargetRef>,
+    /// Completed declarations beyond the live cursor of a repaired announcement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Box<[crate::game::ability_utils::HeldTargetAnswer]>>,
 }
 
 /// Lattice tracking which battlefield objects need layer (continuous-effect)
@@ -16771,6 +16840,15 @@ pub struct PlayerDeckPool {
     pub registered_scheme_deck: std::sync::Arc<Vec<DeckEntry>>,
     #[serde(default)]
     pub current_scheme_deck: std::sync::Arc<Vec<DeckEntry>>,
+    /// CR 103.3a: each new game shuffles fresh copies of these registered supplementary decks.
+    #[serde(default)]
+    pub registered_attraction_deck: Arc<Vec<DeckEntry>>,
+    #[serde(default)]
+    pub registered_contraption_deck: Arc<Vec<DeckEntry>>,
+    /// CR 103.2d: the submitted pool before choosing this game's active sheets.
+    /// Older saves retain only their active sheets and have no recorded registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_sticker_sheets: Option<Arc<Vec<String>>>,
     /// The bracket this player's deck owner declared; `None` means undeclared.
     /// The AI reads [`Self::effective_bracket_tier`] instead of this declaration
     /// directly. Saved states and fixtures that omit the field deserialize to `None`.
@@ -16828,6 +16906,9 @@ impl PlayerDeckPool {
             current_commander,
             registered_signature_spell,
             current_signature_spell,
+            registered_attraction_deck,
+            registered_contraption_deck,
+            registered_sticker_sheets,
             registered_planar_deck,
             registered_scheme_deck,
             current_scheme_deck,
@@ -16839,7 +16920,7 @@ impl PlayerDeckPool {
         // Named rather than written inline: `clippy::type_complexity` rejects the
         // inline array-of-pairs type, and the alias is the lint's own suggested remedy.
         type DeckList = Arc<Vec<DeckEntry>>;
-        let lists: [(&DeckList, &DeckList); 13] = [
+        let lists: [(&DeckList, &DeckList); 15] = [
             (registered_main, &other.registered_main),
             (registered_sideboard, &other.registered_sideboard),
             (current_main, &other.current_main),
@@ -16853,21 +16934,31 @@ impl PlayerDeckPool {
                 &other.registered_signature_spell,
             ),
             (current_signature_spell, &other.current_signature_spell),
+            (
+                registered_attraction_deck,
+                &other.registered_attraction_deck,
+            ),
+            (
+                registered_contraption_deck,
+                &other.registered_contraption_deck,
+            ),
             (registered_planar_deck, &other.registered_planar_deck),
             (registered_scheme_deck, &other.registered_scheme_deck),
             (current_scheme_deck, &other.current_scheme_deck),
         ];
-        // Identity of the retained printing record: the same allocation, or none on both sides.
-        let printings_shared = match (printings.get(), other.printings.get()) {
-            (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
+        fn shares_optional_arc<T>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) -> bool {
+            match (left, right) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            }
+        }
         *player == other.player
             && *bracket_tier == other.bracket_tier
             && *estimated_bracket_tier == other.estimated_bracket_tier
             && *commander_chosen_colors == other.commander_chosen_colors
-            && printings_shared
+            && shares_optional_arc(printings.get(), other.printings.get())
+            && shares_optional_arc(registered_sticker_sheets, &other.registered_sticker_sheets)
             && lists
                 .into_iter()
                 .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
@@ -24056,7 +24147,22 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
 
-        for entry in self.stack.iter().chain(&self.resolving_stack_entry) {
+        let staged_entries = self
+            .resolution_stack
+            .iter()
+            .flat_map(|frame| match frame {
+                ResolutionFrame::RepeatFor(repeat) => {
+                    repeat.staged_copies.as_deref().unwrap_or_default()
+                }
+                _ => &[],
+            })
+            .map(|copy| &copy.entry);
+        for entry in self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .chain(staged_entries)
+        {
             let reason = match &entry.kind {
                 StackEntryKind::CombatDamage { .. } => {
                     "combat damage on the stack is not resolvable in this build"
@@ -26035,6 +26141,14 @@ pub enum WaitingFor {
         library_owner: PlayerId,
         cards: Vec<ObjectId>,
         keep_count: usize,
+        /// CR 701.20e + CR 608.2h: keep count shown to viewers without
+        /// private access. Fixed where the prompt is constructed with
+        /// snapshot semantics (the printed count clamped by the public pile
+        /// size; the pile size for the unbounded sentinel), so the projected
+        /// count cannot encode private-pile eligibility. `None` (a prompt
+        /// saved before this field existed) projects the public pile size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_keep_count: Option<usize>,
         /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
         #[serde(default)]
         up_to: bool,
@@ -26082,6 +26196,26 @@ pub enum WaitingFor {
         /// attacking rather than being declared as attackers.
         #[serde(default)]
         enters_attacking: bool,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed kept cards
+        /// enter with, resolved to concrete counts at apply time. Empty on
+        /// every dig whose keep clause names no counters.
+        #[serde(default)]
+        enter_with_counters: Vec<(CounterType, u32)>,
+        /// CR 701.20e + CR 608.2c: a pending second keep over the remainder
+        /// pile (see [`DigSecondKeepPrompt`]). Carried through the kept
+        /// delivery into the `RevealRestPile` completion, which raises the
+        /// second prompt. `None` on every single-keep dig. Boxed: large and
+        /// populated on one card shape only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<Box<DigSecondKeepPrompt>>,
+        /// CR 608.2c: the first keep's settled selection, carried on a SECOND
+        /// prompt only. Its completion publishes the UNION of both keeps as
+        /// this effect's kept tracked set (later instructions naming "kept
+        /// this way" read every card the effect kept). Empty on every first
+        /// or single prompt. Disjoint from this prompt's selection by
+        /// construction (the second prompt selects from the remainder).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_kept: Vec<ObjectId>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -27666,6 +27800,11 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_type: Option<crate::types::card_type::CoreType>,
         pending_cast: Box<PendingCast>,
+        /// Checked declarations already answered before a departure reopened the election.
+        /// An empty recovery receipt still requires checking which choices are owed.
+        /// `None` is an ordinary election.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_target_prefix: Option<Box<crate::game::ability_utils::KeyedAnnouncingTargetReceipt>>,
     },
     /// CR 701.30c: After a clash, each player puts their revealed card on top or
     /// bottom of their library. Choices are made in APNAP order. `remaining` holds
@@ -28174,6 +28313,9 @@ pub enum WaitingFor {
         /// every open, advance and restore.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         announcer_election: Option<AnnouncerElection>,
+        /// Checked answers for an interrupted fresh-copy announcement, not retargeting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        announcement_repair: Option<Box<crate::game::ability_utils::KeyedAnnouncingTargetReceipt>>,
     },
     /// CR 510.1c: Attacker with multiple blockers — controller divides damage as they choose.
     /// CR 702.19b/c: Trample requires lethal to each blocker before assigning excess.
@@ -35484,12 +35626,19 @@ declare_game_state! {
     pub(crate) pending_triggered_mana_resume: Option<Box<TriggeredManaResume>>,
 
     /// CR 117.3c + CR 117.5 + CR 605.4a: The player who must receive priority
-    /// once a settled-Priority trigger batch finishes announcing, when that
-    /// player is not the active player. Installed only by the settled-Priority
-    /// convergence wrapper from its own exhaustively validated
-    /// `WaitingFor::Priority { player }`, retained across every
-    /// trigger-construction prompt, and consumed by the construction finisher
-    /// once the whole construction/deferred tail is exhausted.
+    /// once a settled trigger batch finishes announcing, when that player is not
+    /// the active player. Installed by the settled-Priority convergence wrapper
+    /// from its own exhaustively validated `WaitingFor::Priority { player }`, by
+    /// the announcement settlement wrapper for the announcer it owes
+    /// (CR 117.3c), by the ordinary pass of a priority-window action taken by a
+    /// non-active player, and by an inline ordering return that preempted a
+    /// completion's own `Priority` (CR 603.3b); in every case it is retained
+    /// across each trigger-construction prompt and consumed by the construction
+    /// finisher once the whole construction/deferred tail is exhausted. It is
+    /// also retained across the settlement's own state-based-action or
+    /// replacement pause (CR 704.3 + CR 903.9a + CR 616.1) and consumed by the
+    /// answering action's settlement; a departure hands it back only when no
+    /// such pause is live (`triggers::finish_departed_settlement_seat`).
     ///
     /// Deliberately **not** part of `resolution_completion_can_settle`: that
     /// predicate gates `can_drain_deferred_triggers`, so a carrier inside it
@@ -40716,6 +40865,56 @@ impl GameState {
             .into_iter()
             .filter(|owner| self.pending_cast_owner_active_at_prompt(*owner))
             .find_map(|owner| self.pending_cast_at(owner))
+    }
+
+    /// CR 601.2 + CR 602.2b + CR 605.4a + CR 117.3c: the announcer whose cast,
+    /// activation, or activated keyword action is still in flight at the
+    /// current prompt, if any. Narrower than [`Self::withholds_priority`]:
+    /// standalone mana abilities, special actions, the `OrderTriggers` stash,
+    /// and a triggered-mana fixed point whose outer root is not a cast payment
+    /// are not announcements.
+    pub(crate) fn announcement_in_flight_recipient(&self) -> Option<PlayerId> {
+        // The prompt-embedded / typed cost-root / external carrier that
+        // continues this prompt; already the eligibility authority.
+        if let Some(pending) = self.active_cast_announcement() {
+            return Some(pending.ability.controller);
+        }
+        // CR 602.2b + CR 616.1: a loyalty activation cost paused on its
+        // replacement. `pending_cast_at(CostMove)` is None for this variant, so
+        // it must be read from the typed root (mirrors
+        // `PendingCostMoveResume::withholds_priority`).
+        if let Some(PendingCostMoveResume::LoyaltyActivation { player, .. }) =
+            self.pending_cost_move_resume.as_ref()
+        {
+            if self.cost_root_child_prompt_open() {
+                return Some(*player);
+            }
+        }
+        // CR 605.4a + CR 601.2i: a triggered mana ability that paused
+        // mid-payment of a cast/activation. Only the three readiness-aware
+        // prompts are classified; `RepeatDecision` / `ReplacementChoice` and
+        // the `Parent` / `ColorChoice` shapes are not settlement routes.
+        if let Some(resume) = self.pending_triggered_mana_resume.as_deref() {
+            if matches!(
+                self.waiting_for,
+                WaitingFor::ChooseManaColor { .. }
+                    | WaitingFor::OptionalEffectChoice { .. }
+                    | WaitingFor::OpponentMayChoice { .. }
+            ) {
+                if let ManaTriggerFixedPointResume::Root { resume, .. } = &resume.outer_resume {
+                    match resume.as_ref() {
+                        ManaAbilityResume::FinalizePendingManaPayment { player } => {
+                            return Some(*player)
+                        }
+                        ManaAbilityResume::PhyrexianCastPayment { caster, .. } => {
+                            return Some(*caster)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Whether `owner`'s `PendingCast` belongs to the announcement the current
@@ -47521,6 +47720,7 @@ impl GameState {
                 | GameEvent::Cycled { .. }
                 | GameEvent::PlayerPerformedAction { .. }
                 | GameEvent::CardPredicateGuessMade { .. }
+                | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -47900,6 +48100,7 @@ impl GameState {
                 | GameEvent::Cycled { .. }
                 | GameEvent::PlayerPerformedAction { .. }
                 | GameEvent::CardPredicateGuessMade { .. }
+                | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
@@ -48083,6 +48284,7 @@ impl GameState {
                 | GameEvent::Cycled { .. }
                 | GameEvent::PlayerPerformedAction { .. }
                 | GameEvent::CardPredicateGuessMade { .. }
+                | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
@@ -52150,6 +52352,7 @@ mod option_point_tests {
                     current_slot: 0,
                     selected_slots: Vec::new(),
                     current_legal_targets: legal,
+                    repair: None,
                 },
                 source_id: None,
                 description: None,
@@ -53600,6 +53803,41 @@ mod tests {
             ..pool.clone()
         };
         assert!(!other_choice.shares_storage_with(&pool));
+    }
+
+    #[test]
+    fn deck_pool_storage_identity_covers_supplementary_registration() {
+        let pool = PlayerDeckPool {
+            registered_sticker_sheets: Some(Arc::new(Vec::new())),
+            ..Default::default()
+        };
+        assert!(pool.shares_storage_with(&pool.clone()));
+        for copy in [
+            PlayerDeckPool {
+                registered_attraction_deck: Arc::default(),
+                ..pool.clone()
+            },
+            PlayerDeckPool {
+                registered_contraption_deck: Arc::default(),
+                ..pool.clone()
+            },
+            PlayerDeckPool {
+                registered_sticker_sheets: Some(Arc::default()),
+                ..pool.clone()
+            },
+        ] {
+            assert_eq!(copy, pool);
+            assert!(!pool.shares_storage_with(&copy));
+        }
+        let missing = PlayerDeckPool {
+            registered_sticker_sheets: None,
+            ..pool.clone()
+        };
+        assert!(!pool.shares_storage_with(&missing));
+        let decoded: PlayerDeckPool =
+            serde_json::from_value(serde_json::to_value(&pool).unwrap()).unwrap();
+        assert_eq!(decoded, pool);
+        assert!(!decoded.shares_storage_with(&pool));
     }
 
     /// The retained printing record is part of storage identity: a clone shares it, an
@@ -72753,6 +72991,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             library_owner: PlayerId(0),
             cards: vec![ObjectId(1)],
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: false,
             selectable_cards: vec![ObjectId(1)],
             kept_destination: None,
@@ -72763,6 +73002,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),
@@ -73364,6 +73606,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             choice_count: 2,
             target_type: Some(crate::types::card_type::CoreType::Land),
             pending_cast: pending.clone(),
+            resume_target_prefix: None,
         };
         assert!(announcing_opponent.pending_cast_ref().is_some());
         assert!(announcing_opponent.has_pending_cast());
@@ -80875,6 +81118,347 @@ mod pending_counter_cause_backcompat_tests {
             .remove("cause");
         let legacy: PendingCounterMove = serde_json::from_value(wire).expect("legacy move loads");
         assert_eq!(legacy.cause, CounterCause::Other);
+    }
+}
+
+/// CR 601.2 + 602.2b + 605.4a + 117.3c: [`GameState::announcement_in_flight_recipient`]
+/// is the single classifier of "an announcement is in flight at this prompt".
+/// Every carrier shape it admits, and every shape it must not admit, is pinned
+/// here so the settlement routes cannot drift to a second predicate.
+#[cfg(test)]
+mod announcement_in_flight_recipient_tests {
+    use super::*;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    fn resolved(controller: PlayerId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            crate::types::ability::Effect::NoOp,
+            Vec::new(),
+            ObjectId(1),
+            controller,
+        )
+    }
+
+    fn pending_cast(controller: PlayerId) -> PendingCast {
+        PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            resolved(controller),
+            ManaCost::NoCost,
+        )
+    }
+
+    /// The exact field list the engine's own triggered-mana fixture uses.
+    fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
+        PendingManaAbility {
+            player: P1,
+            source_id: ObjectId(1),
+            ability_index: None,
+            rules_execution_node: None,
+            ability_snapshot: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            color_override: None,
+            resume,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        }
+    }
+
+    fn triggered_mana(outer: ManaTriggerFixedPointResume) -> Box<TriggeredManaResume> {
+        let pending = crate::game::triggers::PendingTrigger::ordinary(
+            ObjectId(1),
+            P0,
+            None,
+            Box::new(resolved(P0)),
+            1,
+        );
+        Box::new(TriggeredManaResume {
+            current: Box::new(crate::game::triggers::PendingTriggerContext::single(
+                pending,
+            )),
+            current_override: None,
+            rules_execution_node:
+                crate::types::resolved_commands::RulesExecutionNodeRef::TriggeredMana(
+                    crate::types::resolved_commands::SettlementNodeOrdinal(5),
+                ),
+            accepted_tail: Vec::new(),
+            collected_batches: Vec::new(),
+            outer_resume: outer,
+            stage: TriggeredManaStage::ChoosingModes,
+        })
+    }
+
+    fn replacement_choice() -> WaitingFor {
+        WaitingFor::ReplacementChoice {
+            player: P1,
+            candidate_count: 1,
+            candidates: Vec::new(),
+            kind: ReplacementChoiceKind::Order,
+            last_applied_decides: false,
+            remember_identity: None,
+        }
+    }
+
+    #[test]
+    fn a_prompt_embedded_pending_cast_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::ChooseGiftRecipient {
+            player: P1,
+            candidates: vec![P0],
+            gift_kind: None,
+            purpose: CastOpponentChoicePurpose::Gift,
+            pending_cast: Box::new(pending_cast(P1)),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn an_external_carrier_at_mana_payment_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::ManaPayment {
+            player: P1,
+            convoke_mode: None,
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_bare_pending_cast_at_priority_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_spell_cost_pay_prompt_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::PayCost {
+            player: P1,
+            kind: PayCostKind::Sacrifice,
+            choices: Vec::new(),
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell {
+                spell: Box::new(pending_cast(P1)),
+            },
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_turn_face_up_special_action_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::PayCost {
+            player: P1,
+            kind: PayCostKind::Sacrifice,
+            choices: Vec::new(),
+            count: 1,
+            min_count: 1,
+            resume: CostResume::TurnFaceUp {
+                source: crate::types::identifiers::ObjectIncarnationRef {
+                    object_id: ObjectId(1),
+                    incarnation: crate::types::identifiers::LEGACY_INCARNATION,
+                },
+                cost_source: Default::default(),
+                remaining_cost: None,
+            },
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_standalone_mana_ability_payment_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: P1,
+            pending_mana_ability: Box::new(mana_pending(ManaAbilityResume::Priority)),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_cast_resuming_mana_ability_payment_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.pending_cast = Some(Box::new(pending_cast(P1)));
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: P1,
+            pending_mana_ability: Box::new(mana_pending(
+                ManaAbilityResume::FinalizePendingManaPayment { player: P1 },
+            )),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_loyalty_activation_paused_on_its_replacement_is_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = replacement_choice();
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::LoyaltyActivation {
+            player: P1,
+            pw_id: ObjectId(1),
+            resolved: Box::new(resolved(P1)),
+            ability_index: 0,
+            paused_removal: None,
+        });
+        assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn a_loyalty_activation_root_at_priority_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::LoyaltyActivation {
+            player: P1,
+            pw_id: ObjectId(1),
+            resolved: Box::new(resolved(P1)),
+            ability_index: 0,
+            paused_removal: None,
+        });
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_triggered_mana_pause_on_a_cast_payment_is_an_announcement_at_all_three_prompts() {
+        for waiting_for in [
+            WaitingFor::OptionalEffectChoice {
+                player: P1,
+                decision_subject_id: None,
+                source_id: ObjectId(1),
+                description: None,
+                may_trigger_key: None,
+                same_card_may_trigger_choice_available: false,
+            },
+            WaitingFor::OpponentMayChoice {
+                player: P1,
+                decision_subject_id: None,
+                source_id: ObjectId(1),
+                description: None,
+                remaining: Vec::new(),
+            },
+            WaitingFor::ChooseManaColor {
+                player: P1,
+                choice: ManaChoicePrompt::SingleColor {
+                    options: Vec::new(),
+                },
+                context: ManaChoiceContext::ResolvingEffect(Box::new(resolved(P1))),
+            },
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.waiting_for = waiting_for.clone();
+            state.pending_triggered_mana_resume =
+                Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                    player: P1,
+                    resume: Box::new(ManaAbilityResume::PhyrexianCastPayment {
+                        caster: P1,
+                        choices: Vec::new(),
+                    }),
+                }));
+            assert_eq!(
+                state.announcement_in_flight_recipient(),
+                Some(P1),
+                "at {waiting_for:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_triggered_mana_root_that_is_not_a_cast_payment_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: P1,
+            decision_subject_id: None,
+            source_id: ObjectId(1),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.pending_triggered_mana_resume =
+            Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                player: P1,
+                resume: Box::new(ManaAbilityResume::Priority),
+            }));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn a_triggered_mana_pause_outside_the_readiness_prompts_is_not_an_announcement() {
+        for waiting_for in [
+            replacement_choice(),
+            WaitingFor::RepeatDecision {
+                player: P1,
+                ability: Box::new(resolved(P1)),
+            },
+            WaitingFor::Priority { player: P0 },
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.waiting_for = waiting_for.clone();
+            state.pending_triggered_mana_resume =
+                Some(triggered_mana(ManaTriggerFixedPointResume::Root {
+                    player: P1,
+                    resume: Box::new(ManaAbilityResume::FinalizePendingManaPayment { player: P1 }),
+                }));
+            assert_eq!(
+                state.announcement_in_flight_recipient(),
+                None,
+                "at {waiting_for:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_triggered_mana_parent_or_colour_choice_shape_is_not_an_announcement() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: P1,
+            decision_subject_id: None,
+            source_id: ObjectId(1),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.pending_triggered_mana_resume =
+            Some(triggered_mana(ManaTriggerFixedPointResume::Parent));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+        state.pending_triggered_mana_resume = Some(triggered_mana(
+            ManaTriggerFixedPointResume::ColorChoice(Box::new(ManaColorChoiceResume {
+                player: P1,
+                choice: ManaChoicePrompt::SingleColor {
+                    options: Vec::new(),
+                },
+                context: ManaChoiceContext::ManaAbility(Box::new(mana_pending(
+                    ManaAbilityResume::Priority,
+                ))),
+            })),
+        ));
+        assert_eq!(state.announcement_in_flight_recipient(), None);
+    }
+
+    #[test]
+    fn an_order_prompt_is_never_an_announcement_by_itself() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OrderTriggers {
+            player: P1,
+            triggers: Vec::new(),
+        };
+        assert_eq!(state.announcement_in_flight_recipient(), None);
     }
 }
 

@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks adicionais",
+    "section": "Seção",
+    "attraction_deck": "Atrações",
+    "contraption_deck": "Engenhocas",
+    "sticker_sheets": "Folhas de adesivos",
+    "chooseEntry": "Escolha uma entrada",
+    "add": "Adicionar"
+  },
   "search": {
     "title": "Buscar",
     "subtitle": "Adicione cartas à lista atual.",

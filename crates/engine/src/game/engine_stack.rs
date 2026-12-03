@@ -1,15 +1,15 @@
 use crate::types::ability::{ResolvedAbility, TargetRef};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
-    GameState, TargetSelectionConstraint, TargetSelectionSlot, WaitingFor,
+    GameState, TargetSelectionConstraint, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
 use super::ability_utils::{
     assign_selected_slots_in_chain, assign_targets_in_chain, choose_target_for_ability,
-    declared_targets_in_chain, distribution_targets, validate_selected_targets_for_ability,
-    TargetSelectionAdvance,
+    declared_targets_in_chain, distribution_targets, require_pristine_target_selection,
+    validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::casting_targets::extract_distribution_total;
 use super::effects;
@@ -38,11 +38,19 @@ pub(super) fn finalize_trigger_target_selection(
     ability: Box<ResolvedAbility>,
     events: &mut Vec<GameEvent>,
     span_owner: triggers::ConstructionSpanOwner,
+    matching: ModeDilemmaMatching,
 ) -> WaitingFor {
     let span_start = events.len();
-    let placement = place_trigger_targets(state, trigger, ability, events);
+    let matched_at_mode_choice =
+        matching == ModeDilemmaMatching::AtModeChoice && ability.context.mode_chooser.is_some();
+    let placement = place_trigger_targets(state, trigger, ability, events, matching);
     // CR 603.2e + CR 603.3b: match the finisher's own span now and queue what it triggered before the drain. Those abilities triggered during the placement process under way, so the drain places that process first and then these together with the other abilities that triggered during it. While an instant or sorcery is still resolving, the drain is refused (CR 608.2n) and these are placed later together with that resolution's other triggered abilities, not after them.
-    triggers::queue_construction_span(state, events, span_start, span_owner);
+    if matched_at_mode_choice {
+        // CR 603.2c + CR 603.3b: the observers were matched and the process joined at the mode choice; this span holds only the target-lock events.
+        triggers::queue_resumed_construction_span(state, events, span_start);
+    } else {
+        triggers::queue_construction_span(state, events, span_start, span_owner);
+    }
     match placement {
         FinalizedPlacement::Returned(waiting_for) => *waiting_for,
         FinalizedPlacement::OnStack { controller } => {
@@ -76,6 +84,19 @@ pub(super) fn finalize_trigger_target_selection(
     }
 }
 
+/// CR 603.2: when a modal trigger's
+/// dilemma observers are matched relative to the finisher that completes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModeDilemmaMatching {
+    /// The mode choice and the finisher are one step: the finisher emits the
+    /// dilemma inside its own span.
+    AtFinisher,
+    /// A target prompt separated them: the observers were matched (and the
+    /// placement process joined) at the mode choice, so the finisher owes only
+    /// the placement bookkeeping.
+    AtModeChoice,
+}
+
 /// Private control flow of the finisher, not a rules or wire enum.
 enum FinalizedPlacement {
     /// Construction ended without a drain: the division prompt (CR 601.2d) or a
@@ -91,9 +112,25 @@ enum FinalizedPlacement {
 fn place_trigger_targets(
     state: &mut GameState,
     mut trigger: Box<PendingTrigger>,
-    ability: Box<ResolvedAbility>,
+    mut ability: Box<ResolvedAbility>,
     events: &mut Vec<GameEvent>,
+    matching: ModeDilemmaMatching,
 ) -> FinalizedPlacement {
+    // CR 603.3c: the trigger faces its dilemma at mode choice. When mode choice
+    // and finisher are one step the finisher emits
+    // it inside its own span; when a target prompt separated them it was emitted and
+    // matched at the mode choice (`AtModeChoice`) and only the history and log
+    // bookkeeping happens here, at stack placement.
+    if let Some(chooser) = ability.context.mode_chooser.take() {
+        if matching == ModeDilemmaMatching::AtFinisher {
+            super::ability_utils::emit_face_dilemma_event(chooser, events);
+        }
+        super::ability_utils::record_face_dilemma_after_stack_placement(
+            state,
+            Some(chooser),
+            events,
+        );
+    }
     let assigned_targets = declared_targets_in_chain(&ability);
     let crime_candidate =
         casting::targets_commit_crime(state, &assigned_targets, trigger.controller);
@@ -186,25 +223,22 @@ fn place_trigger_targets(
 /// `EventContextAmount` ("where X is the result") resolves against the rolled
 /// number during the legality check or the step-by-step choose walk. The next
 /// `apply()` clears `die_result_this_resolution`, so this cannot leak.
-fn restamp_pending_die_result(state: &mut GameState) {
+pub(super) fn restamp_pending_die_result(state: &mut GameState) {
     state.die_result_this_resolution = state.pending_trigger.as_ref().and_then(|t| t.die_result);
 }
 
 pub(super) fn handle_trigger_target_selection_select_targets(
     state: &mut GameState,
-    _player: PlayerId,
+    selection: &TargetSelectionProgress,
     target_slots: &[TargetSelectionSlot],
     target_constraints: &[TargetSelectionConstraint],
     targets: Vec<TargetRef>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    restamp_pending_die_result(state);
     let Some(pending) = state.pending_trigger.as_ref() else {
         return Err(EngineError::InvalidAction("No pending trigger".to_string()));
     };
-    let mut ability = pending.ability.clone();
-    // Read the firing batch's subject count out of `pending` before any mutation
-    // of `state`, so the shared borrow of `state.pending_trigger` ends here.
+    // Read the firing batch before pushing its context into `state`.
     let pending_trigger_event = pending.trigger_event.clone();
     let pending_trigger_events = if state.pending_trigger_event_batch.is_empty() {
         pending_trigger_event.iter().cloned().collect::<Vec<_>>()
@@ -216,10 +250,10 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     // where X is the number milled this way") is fixed when the ability is put on
     // the stack and does not change. Re-stamp the full firing event context into
     // resolution scope so target legality recomputation sees the same event player
-    // and subject count as the original prompt. This must wrap BOTH validation and
-    // assignment: each recomputes `target_slot_specs`. Save/restore (not a bare
-    // stamp) because trigger context is resolution-local and must not leak into the
-    // next action. Mirrors the choose-target walk and the auto-target path's
+    // and subject count as the original prompt. Wrap the pristine check,
+    // validation, and assignment: each can recompute `target_slot_specs`.
+    // Restore the resolution-local trigger context even on rejection. This
+    // mirrors the choose-target walk and the auto-target path's
     // push/restore_trigger_event_context in triggers.rs.
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
@@ -227,18 +261,35 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         &pending_trigger_events,
         pending_match_count,
     );
-    let select_result = match validate_selected_targets_for_ability(
-        state,
-        &ability,
-        target_slots,
-        &targets,
-        target_constraints,
-    ) {
-        Ok(()) => assign_targets_in_chain(state, &mut ability, &targets),
-        Err(e) => Err(e),
-    };
+    // The pristine check can depend on the die result too. Keep the restamp
+    // inside the snapshot until the submission has passed all checks.
+    restamp_pending_die_result(state);
+    let select_result = (|| {
+        let pending = state
+            .pending_trigger
+            .as_ref()
+            .expect("pushing the event context preserves the pending trigger");
+        require_pristine_target_selection(
+            state,
+            &pending.ability,
+            target_slots,
+            target_constraints,
+            selection,
+        )?;
+        validate_selected_targets_for_ability(
+            state,
+            &pending.ability,
+            target_slots,
+            &targets,
+            target_constraints,
+        )?;
+        let mut ability = pending.ability.clone();
+        assign_targets_in_chain(state, &mut ability, &targets)?;
+        Ok::<_, EngineError>(ability)
+    })();
     super::triggers::restore_trigger_event_context(state, context_snapshot);
-    select_result?;
+    let ability = select_result?;
+    restamp_pending_die_result(state);
     // CR 603.3d: Consume the pending trigger only after the fallible assignment
     // succeeds. `apply()` does not roll back on Err and `sync_waiting_for` never
     // runs after an Err, so taking the trigger before assignment would strand
@@ -255,6 +306,7 @@ pub(super) fn handle_trigger_target_selection_select_targets(
         ability,
         events,
         triggers::ConstructionSpanOwner::Finisher,
+        ModeDilemmaMatching::AtModeChoice,
     );
     // Round-20 seam 3: wrapping at the action seam — not per return inside
     // `finalize_trigger_target_selection` — covers all five of its returns
@@ -263,6 +315,83 @@ pub(super) fn handle_trigger_target_selection_select_targets(
     // target of a reflexive sized by a completed repeated-payment frame retires
     // that frame and resumes its still-resolving owner.
     finish_trigger_construction_at_priority_boundary(state, events, produced)
+}
+
+/// CR 601.2c + CR 603.3d + CR 115.6: Finish a triggered ability's target step
+/// from its selected slots. This is the single completion authority for an
+/// answered final target prompt, a departure sweep that finds the target step
+/// complete with nothing left to announce (every slot that lost its legal
+/// targets was an optional "up to N" declaration, including a min-0
+/// `multi_target`, so no target remains to choose), and the construction-time
+/// walk that auto-skips every remaining declaration
+/// (`begin_pending_trigger_target_selection`'s early finish, which uses
+/// [`complete_trigger_target_selection_inner`] and keeps its own caller's
+/// wait).
+///
+/// Re-establishes the firing event context and assigns the whole chain before
+/// consuming the pending carrier. A failed assignment leaves construction
+/// recoverable. Finalizes the entry with `AtModeChoice`: a modal trigger's
+/// dilemma already matched its observers at mode choice, so placement records
+/// only the history.
+pub(super) fn complete_trigger_target_selection(
+    state: &mut GameState,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let produced = complete_trigger_target_selection_inner(state, selected_slots, events)?;
+    // CR 603.12a: the last target of a reflexive sized by a completed
+    // repeated-payment frame retires that frame and resumes its still-resolving
+    // owner. Only a caller whose answer IS the reducer action's construction
+    // step owes this boundary; an inner caller (the construction-time walk)
+    // has a caller that owns the wait and the continuation.
+    finish_trigger_construction_at_priority_boundary(state, events, produced)
+}
+
+/// CR 601.2c + CR 603.3d + CR 115.6: [`complete_trigger_target_selection`] up
+/// to and including the placement finisher, without the CR 603.12a
+/// priority-boundary tail. Returns the finisher's own wait: `Priority` when the
+/// entry is now on the stack and no deferred sibling needs input, or the prompt
+/// a deferred sibling surfaced from the finisher's drain (the caller must
+/// surface it in place of its own wait).
+pub(super) fn complete_trigger_target_selection_inner(
+    state: &mut GameState,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let Some(pending) = state.pending_trigger.as_ref() else {
+        return Err(EngineError::InvalidAction("No pending trigger".to_string()));
+    };
+    let mut ability = pending.ability.clone();
+    let pending_trigger_event = pending.trigger_event.clone();
+    let pending_trigger_events = if state.pending_trigger_event_batch.is_empty() {
+        pending_trigger_event.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.pending_trigger_event_batch.clone()
+    };
+    let pending_match_count = pending.subject_match_count;
+    let context_snapshot = super::triggers::push_trigger_event_context(
+        state,
+        pending_trigger_event.as_ref(),
+        &pending_trigger_events,
+        pending_match_count,
+    );
+    // CR 601.2c + CR 603.3d + CR 115.6: an empty declaration is legal only if
+    // every link can be assigned without a target.
+    let assign_result = assign_selected_slots_in_chain(state, &mut ability, selected_slots);
+    super::triggers::restore_trigger_event_context(state, context_snapshot);
+    assign_result?;
+    let trigger = state
+        .pending_trigger
+        .take()
+        .ok_or_else(|| EngineError::InvalidAction("No pending trigger".to_string()))?;
+    Ok(finalize_trigger_target_selection(
+        state,
+        trigger,
+        ability,
+        events,
+        triggers::ConstructionSpanOwner::Finisher,
+        ModeDilemmaMatching::AtModeChoice,
+    ))
 }
 
 pub(super) fn handle_trigger_target_selection_choose_target(
@@ -373,61 +502,9 @@ pub(super) fn handle_trigger_target_selection_choose_target(
             description,
         }),
         TargetSelectionAdvance::Complete(selected_slots) => {
-            let Some(pending) = state.pending_trigger.as_ref() else {
-                return Err(EngineError::InvalidAction("No pending trigger".to_string()));
-            };
-            let mut ability = pending.ability.clone();
-            // Read the firing batch's subject count out of `pending` before any
-            // mutation of `state`, so the shared borrow of `state.pending_trigger`
-            // ends here.
-            let pending_trigger_event = pending.trigger_event.clone();
-            let pending_trigger_events = if state.pending_trigger_event_batch.is_empty() {
-                pending_trigger_event.iter().cloned().collect::<Vec<_>>()
-            } else {
-                state.pending_trigger_event_batch.clone()
-            };
-            let pending_match_count = pending.subject_match_count;
-            // CR 601.2c + CR 603.2c: A variable target count ("up to X target
-            // creatures, where X is the number milled this way") is fixed when the
-            // ability is put on the stack and does not change. Re-stamp the firing
-            // batch's subject count into resolution scope so `multi_target.max =
-            // EventContextAmount` resolves to that count on this later `apply()`
-            // instead of collapsing to 0. Save/restore (not a bare stamp) because
-            // `current_trigger_match_count` is not cleared at `apply()` start, so a
-            // bare stamp would leak into the next resolution. Mirrors the
-            // auto-target path's push/restore_trigger_event_context in triggers.rs.
-            let context_snapshot = super::triggers::push_trigger_event_context(
-                state,
-                pending_trigger_event.as_ref(),
-                &pending_trigger_events,
-                pending_match_count,
-            );
-            let assign_result =
-                assign_selected_slots_in_chain(state, &mut ability, &selected_slots);
-            super::triggers::restore_trigger_event_context(state, context_snapshot);
-            assign_result?;
-            // CR 603.3d: Consume the pending trigger only after the fallible
-            // assignment succeeds. `apply()` does not roll back on Err and
-            // `sync_waiting_for` never runs after an Err, so taking the trigger
-            // before assignment would strand `waiting_for = TriggerTargetSelection`
-            // with no pending trigger, bricking every later action. Taking after
-            // success leaves state recoverable.
-            let trigger = state
-                .pending_trigger
-                .take()
-                .ok_or_else(|| EngineError::InvalidAction("No pending trigger".to_string()))?;
-
-            let produced = finalize_trigger_target_selection(
-                state,
-                trigger,
-                ability,
-                events,
-                triggers::ConstructionSpanOwner::Finisher,
-            );
-            // Round-20 seam 3, step-by-step walk completion. CR 603.12a: the
-            // last manual target of a reflexive sized by a completed
-            // repeated-payment frame retires that frame and resumes its owner.
-            finish_trigger_construction_at_priority_boundary(state, events, produced)
+            // CR 601.2c + CR 603.3d: the one completion authority, shared with
+            // the departure sweep that finds the rebuilt walk already complete.
+            complete_trigger_target_selection(state, &selected_slots, events)
         }
     }
 }

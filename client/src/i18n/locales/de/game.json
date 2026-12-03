@@ -1850,7 +1850,8 @@
     },
     "spellCopyOrder": {
       "title": "Kopien ordnen",
-      "subtitle": "Wähle den Zauberspruch, dessen Kopie als Nächstes auf den Stapel kommt"
+      "subtitle": "Wähle den Zauberspruch oder die Fähigkeit, deren Kopie als Nächstes auf den Stapel kommt",
+      "unknownEntry": "Zauberspruch oder Fähigkeit"
     },
     "memberOrder": {
       "title": "Karten sortieren",

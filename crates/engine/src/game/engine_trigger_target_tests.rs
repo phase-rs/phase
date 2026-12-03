@@ -1,8 +1,9 @@
 use super::*;
 use crate::game::zones::create_object;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ControllerRef, Effect, ModalChoice, ModalSelectionConstraint,
-    QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter, TargetRef, TypedFilter,
+    AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef, Effect, ModalChoice,
+    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter,
+    TargetRef, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{TargetEffectDetail, TargetSelectionConstraint};
@@ -433,7 +434,37 @@ fn vindictive_lich_modal() -> ModalChoice {
     }
 }
 
-fn vindictive_lich_target_opponent_mode() -> AbilityDefinition {
+/// CR 701.21a: "Target opponent sacrifices a creature of their choice" announces
+/// the opponent and has that player pick the creature at resolution.
+fn vindictive_lich_sacrifice_mode() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Database,
+        Effect::Sacrifice {
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::TargetOpponent),
+            ),
+            count: QuantityExpr::Fixed { value: 1 }.into(),
+            min_count: 0,
+        },
+    )
+}
+
+/// CR 701.9a: "Target opponent discards two cards".
+fn vindictive_lich_discard_mode() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Database,
+        Effect::Discard {
+            count: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            selection: CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: None,
+        },
+    )
+}
+
+/// CR 119.3: "Target opponent loses 5 life".
+fn vindictive_lich_life_mode() -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Database,
         Effect::LoseLife {
@@ -471,9 +502,9 @@ fn setup_vindictive_lich_pending_trigger(state: &mut GameState) {
         trigger_event: None,
         modal: Some(vindictive_lich_modal()),
         mode_abilities: vec![
-            vindictive_lich_target_opponent_mode(),
-            vindictive_lich_target_opponent_mode(),
-            vindictive_lich_target_opponent_mode(),
+            vindictive_lich_sacrifice_mode(),
+            vindictive_lich_discard_mode(),
+            vindictive_lich_life_mode(),
         ],
         description: Some("When this creature dies".to_string()),
         may_trigger_origin: None,
