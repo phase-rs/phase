@@ -90,6 +90,7 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             // carrying this static. The `affected` filter scopes the protected
             // permanents. Not registry-keyed (mirrors the marker cluster).
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::ReduceAbilityCost { .. }
             // CR 118.9 + CR 602.2b: runtime enforcement is
             // `casting::activation_cost_with_alternative_keyword_costs`, which
@@ -14735,6 +14736,7 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
             }
             // CR 701.60a + CR 701.60d: Airtight Alibi's "can't become suspected".
             StaticMode::CantBecomeSuspected => effective_lower.contains("can't become suspected"),
+            StaticMode::CantBeAttacked => effective_lower.contains("can't be attacked"),
             StaticMode::CantCrew => {
                 effective_lower.contains("can't crew") || effective_lower.contains("cannot crew")
             }

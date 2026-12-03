@@ -5,7 +5,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use nom::character::complete::alphanumeric1;
-use nom::combinator::not;
+use nom::combinator::{not, peek};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuleStaticPredicate {
@@ -1367,6 +1367,33 @@ fn parse_last_chosen_characteristic_list(
     .parse(input)
 }
 
+/// Split a leading restriction from the change conjunct, keeping the change
+/// verb and the original text of any quoted ability in the continuation.
+/// The embedded " this turn" duration is stripped off the restriction chunk
+/// ("can't block this turn" → "can't block") before `parse_restriction_modes`,
+/// since the bare CantBlock/CantAttack atoms don't consume it themselves.
+pub(super) fn split_leading_restriction(text: &str) -> Option<(Vec<StaticMode>, &str)> {
+    let (prefix, _, continuation) = nom_primitives::scan_preceded(text, |input| {
+        terminated(
+            tag_no_case("and "),
+            peek(alt((
+                tag_no_case("becomes "),
+                tag_no_case("become "),
+                tag_no_case("gets "),
+                tag_no_case("get "),
+                tag_no_case("gains "),
+                tag_no_case("gain "),
+                tag_no_case("has "),
+                tag_no_case("have "),
+            ))),
+        )
+        .parse(input)
+    })?;
+    let lower = prefix.trim().to_lowercase();
+    let (restriction, _) = strip_trailing_duration(&lower);
+    Some((parse_restriction_modes(restriction)?, continuation))
+}
+
 pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModification> {
     // Strip "where X is [quantity]" before parsing modifications,
     // but only if the text doesn't contain quoted abilities (which have their
@@ -1677,43 +1704,18 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     // `parse_restriction_modes` itself gates on the "can't"/"cannot" prefix and
     // is `all_consuming`, so a non-restriction prefix yields `None`. The
     // grant-propagation dedup mirrors the base-PT restriction block above.
-    if let Some((restriction_prefix, _)) =
-        nom_primitives::scan_split_at_phrase(&unquoted_lower, |i| {
-            (
-                tag("and "),
-                alt((
-                    tag("becomes "),
-                    tag("become "),
-                    tag("gets "),
-                    tag("get "),
-                    tag("gains "),
-                    tag("gain "),
-                    tag("has "),
-                    tag("have "),
-                )),
-            )
-                .parse(i)
-        })
-    {
-        // Strip the embedded " this turn" duration off the restriction chunk
-        // ("can't block this turn" → "can't block") via the shared combinator
-        // duration grammar before delegating dispatch to
-        // `parse_restriction_modes`; the bare CantBlock/CantAttack atoms do not
-        // themselves consume a trailing " this turn" (unlike "be blocked").
-        let (restriction_prefix, _) = strip_trailing_duration(restriction_prefix.trim());
-        if let Some(modes) = parse_restriction_modes(restriction_prefix) {
-            for mode in modes {
-                if static_mode_needs_grant_propagation(&mode)
-                    && !modifications.iter().any(|existing| {
-                        matches!(
-                            existing,
-                            ContinuousModification::AddStaticMode { mode: existing_mode }
-                                if *existing_mode == mode
-                        )
-                    })
-                {
-                    modifications.push(ContinuousModification::AddStaticMode { mode });
-                }
+    if let Some((modes, _)) = split_leading_restriction(&unquoted_lower) {
+        for mode in modes {
+            if static_mode_needs_grant_propagation(&mode)
+                && !modifications.iter().any(|existing| {
+                    matches!(
+                        existing,
+                        ContinuousModification::AddStaticMode { mode: existing_mode }
+                            if *existing_mode == mode
+                    )
+                })
+            {
+                modifications.push(ContinuousModification::AddStaticMode { mode });
             }
         }
     }

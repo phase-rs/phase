@@ -17711,11 +17711,12 @@ fn try_parse_event(
     }
 
     // CR 120.1 + CR 120.3 + CR 603.2: Subject-led damage trigger —
-    //   "deal[s] [combat|noncombat] [N or more] damage [to <recipient>]".
-    // Composed from three independent axes:
+    //   "deal[s] [combat|noncombat] [N or more] damage [to <recipient>] [during <window>]".
+    // Composed from independent axes:
     //   * damage-kind adjective   → `DamageKindFilter::{CombatOnly, NoncombatOnly}`
     //   * "N or more" quantifier  → `damage_amount = Some({GE, N, PerSource})`
     //   * recipient "to <…>"      → `valid_target` via `parse_damage_to_qualifier`
+    //   * event window            → `TriggerCondition::EventTime`
     // Singular ("deals") and plural ("deal", for &-names) collapse into one
     // verb alternative. Unlocks Deus of Calamity ("~ deals 6 or more damage to
     // an opponent") in addition to the established "deals damage" / "deals
@@ -17727,6 +17728,9 @@ fn try_parse_event(
     .parse(rest)
     {
         if let Ok((after_damage, (kind, amount))) = parse_damage_predicate_tail(after_verb) {
+            let Some((after_damage, window)) = parse_damage_event_window(after_damage) else {
+                return Some(unknown_trigger_definition(full_lower));
+            };
             let mut def = make_base();
             def.mode = TriggerMode::DamageDone;
             def.damage_kind = kind;
@@ -17745,6 +17749,7 @@ fn try_parse_event(
             def.valid_source = Some(subject.clone());
             if let Ok((_, filter)) = parse_damage_player_relative_recipient(after_damage, ctx) {
                 def.valid_target = Some(filter);
+                attach_event_window(&mut def, window);
                 return Some((TriggerMode::DamageDone, def));
             }
             // CR 120.1 + CR 208.1 + CR 603.4: Taii Wakeen's damage==recipient-P/T
@@ -17792,6 +17797,7 @@ fn try_parse_event(
             if has_unmodelled_damage_recipient_predicate(after_damage) {
                 return Some(unknown_trigger_definition(full_lower));
             }
+            attach_event_window(&mut def, window);
             return Some((TriggerMode::DamageDone, def));
         }
     }
@@ -20068,10 +20074,17 @@ fn parse_die_roll_result(input: &str) -> OracleResult<'_, DieResultFilter> {
     Ok((rest, DieResultFilter::Exact(vec![first])))
 }
 
+/// CR 603.2: Peel the damage event's window before interpreting its recipient.
+/// A residual window must leave the claimed damage head unsupported.
+fn parse_damage_event_window(after_damage: &str) -> Option<(&str, Option<TriggerCondition>)> {
+    let (recipient, window) = peel_trailing_event_window(after_damage);
+    (!has_untyped_event_window(recipient)).then_some((recipient, window))
+}
+
 /// CR 120.1 + CR 120.3 + CR 603.2: "Whenever a source [you control] deals
-/// [combat/noncombat] [N or more] damage [to <recipient>], …" — the source-led
-/// damage-event trigger class. Composes four independent axes (source filter ×
-/// damage kind × amount threshold × recipient filter) so adding a new
+/// [combat/noncombat] [N or more] damage [to <recipient>] [during <window>], …"
+/// — the source-led damage-event trigger class. Composes independent axes
+/// (source, kind, amount, recipient, and window) so adding a new
 /// recipient or a new source qualifier is a one-line change to the relevant
 /// sub-combinator, not a new arm here.
 ///
@@ -20093,13 +20106,14 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
 
     // Shared predicate tail: optional kind, optional "N or more", "damage".
     let (after_damage, (damage_kind, threshold)) = parse_damage_predicate_tail(rest).ok()?;
+    let Some((after_damage, window)) = parse_damage_event_window(after_damage) else {
+        return Some(unknown_trigger_definition(lower));
+    };
     // CR 603.2: this grammar is SOURCE-led — it names the damaging source, so
     // its threshold reads only that source's share and never aggregates across
     // simultaneous sources (Dragonborn Champion must not fire on two 3-damage
     // sources; Ghyrson Starn's "exactly 1" would break entirely under an
-    // aggregate reading). Built once here so all five recipient-axis exits
-    // below share one explicit construction rather than five copies of it, and
-    // so no exit can silently fall back on `DamageAmountScope`'s `#[default]`.
+    // aggregate reading). Every recipient branch shares this explicit scope.
     let threshold = threshold.map(|(comparator, threshold)| DamageAmountThreshold {
         comparator,
         threshold,
@@ -20109,13 +20123,14 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     let mut def = make_base();
     def.mode = TriggerMode::DamageDone;
     def.damage_kind = damage_kind;
+    def.damage_amount = threshold;
     def.valid_source = Some(source_filter);
     let mut recipient_ctx = ParseContext::default();
     if let Ok((_, filter)) =
         parse_damage_player_relative_recipient(after_damage, &mut recipient_ctx)
     {
         def.valid_target = Some(filter);
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 120.1 + CR 208.1 + CR 603.4: Taii Wakeen's damage==recipient-P/T shape
@@ -20133,7 +20148,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
             comparator: Comparator::EQ,
             rhs: QuantityExpr::Ref { qty: recipient_pt },
         });
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
 
@@ -20145,7 +20160,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
             def.condition.take(),
             TriggerCondition::DamagedPlayerIsEventSourceOwner,
         ));
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 115.10a + CR 120.1 + CR 120.3: "to a permanent or player" scopes the
@@ -20153,7 +20168,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     // create a static `valid_target` filter. The event carries the exact
     // recipient for the resolving effect.
     if parse_damage_to_permanent_or_player(after_damage).is_ok() {
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 120.3: bare object recipient ("to a creature") — scope valid_target. The
@@ -20162,7 +20177,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     // qualifier below.
     if let Ok((_, filter)) = parse_object_recipient_filter(after_damage) {
         def.valid_target = Some(filter);
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
 
@@ -20181,7 +20196,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
         return None;
     }
     def.valid_target = valid_target;
-    def.damage_amount = threshold;
+    attach_event_window(&mut def, window);
     Some((TriggerMode::DamageDone, def))
 }
 
