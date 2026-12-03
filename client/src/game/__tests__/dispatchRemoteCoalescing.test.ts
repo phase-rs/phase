@@ -559,4 +559,30 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(logLabels()).toEqual(["older"]);
     expect(isDispatchIdle()).toBe(true);
   });
+
+  it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
+    const me = getPlayerId();
+    const gameOver = (winner: number): GameEvent[] => [{ type: "GameOver", data: { winner } }];
+
+    // Accepted: nothing newer is committed, so the pair lands and the stinger plays.
+    const accepted = processRemoteUpdate(snapshot(1), gameOver(me), []);
+    await vi.runAllTimersAsync();
+    await accepted;
+    expect(useGameStore.getState().gameState?.turn_number).toBe(1);
+    expect(stinger).toHaveBeenCalledTimes(1);
+    expect(stinger).toHaveBeenLastCalledWith("victory");
+
+    // Superseded: a newer pair is already committed, so the gate rejects this one.
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    useGameStore.getState().commitEngineSnapshot(newer);
+    stinger.mockClear();
+    const superseded = processRemoteUpdate(older, gameOver(me), []);
+    await vi.runAllTimersAsync();
+    await superseded;
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(stinger).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+  });
 });
