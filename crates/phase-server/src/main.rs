@@ -25878,14 +25878,19 @@ mod game_submission_tests {
     async fn full_websocket_admits_constructed_finishes_by_section_for_both_decks() {
         use engine::types::card_printing::CardPrinting;
         use engine::types::format::FormatConfig;
+        use futures_util::StreamExt;
         use serde_json::{json, Value};
 
-        let commander = "Isamaru, Hound of Konda";
+        let commander = "Raff Capashen, Ship's Mage";
         let mut cards = serde_json::Map::new();
         for (fixture, key) in [
             (
+                include_str!("../../engine/tests/fixtures/integration_cards/r.jsonl"),
+                "raff capashen, ship's mage",
+            ),
+            (
                 include_str!("../../engine/tests/fixtures/integration_cards/i.jsonl"),
-                "isamaru, hound of konda",
+                "island",
             ),
             (
                 include_str!("../../engine/tests/fixtures/integration_cards/p.jsonl"),
@@ -25901,24 +25906,27 @@ mod game_submission_tests {
         }
         let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
         let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
-        let result =
-            tokio::time::timeout(Duration::from_secs(10), async {
+        for (name, set, collector, submitted, admitted) in [
+            ("Island", "fic", "479", "chocobo_track", "chocobo_track"),
+            ("Plains", "m21", "260", "future-treatment", "standard"),
+        ] {
+            let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let mut host = connect_and_hello(url.clone()).await;
                 let deck: DeckData = serde_json::from_value(json!({
-                    "main_deck": vec!["Plains"; 99],
+                    "main_deck": vec![name; 99],
                     "commander": [commander],
                     "printings": [
                         {"section":"commander", "name":commander, "count":1,
-                         "printing":{"set_code":"chk","collector_number":"19","finish":{"foil":"standard"}}},
-                        {"section":"main_deck", "name":"Plains", "count":99,
-                         "printing":{"set_code":"m21","collector_number":"260","finish":{"foil":"standard"}}}
+                         "printing":{"set_code":"dom","collector_number":"202","finish":{"foil":"standard"}}},
+                        {"section":"main_deck", "name":name, "count":99,
+                         "printing":{"set_code":set,"collector_number":collector,"finish":{"foil":submitted}}}
                     ],
                 }))
                 .unwrap();
-                let mut commander_art = CardPrinting::owner("chk", "19");
+                let mut commander_art = CardPrinting::owner("dom", "202");
                 commander_art.finish = Some(json!({"foil":"standard"}));
-                let mut main_art = CardPrinting::owner("m21", "260");
-                main_art.finish = Some(json!({"foil":"standard"}));
+                let mut main_art = CardPrinting::owner(set, collector);
+                main_art.finish = Some(json!({"foil":admitted}));
                 let (game_code, player_token, full_key) = create_started_ai_game(
                     &mut host,
                     None,
@@ -25952,7 +25960,7 @@ mod game_submission_tests {
                     }
                 }
 
-                let mut current = connect_and_hello(url).await;
+                let mut current = connect_and_hello(url.clone()).await;
                 send_test_message(
                     &mut current,
                     &ClientMessage::Reconnect {
@@ -25964,7 +25972,46 @@ mod game_submission_tests {
                 )
                 .await;
                 loop {
-                    match recv_server_message(&mut current).await {
+                    let frame = current
+                        .next()
+                        .await
+                        .expect("reconnect message")
+                        .expect("reconnect frame");
+                    let WsMessage::Text(text) = frame else {
+                        panic!("expected JSON reconnect frame, got {frame:?}");
+                    };
+                    let raw: Value = serde_json::from_str(&text).expect("reconnect JSON");
+                    if raw["type"] == "GameStarted" {
+                        let state = &raw["data"]["state"];
+                        let objects = state["objects"].as_object().expect("wire objects");
+                        let commander_object = objects
+                            .values()
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == commander)
+                            .expect("visible commander");
+                        let hand = state["players"][0]["hand"].as_array().expect("wire hand");
+                        let main_object = hand
+                            .iter()
+                            .filter_map(|id| objects.get(&id.to_string()))
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == name)
+                            .expect("visible main-deck card in the reconnecting player's hand");
+                        for (object, printing) in [
+                            (commander_object, &commander_art),
+                            (main_object, &main_art),
+                        ] {
+                            let wire = &object["printing"];
+                            assert_eq!(wire["set_code"], printing.set_code);
+                            assert_eq!(wire["collector_number"], printing.collector_number);
+                            let expected = printing.finish.as_ref().expect("fixture finish");
+                            assert_eq!(wire.get("finish"), Some(expected), "{}", object["name"]);
+                            assert_eq!(
+                                wire.get("resolved_finish"),
+                                Some(expected),
+                                "{}",
+                                object["name"]
+                            );
+                        }
+                    }
+                    match serde_json::from_str::<ServerMessage>(&text).expect("reconnect message") {
                         ServerMessage::GameStarted {
                             state, your_player, ..
                         } => {
@@ -25973,7 +26020,7 @@ mod game_submission_tests {
                                 .objects
                                 .values()
                                 .filter(|object| object.owner == your_player);
-                            assert!(visible.any(|object| object.name == "Plains"
+                            assert!(visible.any(|object| object.name == name
                                 && object.printing.get().as_deref() == Some(&main_art)));
                             break;
                         }
@@ -25985,8 +26032,9 @@ mod game_submission_tests {
                 }
             })
             .await;
+            result.expect("Full WebSocket construction and projection timed out");
+        }
         server.abort();
-        result.expect("Full WebSocket construction and projection timed out");
     }
 
     #[tokio::test]
