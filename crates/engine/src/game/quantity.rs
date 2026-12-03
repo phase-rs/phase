@@ -3485,7 +3485,23 @@ fn entered_object_perturbs_quantity_ref(
         // `Or` contributes 4). The upgrade is a plain `=> true` if either divergence
         // case becomes reachable.
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
-            matches_target_filter(state, entered.id, filter, ctx)
+            // CR 611.3a + CR 613.4c: a population relative to the RECIPIENT's
+            // characteristics ("each other creature that shares a creature type
+            // with it" — Coat of Arms) is read per recipient, so the source-only
+            // `ctx` cannot answer whether the entrant joins it. The entrant
+            // perturbs the magnitude iff it matches the filter for SOME existing
+            // recipient; probing each battlefield object as the recipient is a
+            // safe over-approximation (a non-recipient that happens to match only
+            // schedules a full pass) that never under-escalates. Population-identity
+            // reads (`Another`) and recipient-independent filters keep the direct
+            // probe, which already answers correctly for them.
+            if filter_recipient_read(filter) == RecipientRead::Characteristics {
+                state.battlefield.iter().any(|&recipient| {
+                    matches_target_filter(state, entered.id, filter, &ctx.with_recipient(recipient))
+                })
+            } else {
+                matches_target_filter(state, entered.id, filter, ctx)
+            }
         }
         QuantityRef::DistinctCardTypes { source }
         | QuantityRef::SharedCardTypes { source }
@@ -7638,36 +7654,28 @@ fn resolve_ref(
         QuantityRef::AdditionalCostPaymentCountFor {
             origin,
             origin_ordinal,
-        } => ctx
-            .trigger_source
-            .as_ref()
-            .filter(|_| ctx.entering.is_none())
-            .map(|source| {
-                let payments = source.source_read(state).additional_cost_payments();
-                let count = origin_ordinal.map_or_else(
-                    || {
-                        crate::types::ability::additional_cost_instance_payment_count(
-                            &payments, *origin,
-                        )
-                    },
-                    |ordinal| {
-                        crate::types::ability::additional_cost_instance_payment_count_for_ordinal(
-                            &payments, *origin, ordinal,
-                        )
-                    },
-                );
-                u32_to_i32_saturating(count)
-            })
-            .or_else(|| {
-                state.objects.get(&ctx.self_object()).map(|object| {
-                    let count = origin_ordinal.map_or_else(
-                        || object.instance_payment_count(*origin),
-                        |ordinal| object.instance_payment_count_for_ordinal(*origin, ordinal),
-                    );
-                    u32_to_i32_saturating(count)
+            measure,
+        } => {
+            let read = |payments: &[crate::types::ability::AdditionalCostInstancePayment]| {
+                u32_to_i32_saturating(crate::types::ability::measure_additional_cost_payments(
+                    payments,
+                    *origin,
+                    *origin_ordinal,
+                    *measure,
+                ))
+            };
+            ctx.trigger_source
+                .as_ref()
+                .filter(|_| ctx.entering.is_none())
+                .map(|source| read(&source.source_read(state).additional_cost_payments()))
+                .or_else(|| {
+                    state
+                        .objects
+                        .get(&ctx.self_object())
+                        .map(|object| read(&object.additional_cost_payments))
                 })
-            })
-            .unwrap_or(0),
+                .unwrap_or(0)
+        }
         QuantityRef::ConvokedCreatureCount => ctx
             .trigger_source
             .as_ref()

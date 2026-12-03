@@ -40,6 +40,71 @@ fn forward_result_search_attach_host(
     resolve_forward_result_search_attach_host(state, ability)
 }
 
+/// CR 303.4f + CR 303.4i: the attach host an untargeted resolution-time pick
+/// ("return/put an Aura card ... onto the battlefield attached to <host>")
+/// delivers with the chosen card's entry. The single entry for every pick
+/// route: the single-eligible and random shortcuts, and the multi-candidate
+/// `EffectZoneChoice` pause, which parks this answer on its own continuation
+/// frame ([`take_paused_pick_attach_host`] reads it back at the answer).
+///
+/// A host the effect determines (a context reference: `SelfRef`,
+/// `ParentTarget`, `Controller`, ...) is specified: when it binds, CR 303.4i
+/// judges whether the Aura can legally enchant it. A reference that binds
+/// nothing returns `None`, like an unnamed host, and one that now names a new
+/// object (CR 400.7) is not detected; CR 303.4i's undefined host is #11713.
+/// A host filter that claims a target slot (`Typed`, `Or`,
+/// `Player`) is a described host on this route, as in Storm Herald's "return
+/// any number of Aura cards from your graveyard to the battlefield attached to
+/// creatures you control": the effect does not specify the object, so the
+/// Aura's controller chooses one as it enters (CR 303.4f), and the slot the
+/// trigger announced never stands in for that choice. A host installed by an
+/// enclosing search or continuation drain is that authority's specified host
+/// and is delivered unchanged.
+pub(crate) fn untargeted_pick_attach_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    let described_host = state.resolving_continuation_attach_host.is_none()
+        && ability.forward_result
+        && ability.sub_ability.as_ref().is_some_and(|sub| {
+            matches!(
+                &sub.effect,
+                Effect::Attach { target, .. }
+                    if crate::types::ability::attach_host_filter_needs_target_slot(target)
+            )
+        });
+    if described_host {
+        return None;
+    }
+    forward_result_search_attach_host(state, ability)
+}
+
+/// CR 303.4i + CR 608.2c: take the host a paused untargeted pick by
+/// `source_id` parked on its own continuation frame, at the `EffectZoneChoice`
+/// answer. The frame is the pick's when its chain head carries the pick's
+/// forwarded-result marker: a pick that owns a host is parked as its own frame
+/// and never merged into, and a pick without one is never merged into a frame
+/// that carries another authority's host, so the marker alone identifies it.
+/// Taking it (one-shot) leaves nothing for the tail's drain to install, so the
+/// consumed host cannot reach a later instruction.
+pub(crate) fn take_paused_pick_attach_host(
+    state: &mut GameState,
+    source_id: ObjectId,
+) -> Option<AttachTarget> {
+    let frame = state.ability_continuation_at_top_or_parent_mut()?;
+    let owns_frame = frame
+        .pending
+        .chain
+        .context
+        .pending_forwarded_zone_result
+        .as_ref()
+        .is_some_and(|marker| marker.producer == source_id);
+    if !owns_frame {
+        return None;
+    }
+    frame.pending.search_attach_host.take()
+}
+
 fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef] {
     // CR 601.2c: Deferred search put-steps assign the attach-host target onto
     // the `forward_result` Attach sub, not the ChangeZone head that carries
@@ -1614,6 +1679,11 @@ pub(super) fn resolve_with_arrivals(
     // `EffectZoneChoice` round-trip, the iteration ctx and its pauses).
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
     let library_placement = member_library_placement(dest_zone, None, library_shuffle);
+    // CR 303.4f + CR 303.4i: the attach host the untargeted resolution-time
+    // pick delivers with its entry, resolved once here for both shortcuts (the
+    // multi-candidate pause parks the same authority's answer on its own
+    // continuation frame, `effects::resolve_chain_body`).
+    let pick_attach_host = untargeted_pick_attach_host(state, ability);
 
     let completed_result = |count| {
         super::this_way_cause_for_zone(dest_zone)
@@ -2038,7 +2108,9 @@ pub(super) fn resolve_with_arrivals(
                 track_exiled_by_source,
                 library_placement.clone(),
                 library_shuffle,
-                None,
+                // CR 303.4i: the host the effect specifies, if any (the
+                // described-host rule of `untargeted_pick_attach_host`).
+                pick_attach_host,
                 // CR 610.3: the return duration remains relative to the resolving
                 // controller, independently of the subject performing the move.
                 Some(ability.controller),
@@ -2132,7 +2204,9 @@ pub(super) fn resolve_with_arrivals(
                 track_exiled_by_source,
                 library_placement.clone(),
                 library_shuffle,
-                None,
+                // CR 303.4i: the host the effect specifies, if any (the
+                // described-host rule of `untargeted_pick_attach_host`).
+                pick_attach_host,
                 // CR 610.3: the return duration remains relative to the resolving
                 // controller, independently of the subject performing the move.
                 Some(ability.controller),
@@ -18509,5 +18583,93 @@ mod exile_card_population_tests {
             Some(vec![Zone::Graveyard]),
             "the reader finds the component and routes to its zone"
         );
+    }
+}
+
+/// CR 303.4i + CR 608.2c: the take side of a paused untargeted pick's host
+/// carrier. No card text is exercised here: these pin the marker gate the
+/// integration rows in `aura_explicit_host_entry_legality.rs` drive end to end.
+/// Nearest printed card: Liberated Livestock ("For each of those tokens, you may
+/// put an Aura card from your hand and/or graveyard onto the battlefield
+/// attached to it."), whose end-to-end rows (RS1-RS4 in
+/// `liberated_livestock_token_run.rs`) run on its parse.
+#[cfg(test)]
+mod paused_pick_attach_host_tests {
+    use super::take_paused_pick_attach_host;
+    use crate::game::game_object::AttachTarget;
+    use crate::types::ability::{
+        Effect, PendingForwardedZoneResult, QuantityExpr, ResolvedAbility, TargetFilter,
+    };
+    use crate::types::game_state::{GameState, PendingContinuation};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::player::PlayerId;
+
+    const PICK: ObjectId = ObjectId(7);
+    const HOST: AttachTarget = AttachTarget::Object(ObjectId(11));
+
+    /// Park a frame whose chain head carries `producer`'s forwarded-result
+    /// marker (none for `None`) and `host`.
+    fn park(state: &mut GameState, producer: Option<ObjectId>, host: Option<AttachTarget>) {
+        let mut chain = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            PICK,
+            PlayerId(0),
+        );
+        chain.context.pending_forwarded_zone_result =
+            producer.map(|producer| PendingForwardedZoneResult {
+                producer,
+                selected: None,
+                group: None,
+            });
+        let mut pending = PendingContinuation::new(Box::new(chain), state);
+        pending.search_attach_host = host;
+        state.park_ability_continuation(pending);
+    }
+
+    fn active_host(state: &GameState) -> Option<AttachTarget> {
+        state
+            .active_ability_continuation()
+            .and_then(|pending| pending.search_attach_host)
+    }
+
+    /// No frame: nothing to take.
+    #[test]
+    fn no_frame_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+    }
+
+    /// A marker naming another producer is not this pick's frame: its host
+    /// is left where it is.
+    #[test]
+    fn another_producers_marker_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, Some(ObjectId(8)), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), Some(HOST));
+    }
+
+    /// A host-carrying frame with no marker belongs to another authority (a
+    /// search continuation): never taken by a pick's answer.
+    #[test]
+    fn unmarked_host_carrying_frame_takes_nothing() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, None, Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), Some(HOST));
+    }
+
+    /// The pick's own frame: its host is taken once, then is gone.
+    #[test]
+    fn matching_producer_takes_the_host_once() {
+        let mut state = GameState::new_two_player(7);
+        park(&mut state, Some(PICK), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), Some(HOST));
+        assert_eq!(take_paused_pick_attach_host(&mut state, PICK), None);
+        assert_eq!(active_host(&state), None);
     }
 }
