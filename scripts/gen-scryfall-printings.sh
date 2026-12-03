@@ -27,9 +27,9 @@ current_printings() {
   jq -e "$FINISH_METADATA_JQ"'all(.[][]; finish_metadata)' "$1" >/dev/null
 }
 
-current_singletons() {
+valid_singletons() {
   # Match the browser's singleton row schema and require current finish metadata.
-  jq -es "$FINISH_METADATA_JQ"'
+  jq -es --argjson min_rows "$2" "$FINISH_METADATA_JQ"'
     def face:
       type == "object"
       and all(.small, .normal, .art_crop; type == "null" or type == "string")
@@ -40,7 +40,7 @@ current_singletons() {
       and (.frame_effects | string_array) and (.full_art | type == "boolean")
       and (.faces | type == "array" and length > 0 and all(.[]; face))
       and finish_metadata;
-    length == 1 and (.[0] | type == "object" and length > 0 and all(.[]; singleton_row))
+    length == 1 and (.[0] | type == "object" and length >= $min_rows and all(.[]; singleton_row))
   ' "$1" >/dev/null
 }
 
@@ -55,7 +55,8 @@ if [ -f "$OUTPUT" ]; then
 fi
 
 refresh_singletons=1
-if [ -f "$SINGLETONS" ] && current_singletons "$SINGLETONS"; then
+# An empty installed catalog is stale, but a fresh projection can have no singleton rows.
+if [ -f "$SINGLETONS" ] && valid_singletons "$SINGLETONS" 1; then
   refresh_singletons=0
 fi
 if [ "$refresh_printings" = 0 ] && [ "$refresh_singletons" = 0 ]; then
@@ -167,7 +168,7 @@ if [ "$refresh_singletons" = 1 ]; then
   from_entries
 ' "$CARDS_FILE" > "$singleton_candidate"
 
-  current_singletons "$singleton_candidate" || { echo "Invalid $SINGLETONS candidate" >&2; exit 1; }
+  valid_singletons "$singleton_candidate" 0 || { echo "Invalid $SINGLETONS candidate" >&2; exit 1; }
 fi
 
 if [ "$refresh_singletons" = 1 ]; then
