@@ -25641,8 +25641,8 @@ mod stage2_injector_tests {
     /// `mana_abilities.rs::resume_waiting_for`'s restore arm, and
     /// `mana_abilities.rs::finish_mana_root_after_deferred_life_payment`'s restore arm,
     /// plus the grouped-map gate test in `ai_support/mod.rs`'s `#[cfg(test)]` module. None
-    /// mints a prompt: each reconstructs the parked offer verbatim from a
-    /// `ManaAbilityResume::OptionalEffectPayment` root (the `..`-guarded predicates in the
+    /// mints a production prompt: the unpacker reads the live offer, the other three
+    /// production sites restore it verbatim, and the test parks a synthetic one (the `..`-guarded predicates in the
     /// same change — `optional_effect_pays_mana`, `refuse_mana_outside_optional_effect_payment`
     /// — are invisible to this census by construction). The producer multiset is
     /// byte-identical to the previous pin, so no PRODUCER appeared; the partition moved
@@ -25698,14 +25698,15 @@ mod stage2_injector_tests {
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
             (4, 13, 47),
-            "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
-             readers (including the two optional-subject projection reads), and 46 \
+            "the partition, not just the total: four PRODUCTION producers, 13 PRODUCTION \
+             readers (including the two optional-subject projection reads and the four \
+             optional-payment mana-resumption sites), and 47 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
-             `types/game_state.rs`.\n\
+             `types/game_state.rs` and the grouped-map gate test in `ai_support/mod.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
