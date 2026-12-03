@@ -1,4 +1,4 @@
-import { deckEntryKey, type DeckEntry, type ParsedDeck } from "../../../services/deckParser";
+import { deckEntryKey, type ParsedDeck } from "../../../services/deckParser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
