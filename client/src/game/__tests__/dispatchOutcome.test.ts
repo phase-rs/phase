@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, GameAction, SubmitResult } from "../../adapter/types";
+import type { EngineAdapter, EngineSnapshot, GameAction, SubmitResult } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -9,6 +9,7 @@ import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactor
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
+import { clearPromptOverlayState } from "../sessionCleanup";
 
 // Scryfall Oracle: Ob Nixilis, the Fallen (154104b7-4125-4276-8bc7-9a6edfe48cb9).
 const printedText = "Landfall — Whenever a land you control enters, you may have target player lose 3 life. If you do, put three +1/+1 counters on Ob Nixilis.";
@@ -33,6 +34,19 @@ function seed(overrides: Partial<EngineAdapter> = {}) {
     stateHistory: [], turnCheckpoints: [], events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,
   });
   return adapter;
+}
+
+function deferred<T>() {
+  // The client's ES2020 library predates Promise.withResolvers.
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function flushDispatchContinuations() {
+  // Drain the submit/snapshot/checkpoint promise chains without releasing any gate.
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
 let previousAnimationSpeed: number;
@@ -113,6 +127,121 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
     expect(adapter.submitAction).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["in-flight", "queued"] as const)("keeps a decided %s duplicate across same-stack undo", async (stage) => {
+    const gate = deferred<SubmitResult>();
+    const adapter = seed({ submitAction: vi.fn(() => gate.promise) });
+    const firstSettled = vi.fn();
+    const queuedSettled = vi.fn();
+    const duplicateSettled = vi.fn();
+    const first = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+      firstSettled(outcome);
+      return outcome;
+    });
+    const queued = stage === "queued" ? dispatchActionWithOutcome(preference, 0).then((outcome) => {
+      queuedSettled(outcome);
+      return outcome;
+    }) : null;
+    const duplicate = dispatchActionWithOutcome(stage === "queued" ? preference : pass, 0).then((outcome) => {
+      duplicateSettled(outcome);
+      return outcome;
+    });
+    // No await between admission and the boundary: the old forwarding reaction
+    // has not run, but duplicate is already a terminal decision.
+    abandonPendingDispatches({ cause: "undo" });
+    await expect(duplicate).resolves.toEqual({ status: "superseded", cause: "duplicate" });
+    await expect(first).resolves.toEqual({ status: "superseded", cause: "undo" });
+    if (queued) await expect(queued).resolves.toEqual({ status: "superseded", cause: "undo" });
+    expect(duplicateSettled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "duplicate" });
+    expect(firstSettled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "undo" });
+    expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(pass, 0);
+    gate.resolve({ events: [] });
+    await flushDispatchContinuations();
+    expect(duplicateSettled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "duplicate" });
+    expect(firstSettled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "undo" });
+    if (queued) expect(queuedSettled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "undo" });
+    expect(adapter.getSnapshot).not.toHaveBeenCalled();
+    expect(useGameStore.getState().lastCommittedSeq).toBe(0);
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  describe.each(["initial", "dequeued"] as const)("%s completed result", (stage) => {
+    describe.each(["undo", "clear"] as const)("%s before promise forwarding", (boundary) => {
+      it.each(["applied", "stale-commit", "refused"] as const)("retains %s before its observer reaction runs", async (disposition) => {
+        const firstGate = deferred<SubmitResult>();
+        const error = new Error("snapshot transport closed");
+        const staleSeq = nextSnapshotSeq();
+        const newerSnapshot = { state, legalResult: legal, seq: nextSnapshotSeq() };
+        const firstSnapshot = { state, legalResult: legal, seq: nextSnapshotSeq() };
+        const completedSnapshot = {
+          state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }),
+          seq: disposition === "stale-commit" ? staleSeq : nextSnapshotSeq(),
+        };
+        const settled = vi.fn();
+        let observationsAtBoundary = -1;
+        let boundaryRan = false;
+        const scheduleBoundary = () => queueMicrotask(() => {
+          observationsAtBoundary = settled.mock.calls.length;
+          if (boundary === "undo") abandonPendingDispatches({ cause: "undo" });
+          else clearPromptOverlayState();
+          boundaryRan = true;
+        });
+        const submitAction = vi.fn<EngineAdapter["submitAction"]>();
+        const getSnapshot = vi.fn<EngineAdapter["getSnapshot"]>();
+        if (stage === "dequeued") {
+          submitAction.mockReturnValueOnce(firstGate.promise);
+          getSnapshot.mockResolvedValueOnce(firstSnapshot);
+        }
+        submitAction.mockResolvedValue({ events: [] });
+        getSnapshot.mockImplementation(() => {
+          if (disposition === "refused") {
+            // Throw synchronously so the refusal is decided in this stack;
+            // the boundary runs before the caller can forward the rejection.
+            scheduleBoundary();
+            throw error;
+          }
+          return Promise.resolve(completedSnapshot);
+        });
+        const adapter = seed({ submitAction, getSnapshot });
+        if (disposition === "stale-commit") useGameStore.getState().commitEngineSnapshot(newerSnapshot);
+        const commitSnapshot = useGameStore.getState().commitEngineSnapshot;
+        const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot").mockImplementation((snapshot, options) => {
+          const accepted = commitSnapshot(snapshot, options);
+          if (snapshot === completedSnapshot) scheduleBoundary();
+          return accepted;
+        });
+        const first = stage === "dequeued" ? dispatchActionWithOutcome(pass, 0) : null;
+        const action = stage === "dequeued" ? preference : pass;
+        const result = dispatchActionWithOutcome(action, 0).then((outcome) => {
+          settled(outcome);
+          return outcome;
+        });
+        if (first) firstGate.resolve({ events: [] });
+        const expected = disposition === "applied" ? { status: "applied" }
+          : disposition === "refused" ? { status: "refused", error }
+          : { status: "superseded", cause: "stale-commit" };
+        await expect(result).resolves.toEqual(expected);
+        if (first) await expect(first).resolves.toEqual({ status: "applied" });
+        await flushDispatchContinuations();
+        expect(boundaryRan).toBe(true);
+        expect(observationsAtBoundary).toBe(0);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(expected);
+        if (disposition === "refused") {
+          expect(settled.mock.calls[0][0].error).toBe(error);
+          expect(commit).toHaveBeenCalledTimes(stage === "dequeued" ? 1 : 0);
+        } else {
+          expect(commit).toHaveBeenLastCalledWith(completedSnapshot, expect.any(Object));
+        }
+        expect(adapter.submitAction).toHaveBeenCalledTimes(stage === "dequeued" ? 2 : 1);
+        expect(adapter.submitAction).toHaveBeenLastCalledWith(action, 0);
+        expect(useGameStore.getState().gameState).toBe(disposition === "applied" ? choiceState : state);
+        expect(useGameStore.getState().lastCommittedSeq).toBe(disposition === "applied" ? completedSnapshot.seq
+          : stage === "dequeued" ? firstSnapshot.seq : disposition === "stale-commit" ? newerSnapshot.seq : 0);
+        expect(useAppNotificationStore.getState().notification).toBeNull();
+        expect(isDispatchIdle()).toBe(true);
+      });
+    });
+  });
+
   it("reports queue-dropped when the next prompt no longer admits a queued response", async () => {
     let release!: (value: SubmitResult) => void;
     const gate = new Promise<SubmitResult>((resolve) => { release = resolve; });
@@ -137,7 +266,10 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
     const queued = dispatchActionWithOutcome(preference, 0).then((outcome) => { settled.push("queued"); return outcome; });
     abandonPendingDispatches();
     await expect(queued).resolves.toEqual({ status: "superseded", cause: "abandoned" });
+    await expect(first).resolves.toEqual({ status: "superseded", cause: "abandoned" });
+    expect(settled).toEqual(["queued", "first"]);
     release({ events: [] });
+    await flushDispatchContinuations();
     await expect(first).resolves.toEqual({ status: "superseded", cause: "abandoned" });
     expect(settled).toEqual(["queued", "first"]);
     expect(adapter.getSnapshot).not.toHaveBeenCalled();
@@ -168,14 +300,17 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
       abandonPendingDispatches({ cause: "undo" });
       await expect(firstQueued).resolves.toEqual({ status: "superseded", cause: "undo" });
 
+      await expect(first).resolves.toEqual({ status: "superseded", cause: "undo" });
       const second = dispatchActionWithOutcome(pass, 0)
         .then((outcome) => { settled.push("second"); return outcome; });
       const secondQueued = dispatchActionWithOutcome(preference, 0)
         .then((outcome) => { settled.push("second-queued"); return outcome; });
       abandonPendingDispatches();
       await expect(secondQueued).resolves.toEqual({ status: "superseded", cause: "abandoned" });
+      await expect(second).resolves.toEqual({ status: "superseded", cause: "abandoned" });
       finishFirst();
       finishSecond();
+      await flushDispatchContinuations();
 
       await expect(first).resolves.toEqual({ status: "superseded", cause: "undo" });
       await expect(second).resolves.toEqual({ status: "superseded", cause: "abandoned" });
@@ -195,5 +330,156 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
     expect(adapter.submitAction).not.toHaveBeenCalled();
     useGameStore.setState({ pendingUndoId: null });
     await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "applied" });
+  });
+
+  it("keeps a pending-undo admission refusal across an immediate prompt clear", async () => {
+    const adapter = seed();
+    useGameStore.setState({ pendingUndoId: 3 });
+    const settled = vi.fn();
+    const result = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+      settled(outcome);
+      return outcome;
+    });
+    clearPromptOverlayState();
+    await expect(result).resolves.toEqual({ status: "superseded", cause: "undo" });
+    await flushDispatchContinuations();
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "undo" });
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("keeps a spectator admission disposition across an immediate undo boundary", async () => {
+    const adapter = seed();
+    useGameStore.setState({ gameMode: "spectate" });
+    const settled = vi.fn();
+    const result = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+      settled(outcome);
+      return outcome;
+    });
+    abandonPendingDispatches({ cause: "undo" });
+    await expect(result).resolves.toEqual({ status: "superseded", cause: "abandoned" });
+    await flushDispatchContinuations();
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause: "abandoned" });
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  describe.each(["initial submit", "dequeued submit", "snapshot"] as const)("%s suspended", (stage) => {
+    describe.each(["abandoned", "undo"] as const)("%s invalidation", (cause) => {
+      it.each(["resolve", "reject"] as const)("settles before the gate can %s, without disturbing replacement work", async (completion) => {
+        const firstGate = deferred<SubmitResult>();
+        const submitGate = deferred<SubmitResult>();
+        const snapshotGate = deferred<EngineSnapshot>();
+        const replacementGate = deferred<SubmitResult>();
+        const firstSnapshot = { state, legalResult: legal, seq: nextSnapshotSeq() };
+        const oldSnapshot = { state, legalResult: legal, seq: nextSnapshotSeq() };
+        const replacementSnapshot = {
+          state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq(),
+        };
+        const submitAction = vi.fn<EngineAdapter["submitAction"]>();
+        const getSnapshot = vi.fn<EngineAdapter["getSnapshot"]>();
+        if (stage === "dequeued submit") {
+          submitAction.mockReturnValueOnce(firstGate.promise);
+          getSnapshot.mockResolvedValueOnce(firstSnapshot);
+        }
+        submitAction
+          .mockReturnValueOnce(stage === "snapshot" ? Promise.resolve({ events: [] }) : submitGate.promise)
+          .mockReturnValueOnce(replacementGate.promise);
+        if (stage === "snapshot") getSnapshot.mockReturnValueOnce(snapshotGate.promise);
+        getSnapshot.mockResolvedValue(replacementSnapshot);
+        const adapter = seed({ submitAction, getSnapshot });
+        const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
+        const first = stage === "dequeued submit" ? dispatchActionWithOutcome(pass, 0) : null;
+        const activeAction = stage === "dequeued submit" ? preference : pass;
+        const settled = vi.fn();
+        const outcome = dispatchActionWithOutcome(activeAction, 0).then((result) => {
+          settled(result);
+          return result;
+        });
+        if (first) {
+          expect(adapter.submitAction).toHaveBeenCalledTimes(1);
+          firstGate.resolve({ events: [] });
+          await expect(first).resolves.toEqual({ status: "applied" });
+        }
+        await flushDispatchContinuations();
+        const submissionCount = stage === "dequeued submit" ? 2 : 1;
+        expect(adapter.submitAction).toHaveBeenCalledTimes(submissionCount);
+        expect(adapter.submitAction).toHaveBeenLastCalledWith(activeAction, 0);
+        expect(adapter.getSnapshot).toHaveBeenCalledTimes(stage === "initial submit" ? 0 : 1);
+        expect(settled).not.toHaveBeenCalled();
+        expect(isDispatchIdle()).toBe(false);
+        commit.mockClear();
+        const boardBeforeInvalidation = useGameStore.getState().gameState;
+        const seqBeforeInvalidation = useGameStore.getState().lastCommittedSeq;
+        const gateSettled = vi.fn();
+        if (stage === "snapshot") void snapshotGate.promise.then(gateSettled, gateSettled);
+        else void submitGate.promise.then(gateSettled, gateSettled);
+
+        if (cause === "abandoned") clearPromptOverlayState();
+        else abandonPendingDispatches({ cause: "undo" });
+        await expect(outcome).resolves.toEqual({ status: "superseded", cause });
+        expect(gateSettled).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+        expect(commit).not.toHaveBeenCalled();
+        expect(isDispatchIdle()).toBe(true);
+        // A later, different boundary must not rewrite the first cause.
+        abandonPendingDispatches({ cause: cause === "undo" ? "abandoned" : "undo" });
+
+        const replacementSettled = vi.fn();
+        const replacement = dispatchActionWithOutcome(activeAction, 0).then((result) => {
+          replacementSettled(result);
+          return result;
+        });
+        expect(adapter.submitAction).toHaveBeenCalledTimes(submissionCount + 1);
+        const lateError = new Error("late abandoned operation");
+        if (stage === "snapshot") {
+          if (completion === "resolve") snapshotGate.resolve(oldSnapshot);
+          else snapshotGate.reject(lateError);
+        } else if (completion === "resolve") submitGate.resolve({ events: [] });
+        else submitGate.reject(lateError);
+        await flushDispatchContinuations();
+        expect(gateSettled).toHaveBeenCalledOnce();
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+        expect(replacementSettled).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+        expect(useGameStore.getState().gameState).toBe(boardBeforeInvalidation);
+        expect(useGameStore.getState().lastCommittedSeq).toBe(seqBeforeInvalidation);
+        expect(isDispatchIdle()).toBe(false);
+        await expect(dispatchActionWithOutcome(activeAction, 0))
+          .resolves.toEqual({ status: "superseded", cause: "duplicate" });
+        expect(adapter.submitAction).toHaveBeenCalledTimes(submissionCount + 1);
+
+        replacementGate.resolve({ events: [] });
+        await expect(replacement).resolves.toEqual({ status: "applied" });
+        await flushDispatchContinuations();
+        expect(commit).toHaveBeenCalledExactlyOnceWith(replacementSnapshot, expect.any(Object));
+        expect(adapter.getSnapshot).toHaveBeenCalledTimes(stage === "initial submit" ? 1 : 2);
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+        expect(replacementSettled).toHaveBeenCalledExactlyOnceWith({ status: "applied" });
+        expect(useGameStore.getState().gameState).toBe(choiceState);
+        expect(useGameStore.getState().waitingFor).toEqual(choiceState.waiting_for);
+        expect(useGameStore.getState().legalActions).toEqual(replacementSnapshot.legalResult.actions);
+        expect(useGameStore.getState().lastCommittedSeq).toBe(replacementSnapshot.seq);
+        expect(useAppNotificationStore.getState().notification).toBeNull();
+        expect(isDispatchIdle()).toBe(true);
+      });
+    });
+  });
+
+  it.each(["resolve", "reject"] as const)("does not settle an abandoned void dispatch before its submit gate can %s", async (completion) => {
+    const gate = deferred<SubmitResult>();
+    const adapter = seed({ submitAction: vi.fn(() => gate.promise) });
+    const settled = vi.fn();
+    const legacy = dispatchAction(pass, 0).then(settled);
+    clearPromptOverlayState();
+    await flushDispatchContinuations();
+    expect(settled).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+    if (completion === "resolve") gate.resolve({ events: [] });
+    else gate.reject(new Error("late void submit"));
+    await legacy;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(adapter.getSnapshot).not.toHaveBeenCalled();
+    expect(useAppNotificationStore.getState().notification).toBeNull();
   });
 });
