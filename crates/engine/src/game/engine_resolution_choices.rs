@@ -311,6 +311,349 @@ pub(crate) fn settle_owner_library_arrangement_after_departure(
     }
 }
 
+/// Is this node free of independent execution owners? The effect and the
+/// edges are checked separately; an ordinary trigger condition on the saved
+/// head has already been evaluated and is not run again on a decline.
+fn is_direct_optional_sacrifice_node(node: &ResolvedAbility) -> bool {
+    use crate::types::ability::DetachedRemainder;
+
+    node.repeat_for.is_none()
+        && node.repeat_until.is_none()
+        && node.player_scope.is_none()
+        && node.optional_for.is_none()
+        && node.unless_pay.is_none()
+        && node.else_ability.is_none()
+        && node.coin_branches.is_none()
+        && node.modal.is_none()
+        && node.mode_abilities.is_empty()
+        && node.selected_mode_labels.is_empty()
+        && node.modal_instruction_ordinal.is_none()
+        && node.detached_remainder == DetachedRemainder::NoProducer
+        && node.declares_chosen_group.is_none()
+        && node.reads_chosen_group.is_none()
+        && node.declares_return_result.is_none()
+        && node.reads_return_result.is_none()
+        && super::triggers::indicated_action_limit(node).is_none()
+}
+
+/// CR 608.2h: the saved stack root predates resolution-time referent binding.
+/// Admit only reads the root can satisfy without re-running that binder:
+/// fixed amounts, the controller, and the first rider's announced player.
+fn saved_optional_decline_bindings_are_complete(
+    root: &ResolvedAbility,
+    decline: &ResolvedAbility,
+) -> bool {
+    use crate::types::ability::{effect_refs_parent_target, TargetChoiceTiming, TargetFilter};
+    use crate::types::game_state::ChainStep;
+
+    if effects::ability_uses_relative_controller_scoped(root) {
+        return false;
+    }
+    let mut node = decline;
+    loop {
+        let first = std::ptr::eq(node, decline);
+        if !is_direct_optional_sacrifice_node(node)
+            || node.source_id != root.source_id
+            || node.controller != root.controller
+            || node.optional
+            || node.optional_player.is_some()
+            || !node.targets.is_empty()
+            || node_has_stack_target_declaration(node)
+            || node.target_choice_timing == TargetChoiceTiming::Resolution
+            || (!first && node.condition.is_some())
+        {
+            return false;
+        }
+        let target = match &node.effect {
+            Effect::Draw {
+                count: QuantityExpr::Fixed { .. },
+                target,
+            }
+            | Effect::LoseLife {
+                amount: QuantityExpr::Fixed { .. },
+                target: Some(target),
+            } => target,
+            _ => return false,
+        };
+        match target {
+            TargetFilter::Controller => {}
+            TargetFilter::ParentTarget
+                if first
+                    && effects::should_propagate_parent_targets(root, node)
+                    && effect_refs_parent_target(&node.effect) => {}
+            _ => return false,
+        }
+
+        let mut children = node.child_links();
+        match (children.next(), children.next()) {
+            (None, None) => return true,
+            (Some((ChainStep::SubAbility, child)), None) => node = child,
+            _ => return false,
+        }
+    }
+}
+
+/// The saved tail projects to the parked tail by first-node target mirroring
+/// and the recursive accepted stamp. Do not compare unrelated context fields.
+fn parked_optional_sacrifice_tail_matches(
+    root: &ResolvedAbility,
+    mut saved: &ResolvedAbility,
+    mut parked: &ResolvedAbility,
+) -> bool {
+    let inherited = effects::should_propagate_parent_targets(root, saved)
+        .then(|| effects::inherited_parent_occurrences(root, saved));
+    let mut inherited = inherited.as_deref();
+    loop {
+        let same_targets = match inherited.take() {
+            Some(occurrences) => {
+                parked.targets.len() == occurrences.len()
+                    && parked.targets.iter().zip(occurrences).enumerate().all(
+                        |(index, (target, (expected, pin)))| {
+                            target == expected && parked.target_pin_at(index) == *pin
+                        },
+                    )
+            }
+            None => {
+                parked.targets == saved.targets
+                    && (0..saved.targets.len())
+                        .all(|index| parked.target_pin_at(index) == saved.target_pin_at(index))
+            }
+        };
+        if !same_targets
+            || parked.effect != saved.effect
+            || parked.condition != saved.condition
+            || parked.sub_link != saved.sub_link
+            || parked.source_id != saved.source_id
+            || parked.controller != saved.controller
+            || parked.optional
+            || !is_direct_optional_sacrifice_node(parked)
+            || !parked.context.optional_effect_performed
+        {
+            return false;
+        }
+        match (saved.sub_ability.as_deref(), parked.sub_ability.as_deref()) {
+            (None, None) => return true,
+            (Some(next_saved), Some(next_parked)) => {
+                saved = next_saved;
+                parked = next_parked;
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn admitted_direct_optional_sacrifice_root(state: &GameState) -> Option<&ResolvedAbility> {
+    use std::borrow::Cow;
+
+    use crate::types::ability::SubAbilityLink;
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::StackEntryKind;
+
+    let entry = state.resolving_stack_entry.as_ref()?;
+    let StackEntryKind::TriggeredAbility {
+        ability: root,
+        die_result: None,
+        ..
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if !effects::sacrifice::direct_optional_sacrifice_is_admitted(state, root)
+        || root.source_id != entry.source_id
+        || root.controller != entry.controller
+        || !is_direct_optional_sacrifice_node(root)
+        || !state
+            .player_actions_this_way
+            .contains(&(root.controller, PlayerActionKind::AcceptedOptionalEffect))
+        || state.resolution_stack.len() != 1
+        || state.die_result_this_resolution.is_some()
+        || state.payment_transaction.is_some()
+        || state.payment_transaction_replay
+        || !state.resolving_head_payment_origin.is_fresh_choice()
+        || state.resolving_spell_final_part.is_some()
+        || !state.return_result_frames.is_empty()
+        || state.pending_cost_move_resume.is_some()
+        || state.pending_deferred_life_cost_resume.is_some()
+        || state.pending_cast.is_some()
+        || state.pending_replacement.is_some()
+        || state.pending_liminal_entry_resume.is_some()
+        || !state.liminal_entries.is_empty()
+        || state.entering_aura_authority.is_some()
+        || state.pending_token_battlefield_entry.is_some()
+        || state.replacement_may_cost_paused
+        || state.resolving_continuation_attach_host.is_some()
+        || state.resolving_player_scope_tail.is_some()
+        || state.pending_player_scope_choice.is_some()
+        || state.pending_player_scope_unless_payment.is_some()
+        || state.pending_player_scope_unless_punishment.is_some()
+        || state.pending_scoped_library_search.is_some()
+        || state.pending_triggered_mana_resume.is_some()
+        || state.resolving_begin_game_abilities
+        || super::triggers::is_pending_trigger_construction_active(state)
+    {
+        return None;
+    }
+
+    let frame = state.active_ability_continuation_frame()?;
+    let pending = &frame.pending;
+    if pending.parent_kind.is_some()
+        || pending.search_attach_host.is_some()
+        || pending.attachment_choice.is_some()
+        || pending.attachment_remainder.is_some()
+        || pending.player_scope_tail.is_some()
+        || pending.player_scope_queue_end
+        || pending.x_announcement.is_some()
+        || !pending.head_payment_origin.is_fresh_choice()
+        || pending.replacement_action.is_some()
+        || pending.pending_return_result_producer.is_some()
+        || pending
+            .trigger_context
+            .as_ref()
+            .is_some_and(|context| context.die_result.is_some())
+        || frame.choose_zone_trigger_context != pending.trigger_context
+    {
+        return None;
+    }
+
+    let saved = root.sub_ability.as_deref()?;
+    if saved.sub_link != SubAbilityLink::SequentialSibling
+        || !saved
+            .condition
+            .as_ref()
+            .is_some_and(crate::types::ability::AbilityCondition::is_not_optional_effect_performed)
+        || !matches!(
+            effects::optional_decline_branch(state, root),
+            Some(Cow::Borrowed(decline)) if std::ptr::eq(decline, saved)
+        )
+        || !saved_optional_decline_bindings_are_complete(root, saved)
+        || !parked_optional_sacrifice_tail_matches(root, saved, &pending.chain)
+    {
+        return None;
+    }
+
+    Some(root)
+}
+
+fn reconcile_direct_optional_sacrifice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::ResolvingTriggerContext;
+    use crate::types::resolution::OptionalEffectFrame;
+
+    let (Some(root), WaitingFor::EffectZoneChoice { player, .. }) = (
+        admitted_direct_optional_sacrifice_root(state),
+        &state.waiting_for,
+    ) else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    // CR 800.4f: a departed chooser cannot pay, irrespective of the pool.
+    // CR 800.4a + CR 608.2d: for a living chooser, departure can both remove
+    // and restore legal options. Refresh a payable offer, not the decision:
+    // even a pool of exactly the required size needs an answer.
+    if super::players::is_alive(state, *player)
+        && !effects::sacrifice::optional_sacrifice_is_infeasible(state, root)
+    {
+        if let Some(live) = refreshed_direct_optional_sacrifice_cards(state, root) {
+            if let WaitingFor::EffectZoneChoice { player, cards, .. } = &mut state.waiting_for {
+                *cards = live;
+                state.priority_player = *player;
+            }
+        }
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    // CR 118.3 + CR 118.12: a cost that cannot be paid in full takes the
+    // ordinary decline.
+    let ability = Box::new(root.clone());
+    let Some(frame) = state
+        .take_active_ability_continuation()
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let PendingContinuation {
+        trigger_context,
+        trigger_firing,
+        return_result_occurrence,
+        replacement_action,
+        ..
+    } = frame.pending;
+    let (trigger_event, trigger_events, trigger_match_count) = match trigger_context {
+        Some(ResolvingTriggerContext {
+            event,
+            events,
+            match_count,
+            die_result: _,
+        }) => (event, events, match_count),
+        None => (None, Vec::new(), None),
+    };
+    effects::restore_continuation_trigger_firing(state, trigger_firing);
+    state
+        .player_actions_this_way
+        .remove(&(ability.controller, PlayerActionKind::AcceptedOptionalEffect));
+    super::engine_payment_choices::set_active_priority(state);
+    state.push_optional_effect_frame(OptionalEffectFrame {
+        ability,
+        trigger_event,
+        trigger_events,
+        trigger_match_count,
+        return_result_occurrence,
+        replacement_action,
+        parked_poll: None,
+    });
+
+    // CR 608.2n + CR 117.5: the ordinary boundary still owns finalization
+    // and placement. Collect only the answer span that concession won't scan.
+    let answer_start = events.len();
+    let mut answer_events = Vec::new();
+    let waiting = super::engine_payment_choices::handle_optional_effect_choice(
+        state,
+        false,
+        &mut answer_events,
+    )?;
+    events.extend(answer_events);
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(waiting, WaitingFor::Priority { .. })
+    {
+        super::triggers::collect_unclaimed_triggers_into_deferred(
+            state,
+            events,
+            answer_start,
+            None,
+        );
+    }
+    Ok(DepartureSettlement::Settled)
+}
+
+fn refreshed_direct_optional_sacrifice_cards(
+    state: &GameState,
+    root: &ResolvedAbility,
+) -> Option<Vec<ObjectId>> {
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &state.waiting_for else {
+        return None;
+    };
+    let Effect::Sacrifice { target, .. } = &root.effect else {
+        return None;
+    };
+    // Admission binds the original chooser and a typed population, so
+    // neither a tracked-set sentinel nor a scoped-player rebind can apply.
+    let live: Vec<_> =
+        effects::sacrifice::sacrifice_candidates(state, root, target, *player).collect();
+    if *cards == live {
+        return None;
+    }
+    if cards.len() == live.len() {
+        let mut members: HashSet<_> = live.iter().copied().collect();
+        if cards.iter().all(|id| members.remove(id)) {
+            return None;
+        }
+    }
+    Some(live)
+}
+
 /// CR 800.4a + CR 101.4 + CR 608.2m: after a player leaves, continue an open
 /// player-scope sacrifice with the players and objects still in the game:
 /// republish the current chooser's prompt, settle it through this handler, or
@@ -321,6 +664,13 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if state.pending_player_scope_sacrifice_choice.is_none() {
+        return reconcile_direct_optional_sacrifice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        );
+    }
     match effects::reconcile_player_scope_sacrifice(state) {
         effects::PlayerScopeSacrificeReconciliation::Unchanged
         | effects::PlayerScopeSacrificeReconciliation::Retired => {
@@ -1970,6 +2320,72 @@ fn split_rest_pile_or_park(
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
 
+/// CR 701.20e + CR 608.2c: raise a Dig's second keep as a fresh `DigChoice`
+/// over the REMAINDER the first keep left. The remainder pile is fixed (the
+/// kept cards finished leaving before the completion ran); the second
+/// keep's precomputed selectables are intersected with it, and the rest
+/// parameters ride along unchanged so the second prompt's own completion
+/// routes the final rest pile, clears markers, publishes the keep UNION,
+/// and drains the continuation. Its `second_keep` is consumed (`None`),
+/// so the prompts terminate.
+#[allow(clippy::too_many_arguments)]
+fn raise_second_dig_keep_choice(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    source_id: Option<ObjectId>,
+    remainder: Vec<ObjectId>,
+    rest_destination: Zone,
+    rest_remainder: crate::types::ability::DigRestRemainder,
+    rest_order: DigRestOrder,
+    rest_split_top_count: Option<usize>,
+    pending: crate::types::game_state::DigSecondKeepPrompt,
+) -> crate::game::zone_pipeline::BatchMoveResult {
+    let selectable: Vec<ObjectId> = pending
+        .selectable_cards
+        .iter()
+        .filter(|id| remainder.contains(id))
+        .copied()
+        .collect();
+    // CR 609.3 + CR 101.3: clamp like the first prompt — a short remainder
+    // keeps as many as possible (the unbounded `u32::MAX` sentinel keeps
+    // all), never softlocking on an unsatisfiable count.
+    let keep_count = if pending.keep_count == u32::MAX as usize {
+        selectable.len()
+    } else {
+        pending.keep_count.min(selectable.len())
+    };
+    // CR 701.20e + CR 608.2h: the count viewers without private access see —
+    // the printed pending count clamped by the public remainder size; the
+    // remainder size for the unbounded sentinel, which keeps everything
+    // rather than naming a number.
+    let public_keep_count = if pending.keep_count == u32::MAX as usize {
+        Some(remainder.len())
+    } else {
+        Some(pending.keep_count.min(remainder.len()))
+    };
+    state.waiting_for = WaitingFor::DigChoice {
+        player,
+        library_owner: pending.library_owner,
+        cards: remainder,
+        keep_count,
+        public_keep_count,
+        up_to: pending.up_to,
+        selectable_cards: selectable,
+        kept_destination: pending.destination,
+        rest_destination: Some(rest_destination),
+        rest_remainder,
+        rest_split_top_count,
+        rest_order,
+        source_id,
+        enter_tapped: pending.enter_tapped,
+        enters_attacking: pending.enters_attacking,
+        enter_with_counters: pending.enter_with_counters,
+        second_keep: None,
+        prior_kept: pending.prior_kept,
+    };
+    crate::game::zone_pipeline::BatchMoveResult::Done
+}
+
 /// CR 401.2 + CR 401.4 + CR 608.2c: Validate a `DigRestSplitChoice` response.
 ///
 /// The pile is fixed and every card in it is going back into the SAME library,
@@ -3249,6 +3665,7 @@ pub(super) fn handle_resolution_choice(
                             kept_delivery: Default::default(),
                             continuation_targets: Vec::new(),
                             rest_delivery: Default::default(),
+                            second_keep: None,
                         },
                     );
                     return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -3555,6 +3972,7 @@ pub(super) fn handle_resolution_choice(
                                     continuation_targets: Vec::new(),
                                     rest_delivery: Default::default(),
                                     rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                                    second_keep: None,
                                 },
                             );
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -3654,6 +4072,7 @@ pub(super) fn handle_resolution_choice(
                     continuation_targets: Vec::new(),
                     rest_delivery: Default::default(),
                     rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                    second_keep: None,
                 }),
                 events,
             ) {
@@ -3974,6 +4393,7 @@ pub(super) fn handle_resolution_choice(
                 kept_delivery: Default::default(),
                 continuation_targets: Vec::new(),
                 rest_delivery: Default::default(),
+                second_keep: None,
             };
             effects::reveal_until::move_rest_then(
                 state,
@@ -5516,6 +5936,9 @@ pub(super) fn handle_resolution_choice(
                 rest_order,
                 enter_tapped,
                 enters_attacking,
+                enter_with_counters,
+                second_keep,
+                prior_kept,
                 source_id: dig_source_id,
                 ..
             },
@@ -5693,6 +6116,7 @@ pub(super) fn handle_resolution_choice(
                                     kept_delivery: Default::default(),
                                     continuation_targets: Vec::new(),
                                     rest_delivery: Default::default(),
+                                    second_keep: None,
                                 },
                             );
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -5737,9 +6161,17 @@ pub(super) fn handle_resolution_choice(
                             Some(crate::types::ability::ThisWayCause::PutIntoGraveyard),
                         )
                     } else if kept.is_empty() {
-                        (Vec::new(), None)
+                        // CR 608.2c: on a second prompt (`prior_kept` non-empty)
+                        // an all-declined selection still publishes the first
+                        // keep — the effect kept those cards.
+                        (prior_kept.clone(), None)
                     } else {
-                        (kept.clone(), None)
+                        // CR 608.2c: on a second prompt the kept tracked set is
+                        // the UNION of both keeps (disjoint by construction:
+                        // the second prompt selects from the remainder).
+                        let mut set = prior_kept.clone();
+                        set.extend(kept.iter().copied());
+                        (set, None)
                     };
                 let defer_rest_routing = state.active_ability_continuation().is_some_and(|cont| {
                     dig_continuation_needs_full_looked_at_tracked_set(&cont.chain)
@@ -5769,10 +6201,23 @@ pub(super) fn handle_resolution_choice(
                             request.mods.enter_tapped =
                                 crate::types::zones::EtbTapState::from_legacy_bool(enter_tapped);
                             request.mods.enters_attacking = enters_attacking;
+                            // CR 122.6 + CR 614.1c: entry counters ride the
+                            // battlefield entry only — a keep routed elsewhere
+                            // never carries them (the parser only reads the
+                            // tail on battlefield keeps).
+                            request.mods.enter_with_counters = enter_with_counters.clone();
                         }
                         request
                     })
                     .collect();
+                // CR 701.20e + CR 608.2c: a pending second keep rides the kept
+                // delivery into the completion, stamped with this prompt's
+                // settled selection so the second prompt's completion can
+                // publish the UNION of both keeps as this effect's kept set.
+                let carried_second_keep = second_keep.clone().map(|mut pending| {
+                    pending.prior_kept = kept.clone();
+                    pending
+                });
                 crate::game::zone_pipeline::move_objects_simultaneously_then(
                     state,
                     reqs,
@@ -5780,9 +6225,13 @@ pub(super) fn handle_resolution_choice(
                         delivery_stage: crate::types::game_state::DigDeliveryStage::Kept,
                         player,
                         source_id: dig_source_id,
-                        rest_cards: if defer_rest_routing || !rest_remainder.is_route() {
+                        rest_cards: if defer_rest_routing {
                             Vec::new()
                         } else {
+                            // CR 701.20e: the fixed remainder rides along even
+                            // when silent — the completion needs it for a
+                            // second keep; silent piles still route nothing
+                            // (`routes_rest` stays false via `rest_remainder`).
                             unkept
                         },
                         rest_destination: rest_destination.unwrap_or(Zone::Graveyard),
@@ -5813,6 +6262,7 @@ pub(super) fn handle_resolution_choice(
                         ),
                         continuation_targets: kept.clone(),
                         rest_delivery: Default::default(),
+                        second_keep: carried_second_keep,
                     }),
                     events,
                 );
@@ -5845,9 +6295,13 @@ pub(super) fn handle_resolution_choice(
                     Some(crate::types::ability::ThisWayCause::PutIntoGraveyard),
                 )
             } else if kept.is_empty() {
-                (Vec::new(), None)
+                // CR 608.2c: union with the first keep on a second prompt
+                // (see the kept-destination path above).
+                (prior_kept.clone(), None)
             } else {
-                (kept.clone(), None)
+                let mut set = prior_kept.clone();
+                set.extend(kept.iter().copied());
+                (set, None)
             };
             // None => Graveyard; map to a concrete zone so the rest mover
             // (shared with the search-split partition) has a single Zone.
@@ -5895,6 +6349,7 @@ pub(super) fn handle_resolution_choice(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 // CR 401.2 + CR 701.20e: the same Telling Time-class split the
                 // kept-delivery completion applies, for the reveal-only dig
@@ -9910,7 +10365,8 @@ pub(super) fn handle_resolution_choice(
             }
             let events_before_venture = events.len();
             effects::venture::handle_choose_dungeon(state, player, dungeon, events);
-            if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
+            if let Some(waiting_for) =
+                super::engine::begin_pending_trigger_target_selection(state, events)?
             {
                 state.waiting_for = waiting_for.clone();
             }
@@ -9949,7 +10405,8 @@ pub(super) fn handle_resolution_choice(
             }
             let events_before_venture = events.len();
             effects::venture::handle_choose_room(state, player, dungeon, room_index, events);
-            if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)?
+            if let Some(waiting_for) =
+                super::engine::begin_pending_trigger_target_selection(state, events)?
             {
                 state.waiting_for = waiting_for.clone();
             }
@@ -10777,6 +11234,7 @@ fn route_kept_card_or_defer(
                     kept_delivery: Default::default(),
                     continuation_targets: Vec::new(),
                     rest_delivery: Default::default(),
+                    second_keep: None,
                 },
             );
             Some(ResolutionChoiceOutcome::WaitingFor(
@@ -12074,7 +12532,32 @@ pub(crate) fn run_batch_completion(
             kept_delivery,
             continuation_targets,
             rest_delivery,
+            second_keep,
         } => {
+            // CR 701.20e + CR 608.2c: a pending second keep pauses for its own
+            // selection over the REMAINDER the first keep left — before any
+            // rest routing (or silence), mirroring how the rest-split prompt
+            // parks here. The remainder pile is fixed now that the kept cards
+            // finished leaving. The second prompt's own completion owns the
+            // rest tail (routing, markers, publish, continuation); this
+            // completion's tail is abandoned in favor of it — downstream
+            // kept-delivery readers see the written-order-LAST selection,
+            // while the tracked set publishes the UNION of both keeps.
+            if delivery_stage == crate::types::game_state::DigDeliveryStage::Kept {
+                if let Some(pending) = second_keep {
+                    return raise_second_dig_keep_choice(
+                        state,
+                        player,
+                        source_id,
+                        rest_cards,
+                        rest_destination,
+                        rest_remainder,
+                        rest_order,
+                        rest_split_top_count,
+                        *pending,
+                    );
+                }
+            }
             // CR 701.20e: a silent remainder is never moved. The pile is still
             // reported so the drain knows what the instruction covered, but it
             // contributes no card to the rest mover and the arm falls straight
@@ -12112,6 +12595,7 @@ pub(crate) fn run_batch_completion(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 // CR 401.2 + CR 701.20e + CR 608.2c: Telling Time-class
                 // remainder. The pile is fixed now that the kept cards have
@@ -12185,6 +12669,7 @@ pub(crate) fn run_batch_completion(
                         rest_destination,
                     ),
                     rest_remainder,
+                    second_keep: None,
                 };
                 return route_rest_partition_then(
                     state,
@@ -12235,6 +12720,7 @@ pub(crate) fn run_batch_completion(
                     continuation_targets,
                     rest_delivery,
                     rest_remainder,
+                    second_keep: None,
                 };
                 return effects::reveal_until::move_rest_then(
                     state,
@@ -12372,6 +12858,7 @@ pub(crate) fn run_batch_completion(
             destination,
             enter_tapped,
             enters_attacking,
+            enter_with_counters,
         } => {
             crate::game::effects::dig::move_mass_put_all_selected(
                 state,
@@ -12381,6 +12868,7 @@ pub(crate) fn run_batch_completion(
                 destination,
                 enter_tapped,
                 enters_attacking,
+                enter_with_counters,
                 events,
             );
             crate::game::zone_pipeline::BatchMoveResult::Done
@@ -12842,6 +13330,352 @@ mod tests {
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
     use crate::types::resolution::{MultiDrawFrame, ResolutionFrame};
+
+    #[test]
+    fn direct_optional_sacrifice_departure_seam() {
+        use crate::game::scenario::P1;
+        use crate::types::ability::{EffectOutcomeSignal, PlayerFilter, SacrificeSelection};
+        use crate::types::game_state::{ResolvingTriggerContext, StackEntry, StackEntryKind};
+        use crate::types::identifiers::TriggerFiring;
+
+        // Structural probes of the printed Braids III route. Mutations below
+        // alter a saved/parked authority, not a fictional card's Oracle text.
+        #[derive(Debug, Clone, Copy)]
+        enum Leg {
+            Live,
+            DeadChooser,
+            DeadController,
+            ScopedRider,
+            EventRider,
+            WrongTail,
+            ExtraFrame,
+            NoDecline,
+            ScopedHead,
+            BoundSeat,
+            Unannounced,
+            Controller,
+            SelfRef,
+            Referent,
+            NonTrigger,
+            UpTo,
+            Repeat,
+            PayableSameSet,
+            PayableChanged,
+        }
+
+        for leg in [
+            Leg::Live,
+            Leg::DeadChooser,
+            Leg::DeadController,
+            Leg::ScopedRider,
+            Leg::EventRider,
+            Leg::WrongTail,
+            Leg::ExtraFrame,
+            Leg::NoDecline,
+            Leg::ScopedHead,
+            Leg::BoundSeat,
+            Leg::Unannounced,
+            Leg::Controller,
+            Leg::SelfRef,
+            Leg::Referent,
+            Leg::NonTrigger,
+            Leg::UpTo,
+            Leg::Repeat,
+            Leg::PayableSameSet,
+            Leg::PayableChanged,
+        ] {
+            let departed = PlayerId(2);
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            let drawn = scenario.add_spell_to_library_top(P0, "drawn", false).id();
+            let first = scenario.add_creature(P1, "first picker object", 2, 2).id();
+            let second = scenario.add_creature(P1, "second picker object", 2, 2).id();
+            let mut state = scenario.build().state().clone();
+            let absent_source = ObjectId(400);
+            let accepted = (P0, PlayerActionKind::AcceptedOptionalEffect);
+            let other_acceptance = (P1, PlayerActionKind::AcceptedOptionalEffect);
+            let positive = AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            };
+            let mut decline = ResolvedAbility::new(
+                Effect::LoseLife {
+                    amount: QuantityExpr::Fixed { value: 2 },
+                    target: Some(TargetFilter::ParentTarget),
+                },
+                vec![],
+                absent_source,
+                P0,
+            );
+            decline.condition = Some(AbilityCondition::Not {
+                condition: Box::new(positive.clone()),
+            });
+            decline.sub_link = SubAbilityLink::SequentialSibling;
+            decline.sub_ability = Some(Box::new(ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+                vec![],
+                absent_source,
+                P0,
+            )));
+            let mut root = ResolvedAbility::new(
+                Effect::Sacrifice {
+                    target: TargetFilter::Typed(TypedFilter {
+                        type_filters: vec![
+                            TypeFilter::Permanent,
+                            TypeFilter::Non(Box::new(TypeFilter::Land)),
+                        ],
+                        controller: Some(ControllerRef::TargetOpponent),
+                        properties: vec![FilterProp::NonToken],
+                    }),
+                    count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                    min_count: 0,
+                },
+                vec![TargetRef::Player(P1)],
+                absent_source,
+                P0,
+            );
+            root.optional = true;
+            root.optional_player = Some(TargetFilter::Opponent);
+            let mut events = Vec::new();
+            effects::sacrifice::resolve(&mut state, &root, &mut events)
+                .expect("stage the ordinary exact sacrifice picker");
+            assert!(matches!(
+                &state.waiting_for,
+                WaitingFor::EffectZoneChoice { player: P1, count: 1, cards, .. }
+                    if cards.len() == 2 && cards.contains(&first) && cards.contains(&second)
+            ));
+            state.priority_player = P0;
+            state.players[departed.0 as usize].is_eliminated = true;
+            if matches!(leg, Leg::PayableSameSet) {
+                let WaitingFor::EffectZoneChoice { cards, .. } = &mut state.waiting_for else {
+                    unreachable!();
+                };
+                cards.reverse();
+            } else {
+                state.battlefield.retain(|&id| {
+                    id != second && (matches!(leg, Leg::PayableChanged) || id != first)
+                });
+                state.objects.remove(&second);
+                if !matches!(leg, Leg::PayableChanged) {
+                    state.objects.remove(&first);
+                }
+            }
+            state
+                .player_actions_this_way
+                .extend([accepted, other_acceptance]);
+
+            let mut captured = None;
+            match leg {
+                Leg::DeadChooser => state.players[P1.0 as usize].is_eliminated = true,
+                Leg::DeadController => state.players[P0.0 as usize].is_eliminated = true,
+                Leg::ScopedRider | Leg::EventRider => {
+                    let Effect::LoseLife { target, .. } = &mut decline.effect else {
+                        unreachable!();
+                    };
+                    *target = Some(match leg {
+                        Leg::ScopedRider => TargetFilter::ScopedPlayer,
+                        _ => TargetFilter::EventTarget,
+                    });
+                    if matches!(leg, Leg::ScopedRider) {
+                        let event = GameEvent::DamageDealt {
+                            source_id: absent_source,
+                            target: TargetRef::Player(PlayerId(3)),
+                            amount: 1,
+                            is_combat: true,
+                            excess: 0,
+                            source_incarnation: None,
+                            target_incarnation: None,
+                        };
+                        captured = Some(ResolvingTriggerContext {
+                            event: Some(event.clone()),
+                            events: vec![event],
+                            match_count: Some(1),
+                            die_result: None,
+                        });
+                    }
+                }
+                Leg::NoDecline => decline.condition = Some(positive),
+                Leg::ScopedHead => root.player_scope = Some(PlayerFilter::Opponent),
+                Leg::BoundSeat
+                | Leg::Unannounced
+                | Leg::Controller
+                | Leg::SelfRef
+                | Leg::Referent
+                | Leg::UpTo => {
+                    let Effect::Sacrifice { target, count, .. } = &mut root.effect else {
+                        unreachable!();
+                    };
+                    match leg {
+                        Leg::BoundSeat | Leg::Unannounced | Leg::Controller => {
+                            let TargetFilter::Typed(typed) = target else {
+                                unreachable!();
+                            };
+                            typed.controller = Some(match leg {
+                                Leg::BoundSeat => ControllerRef::ScopedPlayer,
+                                Leg::Unannounced => ControllerRef::Opponent,
+                                _ => ControllerRef::You,
+                            });
+                            if matches!(leg, Leg::BoundSeat) {
+                                root.scoped_player = Some(P1);
+                            }
+                        }
+                        Leg::SelfRef => *target = TargetFilter::SelfRef,
+                        Leg::Referent => *target = TargetFilter::ParentTarget,
+                        Leg::UpTo => {
+                            *count = SacrificeSelection::Count(QuantityExpr::UpTo {
+                                max: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            });
+                            let WaitingFor::EffectZoneChoice { up_to, .. } = &mut state.waiting_for
+                            else {
+                                unreachable!();
+                            };
+                            *up_to = true;
+                        }
+                        _ => unreachable!("matched sacrifice-shape legs"),
+                    }
+                }
+                Leg::Repeat => root.repeat_for = Some(QuantityExpr::Fixed { value: 2 }),
+                Leg::Live
+                | Leg::WrongTail
+                | Leg::ExtraFrame
+                | Leg::NonTrigger
+                | Leg::PayableSameSet
+                | Leg::PayableChanged => {}
+            }
+
+            let mut parked = decline.clone();
+            if effects::should_propagate_parent_targets(&root, &decline) {
+                parked.replace_target_occurrences(effects::inherited_parent_occurrences(
+                    &root, &decline,
+                ));
+            }
+            parked.set_optional_effect_performed_recursive(true);
+            root.sub_ability = Some(Box::new(decline));
+            let kind = if matches!(leg, Leg::NonTrigger) {
+                StackEntryKind::ActivatedAbility {
+                    source_id: absent_source,
+                    ability: Box::new(root),
+                }
+            } else {
+                state.resolving_trigger_firing = Some(TriggerFiring::Ordinary);
+                StackEntryKind::TriggeredAbility {
+                    source_id: absent_source,
+                    ability: Box::new(root),
+                    condition: None,
+                    trigger_event: captured.as_ref().and_then(|context| context.event.clone()),
+                    description: None,
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    die_result: None,
+                    provenance: None,
+                }
+            };
+            state.resolving_stack_entry = Some(StackEntry {
+                id: ObjectId(401),
+                source_id: absent_source,
+                controller: P0,
+                kind,
+            });
+            if matches!(leg, Leg::WrongTail) {
+                let Effect::LoseLife { amount, .. } = &mut parked.effect else {
+                    unreachable!();
+                };
+                *amount = QuantityExpr::Fixed { value: 3 };
+            }
+            let mut pending = PendingContinuation::new(Box::new(parked), &state);
+            pending.trigger_context = captured;
+            if matches!(leg, Leg::ExtraFrame) {
+                state.park_ability_continuation(pending.clone());
+            }
+            state.park_ability_continuation(pending);
+            events.push(GameEvent::StackResolved {
+                object_id: ObjectId(999),
+            });
+
+            let mut expected_wait = state.waiting_for.clone();
+            let expected_priority = if matches!(leg, Leg::PayableChanged) {
+                let WaitingFor::EffectZoneChoice { cards, .. } = &mut expected_wait else {
+                    unreachable!();
+                };
+                *cards = vec![first];
+                P1
+            } else {
+                state.priority_player
+            };
+            let before_ledger = state.player_actions_this_way.clone();
+            let before_carrier = state.pending_player_scope_sacrifice_choice.clone();
+            let before_frames = state.resolution_stack.clone();
+            let before_entry = state.resolving_stack_entry.clone();
+            let before_firing = state.resolving_trigger_firing;
+            let before_events = events.clone();
+            let settlement = settle_player_scope_sacrifice_after_departure(
+                &mut state,
+                &mut events,
+                DepartureTriggers::CollectedByDeparture,
+            )
+            .unwrap_or_else(|error| panic!("{leg:?}: {error}"));
+            if matches!(leg, Leg::Live | Leg::DeadChooser) {
+                assert_eq!(settlement, DepartureSettlement::Settled);
+                assert_eq!(state.players[0].life, 20);
+                match leg {
+                    Leg::Live => assert_eq!(state.players[1].life, 18),
+                    Leg::DeadChooser => {
+                        assert_eq!(state.players[1].life, 20);
+                        assert!(!events.iter().any(|event| matches!(
+                            event,
+                            GameEvent::LifeChanged { player_id: P1, .. }
+                        )));
+                    }
+                    _ => unreachable!("settled sacrifice legs"),
+                }
+                assert!(state.players[0].hand.iter().copied().eq([drawn]));
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+                        .count(),
+                    1
+                );
+                assert!(!state.player_actions_this_way.contains(&accepted));
+                assert!(state.player_actions_this_way.contains(&other_acceptance));
+                assert!(state.resolution_stack.is_empty());
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+            } else {
+                assert_eq!(settlement, DepartureSettlement::NotSettled, "{leg:?}");
+                assert_eq!(state.waiting_for, expected_wait, "{leg:?}: prompt");
+                assert_eq!(
+                    state.priority_player, expected_priority,
+                    "{leg:?}: priority"
+                );
+                assert_eq!(
+                    state.player_actions_this_way, before_ledger,
+                    "{leg:?}: acceptance ledger"
+                );
+                assert_eq!(
+                    state.pending_player_scope_sacrifice_choice, before_carrier,
+                    "{leg:?}: carrier"
+                );
+                assert_eq!(
+                    state.resolution_stack, before_frames,
+                    "{leg:?}: continuation"
+                );
+                assert_eq!(
+                    state.resolving_stack_entry, before_entry,
+                    "{leg:?}: trigger"
+                );
+                assert_eq!(
+                    state.resolving_trigger_firing, before_firing,
+                    "{leg:?}: firing"
+                );
+                assert_eq!(events, before_events, "{leg:?}: events");
+            }
+        }
+    }
 
     fn inherited_delivery_frame() -> (GameState, ObjectId, PendingContinuation) {
         use crate::types::counter::CounterType;
@@ -16254,6 +17088,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![black, white],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![black, white],
                 kept_destination: Some(Zone::Library),
@@ -16264,6 +17099,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -16339,6 +17177,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![keep, rest[0], rest[1], rest[2]],
                 kept_destination: Some(Zone::Library),
@@ -16349,6 +17188,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -16381,6 +17223,7 @@ mod tests {
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
                 keep_count: 1,
+                public_keep_count: Some(1),
                 up_to: false,
                 selectable_cards: vec![keep, rest[0], rest[1], rest[2]],
                 kept_destination: Some(Zone::Library),
@@ -16391,6 +17234,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,

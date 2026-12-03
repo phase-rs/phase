@@ -8731,6 +8731,8 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source,
+                enter_with_counters: vec![],
+                second_keep: None,
             }
         }
         fn change_zone(origin: Option<Zone>, destination: Zone, target: TargetFilter) -> Effect {

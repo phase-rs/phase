@@ -57,9 +57,9 @@ use engine::ai_support::{
     with_viewer_actions as engine_with_viewer_actions,
 };
 use engine::database::{CardDatabase, ComboTable};
+use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::interaction::{derive_viewer_interaction, object_action_payloads};
-use engine::game::validate_name_deck_for_format_full;
 use engine::types::action_rejection::{ActionRejection, ActionRejectionCode};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -6425,15 +6425,9 @@ fn ai_seat_setups(
     for (seat, effective) in seats.into_iter().zip(effective_decks) {
         let effective = effective.expect("every unresolved AI seat was assigned a deck");
         if let Some(fc) = format_config {
-            if let Err(reasons) = validate_name_deck_for_format_full(
+            if let Err(reasons) = validate_player_deck_for_format(
                 db,
-                &effective.main_deck,
-                &effective.sideboard,
-                &effective.commander,
-                &effective.companion,
-                &effective.planar_deck,
-                &effective.scheme_deck,
-                &effective.signature_spell,
+                effective.clone().into(),
                 // Constructed play: no draft, no concession.
                 &[],
                 fc,
@@ -13765,15 +13759,9 @@ async fn handle_client_message(
                             )));
                         }
                         // Server-hosted constructed play has no draft set list.
-                        if let Err(reasons) = validate_name_deck_for_format_full(
+                        if let Err(reasons) = validate_player_deck_for_format(
                             &card_db,
-                            &deck.main_deck,
-                            &deck.sideboard,
-                            &deck.commander,
-                            &deck.companion,
-                            &deck.planar_deck,
-                            &deck.scheme_deck,
-                            &deck.signature_spell,
+                            deck.clone().into(),
                             &[],
                             format,
                             Some(match_type),
@@ -20235,6 +20223,10 @@ mod issue_4548_full_create_tests {
     /// Connects to a fresh full-mode server, hellos, sends one AI-seat
     /// settings-create frame under `format`, and returns the first reply.
     async fn ai_create_first_reply(format: engine::types::format::FormatConfig) -> ServerMessage {
+        settings_create_first_reply(ai_create_frame(format)).await
+    }
+
+    async fn settings_create_first_reply(frame: ClientMessage) -> ServerMessage {
         let (url, server, _temp_dir, _game_db) = spawn_full_mode_server().await;
         let result = tokio::time::timeout(Duration::from_secs(2), async {
             let (mut socket, _) = tokio_tungstenite::connect_async(url)
@@ -20245,12 +20237,31 @@ mod issue_4548_full_create_tests {
                 ServerMessage::ServerHello { .. }
             ));
             send_test_message(&mut socket, &hello_frame(), false).await;
-            send_test_message(&mut socket, &ai_create_frame(format), false).await;
+            send_test_message(&mut socket, &frame, false).await;
             recv_server_message(&mut socket).await
         })
         .await;
         server.abort();
         result.expect("create reply must arrive before the timeout")
+    }
+
+    #[tokio::test]
+    async fn supplementary_gate_rejects_a_host_registration_on_an_engine_supplied_seat() {
+        let mut frame = ai_create_frame(engine::types::format::FormatConfig::dandan());
+        let ClientMessage::CreateGameWithSettings { deck, ai_seats, .. } = &mut frame else {
+            unreachable!()
+        };
+        ai_seats.clear();
+        deck.sticker_sheets.push("Unknown sheet".into());
+        let reply = settings_create_first_reply(frame).await;
+        let ServerMessage::Error { code, message } = reply else {
+            panic!("unexpected {reply:?}")
+        };
+        assert_eq!(code, Some(ServerErrorCode::DeckRejected));
+        assert!(
+            message.contains("Sticker sheets: unknown sheet"),
+            "{message}"
+        );
     }
 
     /// `Planechase` with AI seats is refused before deck validation runs.
@@ -30048,6 +30059,39 @@ mod ai_seat_setup_tests {
                 .len(),
             setups[0].resolved.main_deck.len()
         );
+    }
+
+    #[test]
+    fn supplementary_gate_checks_the_configured_ai_deck() {
+        let db = db_with(&["Forest"]);
+        let mut choice = list(&["Forest"; 60]);
+        for legal in [true, false] {
+            if !legal {
+                let DeckChoice::DeckList(deck) = &mut choice else {
+                    unreachable!()
+                };
+                deck.sticker_sheets.push("Unknown sheet".into());
+            }
+            let result = ai_seat_setups(
+                &db,
+                &ComboTable::default(),
+                &[request(Some(choice.clone()), None)],
+                2,
+                Some(&FormatConfig::standard()),
+                MatchType::Bo1,
+                1,
+                AiDeckManifest::bundled(),
+            );
+            if legal {
+                assert_eq!(result.unwrap().len(), 1);
+            } else {
+                let reason = result.unwrap_err();
+                assert!(
+                    reason.contains("seat 1") && reason.contains("Sticker sheets: unknown sheet"),
+                    "{reason}"
+                );
+            }
+        }
     }
 
     #[test]

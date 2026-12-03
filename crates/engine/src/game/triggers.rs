@@ -7,7 +7,7 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AdditionalCostOrigin,
-    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute,
+    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute, CoAttackerScope,
     CommanderOwnership, Comparator, ControllerRef, CopyRetargetPermission, DamageAmountScope,
     DamageAmountThreshold, DamageReceivedGrouping, DelayedAbilityOrigin, DelayedTriggerCondition,
     DurationEvent, Effect, EffectOutcomeSignal, FilterProp, IndicatedActionLimit, ModalChoice,
@@ -2338,6 +2338,14 @@ fn occurrence_trigger_events(
                 state,
             )),
             _ => Some(Vec::new()),
+        },
+        // CR 603.2c + CR 508.3a: the attack half of "enters or attacks" is an attack
+        // trigger — one declaration naming several attackers fires once per admitted
+        // attacker, each firing narrowed so an event anaphor ("it") binds that attacker.
+        // CR 603.6a: the enters half fires once on its own zone-change event (`None`).
+        TriggerMode::EntersOrAttacks => match event {
+            GameEvent::AttackersDeclared { .. } => return attack_occurrences(),
+            _ => None,
         },
         TriggerMode::YouAttack if ability.has_event_source_force_block_recursive() => {
             let matching = m::matching_you_attack_pairs(event, trig_def, source_context, state);
@@ -10775,6 +10783,9 @@ fn collect_target_lock_side_effects(state: &mut GameState, events_out: &[GameEve
 /// CR 601.2c + CR 603.3d + CR 700.13: which collector owns the target-lock span
 /// (`BecomesTarget`, `CrimeCommitted`) a triggered ability's construction finisher
 /// emits. Each caller of the finisher passes it statically; it is never stored.
+/// The mode-choice park of a targeted modal trigger (`queue_mode_choice_span`)
+/// takes the same owner: it always joins the placement process under way, but
+/// only a `Finisher` collects the dilemma event there (CR 603.2 + CR 603.3b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConstructionSpanOwner {
     /// The finisher runs at an action seam (`SelectTargets`, `ChooseTarget`,
@@ -10921,11 +10932,44 @@ pub(crate) fn queue_construction_span(
         ConstructionSpanOwner::Finisher => {
             // CR 603.3b + CR 603.12: the abilities that triggered earlier in the resolution this finisher's ability was put on the stack in are queued by now; they belong to its process, not to what its own targeting triggers. Only the first ability a resolution puts on the stack does this.
             join_mid_resolution_triggers_to_process(state);
-            let contexts = collect_pending_triggers(state, &events[start.min(events.len())..]);
-            claim_events_for_ordinary_collection(state, events, start);
-            queue_parked_trigger_contexts(state, contexts, DeferredTriggerBatchOrigin::Ordinary);
+            collect_claim_and_queue_span(state, events, start);
         }
     }
+}
+
+/// CR 603.2 + CR 603.2c: match `events[start..]`, claim the range for the ordinary collectors so no later collection takes it again, and queue what it triggered as Ordinary contexts.
+fn collect_claim_and_queue_span(state: &mut GameState, events: &[GameEvent], start: usize) {
+    let contexts = collect_pending_triggers(state, &events[start.min(events.len())..]);
+    claim_events_for_ordinary_collection(state, events, start);
+    queue_parked_trigger_contexts(state, contexts, DeferredTriggerBatchOrigin::Ordinary);
+}
+
+/// CR 603.2 + CR 603.3b: the mode choice of a modal triggered ability whose
+/// target prompt is still open is the dilemma. The placement process under
+/// way is joined here for both owners, so the observer queued here stays
+/// Fresh and waits for the next repetition of the process. Only a `Finisher`
+/// collects and queues the event; for an `EnclosingWindow` the dispatch window
+/// collects it from the buffer, as it does for the no-target random path.
+pub(crate) fn queue_mode_choice_span(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+    owner: ConstructionSpanOwner,
+) {
+    join_mid_resolution_triggers_to_process(state);
+    match owner {
+        ConstructionSpanOwner::EnclosingWindow => {}
+        ConstructionSpanOwner::Finisher => collect_claim_and_queue_span(state, events, start),
+    }
+}
+
+/// CR 603.2 + CR 603.2c + CR 603.3b: the finisher span of a trigger whose dilemma observers were already matched, and the placement process already joined, at its mode choice (`queue_mode_choice_span`). It collects and queues the finisher's own events and does not join again: a second join would mark the observer queued at the mode choice as a member of the process under way.
+pub(crate) fn queue_resumed_construction_span(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+) {
+    collect_claim_and_queue_span(state, events, start);
 }
 
 /// CR 603.2 + CR 603.2c: the one collection that admits
@@ -10962,24 +11006,28 @@ fn collect_dispatch_side_effects_into_deferred(state: &mut GameState, events: &[
 /// they reach the stack once the active `pending_trigger` is resolved by
 /// its dispatcher. Without this, every queued trigger after the first
 /// input-requiring one would be silently dropped (issue #416).
-fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTriggerContext>) {
-    let mut events_out = Vec::new();
-    let mut iter = pending.into_iter();
-    while let Some(trigger_context) = iter.next() {
-        let events_before = events_out.len();
-        if dispatch_pending_trigger_context_with_origin(state, trigger_context, &mut events_out)
-            .paused()
-        {
-            collect_target_lock_side_effects(state, &events_out, events_before);
-            // Active trigger paused on player input. Stash the remaining
-            // contexts to be drained by `drain_deferred_trigger_queue` after
-            // the active trigger is finalized.
-            state.deferred_triggers.extend(iter);
-            return;
+fn dispatch_collected_triggers(
+    state: &mut GameState,
+    pending: Vec<PendingTriggerContext>,
+    events: &mut Vec<GameEvent>,
+) {
+    drain_on_action_buffer(state, events, |state, events| {
+        let mut iter = pending.into_iter();
+        while let Some(trigger_context) = iter.next() {
+            let events_before = events.len();
+            if dispatch_pending_trigger_context_with_origin(state, trigger_context, events).paused()
+            {
+                collect_target_lock_side_effects(state, events, events_before);
+                // Active trigger paused on player input. Stash the remaining
+                // contexts to be drained by `drain_deferred_trigger_queue` after
+                // the active trigger is finalized.
+                state.deferred_triggers.extend(iter);
+                return;
+            }
+            collect_target_lock_side_effects(state, events, events_before);
         }
-        collect_target_lock_side_effects(state, &events_out, events_before);
-    }
-    let _ = drain_deferred_triggers_after_trigger_construction(state, &mut events_out);
+        let _ = drain_deferred_triggers_after_trigger_construction(state, events);
+    });
 }
 
 /// Clear the transient `mana_spent_to_cast` boolean on all objects after
@@ -12246,6 +12294,7 @@ pub(crate) fn is_valid_permutation(order: &[usize], len: usize) -> bool {
 pub(crate) fn handle_order_triggers(
     state: &mut GameState,
     order: Vec<usize>,
+    events: &mut Vec<GameEvent>,
 ) -> Result<crate::types::game_state::WaitingFor, super::engine::EngineError> {
     use crate::types::game_state::WaitingFor;
 
@@ -12337,7 +12386,7 @@ pub(crate) fn handle_order_triggers(
         .into_iter()
         .flat_map(|g| g.triggers)
         .collect();
-    dispatch_collected_triggers(state, pending);
+    dispatch_collected_triggers(state, pending, events);
 
     // After dispatch, `state.pending_trigger` and/or `state.waiting_for` may
     // have been set by `dispatch_pending_trigger_context` (target-selection,
@@ -12349,7 +12398,7 @@ pub(crate) fn handle_order_triggers(
             WaitingFor::DistributeAmong { .. } | WaitingFor::TriggerTargetSelection { .. }
         )
     {
-        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state)? {
+        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state, events)? {
             return Ok(wf);
         }
     }
@@ -12562,6 +12611,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -15964,9 +16014,10 @@ fn dispatch_pending_trigger_context_core(
             state.pending_trigger_firing = Some(firing);
             state.pending_trigger_entry = Some(entry_id);
 
-            // CR 700.2b (override) + CR 701.9b (analogous): "choose ... at random"
-            // (Cult of Skaro). The game — not `chooser` — picks the mode(s), so
-            // resolve them immediately via `state.rng` instead of pausing on
+            // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you
+            // choose a mode at random", so the controller is the mode chooser
+            // and the draw faces a dilemma. Draw it
+            // immediately via `state.rng` instead of pausing on
             // `AbilityModeChoice`. Mirrors the `TargetSelectionMode::Random`
             // short-circuit used for targets below.
             if modal_for_player.selection.is_random() {
@@ -16922,7 +16973,9 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // only waiting-state-agnostic entries are
     // concession/elimination and debug actions, which is why `elimination.rs`
     // clears that recipient alongside the construction cursors it already
-    // clears.
+    // clears — and, when the drop's own settled-batch drain surfaces another
+    // censused construction prompt from the same queue, re-installs the owed
+    // seat only for that prompt.
     if state.pending_triggered_mana_resume.is_some() {
         return false;
     }
@@ -17130,24 +17183,26 @@ pub(crate) fn drain_deferred_triggers_after_stack_object_announcement(
     // it here blocks the exact drain this helper exists to perform: the
     // additional-sacrifice cast that pauses on `TargetSelection` (whose
     // `CostResume::Spell` carries the cast inline) still holds that stale wait
-    // when `casting_targets` finalizes the announcement and calls in, so the
-    // cost-sacrifice observers stay parked behind the announced spell forever.
+    // when its action's settlement pass runs, so the cost-sacrifice observers
+    // would stay parked behind the announced spell forever.
     //
     // Every post-announcement boundary already excludes an inline carrier
     // STRUCTURALLY, which is why dropping the read loses no protection:
     //
-    //   * the `casting_costs`/`casting_targets` wrapper returns early unless the
-    //     wait it is ABOUT to install is `Priority`, and a `Priority` wait
-    //     carries no cast by construction;
-    //   * `engine_priority`'s post-action call sits behind
-    //     `settle_pending_resolution_completion`, which itself requires
-    //     `state.waiting_for` to be `Priority`;
+    //   * the settlement pass
+    //     (`engine_priority::run_post_action_pipeline_after_announcement` and
+    //     the ordinary/settled wrappers beside it) runs only from the reducer's
+    //     `Priority` block or a direct-return arm whose produced wait is
+    //     `Priority`, and a `Priority` wait carries no cast by construction;
+    //     completion itself no longer drains (CR 603.3b + 117.3c);
     //   * the copy-announcement callers (`engine.rs` copy-target choice,
     //     `effects/copy_spell.rs`) drain for a COPY, which is put on the stack
     //     without being cast, so no announcement is in flight;
     //   * `drain_deferred_triggers_after_trigger_construction` runs after a
     //     TRIGGER finished construction; a cast paused around it lives in the
-    //     external `pending_cast` carrier this function does read.
+    //     external `pending_cast` carrier this function does read;
+    //   * `elimination::drain_or_clear_deferred_triggers_after_elimination`
+    //     runs only after the departed player's carriers were abandoned.
     //
     // The live discriminator for this placement is
     // `casting_costs::tests::cost_paid_multi_sacrifice_kicker_paused_under_observes`:
@@ -17218,10 +17273,11 @@ pub(crate) fn drain_deferred_triggers_after_trigger_construction(
 /// player is not the active player. CR 117.3b + CR 117.5: likewise record the
 /// active player a resolution completed in the same pass hands priority to.
 ///
-/// The recipient is installed only from the settled-Priority convergence core's
-/// own exhaustively validated `WaitingFor::Priority { player }`, or from the
+/// The recipient is installed from the settled-Priority convergence core's own
+/// exhaustively validated `WaitingFor::Priority { player }`, from the
 /// synchronized wait of an exact carrier that core just retired (past a player
-/// who has since left the game, CR 800.4j), before any
+/// who has since left the game, CR 800.4j), or for the ordinary pass of a
+/// priority-window action taken by a non-active player (CR 117.3c), before any
 /// ordered or singleton construction step can pause. Reinstalling the same
 /// player is idempotent; observing a *different* player while the field is live
 /// is an internal invariant error. The one carved-out rewrite is
@@ -17238,6 +17294,31 @@ pub(crate) fn preserve_trigger_construction_priority_recipient(
         "a second settled batch installed a different construction priority recipient",
     );
     state.pending_trigger_construction_priority_recipient = Some(player);
+}
+
+/// CR 117.3c + CR 603.3b: an inline ordering prompt preempted a completed
+/// announcement's own Priority. Install the announcer as the construction
+/// recipient before returning the prompt, so the ordering answer's finisher
+/// drains the announcement's deferred tail and hands the announcer priority.
+/// No-op when the stashed resume is not that announcer's Priority (the
+/// announcement is still mid-payment, or this prompt is not a completion's).
+pub(crate) fn retain_announcement_recipient_across_order_prompt(
+    state: &mut GameState,
+    announcer: Option<PlayerId>,
+    resume: &crate::types::game_state::WaitingFor,
+) {
+    let (
+        Some(player),
+        crate::types::game_state::WaitingFor::Priority {
+            player: resume_player,
+        },
+    ) = (announcer, resume)
+    else {
+        return;
+    };
+    if *resume_player == player {
+        preserve_trigger_construction_priority_recipient(state, player);
+    }
 }
 
 /// The closed census of trigger-construction prompts that may be returned to a
@@ -17267,6 +17348,91 @@ pub(super) fn is_trigger_construction_prompt(
     )
 }
 
+/// CR 117.3c: whether this wait is a protocol prompt the settlement pass
+/// substituted for the `Priority` it was about to hand out: the finite pre-cast
+/// shortcut offer, a miracle reveal, or a paradigm remaining-offer window.
+/// Each is a priority window for the player it names, so the construction
+/// recipient must not outlive the action. Named narrowing (CR 117.3c): the
+/// owed seat is dropped at these prompts; the answer resumes the prompt's own
+/// player, which need not be the announcer. This is the only class the finisher
+/// consumes: the window is the hand-out for a named player, and retaining the
+/// seat would collide with the differ-player invariant.
+///
+/// `RespondToPrecastCopyShortcut` is deliberately absent: it is produced only by the offer's own answer, never by the pass's terminal
+/// flush, so it cannot reach a finisher seam.
+fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::CastOffer { .. }
+    )
+}
+
+/// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
+/// pass itself opened — a state-based action's paused choice
+/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
+/// replacement's ordering choice (`ReplacementChoice`).
+///
+/// CR 117.5 runs state-based actions before triggers are placed, so at a
+/// state-based-action pause the announcement's batch is NOT yet placed: it is
+/// parked as a `StateBasedActionChoice` and placed by the answering action's
+/// pass. A `ReplacementChoice` pause does not park under that origin (the
+/// batch classifier excludes it); its batch is owned by the pending
+/// replacement or parked under another origin. Either way the pause is the
+/// settlement continuing, not the priority it owes (CR 117.3c), so the owed
+/// seat is RETAINED across it and handed back by the answering action's
+/// settlement (`engine_priority::run_post_action_pipeline_after_settlement_answer`).
+pub(super) fn is_settlement_pass_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ReplacementChoice { .. }
+    )
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: whether `waiting_for` is a pause of the
+/// settlement that owes a priority seat — its own state-based-action or
+/// replacement choice, or a trigger-construction prompt that continues the same
+/// batch. The answering action's settlement is where the seat is handed back.
+pub(super) fn is_settlement_continuation_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
+    is_trigger_construction_prompt(waiting_for) || is_settlement_pass_prompt(waiting_for)
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: settle the seat a departure left behind.
+/// The seat survives every live pause of the same settlement: a bystander's
+/// concession, or the owed player's departure while another player is the
+/// chooser, leaves the prompt (and the re-pointed seat) untouched, and the
+/// answering action's settlement hands it back. Only when the pause is gone
+/// does this act: a `Priority` hand-out receives the re-pointed seat; any other
+/// wait (the pause was replaced by something else) clears the carrier so it
+/// cannot outlive the hand-out. `GameOver` is left to
+/// `retire_finished_game_triggers`. The re-point itself is the engine's CR
+/// 117.3c continuation (`priority_recipient_after_departure`); CR 800.4a
+/// supplies the removal of the leaver's objects and the priority handoff when
+/// the leaver *held* priority, whereas this carrier covers a grant still *owed*
+/// to the leaver.
+pub(crate) fn finish_departed_settlement_seat(state: &mut GameState) {
+    let Some(recipient) = state.pending_trigger_construction_priority_recipient else {
+        return;
+    };
+    if is_settlement_continuation_prompt(&state.waiting_for)
+        || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    {
+        return;
+    }
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.waiting_for = WaitingFor::Priority { player: recipient };
+    }
+    state.pending_trigger_construction_priority_recipient = None;
+}
+
 /// Close out one reducer action that may have been a trigger-construction step.
 ///
 /// This is the single authority that decides whether a construction wait is
@@ -17291,7 +17457,20 @@ pub(super) fn is_trigger_construction_prompt(
 ///    recipient retained, and otherwise consume the recipient and return
 ///    `Priority { player }` — never leaving a durable recipient installed across
 ///    an action that returns ordinary priority.
-/// 4. With a recipient and any other wait shape, this is an invariant error: do
+/// 4. With a recipient and a prompt that IS the priority hand-out this pass was
+///    about to make — the settled `Priority` was replaced by a protocol prompt
+///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) — consume the
+///    recipient and return the prompt (the window is the hand-out for a named
+///    player).
+/// 5. With a recipient and a pause of the settlement itself — a state-based
+///    action or replacement choice (`CommanderZoneChoice`, `ChooseLegend`,
+///    `BattleProtectorChoice`, `ReplacementChoice`) — RETAIN the recipient and
+///    return the prompt unchanged (CR 117.3c + CR 117.5 + CR 704.3: the pause
+///    is the settlement continuing). At a state-based-action pause the batch
+///    is not yet placed (parked as `StateBasedActionChoice`); a
+///    `ReplacementChoice` pause does not park under that origin. The answering
+///    action's settlement consumes the seat.
+/// 6. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
 /// Applied exactly once per reducer action, at the outermost handler return of
@@ -17314,6 +17493,21 @@ pub(crate) fn finish_trigger_construction_action(
     };
 
     if is_trigger_construction_prompt(&produced) {
+        return produced;
+    }
+
+    if is_priority_intercept_prompt(&produced) {
+        state.pending_trigger_construction_priority_recipient = None;
+        return produced;
+    }
+
+    // CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: a state-based-action
+    // or replacement pause is the settlement continuing, not the priority it
+    // owes. CR 117.5 runs state-based actions before the announcement's triggers
+    // are placed, so the seat is still owed; the answering action's settlement is
+    // the next finisher for it. Consuming here handed a non-active caster's seat
+    // to the active player.
+    if is_settlement_pass_prompt(&produced) {
         return produced;
     }
 
@@ -17418,7 +17612,7 @@ fn dispatch_deferred_triggers_in_order(
             ) {
                 return Some(state.waiting_for.clone());
             }
-            return super::engine::begin_pending_trigger_target_selection(state)
+            return super::engine::begin_pending_trigger_target_selection(state, events_out)
                 .ok()
                 .flatten();
         }
@@ -23253,6 +23447,55 @@ fn check_trigger_condition_at(
     )
 }
 
+/// CR 506.5 + CR 506.6 + CR 508.1b: Resolve the attacking creature excluded
+/// from `TriggerCondition::MinCoAttackers` — the narrowed `AttackersDeclared`
+/// event's single attacker for observer triggers, falling back to `source_id`
+/// for self-creature triggers (Training / Battalion).
+fn min_co_attackers_excluded_attacker(
+    source_id: Option<ObjectId>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<ObjectId> {
+    match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacker_ids, .. }) if attacker_ids.len() == 1 => {
+            attacker_ids.first().copied()
+        }
+        _ => source_id,
+    }
+}
+
+/// CR 506.6 + CR 508.1b: Single authority resolving `(combat, excluded_attacker,
+/// excluded_target)` for `CoAttackerScope::SameAttackTarget`. Shared by
+/// `trigger_condition_anchors_resolvable` (polarity-safe fail-closed boundary)
+/// and `evaluate_trigger_condition_with_source` so anchor checking and leaf
+/// evaluation never diverge.
+fn resolve_same_attack_target_anchor<'a>(
+    state: &'a GameState,
+    source_context: Option<&TriggerSourceContext>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<(
+    &'a crate::game::combat::CombatState,
+    ObjectId,
+    crate::game::combat::AttackTarget,
+)> {
+    let combat = state.combat.as_ref()?;
+    let source_id = source_context.map(|source| source.identity.reference.object_id);
+    let excluded_attacker = min_co_attackers_excluded_attacker(source_id, trigger_event)?;
+    let target = match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacks, .. }) => attacks
+            .iter()
+            .find_map(|&(id, t)| (id == excluded_attacker).then_some(t)),
+        _ => None,
+    }
+    .or_else(|| {
+        combat
+            .attackers
+            .iter()
+            .find(|a| a.object_id == excluded_attacker)
+            .map(|a| a.attack_target)
+    })?;
+    Some((combat, excluded_attacker, target))
+}
+
 /// CR 603.4 + CR 109.4 + CR 607.1c: boundary predicate — does every anchored
 /// leaf in this tree have a resolvable anchor?
 ///
@@ -23318,6 +23561,13 @@ fn trigger_condition_anchors_resolvable(
                     ..
                 })
             );
+        }
+        // CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+        // needs active combat and a resolvable `AttackTarget` for the excluded
+        // attacker, or the leaf is unanswerable (never false under `Not`).
+        Some(TriggerConditionAnchor::SameAttackTargetCoAttacker) => {
+            return resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                .is_some();
         }
         None => {}
     }
@@ -23423,46 +23673,73 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
-        // CR 506.5 + CR 508.1m + CR 603.2c: Count co-attackers excluding the
-        // matched attacking creature. Attack matchers narrow ordinary Attacks
-        // trigger events to one attacker; observer triggers (HYDRA
-        // Infiltration) use that event attacker, while source-creature triggers
-        // (Training) fall back to the trigger source.
+        // CR 506.5 + CR 506.6 + CR 508.1m + CR 603.2c: Count co-attackers
+        // excluding the matched attacking creature. Attack matchers narrow
+        // ordinary Attacks trigger events to one attacker; observer triggers
+        // (HYDRA Infiltration, Yuriko, Jiang Yanggu) use that event attacker,
+        // while source-creature triggers (Training) fall back to the trigger
+        // source.
         // CR 702.149a: when `filter` is present, only co-attackers matching it
         // count (e.g. Training's "another creature with power greater than this
         // creature's power"); the filter is resolved with the trigger source as
         // its source object so source-relative comparisons read the source, not
         // the excluded attacker.
-        TriggerCondition::MinCoAttackers { minimum, filter } => {
-            state.combat.as_ref().is_some_and(|combat| {
-                let excluded_attacker = match trigger_event {
-                    Some(GameEvent::AttackersDeclared { attacker_ids, .. })
-                        if attacker_ids.len() == 1 =>
-                    {
-                        attacker_ids.first().copied()
-                    }
-                    _ => source_id,
+        TriggerCondition::MinCoAttackers {
+            minimum,
+            filter,
+            scope,
+        } => {
+            let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
+                FilterContext::from_trigger_source_with_controller(source, controller)
+            });
+            match scope {
+                // CR 506.5 + CR 702.83a + CR 702.149a: Same-controller co-attackers
+                // anywhere in combat.
+                CoAttackerScope::Any => state.combat.as_ref().is_some_and(|combat| {
+                    let excluded_attacker =
+                        min_co_attackers_excluded_attacker(source_id, trigger_event)
+                            .unwrap_or(ObjectId(0));
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && state
+                                    .objects
+                                    .get(&a.object_id)
+                                    .is_some_and(|obj| obj.controller == controller)
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
+                }),
+                // CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+                // attacking the exact same `AttackTarget` (Player vs Planeswalker
+                // vs Battle — never collapsed via `defending_player`), regardless
+                // of controller. Missing combat or target anchor is already
+                // rejected polarity-safely by `trigger_condition_anchors_resolvable`.
+                CoAttackerScope::SameAttackTarget => {
+                    let Some((combat, excluded_attacker, excluded_target)) =
+                        resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                    else {
+                        return false;
+                    };
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && a.attack_target == excluded_target
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
                 }
-                .unwrap_or(ObjectId(0));
-                let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
-                    FilterContext::from_trigger_source_with_controller(source, controller)
-                });
-                let co_attacker_count = combat
-                    .attackers
-                    .iter()
-                    .filter(|a| {
-                        a.object_id != excluded_attacker
-                            && state
-                                .objects
-                                .get(&a.object_id)
-                                .is_some_and(|obj| obj.controller == controller)
-                            && filter.as_ref().is_none_or(|f| {
-                                matches_target_filter(state, a.object_id, f, &filter_context)
-                            })
-                    })
-                    .count();
-                co_attacker_count >= *minimum as usize
-            })
+            }
         }
         // CR 508.1a + CR 508.1b + CR 603.4: Compare the scoped declaration count.
         TriggerCondition::AttackersDeclaredCount {
@@ -25158,6 +25435,10 @@ fn condition_is_attack_event_only(
     condition: &TriggerCondition,
 ) -> bool {
     match condition {
+        // CR 506.5 + CR 506.6 + CR 603.4: Both global "attacks alone" (`Any`)
+        // and "attacks a player alone" (`SameAttackTarget`) are attack-declaration
+        // event qualifiers (not intervening-if clauses) and are stripped before
+        // stack placement so combat mutations before resolution never cancel them.
         TriggerCondition::MinCoAttackers { .. } => matches!(trigger.mode, TriggerMode::Attacks),
         TriggerCondition::Not { condition } => {
             matches!(condition.as_ref(), TriggerCondition::MinCoAttackers { .. })
@@ -29616,6 +29897,7 @@ pub mod tests {
         TriggerCondition::MinCoAttackers {
             minimum: 1,
             filter: None,
+            scope: CoAttackerScope::Any,
         }
     }
 
@@ -29760,6 +30042,281 @@ pub mod tests {
         assert_eq!(
             stack_condition_for_trigger(&non_attacks, &negated),
             Some(negated)
+        );
+    }
+
+    #[test]
+    fn stack_condition_strips_same_attack_target_min_co_attackers_only_for_attacks() {
+        let attacks = make_trigger(TriggerMode::Attacks);
+        let non_attacks = make_trigger(TriggerMode::SpellCast);
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(condition.clone()),
+        };
+
+        // CR 506.6 + CR 603.4: "attacks a player alone" is an attack-declaration
+        // qualifier, never an intervening-if recheck on resolution.
+        assert_eq!(stack_condition_for_trigger(&attacks, &condition), None);
+        assert_eq!(stack_condition_for_trigger(&attacks, &negated), None);
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &condition),
+            Some(condition.clone())
+        );
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &negated),
+            Some(negated)
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 805.10b: `CoAttackerScope::SameAttackTarget`
+    /// compares full `AttackTarget` equality (player vs planeswalker vs battle,
+    /// never collapsing via `defending_player`) and counts co-attackers
+    /// regardless of controller (2HG combined attack declarations and
+    /// opponent-controlled observers).
+    #[test]
+    fn min_co_attackers_same_attack_target_distinguishes_targets_and_multi_controller_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let (mut state, p0_observer) = monarch_setup();
+        let p0_attacker = make_creature(&mut state, PlayerId(0), "P0 Attacker", 2, 2);
+        let p2_attacker = make_creature(&mut state, PlayerId(2), "P2 Teammate Attacker", 2, 2);
+        let p0_other = make_creature(&mut state, PlayerId(0), "P0 Second Attacker", 2, 2);
+        let p1_observer = make_creature(&mut state, PlayerId(1), "P1 Observer", 2, 2);
+        let p1_pw = ObjectId(9001);
+        let p1_battle = ObjectId(9002);
+
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let event_p0_on_p1 = GameEvent::AttackersDeclared {
+            attacker_ids: vec![p0_attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(p0_attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+
+        // 2HG CR 805.10b: P0's creature and P2's creature both attack P1 ->
+        // co-attacker exists regardless of differing controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6 + CR 805.10b: a co-attacker controlled by P2 attacking the same player P1 must count"
+        );
+
+        // Opponent-controlled observer (P1) watching P0's two creatures both
+        // attack P1 -> co-attacker still counts even though observer's controller
+        // differs from both attackers' controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(1),
+                Some(p1_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: opponent-controlled observer must count P0's co-attacker attacking P1"
+        );
+
+        // Distinct AttackTargets with the SAME defending_player (P1's planeswalker
+        // and P1's battle) and another player (P2) must NOT count as co-attackers
+        // of P0's attacker attacking Player(P1).
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Planeswalker(p1_pw), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Battle(p1_battle), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: attackers targeting P1's planeswalker or battle must not count as co-attackers of Player(P1)"
+        );
+
+        // Distinct player target (P2) also does not count.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(2)), PlayerId(2)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: an attacker targeting P2 must not count as a co-attacker of Player(P1)"
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 603.4: an unresolvable same-attack-target
+    /// anchor (missing `state.combat` OR missing `AttackTarget` for the excluded
+    /// attacker) is UNANSWERABLE — it must return `false` in BOTH bare and
+    /// `TriggerCondition::Not` polarities.
+    ///
+    /// Revert-failing: removing `TriggerConditionAnchor::SameAttackTargetCoAttacker`
+    /// causes `Not(MinCoAttackers { scope: SameAttackTarget })` below to invert
+    /// the leaf's `false` into `true` and fail open.
+    #[test]
+    fn unresolvable_same_attack_target_anchor_is_false_in_both_polarities_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let mut state = setup();
+        let observer = make_creature(&mut state, PlayerId(0), "Observer", 2, 2);
+        let attacker = make_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let co_attacker = make_creature(&mut state, PlayerId(0), "Co-Attacker", 2, 2);
+
+        let bare = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(bare.clone()),
+        };
+        let event_with_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+        let event_without_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: Vec::new(),
+            declaration_records: Vec::new(),
+        };
+
+        // Case 1: `state.combat` is None -> unanswerable in BOTH polarities.
+        state.combat = None;
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target)
+            ),
+            "bare SameAttackTarget must be false when state.combat is None"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when state.combat is None"
+        );
+
+        // Case 2: `state.combat` is Some, but excluded attacker's target is
+        // absent from both `event.attacks` and `combat.attackers` -> unanswerable
+        // in BOTH polarities.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "bare SameAttackTarget must be false when excluded attacker target is missing"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when excluded attacker target is missing"
+        );
+
+        // Paired positive reach-guard: once active combat AND the excluded
+        // attacker's target are present, `Not(MinCoAttackers)` answers `true`
+        // when solo and `false` when a co-attacker attacks the same player.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: solo attacker with resolvable anchor must satisfy Not(SameAttackTarget)"
+        );
+        state
+            .combat
+            .as_mut()
+            .unwrap()
+            .attackers
+            .push(AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            ));
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: second attacker on same player P1 must falsify Not(SameAttackTarget)"
         );
     }
 
@@ -30273,6 +30830,7 @@ pub mod tests {
             filter: Some(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::PowerGTSource]),
             )),
+            scope: CoAttackerScope::Any,
         };
         let event = GameEvent::AttackersDeclared {
             attacker_ids: vec![matched_attacker],
@@ -30622,9 +31180,12 @@ pub mod tests {
                 declaration_records: Vec::new(),
             };
             process_triggers(&mut state, &[singleton_event]);
-            let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-                .expect("target selection setup must succeed")
-                .expect("Tolsimir trigger must request its target");
+            let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+                &mut state,
+                &mut Vec::new(),
+            )
+            .expect("target selection setup must succeed")
+            .expect("Tolsimir trigger must request its target");
             let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
                 panic!("expected trigger target selection, got {waiting:?}");
             };
@@ -34418,9 +34979,12 @@ pub mod tests {
             )],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -34615,6 +35179,7 @@ pub mod tests {
                 PendingTriggerContext::single(desert_pending),
                 PendingTriggerContext::single(draw_pending),
             ],
+            &mut Vec::new(),
         );
 
         assert_eq!(
@@ -40442,9 +41007,12 @@ pub mod tests {
                 Vec::new(),
             )],
         );
-        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin target selection")
-            .expect("any-number trigger must prompt when targets exist");
+        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin target selection")
+        .expect("any-number trigger must prompt when targets exist");
         state.waiting_for = waiting_for;
 
         let result = crate::game::engine::apply(
@@ -40519,9 +41087,12 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         let result = crate::game::engine::apply(
@@ -40659,9 +41230,12 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         // Slot order is effect-first then sub_ability: [dmg0, dmg1, tap].
@@ -41066,9 +41640,12 @@ pub mod tests {
             }],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -41261,9 +41838,12 @@ pub mod tests {
         process_triggers(&mut state, &events);
 
         // Advance pending trigger → TriggerTargetSelection.
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin selection")
-            .expect("selection needed");
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut Vec::new(),
+        )
+        .expect("begin selection")
+        .expect("selection needed");
         state.waiting_for = wf;
 
         // Three ChooseTarget actions, one per slot.
@@ -54835,6 +55415,111 @@ pub mod tests {
         );
     }
 
+    /// CR 117.3c: a protocol prompt the settlement pass substituted for the
+    /// `Priority` it was about to hand out (the finite pre-cast shortcut offer,
+    /// a miracle reveal, a paradigm remaining-offer window) is terminal for the
+    /// settlement: the durable recipient must be consumed, not left installed
+    /// across the answering action. Named narrowing (CR 117.3c): the owed seat
+    /// is dropped here; the answer resumes the prompt's own player.
+    #[test]
+    fn construction_finisher_consumes_the_recipient_at_a_priority_window_intercept() {
+        for produced in [
+            WaitingFor::PrecastCopyShortcutOffer {
+                proposer: PlayerId(1),
+                epoch: 7,
+                route_count: 1,
+            },
+            WaitingFor::MiracleReveal {
+                player: PlayerId(1),
+                object_id: ObjectId(1),
+                cost: crate::types::mana::ManaCost::zero(),
+            },
+            WaitingFor::CastOffer {
+                player: PlayerId(1),
+                kind: crate::types::game_state::CastOfferKind::Paradigm { offers: Vec::new() },
+            },
+        ] {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(
+                returned, produced,
+                "the priority-window prompt is surfaced unchanged"
+            );
+            assert!(
+                state
+                    .pending_trigger_construction_priority_recipient
+                    .is_none(),
+                "no durable recipient may outlive the settlement at {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the settlement pass placed its batch before the intercept"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 603.3b: the inline order-prompt carry installs the
+    /// announcer only when the stashed resume is that announcer's own
+    /// `Priority`; a mid-payment resume or another player's seat installs
+    /// nothing, and reinstalling the same player is idempotent.
+    #[test]
+    fn order_prompt_carry_installs_only_the_announcers_priority() {
+        let own_seat = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::ManaPayment {
+                player: PlayerId(1),
+                convoke_mode: None,
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, None, &own_seat);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1)),
+            "reinstalling the same player is idempotent"
+        );
+    }
+
     /// Round-20 closure map, "Exact preserve/finish contract" clause 1: with no
     /// recipient installed, the finisher returns `produced` byte-for-byte and
     /// performs no drain.
@@ -54894,6 +55579,239 @@ pub mod tests {
                 "an intermediate prompt does not drain the tail"
             );
         }
+    }
+
+    /// One instance of every pause the settlement pass itself can open, in the
+    /// census order of `is_settlement_pass_prompt`.
+    fn settlement_pass_prompts() -> Vec<WaitingFor> {
+        vec![
+            WaitingFor::CommanderZoneChoice {
+                player: PlayerId(1),
+                commander_id: ObjectId(1),
+                current_zone: Zone::Graveyard,
+            },
+            WaitingFor::ChooseLegend {
+                player: PlayerId(1),
+                legend_name: "Legend".to_string(),
+                candidates: vec![ObjectId(1), ObjectId(2)],
+            },
+            WaitingFor::BattleProtectorChoice {
+                player: PlayerId(1),
+                battle_id: ObjectId(1),
+                candidates: vec![PlayerId(0), PlayerId(2)],
+            },
+            WaitingFor::ReplacementChoice {
+                player: PlayerId(1),
+                candidate_count: 2,
+                candidates: Vec::new(),
+                kind: Default::default(),
+                last_applied_decides: false,
+                remember_identity: None,
+            },
+        ]
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: the settlement's
+    /// own state-based-action or replacement pause is the settlement
+    /// continuing, so the finisher surfaces it unchanged and RETAINS the owed
+    /// seat for the answering action's settlement (it is not the priority the
+    /// seat is owed).
+    #[test]
+    fn construction_finisher_retains_the_owed_seat_across_every_settlement_pause() {
+        for produced in settlement_pass_prompts() {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(returned, produced, "the pause is surfaced unchanged");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(1)),
+                "the owed seat survives {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the parked batch is not drained behind a pause"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 800.4a: a departure settles the
+    /// seat it left behind only when the pause is gone. A `Priority` receives
+    /// the re-pointed seat; every live pause of the settlement (and the
+    /// `GameOver` wait) is left untouched; any other wait just loses the
+    /// carrier.
+    #[test]
+    fn finish_departed_settlement_seat_settles_only_a_lost_pause() {
+        let fixture = |waiting_for: WaitingFor| {
+            let mut state = GameState::new(
+                crate::types::format::FormatConfig::free_for_all(),
+                3,
+                0x5A20,
+            );
+            state.waiting_for = waiting_for;
+            state.pending_trigger_construction_priority_recipient = Some(PlayerId(2));
+            state
+        };
+
+        // (i) the pause is gone: the re-pointed seat receives priority.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) every live pause keeps its prompt and its seat.
+        for waiting_for in settlement_pass_prompts()
+            .into_iter()
+            .chain(approved_construction_prompts())
+        {
+            let mut state = fixture(waiting_for.clone());
+            finish_departed_settlement_seat(&mut state);
+            assert_eq!(state.waiting_for, waiting_for, "the live pause survives");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(2)),
+                "the owed seat survives {waiting_for:?}"
+            );
+        }
+
+        // (iii) a finished game is left to the terminal retire.
+        let mut state = fixture(WaitingFor::GameOver { winner: None });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(2))
+        );
+
+        // (iv) another wait loses the carrier but is never rewritten.
+        let other = WaitingFor::MiracleReveal {
+            player: PlayerId(1),
+            object_id: ObjectId(1),
+            cost: crate::types::mana::ManaCost::zero(),
+        };
+        let mut state = fixture(other.clone());
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(state.waiting_for, other);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // No carrier: nothing changes.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        state.pending_trigger_construction_priority_recipient = None;
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+    }
+
+    /// CR 117.3c + CR 117.5: the answer to a settlement pause hands the owed
+    /// seat back — with no batch behind the pause, and with a targetless
+    /// parked observer that the answer's pass places first.
+    #[test]
+    fn settlement_answer_hands_the_owed_seat_back() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        // (i) no batch, no growth.
+        let mut state = setup();
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) a targetless parked observer is placed, then the seat is handed back.
+        let mut state = setup();
+        let parked = make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0));
+        state.deferred_triggers = vec![parked];
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state.deferred_triggers.is_empty(), "the batch was placed");
+        assert_eq!(state.stack.len(), 1, "the observer was placed on the stack");
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+    }
+
+    /// CR 117.3c + CR 603.3b: when the answer's batch opens a construction
+    /// prompt, the seat is retained across it for that prompt's own finisher.
+    #[test]
+    fn settlement_answer_retains_the_seat_across_the_prompt_its_batch_opens() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        let mut state = drain_policy_fixture(false);
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert!(
+            matches!(returned, WaitingFor::OrderTriggers { .. }),
+            "the parked same-controller batch raises its ordering prompt: {returned:?}"
+        );
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
     }
 
     /// Clause 3: a `Priority` produced by a successful announcement, a dangling
@@ -55011,9 +55929,13 @@ pub mod tests {
     }
 
     /// Round-20 audit class (b), "Finisher branch: carrier live, non-`Priority`,
-    /// non-approved wait." The six approved prompts are the closed census of
-    /// what the seven seams can produce, so anything else means a seam was added
-    /// below dispatch. Do not coerce, do not consume, do not invent a recipient.
+    /// non-approved wait." The approved waits are the six construction prompts,
+    /// the three priority-intercept prompts, and the settlement pass's own
+    /// state-based-action/replacement pauses (`is_settlement_pass_prompt`).
+    /// `GameOver` is none of them: production retires the recipient with the
+    /// finished game's trigger scaffolding (`retire_finished_game_triggers`), so
+    /// a `GameOver` reaching a live recipient means a seam was added below
+    /// dispatch. Do not coerce, do not consume, do not invent a recipient.
     #[test]
     #[should_panic(expected = "outside the closed")]
     fn construction_finisher_rejects_a_wait_outside_the_closed_census() {
@@ -66936,6 +67858,102 @@ pub mod tests {
             !placement_may_be_under_way(&state),
             "the triggered-mana resume carrier"
         );
+    }
+
+    /// A resolving ability carrier with one newer ability on the stack (the
+    /// half-built entry of a modal trigger), so the join predicate holds, and two
+    /// Fresh queued contexts: `earlier` (triggered earlier in the resolution) and
+    /// `observer` (what the mode-choice park queued).
+    fn carrier_with_first_ability() -> (GameState, PendingTriggerContext, PendingTriggerContext) {
+        let mut state = setup();
+        let carrier = activated_ability_entry(&mut state);
+        state.resolving_stack_entry = Some(carrier);
+        let half_built = activated_ability_entry(&mut state);
+        state.stack.push_back(half_built);
+        assert!(
+            ability_resolution_is_placing_its_first_ability(&state),
+            "reach: an ability's resolution is placing its first ability"
+        );
+        let earlier = auto_inert_gate_context(&state, false);
+        let observer = auto_inert_gate_context(&state, false);
+        assert_eq!(earlier.placement_process, TriggerPlacementProcess::Fresh);
+        assert_eq!(observer.placement_process, TriggerPlacementProcess::Fresh);
+        (state, earlier, observer)
+    }
+
+    fn queued_processes(state: &GameState) -> Vec<TriggerPlacementProcess> {
+        state
+            .deferred_triggers
+            .iter()
+            .map(|context| context.placement_process)
+            .collect()
+    }
+
+    /// CR 603.3b: the finisher span joins what is queued to the process under
+    /// way; the resumed span (observers already matched at the mode choice) must
+    /// not, or it would mark the observer queued at the mode choice as a member.
+    #[test]
+    fn finisher_span_join_marks_the_observer_underway_and_resumed_span_does_not() {
+        use TriggerPlacementProcess::{Fresh, UnderWay};
+        let (mut state, earlier, observer) = carrier_with_first_ability();
+        state.deferred_triggers = vec![earlier, observer];
+        queue_construction_span(&mut state, &[], 0, ConstructionSpanOwner::Finisher);
+        assert_eq!(queued_processes(&state), vec![UnderWay, UnderWay]);
+
+        let (mut state, earlier, observer) = carrier_with_first_ability();
+        state.deferred_triggers = vec![earlier, observer];
+        queue_resumed_construction_span(&mut state, &[], 0);
+        assert_eq!(queued_processes(&state), vec![Fresh, Fresh]);
+    }
+
+    /// CR 603.3b: the mode-choice park
+    /// joins the contexts queued earlier in the resolution for both span owners;
+    /// the observer queued afterwards stays Fresh through the join-free resumed
+    /// finisher span.
+    #[test]
+    fn mode_choice_park_joins_earlier_contexts_for_both_owners_and_leaves_the_observer_fresh() {
+        use TriggerPlacementProcess::{Fresh, UnderWay};
+        for owner in [
+            ConstructionSpanOwner::Finisher,
+            ConstructionSpanOwner::EnclosingWindow,
+        ] {
+            let (mut state, earlier, observer) = carrier_with_first_ability();
+            state.deferred_triggers = vec![earlier];
+            queue_mode_choice_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![UnderWay], "{owner:?}");
+            state.deferred_triggers.push(observer);
+            queue_resumed_construction_span(&mut state, &[], 0);
+            assert_eq!(queued_processes(&state), vec![UnderWay, Fresh], "{owner:?}");
+        }
+    }
+
+    /// CR 603.3b + CR 608.2n: while a spell is resolving, no span function joins;
+    /// the join is scoped to an ability's resolution.
+    #[test]
+    fn mode_choice_park_does_not_join_when_a_spell_is_resolving() {
+        use TriggerPlacementProcess::Fresh;
+        let mut state = setup();
+        install_resolving_sorcery_carrier(&mut state);
+        let above = activated_ability_entry(&mut state);
+        state.stack.push_back(above);
+        assert!(
+            !ability_resolution_is_placing_its_first_ability(&state),
+            "reach: a spell carrier is not an ability's resolution"
+        );
+        let context = auto_inert_gate_context(&state, false);
+        assert_eq!(context.placement_process, Fresh);
+        for owner in [
+            ConstructionSpanOwner::Finisher,
+            ConstructionSpanOwner::EnclosingWindow,
+        ] {
+            state.deferred_triggers = vec![context.clone()];
+            queue_mode_choice_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![Fresh], "park {owner:?}");
+            queue_construction_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![Fresh], "span {owner:?}");
+        }
+        queue_resumed_construction_span(&mut state, &[], 0);
+        assert_eq!(queued_processes(&state), vec![Fresh], "resumed");
     }
 
     /// CR 603.3b: the restore step reads the predicate only for a save flagged

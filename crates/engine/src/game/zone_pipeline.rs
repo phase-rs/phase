@@ -20051,6 +20051,7 @@ mod staged_batch_tests {
             kept_delivery: Default::default(),
             continuation_targets: Vec::new(),
             rest_delivery: Default::default(),
+            second_keep: None,
         });
         put_owner(&mut state, owner);
         state.waiting_for = WaitingFor::Priority {

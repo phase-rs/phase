@@ -5263,6 +5263,8 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         },
         SearchCreationImperativeAst::ExileTopLookedAt {
             player,
@@ -8733,6 +8735,32 @@ fn parse_flip_permanent_subject(input: &str) -> OracleResult<'_, FlipSubjectAnap
     Ok((input, anaphor))
 }
 
+fn parse_copy_all_controlled_stack_entries(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (input, _) = tag("all ").parse(input)?;
+    let (input, filter) = alt((
+        value(
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                ],
+            },
+            tag("spells"),
+        ),
+        value(
+            TargetFilter::StackAbility {
+                controller: Some(ControllerRef::You),
+                tag: None,
+                kind: None,
+            },
+            preceded(opt(tag("other ")), tag("activated and triggered abilities")),
+        ),
+    ))
+    .parse(input)?;
+    let (input, _) = tag(" you control").parse(input)?;
+    Ok((input, filter))
+}
+
 pub(super) fn parse_utility_imperative_ast(
     text: &str,
     lower: &str,
@@ -8847,6 +8875,28 @@ pub(super) fn parse_utility_imperative_ast(
                                 ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
+                            retarget,
+                            additional_modifications,
+                        });
+                    }
+                }
+                // CR 608.2h + CR 707.10: enumerate the controlled stack entries
+                // at resolution and bind each member as the copy's parent target.
+                if let Ok((rem, filter)) = parse_copy_all_controlled_stack_entries(rest_lower) {
+                    let retarget = if rem.trim().is_empty() {
+                        Some(CopyRetargetPermission::KeepOriginalTargets)
+                    } else if super::sequence::recognize_copy_retarget_clause(rem.trim()) {
+                        Some(CopyRetargetPermission::MayChooseNewTargets)
+                    } else {
+                        None
+                    };
+                    if let Some(retarget) = retarget {
+                        ctx.pending_repeat_for = Some(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter },
+                        });
+                        return Some(UtilityImperativeAst::Copy {
+                            target: TargetFilter::ParentTarget,
                             multi_target: None,
                             retarget,
                             additional_modifications,
