@@ -104,9 +104,9 @@ fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
     );
 }
 
-/// Pass turns until P0's precombat main phase on a later turn. A turn with no
-/// possible attackers skips its declare-attackers step (CR 508.8), so this
-/// steps by main phase and end step instead of by combat.
+/// Pass turns until P0's precombat main phase on a later turn. The engine
+/// raises no declare-attackers prompt when a player has no creature that can
+/// attack, so this steps by main phase and end step instead of by combat.
 fn advance_to_next_own_main(runner: &mut GameRunner) {
     let start = runner.state().turn_number;
     for _ in 0..16 {
@@ -529,4 +529,117 @@ fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
         .expect("finish the committed cast");
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+}
+
+#[test]
+fn a_clone_of_dawnhand_excludes_its_granted_exile() {
+    let (mut scenario, dawnhand, blight_bearer, _) = board();
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db());
+    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db());
+    let ooze = scenario.add_real_card(P0, "Scavenging Ooze", Zone::Graveyard, db());
+    let paired = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db());
+    let granted = scenario.add_real_card(P0, "Phyrexian Walker", Zone::Graveyard, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.cast(clone).resolve();
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("enter as a copy");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the copy");
+            }
+            WaitingFor::CopyTargetChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(dawnhand)),
+                    })
+                    .expect("copy Dawnhand");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            other => panic!("unexpected Clone entry prompt: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().objects[&clone].name, DAWNHAND);
+    runner
+        .activate(cauldron, 0)
+        .target_objects(&[ooze, clone])
+        .resolve();
+    let granted_index = runner.state().objects[&clone]
+        .granted_abilities_from
+        .expect("Cauldron granted the Ooze activation to the copy");
+    runner
+        .activate(clone, granted_index)
+        .target_object(granted)
+        .resolve();
+    assert_eq!(runner.state().objects[&granted].zone, Zone::Exile);
+    // The copy's own {T} ability needs it to have been under control since the turn began.
+    advance_to_next_own_main(&mut runner);
+    exile(&mut runner, clone, paired, blight_bearer);
+    assert!(
+        offered(&runner, paired),
+        "the copied printed exile is offered"
+    );
+    assert!(!offered(&runner, granted), "the granted exile is not");
+    assert!(runner
+        .act(cast_action(&runner, granted, CastPaymentMode::Auto))
+        .is_err());
+    assert_eq!(runner.state().objects[&granted].zone, Zone::Exile);
+}
+
+#[test]
+fn a_copy_of_valgavoth_keeps_its_replacement_pile() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+    scenario.with_library_top(P0, &["Island"]);
+    let rona = scenario.add_real_card(P0, "Rona, Disciple of Gix", Zone::Battlefield, parser_db());
+    let valgavoth = scenario.add_real_card(P1, "Valgavoth, Terror Eater", Zone::Battlefield, db());
+    let alteration = scenario.add_real_card(P0, "Metamorphic Alteration", Zone::Hand, db());
+    let scour = scenario.add_real_card(P0, "Thought Scour", Zone::Hand, db());
+    let milled = scenario.add_real_card(P1, "Myr Retriever", Zone::Library, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner
+        .cast(alteration)
+        .target_object(rona)
+        .copy_target(valgavoth)
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&rona].name,
+        "Valgavoth, Terror Eater"
+    );
+    runner.cast(scour).target_player(P1).commit().resolve();
+    assert_eq!(runner.state().objects[&milled].zone, Zone::Exile);
+    assert!(offered(&runner, milled));
+    runner
+        .act(cast_action(&runner, milled, CastPaymentMode::Auto))
+        .expect("cast through the copied replacement link");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&milled].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[P0.0 as usize].life, 18);
 }

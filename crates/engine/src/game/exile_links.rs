@@ -608,7 +608,7 @@ pub(crate) fn resolving_exile_supplier(
 pub(crate) fn characteristic_exile_permission_reader(
     obj: &crate::game::GameObject,
 ) -> Option<ExileSupplier> {
-    use crate::types::ability::{AbilityDefinition, AbilityKind, Effect};
+    use crate::types::ability::{AbilityDefinition, AbilityKind, AbilityProvenance, Effect};
     use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
     use crate::types::identifiers::ObjectIncarnationRef;
     use std::ops::ControlFlow;
@@ -631,14 +631,24 @@ pub(crate) fn characteristic_exile_permission_reader(
         .is_break()
     }
 
+    // CR 607.5 + CR 707.2: read the live abilities of the current copiable
+    // set (a copy's are the copied ones); layer-6 grants (CR 613.1f) never
+    // supply this reader.
+    let characteristic = AbilityProvenance::Characteristic(obj.characteristic_set());
     let has_supplier = obj
-        .base_abilities
+        .abilities
         .iter()
-        .filter(|ability| ability.kind == AbilityKind::Activated)
+        .enumerate()
+        .filter(|(index, ability)| {
+            ability.kind == AbilityKind::Activated
+                && obj.activated_ability_provenance(*index) == characteristic
+        })
+        .map(|(_, ability)| ability)
         .chain(
-            obj.base_trigger_definitions
-                .iter()
-                .filter_map(|trigger| trigger.execute.as_deref()),
+            obj.trigger_definitions
+                .iter_all()
+                .filter(|entry| entry.occurrence.provenance() == Some(characteristic))
+                .filter_map(|entry| entry.definition.execute.as_deref()),
         )
         .any(exiles);
     has_supplier.then(|| {
