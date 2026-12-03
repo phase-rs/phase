@@ -3622,3 +3622,376 @@ fn swift_silence_lets_one_player_choose_which_replacement_to_answer_first() {
         assert_eq!(countered_by(&events, silence), [bolt, shock]);
     }
 }
+
+fn answer_from_parked_state(r: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
+    let before = checked_state(r.state());
+    let live = r.act(action.clone()).unwrap().events;
+    let end = r.state().clone();
+    *r.state_mut() = before;
+    assert_eq!(r.act(action).unwrap().events, live);
+    assert_eq!(r.state(), &end);
+    live
+}
+
+/// CR 605.1b + CR 608.2n: landfall uses the stack even when its instruction produces mana.
+#[test]
+fn lotus_cobra_reports_after_its_mana_color_is_deposited() {
+    use engine::types::game_state::{ManaChoice, ManaChoiceContext};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let cobra = s.add_real_card(P0, "Lotus Cobra", Zone::Battlefield, db());
+    let land = s.add_real_card(P0, "Forest", Zone::Hand, db());
+    let mut r = s.build();
+    let card_id = r.state().objects[&land].card_id;
+    let mut offer = r
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .unwrap()
+        .events;
+    assert_eq!(r.state().objects[&land].zone, Zone::Battlefield);
+    let entry = r
+        .state()
+        .stack
+        .back()
+        .expect("the played land triggered Cobra");
+    let trigger = entry.id;
+    assert_eq!((entry.source_id, entry.controller), (cobra, P0));
+    assert_ne!(trigger, cobra);
+    for _ in 0..2 {
+        offer.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::ChooseManaColor{player:P0,context:ManaChoiceContext::ResolvingEffect(effect),..} if effect.source_id==cobra)
+    );
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(reports(&offer, trigger).is_empty());
+    let wait = r.state().waiting_for.clone();
+    assert!(r
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Colorless),
+            count: 1
+        })
+        .is_err());
+    assert_eq!(r.state().waiting_for, wait);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    let answer = answer_from_parked_state(
+        &mut r,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        },
+    );
+    assert_eq!(
+        r.state().players[0]
+            .mana_pool
+            .units()
+            .map(|u| (u.color, u.source_id))
+            .collect::<Vec<_>>(),
+        [(ManaType::Blue, cobra)]
+    );
+    assert_eq!(reports(&answer, trigger), [Resolved]);
+    assert!(reports(&answer, cobra).is_empty());
+    assert!(reports(&r.act(GameAction::PassPriority).unwrap().events, trigger).is_empty());
+}
+
+#[test]
+fn manamorphose_completes_after_its_color_choice_and_draw() {
+    use engine::types::game_state::{ManaChoice, ManaChoiceContext};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = s.add_real_card(P0, "Manamorphose", Zone::Hand, db());
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+    s.with_mana_pool(P0, mana(2, ManaType::Red));
+    let mut r = s.build();
+    let mut offer = r.cast(spell).commit().events().to_vec();
+    for _ in 0..2 {
+        offer.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::ChooseManaColor{player:P0,context:ManaChoiceContext::ResolvingEffect(effect),..} if effect.source_id==spell)
+    );
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Library);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(reports(&offer, spell).is_empty());
+    let answer = answer_from_parked_state(
+        &mut r,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(vec![ManaType::Blue, ManaType::Green]),
+            count: 1,
+        },
+    );
+    let mut units = r.state().players[0]
+        .mana_pool
+        .units()
+        .map(|u| (u.color, u.source_id))
+        .collect::<Vec<_>>();
+    units.sort_by_key(|unit| unit.0);
+    assert_eq!(units, [(ManaType::Blue, spell), (ManaType::Green, spell)]);
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    let draw = answer
+        .iter()
+        .position(
+            |e| matches!(e, GameEvent::CardDrawn{player_id:P0,object_id,..} if *object_id==drawn),
+        )
+        .unwrap();
+    assert!(reports(&answer[..=draw], spell).is_empty());
+    exit_then_report(&answer, spell, Zone::Graveyard, Resolved);
+}
+
+#[test]
+fn birds_of_paradise_completes_its_mana_choice_without_a_stack_report() {
+    use engine::types::game_state::{ManaChoice, ManaChoiceContext};
+    for unrelated in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let birds = s.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db());
+        let bolt = unrelated.then(|| s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db()));
+        if unrelated {
+            s.with_mana_pool(P0, mana(1, ManaType::Red));
+        }
+        let mut r = s.build();
+        if let Some(card) = bolt {
+            r.cast(card).target_player(P1).commit();
+        }
+
+        let mut events = r
+            .act(GameAction::ActivateAbility {
+                source_id: birds,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap()
+            .events;
+        assert!(
+            matches!(&r.state().waiting_for,WaitingFor::ChooseManaColor{player:P0,context:ManaChoiceContext::ManaAbility(ability),..} if ability.source_id==birds)
+        );
+        assert_eq!(
+            r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+            bolt.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(r.state().players[0].mana_pool.total(), 0);
+        events.extend(answer_from_parked_state(
+            &mut r,
+            GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                count: 1,
+            },
+        ));
+        assert_eq!(
+            r.state().players[0]
+                .mana_pool
+                .units()
+                .map(|u| (u.color, u.source_id))
+                .collect::<Vec<_>>(),
+            [(ManaType::Blue, birds)]
+        );
+        assert!(r.state().objects[&birds].tapped);
+        assert_eq!(
+            r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+            bolt.into_iter().collect::<Vec<_>>()
+        );
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+    }
+}
+
+#[test]
+fn rotating_fireplace_reports_after_both_time_travel_choices() {
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::TimeTravelPhase;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Untap);
+    let fireplace = s.add_real_card(P0, "Rotating Fireplace", Zone::Battlefield, db());
+    let lands = (0..4)
+        .map(|_| s.add_real_card(P0, "Plains", Zone::Battlefield, db()))
+        .collect::<Vec<_>>();
+    s.add_real_card(P0, "Forest", Zone::Library, db());
+    let mut r = s.build();
+    r.state_mut().objects.get_mut(&fireplace).unwrap().tapped = true;
+    r.advance_to_phase(Phase::PreCombatMain);
+    assert!(!r.state().objects[&fireplace].tapped);
+    float_from_lands(&mut r, &lands);
+    let mut prefix = r
+        .act(GameAction::ActivateAbility {
+            source_id: fireplace,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, fireplace);
+    let id = entry.id;
+    assert_ne!(id, fireplace);
+    for _ in 0..2 {
+        prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    let target = TargetRef::Object(fireplace);
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::TimeTravelChoice{player:P0,eligible,phase:TimeTravelPhase::Remove} if eligible.contains(&target))
+    );
+    assert!(reports(&prefix, id).is_empty());
+    let intermediate =
+        answer_from_parked_state(&mut r, GameAction::SelectTargets { targets: vec![] });
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::TimeTravelChoice{player:P0,eligible,phase:TimeTravelPhase::Add} if eligible.contains(&target))
+    );
+    assert_eq!(
+        r.state().objects[&fireplace].counters[&CounterType::Time],
+        1
+    );
+    assert!(reports(&intermediate, id).is_empty());
+    let answer = answer_from_parked_state(
+        &mut r,
+        GameAction::SelectTargets {
+            targets: vec![target],
+        },
+    );
+    assert_eq!(
+        r.state().objects[&fireplace].counters[&CounterType::Time],
+        2
+    );
+    assert_eq!(reports(&answer, id), [Resolved]);
+    assert!(reports(&answer, fireplace).is_empty());
+}
+
+/// CR 701.34a + CR 616.1: a proliferate choice can open a counter-placement
+/// replacement choice. Both belong to the same activated ability.
+#[test]
+fn lulu_reports_after_proliferation_and_its_counter_replacement() {
+    use engine::types::counter::CounterType;
+    use engine::types::resolution::ResolutionFrame;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let source = s.add_real_card(P0, "Lulu, Stern Guardian", Zone::Battlefield, db());
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    s.with_counter(bear, CounterType::Plus1Plus1, 1);
+    s.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db());
+    s.add_real_card(P0, "Doubling Season", Zone::Battlefield, db());
+    s.with_mana_pool(P0, mana(4, ManaType::Blue));
+    let mut r = s.build();
+    let mut prefix = r
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, source);
+    let id = entry.id;
+    assert_ne!(id, source);
+    for _ in 0..2 {
+        prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    let target = TargetRef::Object(bear);
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::ProliferateChoice{player:P0,eligible} if eligible.contains(&target))
+    );
+    assert!(r
+        .state()
+        .resolution_stack
+        .iter()
+        .any(|frame| matches!(frame, ResolutionFrame::Proliferate(_))));
+    assert!(reports(&prefix, id).is_empty());
+    let selected = answer_from_parked_state(
+        &mut r,
+        GameAction::SelectTargets {
+            targets: vec![target],
+        },
+    );
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        candidate_count: 2,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected the counter replacement order, got {:?}",
+            r.state().waiting_for
+        );
+    };
+    let double_first = candidates
+        .iter()
+        .position(|c| c.source_name == "Doubling Season")
+        .unwrap();
+    assert_eq!(
+        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        1
+    );
+    assert!(reports(&selected, id).is_empty());
+    let answer = answer_from_parked_state(
+        &mut r,
+        GameAction::ChooseReplacement {
+            index: double_first,
+        },
+    );
+    assert_eq!(
+        r.state().objects[&bear].counters[&CounterType::Plus1Plus1],
+        4
+    );
+    let placed=answer.iter().position(|event| matches!(event,GameEvent::CounterAdded {object_id,counter_type:CounterType::Plus1Plus1,count:3,..} if *object_id==bear)).unwrap();
+    assert!(reports(&answer[..=placed], id).is_empty());
+    assert_eq!(reports(&answer[placed + 1..], id), [Resolved]);
+}
+
+#[test]
+fn stadium_vendors_reports_when_the_chosen_player_receives_the_mana() {
+    use engine::types::game_state::{ManaChoice, ManaChoiceContext};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let vendors=s.add_creature_to_hand_from_oracle(
+        P0,"Stadium Vendors",3,3,"When this creature enters, choose a player. That player adds two mana of any one color they choose."
+    ).with_mana_cost(ManaCost::Cost{generic:3,shards:vec![ManaCostShard::Red]}).id();
+    s.with_mana_pool(P0, mana(4, ManaType::Red));
+    let mut r = s.build();
+    r.cast(vendors).commit();
+    for _ in 0..2 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(r.state().objects[&vendors].zone, Zone::Battlefield);
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!((entry.source_id, entry.controller), (vendors, P0));
+    let id = entry.id;
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::NamedChoice{player:P0,options,..} if options.contains(&P1.0.to_string()))
+    );
+    events.extend(
+        r.act(GameAction::ChooseOption {
+            choice: P1.0.to_string(),
+        })
+        .unwrap()
+        .events,
+    );
+    assert!(
+        matches!(&r.state().waiting_for,WaitingFor::ChooseManaColor{player:P1,context:ManaChoiceContext::ResolvingEffect(effect),..} if effect.source_id==vendors)
+    );
+    assert!(reports(&events, id).is_empty());
+    let answer = answer_from_parked_state(
+        &mut r,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Black),
+            count: 1,
+        },
+    );
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(
+        r.state().players[1]
+            .mana_pool
+            .units()
+            .map(|u| (u.color, u.source_id))
+            .collect::<Vec<_>>(),
+        [(ManaType::Black, vendors); 2]
+    );
+    assert_eq!(reports(&answer, id), [Resolved]);
+    assert!(reports(&answer, vendors).is_empty());
+}

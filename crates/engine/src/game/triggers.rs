@@ -16945,6 +16945,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // prompts; it stays the resolving object until the poll is delivered.
     if state.resolving_stack_entry.is_some()
         && (super::engine_resolution_choices::handles(&state.waiting_for)
+            || super::effects::waits_for_instruction_choice(&state.waiting_for)
             || matches!(state.waiting_for, WaitingFor::CopyRetarget { .. })
             || super::effects::simultaneous_unless::holds_resolution(state))
     {
