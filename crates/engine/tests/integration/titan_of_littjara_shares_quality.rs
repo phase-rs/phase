@@ -17,6 +17,17 @@
 //! self-trigger shares-"it" with no declared target to `TriggeringSource`
 //! (the firing incarnation, read live else via its exit LKI, CR 608.2h).
 //! Every accept-path count below flips to zero when the fix is reverted.
+//!
+//! The file also covers the per-attacker fan-out of the attack leg of
+//! `EntersOrAttacks` (maintainer finding F1, CR 508.3a + CR 603.2c): one
+//! declaration naming several attackers fires once per admitted attacker,
+//! each firing narrowed to that attacker, so Titan's shares-"it" binds Titan
+//! when another creature attacks beside it, and a non-self subject fires once
+//! per qualifying attacker. The non-self class member is Kindred Discovery
+//! (verbatim, MTGJSON 5.3.0+20261124):
+//!   "As this enchantment enters, choose a creature type.
+//!    Whenever a creature you control of the chosen type enters or attacks,
+//!    draw a card."
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -60,28 +71,53 @@ fn seed_creature_types(runner: &mut GameRunner) {
     engine::game::layers::flush_layers(runner.state_mut());
 }
 
-/// Cast Titan of Littjara from hand and answer its as-enters creature-type
-/// choice, leaving the ETB trigger to resolve. Panics unless the real
-/// `NamedChoice` prompt surfaces.
-fn cast_titan_and_choose(runner: &mut GameRunner, titan: ObjectId, choice: &str) {
-    let outcome = runner.cast(titan).resolve();
+/// Cast a permanent with an as-enters creature-type choice (Titan of
+/// Littjara, Kindred Discovery) from hand and answer that choice, leaving any
+/// ETB trigger to resolve. Panics unless the real `NamedChoice` prompt
+/// surfaces.
+fn cast_and_choose_type(runner: &mut GameRunner, card: ObjectId, choice: &str) {
+    let outcome = runner.cast(card).resolve();
     assert!(
         matches!(outcome.final_waiting_for(), WaitingFor::NamedChoice { .. }),
-        "Titan must reach its real as-enters choice, got {:?}",
+        "the card must reach its real as-enters choice, got {:?}",
         outcome.final_waiting_for()
     );
     let WaitingFor::NamedChoice { options, .. } = runner.state().waiting_for.clone() else {
-        panic!("Titan must present a NamedChoice");
+        panic!("the card must present a NamedChoice");
     };
     assert!(
         options.iter().any(|option| option == choice),
-        "Titan creature-type choice must offer {choice}, got {options:?}"
+        "the creature-type choice must offer {choice}, got {options:?}"
     );
     runner
         .act(GameAction::ChooseOption {
             choice: choice.to_string(),
         })
-        .expect("answering Titan's as-enters choice must succeed");
+        .expect("answering the as-enters choice must succeed");
+}
+
+/// Answer `OrderTriggers` and pass priority until the engine stops at
+/// `Priority` with a non-empty stack (the attack triggers waiting to
+/// resolve), failing loudly on any other pause.
+fn drive_to_priority_with_stack(runner: &mut GameRunner) {
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the triggers on the stack");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("ordering triggers must succeed");
+            }
+            other => panic!("unexpected waiting state before the stacked triggers: {other:?}"),
+        }
+    }
+    panic!("no trigger ever reached the stack");
 }
 
 /// Pass priority until the engine surfaces an `OptionalEffectChoice` (Titan's
@@ -187,7 +223,7 @@ fn titan_of_littjara_enters_draws_for_each_other_sharing_creature() {
         .unwrap()
         .is_token = true;
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     assert_eq!(
         runner.state().objects[&titan].chosen_creature_type(),
         Some("Elf"),
@@ -256,7 +292,7 @@ fn titan_of_littjara_enters_draws_zero_with_no_sharing_creature() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     seed_creature_types(&mut runner);
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     let hand_before = hand_size(&runner);
     let library_before = library_len(&runner);
     drive_to_optional_effect(&mut runner);
@@ -304,7 +340,7 @@ fn titan_of_littjara_declined_trigger_draws_and_discards_nothing() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     seed_creature_types(&mut runner);
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     let hand_before = hand_size(&runner);
     let library_before = library_len(&runner);
     drive_to_optional_effect(&mut runner);
@@ -350,7 +386,7 @@ fn titan_of_littjara_attacks_draws_for_sharing_creatures() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     seed_creature_types(&mut runner);
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     drive_to_optional_effect(&mut runner);
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
@@ -554,7 +590,7 @@ fn titan_of_littjara_removed_in_response_counts_via_lki() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     seed_creature_types(&mut runner);
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     trigger_to_stack(&mut runner, titan);
     cast_response_spell(&mut runner, murder, titan, None);
     assert_eq!(
@@ -618,7 +654,7 @@ fn titan_of_littjara_flickered_in_response_counts_firing_incarnation_types() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     seed_creature_types(&mut runner);
 
-    cast_titan_and_choose(&mut runner, titan, "Elf");
+    cast_and_choose_type(&mut runner, titan, "Elf");
     trigger_to_stack(&mut runner, titan);
     cast_response_spell(&mut runner, cloudshift, titan, Some("Goblin"));
     // Reach-guard: the blink completed and the NEW incarnation chose Goblin.
@@ -669,5 +705,209 @@ fn titan_of_littjara_flickered_in_response_counts_firing_incarnation_types() {
         hand_size(&runner),
         hand_before + 2,
         "draw 3 then discard 1 nets +2 cards"
+    );
+}
+
+/// F1 (attack leg with a second attacker, CR 508.3a + CR 603.2c): Titan and
+/// an Elvish Mystic attack together. Titan's self-trigger fires once, narrowed
+/// to Titan, so its shares-"it" binds Titan and counts the attacking Mystic
+/// (shares Elf): accept draws 1, then the if-you-do discard completes.
+#[test]
+fn titan_of_littjara_attacks_with_another_creature_draws_for_sharing_attacker() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let titan = scenario.add_real_card(P0, "Titan of Littjara", Zone::Hand, db);
+    let mystic = scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    // Fodder keeps the if-you-do discard a real prompt (see the solo attack test).
+    scenario.with_cards_in_hand(P0, &["Fodder 1", "Fodder 2"]);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 4), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_and_choose_type(&mut runner, titan, "Elf");
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the ETB leg must succeed");
+    drive_to_completion(&mut runner);
+
+    for attacker in [titan, mystic] {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .summoning_sick = false;
+    }
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (titan, AttackTarget::Player(P1)),
+            (mystic, AttackTarget::Player(P1)),
+        ])
+        .expect("declaring Titan and the Mystic as attackers must succeed");
+    let attackers: Vec<ObjectId> = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat must be active after declaring attackers")
+        .attackers
+        .iter()
+        .map(|attacker| attacker.object_id)
+        .collect();
+    assert!(
+        attackers.contains(&titan) && attackers.contains(&mystic),
+        "both Titan and the Mystic must be attacking (reach-guard), got {attackers:?}"
+    );
+
+    drive_to_priority_with_stack(&mut runner);
+    // Self-only cardinality: the Mystic attacking does not fire Titan's
+    // self-trigger a second time.
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == titan)
+            .count(),
+        1,
+        "Titan's self-trigger must fire exactly once for one declaration"
+    );
+
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_optional_effect(&mut runner);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the attacks draw must succeed");
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 1,
+        "the attacking Mystic shares Elf with Titan, so the trigger draws 1"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 1,
+        "the attacks draw must come from the library"
+    );
+    answer_discard(&mut runner);
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "the attacks trigger must finish resolving"
+    );
+    assert_eq!(
+        hand_size(&runner),
+        hand_before,
+        "draw 1 then discard 1 nets +0 cards"
+    );
+}
+
+/// F1 non-self class member (CR 508.3a + CR 603.2c): Kindred Discovery naming
+/// Elf, with two Elvish Mystics and a Grizzly Bears attacking in one
+/// declaration, fires once per attacking Elf (the Bear is filtered per
+/// attacker) and draws 2.
+#[test]
+fn kindred_discovery_attack_fires_once_per_attacker_of_chosen_type() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kindred = scenario.add_real_card(P0, "Kindred Discovery", Zone::Hand, db);
+    let mystic_a = scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    let mystic_b = scenario.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Draw 1", "Draw 2", "Draw 3", "Draw 4"]);
+    scenario.with_mana_pool(
+        P0,
+        [mana(ManaType::Colorless, 3), mana(ManaType::Blue, 2)].concat(),
+    );
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    seed_creature_types(&mut runner);
+
+    cast_and_choose_type(&mut runner, kindred, "Elf");
+    drive_to_completion(&mut runner);
+    assert_eq!(
+        runner.state().objects[&kindred].zone,
+        Zone::Battlefield,
+        "Kindred Discovery must resolve onto the battlefield (reach-guard)"
+    );
+    assert_eq!(
+        runner.state().objects[&kindred].chosen_creature_type(),
+        Some("Elf"),
+        "the as-enters choice must persist on Kindred Discovery"
+    );
+
+    let attackers = [mystic_a, mystic_b, bears];
+    for attacker in attackers {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .summoning_sick = false;
+    }
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(
+            &attackers
+                .iter()
+                .map(|&attacker| (attacker, AttackTarget::Player(P1)))
+                .collect::<Vec<_>>(),
+        )
+        .expect("declaring all three attackers must succeed");
+    let declared: Vec<ObjectId> = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat must be active after declaring attackers")
+        .attackers
+        .iter()
+        .map(|attacker| attacker.object_id)
+        .collect();
+    assert!(
+        attackers.iter().all(|attacker| declared.contains(attacker)),
+        "all three creatures must be attacking (reach-guard), got {declared:?}"
+    );
+
+    let hand_before = hand_size(&runner);
+    let library_before = library_len(&runner);
+    drive_to_priority_with_stack(&mut runner);
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == kindred)
+            .count(),
+        2,
+        "Kindred Discovery must fire once per attacking Elf, never for the Bear"
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "both attack triggers must finish resolving"
+    );
+    assert_eq!(
+        hand_size(&runner),
+        hand_before + 2,
+        "two attacking Elves draw 2"
+    );
+    assert_eq!(
+        library_len(&runner),
+        library_before - 2,
+        "the 2 draws must come from the library"
     );
 }

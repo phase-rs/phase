@@ -7403,6 +7403,21 @@ pub(crate) fn exit_lki_for_incarnation(
         .and_then(|history| history.get(&incarnation))
 }
 
+/// The legacy `ObjectId`-keyed LKI, consulted only for a
+/// save written before incarnation-versioned LKI existed. Once any versioned
+/// history exists for this id, fails closed instead of reading a different
+/// incarnation through the overwritten legacy slot.
+pub(crate) fn legacy_lki_for_unversioned_object(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<&LKISnapshot> {
+    if state.lki_by_incarnation.contains_key(&object_id) {
+        None
+    } else {
+        state.lki_cache.get(&object_id)
+    }
+}
+
 /// CR 400.7 + CR 608.2h: A pinned permanent reads its own battlefield
 /// characteristics or the exit snapshot of that exact incarnation.
 pub(crate) fn read_pinned_permanent<T>(
@@ -14418,8 +14433,9 @@ fn object_shares_quality_with_reference_filter(
                 // firing incarnation. The naming event is the resolving
                 // entry's own event when it names this id (per-stack-entry
                 // provenance), else the ambient trigger event naming it. A
-                // pinned reference reads live only while the firing
-                // incarnation is still on the battlefield; a departed or
+                // pinned reference reads live only while the live object is
+                // still the firing incarnation (every zone change bumps it,
+                // CR 400.7); a departed or
                 // blinked reference answers from its exit LKI, never from a
                 // same-id successor. Unpinned ids keep the live-first ladder.
                 let naming_event = source
@@ -14444,48 +14460,11 @@ fn object_shares_quality_with_reference_filter(
                     )
                 });
                 let values = match pin {
-                    Some(pin) => state
-                        .objects
-                        .get(&reference_id)
-                        .filter(|reference_obj| {
-                            reference_obj.zone == Zone::Battlefield
-                                && reference_obj.incarnation == pin.incarnation
-                        })
-                        .map(|reference_obj| {
-                            object_shared_quality_values(
-                                reference_obj,
-                                quality,
-                                &state.all_creature_types,
-                            )
-                        })
+                    Some(pin) => incarnation_shared_quality_values(state, pin, quality)
                         .or_else(|| {
-                            exit_lki_for_incarnation(state, reference_id, pin.incarnation).map(
-                                |lki| {
-                                    lki_shared_quality_values(
-                                        lki,
-                                        quality,
-                                        &state.all_creature_types,
-                                    )
-                                },
-                            )
-                        })
-                        .or_else(|| {
-                            // Saves written before incarnation-versioned LKI
-                            // have only the legacy cache. Once any versioned
-                            // history exists for this ObjectId, fail closed
-                            // instead of reading a different incarnation
-                            // through the overwritten legacy slot.
-                            if state.lki_by_incarnation.contains_key(&reference_id) {
-                                None
-                            } else {
-                                state.lki_cache.get(&reference_id).map(|lki| {
-                                    lki_shared_quality_values(
-                                        lki,
-                                        quality,
-                                        &state.all_creature_types,
-                                    )
-                                })
-                            }
+                            legacy_lki_for_unversioned_object(state, reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
                         })
                         .unwrap_or_default(),
                     None => state

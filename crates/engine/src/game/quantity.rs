@@ -9390,21 +9390,9 @@ where
     })
     .and_then(obj_extract)
     .or_else(|| match expected_incarnation {
-        Some(expected) => state
-            .lki_by_incarnation
-            .get(&id)
-            .and_then(|history| history.get(&expected).and_then(lki_extract))
-            .or_else(|| {
-                // Saves written before incarnation-versioned LKI have only
-                // the legacy cache. Once any versioned history exists for
-                // this ObjectId, fail closed instead of reading a different
-                // incarnation through the overwritten legacy slot.
-                if state.lki_by_incarnation.contains_key(&id) {
-                    None
-                } else {
-                    state.lki_cache.get(&id).and_then(lki_extract)
-                }
-            }),
+        Some(expected) => crate::game::filter::exit_lki_for_incarnation(state, id, expected)
+            .or_else(|| crate::game::filter::legacy_lki_for_unversioned_object(state, id))
+            .and_then(lki_extract),
         None => state.lki_cache.get(&id).and_then(lki_extract),
     })
     .or_else(|| {
