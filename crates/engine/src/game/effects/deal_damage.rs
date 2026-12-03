@@ -2511,6 +2511,12 @@ fn run_damage_batch_phases(
         awaited_context: _,
         mut lifelink,
     } = parked;
+    // CR 614.9: older saves kept ordinary waiting portions in `remaining` and
+    // only capped children in `split`. New ordinary queued portions have context.
+    // Restore the split before a child's damage gate can drop it.
+    if split.iter().any(|portion| portion.context.is_none()) {
+        schedule.split = DamageBatchSplit::Split;
+    }
     let mut split = prepare_queued_portions(state, ability.controller, split);
     // CR 104.1: "A game ends immediately when a player wins": a batch resumed after the game
     // ended has nothing left to replace, deal or complete.

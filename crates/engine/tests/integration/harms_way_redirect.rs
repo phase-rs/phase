@@ -724,6 +724,166 @@ fn partial_redirect_fight_stages_all_lifelink_gains_in_player_order() {
     assert_eq!(from_fighter.len(), 2);
 }
 
+/// CR 614.9 + CR 702.15b: a saved child from before the schedule field still
+/// belongs to the same damage and life-gain event as the primary hit.
+#[test]
+fn partial_redirect_legacy_queued_child_keeps_one_lifelink_gain() {
+    fn use_legacy_queued_child(value: &mut serde_json::Value, child: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if fields
+                    .get("effect")
+                    .and_then(|effect| effect["type"].as_str())
+                    == Some("ResumeDamageBatch")
+                {
+                    let replaced = fields.get_mut("effect").unwrap()["replaced"]
+                        .as_array_mut()
+                        .unwrap();
+                    let index = replaced
+                        .iter()
+                        .position(|portion| portion["target"] == child["target"])
+                        .expect("the batch has already consulted the redirected hit");
+                    assert_eq!(replaced.remove(index)["amount"], 2);
+                    let batch = fields.get_mut("context").unwrap()["parked_damage_batch"]
+                        .as_object_mut()
+                        .unwrap();
+                    assert!(batch.remove("schedule").is_some());
+                    assert!(batch
+                        .insert("split".to_string(), serde_json::json!([child]))
+                        .is_none());
+                    batch.remove("awaited_context");
+                    return 1;
+                }
+                fields
+                    .values_mut()
+                    .map(|value| use_legacy_queued_child(value, child))
+                    .sum()
+            }
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .map(|value| use_legacy_queued_child(value, child))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fighter = scenario
+        .add_creature(P0, "Vampire Nighthawk", 2, 3)
+        .from_oracle_text_with_keywords(&["Flying", "Deathtouch", "Lifelink"], VAMPIRE_NIGHTHAWK)
+        .id();
+    scenario.with_counter(fighter, engine::types::counter::CounterType::Plus1Plus1, 2);
+    let crusader = scenario
+        .add_creature(P1, "Zhalfirin Crusader", 2, 2)
+        .from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER)
+        .id();
+    let wall = scenario.add_creature(P0, "Wall", 0, 7).id();
+    scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
+    let furnace = scenario.add_enchantment_from_oracle(P0, "Furnace of Rath",
+        "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.").id();
+    let fight = scenario
+        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let mending = scenario
+        .add_spell_to_hand_from_oracle(P1, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(growth).target_object(fighter).resolve();
+    assert_eq!(runner.state().objects[&fighter].power, Some(7));
+    pass_to_redirect_seat(&mut runner, P1);
+    runner.cast(mending).target_object(crusader).resolve();
+    pass_to_redirect_seat(&mut runner, P1);
+    for mana in [ManaType::Colorless, ManaType::White] {
+        assert!(runner
+            .state_mut()
+            .add_mana_to_pool(P1, ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .is_some());
+    }
+    runner.activate(crusader, 0).target_object(wall).resolve();
+    runner
+        .cast(fight)
+        .target_objects(&[fighter, crusader])
+        .resolve();
+
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("the initial damage choice must belong to the Crusader's controller");
+    };
+    assert_eq!(candidates.len(), 3);
+    let redirect = candidates
+        .iter()
+        .position(|candidate| {
+            candidate.source_id == crusader
+                && candidate.description == "One-shot damage replacement"
+        })
+        .unwrap();
+    runner
+        .act(GameAction::ChooseReplacement { index: redirect })
+        .unwrap();
+
+    let mut saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    // Older batches could save the same child before re-proposing it. Restore
+    // that wire shape with the cap already applied and the Furnace still due.
+    let engine::types::proposed_event::ProposedEvent::Damage { applied, .. } = &runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .unwrap()
+        .proposed
+    else {
+        panic!("the primary hit must still be awaiting replacement");
+    };
+    assert_eq!(applied.len(), 1);
+    let queued_child = serde_json::json!({
+        "source": fighter, "target": TargetRef::Object(wall), "amount": 1, "applied": applied,
+    });
+    assert_eq!(use_legacy_queued_child(&mut saved, &queued_child), 1);
+    let restored: PersistedGameState = serde_json::from_value(saved).unwrap();
+    let mut runner = GameRunner::from_state(restored.into_game_state().unwrap());
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("the earlier save must recover the primary recipient's second choice");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == furnace));
+    let prevent = candidates
+        .iter()
+        .position(|candidate| candidate.source_id != furnace)
+        .unwrap();
+    let result = runner
+        .act(GameAction::ChooseReplacement { index: prevent })
+        .unwrap();
+
+    assert_eq!(runner.state().objects[&fight].zone, Zone::Graveyard);
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Object(object), amount: 4, .. }
+        if *source_id == fighter && *object == crusader)));
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Object(object), amount: 2, .. }
+        if *source_id == fighter && *object == wall)));
+    assert_eq!(runner.life(P0), 27);
+}
+
 const RAM_THROUGH: &str = "Target creature you control deals damage equal to its power to target creature you don't control. If the creature you control has trample, excess damage is dealt to that creature's controller instead.";
 const WARHAMMER: &str = "Equipped creature gets +3/+0 and has trample and lifelink.\nEquip {3}";
 const PARIAH: &str = "Enchant creature\nAll damage that would be dealt to you is dealt to enchanted creature instead.";
