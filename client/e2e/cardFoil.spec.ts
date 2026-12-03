@@ -526,11 +526,15 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
     const { first, later } = await sample(overlay, selectors);
     expect(first.phase, card.recipe).toBe(".45");
     expect(later, card.recipe).toEqual(first);
+    if (card.recipe === "etched") {
+      await expect(overlay.locator(".foil-etched-glitter")).toHaveCSS("opacity", "0.525");
+    }
     if (card.recipe === "standard") {
       expect(await overlay.evaluate((node) => getComputedStyle(node, "::before").display)).toBe("none");
     } else if (card.recipe === "surge") {
       await expect(overlay.locator(".surge-sweep")).toHaveCSS("display", "none");
     } else if (card.recipe === "step_and_compleat") {
+      await expect(overlay.locator(".foil-step-wash")).toHaveCSS("opacity", "0.189");
       await expect(overlay).toHaveAttribute("aria-hidden", "true");
       for (const variant of ["base", "lit"]) {
         const glyphs = overlay.locator(`.foil-phyrexian-${variant}`);
@@ -591,6 +595,39 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
     await expect(overlay).toHaveAttribute("data-foil-motion", "moving");
     const { first, later } = await sample(overlay, [selector]);
     expect(later.layers[0][property], selector).not.toBe(first.layers[0][property]);
+  }
+});
+
+test("Etched phase follows the shared clock with a 12-second base period", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await loadBoard(page);
+  const image = boardImage(page, 2);
+  await expectExactImage(image, cards[2]);
+  const overlay = foilOverlay(image);
+  await expect(overlay).toHaveAttribute("data-card-foil", "etched");
+  await expect(overlay).toHaveAttribute("data-foil-motion", "moving");
+  const samples = await overlay.evaluate((node) => {
+    const element = node as HTMLElement;
+    const style = getComputedStyle(element);
+    const scale = Number(style.getPropertyValue("--foil-period-scale"));
+    const offset = Number(style.getPropertyValue("--foil-offset"));
+    // Read the CSS phase as a resolved percentage through the sweep position.
+    element.style.backgroundPositionX = "var(--foil-position)";
+    try {
+      return [0, 3000, 12000].map((time) => {
+        element.style.setProperty("--card-foil-time", String(time));
+        return {
+          actual: parseFloat(style.backgroundPositionX) / 100,
+          expected: (time / (12000 * scale) + offset) % 1,
+        };
+      });
+    } finally {
+      element.style.removeProperty("--card-foil-time");
+      element.style.removeProperty("background-position-x");
+    }
+  });
+  for (const { actual, expected } of samples) {
+    expect(actual).toBeCloseTo(expected, 5);
   }
 });
 

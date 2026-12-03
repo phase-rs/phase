@@ -49,6 +49,11 @@
   --foil-motion-opacity: .7;
 }
 
+/* The original board holds its ported layers at 45% opacity. */
+.card-foil-overlay.foil-layered[data-foil-motion="static"]:not([data-card-foil="fracture"], [data-card-foil="galaxy"], [data-card-foil="etched"]) {
+  --foil-motion-opacity: .45;
+}
+
 .card-foil-overlay.foil-standard[data-foil-motion="static"]::before,
 .card-foil-overlay[data-foil-motion="static"] > .foil-pointer-glint {
   display: none;
@@ -191,7 +196,7 @@
 }
 
 .card-foil-overlay[data-card-foil="etched"] {
-  --foil-period: 14000;
+  --foil-period: 12000;
 }
 
 .foil-band {
