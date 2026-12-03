@@ -1254,6 +1254,7 @@ fn retained_rows_required(object: &GameObject, command: &ResolvedZoneChangeComma
 ///
 /// `owner` is the object's owner before the move; `receiver` is `Some` only when
 /// the move rebinds ownership, and then names the new owner.
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve_and_apply_zone_change(
     state: &mut GameState,
     object_id: ObjectId,
