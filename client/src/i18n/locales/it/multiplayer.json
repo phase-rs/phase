@@ -266,6 +266,7 @@
     "hordePlayersHint": "Il numero di posti include il mazzo Orda autogestito (IA).",
     "hordeSeat": "Orda",
     "hordeSeatHint": "I posti riservati giocano il mazzo Orda (IA) e non possono essere cambiati in umani.",
+    "hordeSeatingRejected": "Il motore ha rifiutato questa configurazione dell'Orda, quindi non può essere ospitata. Correggi l'impostazione indicata: {{reason}}",
     "startWhenFull": "Avvia quando al completo",
     "ranked": "Classificata",
     "listInLobby": "Elenca nella lobby",

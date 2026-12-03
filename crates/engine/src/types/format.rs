@@ -6360,6 +6360,11 @@ mod tests {
             Some(PlayerId(2))
         );
         assert_eq!(single.horde_anchor(&[false, false]), None);
+        // Two eligible runs: the lower seat wins, not the later run.
+        assert_eq!(
+            single.horde_anchor(&[false, true, false, true]),
+            Some(PlayerId(1))
+        );
 
         let two_towers = FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset());
         assert_eq!(
@@ -6369,6 +6374,11 @@ mod tests {
         assert_eq!(
             two_towers.horde_anchor(&[false, false, true, true]),
             Some(PlayerId(2))
+        );
+        // Two disjoint full runs (seats 1-2 and 4-5): the lower one anchors.
+        assert_eq!(
+            two_towers.horde_anchor(&[false, true, true, false, true, true]),
+            Some(PlayerId(1))
         );
         // A split run is no run: anchoring at seat 1 would put Saruman's
         // library on the human at seat 2.

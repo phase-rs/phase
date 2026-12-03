@@ -266,6 +266,7 @@
     "hordePlayersHint": "Le nombre de sièges inclut le deck de la Horde autopiloté (IA).",
     "hordeSeat": "Horde",
     "hordeSeatHint": "Les sièges réservés jouent le deck de la Horde (IA) et ne peuvent pas être changés en humains.",
+    "hordeSeatingRejected": "Le moteur a refusé cette configuration de Horde ; elle ne peut pas être hébergée. Corrigez le réglage indiqué : {{reason}}",
     "startWhenFull": "Démarrer une fois complet",
     "ranked": "Classé",
     "listInLobby": "Répertorier dans le salon",

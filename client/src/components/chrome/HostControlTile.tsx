@@ -408,7 +408,7 @@ export function HostControlTile() {
   // land here, so warn instead of letting Start fail unexplained. The engine
   // resolves which seats Start would designate under the live layout
   // (`FormatConfig::horde_seating`); `null` outside Horde or while pending.
-  const hordeSeating = useHordeSeating(
+  const { seating: hordeSeating } = useHordeSeating(
     hostSession?.formatConfig,
     playerSlots.map((slot) => slot.kind.type === "Ai"),
   );

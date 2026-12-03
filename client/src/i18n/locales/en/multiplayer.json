@@ -266,6 +266,7 @@
     "hordePlayersHint": "Seat count includes the self-piloting Horde deck (AI).",
     "hordeSeat": "Horde",
     "hordeSeatHint": "Reserved seats play the Horde deck (AI) and cannot be changed to human.",
+    "hordeSeatingRejected": "The engine refused this Horde setup, so it cannot be hosted. Fix the setting it names: {{reason}}",
     "startWhenFull": "Start when full",
     "ranked": "Ranked",
     "listInLobby": "List in lobby",

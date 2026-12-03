@@ -266,6 +266,7 @@
     "hordePlayersHint": "Liczba miejsc obejmuje samosterującą talię Hordy (SI).",
     "hordeSeat": "Horda",
     "hordeSeatHint": "Zarezerwowane miejsca rozgrywają talię Hordy (SI) i nie można ich zmienić na ludzkie.",
+    "hordeSeatingRejected": "Silnik odrzucił tę konfigurację Hordy, więc nie można jej hostować. Popraw wskazane ustawienie: {{reason}}",
     "startWhenFull": "Rozpocznij po zapełnieniu",
     "ranked": "Rankingowa",
     "listInLobby": "Wyświetl w poczekalni",

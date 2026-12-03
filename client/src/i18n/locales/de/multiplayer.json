@@ -266,6 +266,7 @@
     "hordePlayersHint": "Die Sitzanzahl enthält das selbstspielende Horde-Deck (KI).",
     "hordeSeat": "Horde",
     "hordeSeatHint": "Reservierte Plätze spielen das Horde-Deck (KI) und können nicht auf menschlich umgestellt werden.",
+    "hordeSeatingRejected": "Die Engine hat diese Horde-Konfiguration abgelehnt, daher kann sie nicht gehostet werden. Korrigiere die genannte Einstellung: {{reason}}",
     "startWhenFull": "Starten, wenn voll",
     "ranked": "Rangliste",
     "listInLobby": "In Lobby listen",

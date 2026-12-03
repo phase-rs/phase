@@ -266,6 +266,7 @@
     "hordePlayersHint": "座席数には自動操縦のHordeデッキ（AI）が含まれます。",
     "hordeSeat": "Horde",
     "hordeSeatHint": "予約済みの座席はHordeデッキ（AI）を操作し、人間に変更できません。",
+    "hordeSeatingRejected": "エンジンがこのHorde設定を拒否したため、ホストできません。指摘された設定を修正してください: {{reason}}",
     "startWhenFull": "満員で開始",
     "ranked": "ランク戦",
     "listInLobby": "ロビーに掲載",

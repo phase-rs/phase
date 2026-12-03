@@ -589,7 +589,7 @@ export function HostSetup({
   // rather than letting the host build an all-human table that Start then
   // refuses. The reservation never depends on the AI layout, so the hook is
   // asked with an empty one. `null` outside Horde and while pending.
-  const hordeSeating = useHordeSeating(formatConfig, NO_AI_LAYOUT);
+  const { seating: hordeSeating, error: hordeSeatingError } = useHordeSeating(formatConfig, NO_AI_LAYOUT);
   // The reserved seats are applied (not state) so a seat the host toggles, a
   // count change, and a remembered config all land on the same reservation;
   // the panel locks the toggle on these seats. A Discord seed cannot staff
@@ -1172,7 +1172,8 @@ export function HostSetup({
     || !pile.legal
     // Horde: hold Host until the engine's seating answer lands — the room
     // is born with its reserved Horde seats, and seats cannot be added once
-    // it opens.
+    // it opens. A refused config also leaves no answer; the alert above the
+    // button says why.
     || (formatConfig.format === "Horde" && hordeSeating === null);
 
   return (
@@ -1720,6 +1721,11 @@ export function HostSetup({
             </div>
           )}
 
+          {hordeSeatingError !== null && (
+            <p role="alert" className="text-xs text-amber-300">
+              {t("hostSetup.hordeSeatingRejected", { reason: hordeSeatingError })}
+            </p>
+          )}
           <button
             type="submit"
             disabled={submitDisabled}

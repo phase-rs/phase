@@ -273,4 +273,48 @@ describe("HostSetup — Horde seat reservation", () => {
     const { aiSeats } = onHost.mock.calls[0][0];
     expect(aiSeats).toEqual([expect.objectContaining({ seatIndex: 1, difficulty: "Medium" })]);
   });
+
+  it("waits for the seating answer, explains a refusal, and re-enables Host once the input is fixed", async () => {
+    const user = userEvent.setup();
+    // The engine refuses a starting life above its limit; it answers any
+    // other config. The first answer is held to observe the pending state.
+    let releaseFirst!: () => void;
+    const firstAnswer = new Promise<void>((done) => { releaseFirst = done; });
+    let calls = 0;
+    hordeSeating.query.mockImplementation(async (config: { starting_life: number }) => {
+      calls += 1;
+      if (calls === 1) await firstAnswer;
+      if (config.starting_life > 1_000_000) {
+        throw new Error("Invalid FormatConfig: starting_life 1000001 exceeds 1000000");
+      }
+      return hordeSeating.single;
+    });
+    renderHostSetup();
+    await user.click(screen.getByRole("button", { name: "Format" }));
+    await user.click(screen.getByRole("option", { name: "Horde" }));
+    const hostButton = screen.getByRole("button", { name: "Host Game" });
+
+    // Pending: Host waits, and no refusal is claimed.
+    await waitFor(() => expect(calls).toBe(1));
+    expect(hostButton).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    releaseFirst();
+    await waitFor(() => expect(hostButton).toBeEnabled());
+
+    // Refused: Host is disabled and the alert names the engine's reason.
+    const life = screen.getByLabelText("Starting Life");
+    await user.clear(life);
+    await user.type(life, "1000001");
+    await user.tab();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("starting_life 1000001 exceeds 1000000");
+    expect(hostButton).toBeDisabled();
+
+    // Fixed: the stale refusal clears and Host comes back.
+    await user.clear(life);
+    await user.type(life, "20");
+    await user.tab();
+    await waitFor(() => expect(hostButton).toBeEnabled());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

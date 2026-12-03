@@ -266,6 +266,7 @@
     "hordePlayersHint": "El número de asientos incluye el mazo de la Horda autopilotado (IA).",
     "hordeSeat": "Horda",
     "hordeSeatHint": "Los asientos reservados juegan el mazo de la Horda (IA) y no se pueden cambiar a humanos.",
+    "hordeSeatingRejected": "El motor rechazó esta configuración de Horda, así que no se puede alojar. Corrige el ajuste que indica: {{reason}}",
     "startWhenFull": "Empezar cuando esté llena",
     "ranked": "Clasificatoria",
     "listInLobby": "Listar en la sala de espera",
