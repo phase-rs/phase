@@ -43892,10 +43892,7 @@ impl GameState {
     }
 
     /// CR 400.7 + CR 701.20a: Clear object-incarnation-scoped reveal state at
-    /// the zone boundary. The future Zone command will invoke this same final
-    /// mutation primitive while owning the enclosing zone-change command and
-    /// journal entry; this legacy boundary intentionally does not create one
-    /// itself.
+    /// the zone boundary.
     ///
     /// `destination` decides whether a PUBLIC reveal survives the move, because
     /// the two hidden-zone classes answer differently:
@@ -43970,10 +43967,8 @@ impl GameState {
 
     /// CR 400.7 + CR 701.20a: A stack-bound reveal lease belongs to one exact
     /// occurrence; once that object changes zones it is a new object, so every
-    /// lease row naming the old occurrence ends. Called by the live zone-exit
-    /// cleanup above AND by the journal replay zone-change applier
-    /// (`zones::apply_resolved_zone_change`), which bypasses that cleanup — both
-    /// derive the same lease map from the same zone-change fact.
+    /// lease row naming the old occurrence ends. Called by the zone-exit reveal
+    /// clear above.
     pub(crate) fn drop_stack_bound_reveals_for_occurrence(
         &mut self,
         occurrence: ObjectIncarnationRef,

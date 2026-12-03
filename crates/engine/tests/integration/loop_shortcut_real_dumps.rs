@@ -2075,6 +2075,170 @@ fn a_kiki_jiki_exarch_take_batched_equals_the_take_performed() {
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
 }
 
+/// Verbatim card-data Oracle text; the integration fixture lacks both cards.
+const STALACTITE_STALKER: &str = "Menace\nAt the beginning of your end step, if you descended this turn, put a +1/+1 counter on this creature. (You descended if a permanent card was put into your graveyard from anywhere.)\n{2}{B}, Sacrifice this creature: Target creature gets -X/-X until end of turn, where X is this creature's power.";
+const MESMERIC_ORB: &str =
+    "Whenever a permanent becomes untapped, that permanent's controller mills a card.";
+
+/// A permanent on `owner`'s battlefield built from its Oracle text, carrying the one trigger the
+/// text parses to; `pt` is a creature's printed power and toughness.
+fn graft_trigger_permanent(
+    state: &mut GameState,
+    owner: PlayerId,
+    (name, oracle): (&str, &str),
+    core: engine::types::card_type::CoreType,
+    pt: Option<(i32, i32)>,
+) -> ObjectId {
+    let parsed = engine::parser::parse_oracle_text(oracle, name, &[], &[core.to_string()], &[]);
+    assert_eq!(
+        parsed.triggers.len(),
+        1,
+        "fixture pin: {name}'s one trigger"
+    );
+    let id = engine::game::zones::create_object(
+        state,
+        engine::types::identifiers::CardId(state.next_object_id),
+        owner,
+        name.to_string(),
+        Zone::Battlefield,
+    );
+    let object = state.objects.get_mut(&id).expect("just created");
+    object.card_types.core_types = vec![core];
+    object.base_card_types = object.card_types.clone();
+    if let Some((power, toughness)) = pt {
+        (object.power, object.toughness) = (Some(power), Some(toughness));
+        (object.base_power, object.base_toughness) = (Some(power), Some(toughness));
+    }
+    object.push_printed_trigger(parsed.triggers[0].clone());
+    id
+}
+
+/// The Kiki-Jiki board beside Stalactite Stalker and Mesmeric Orb, P0's library led by its
+/// nonpermanent cards with Woodland Cemetery at index 3, driven to its offer; with Stalker and
+/// the Cemetery.
+fn stalker_offer() -> (GameState, ObjectId, ObjectId) {
+    use engine::types::card_type::CoreType;
+    let mut state = mill_dump();
+    plant(
+        &mut state,
+        P0,
+        "Kiki-Jiki, Mirror Breaker",
+        Zone::Battlefield,
+    );
+    plant(&mut state, P0, "Deceiver Exarch", Zone::Battlefield);
+    let stalker = graft_trigger_permanent(
+        &mut state,
+        P0,
+        ("Stalactite Stalker", STALACTITE_STALKER),
+        CoreType::Creature,
+        Some((1, 1)),
+    );
+    graft_trigger_permanent(
+        &mut state,
+        P0,
+        ("Mesmeric Orb", MESMERIC_ORB),
+        CoreType::Artifact,
+        None,
+    );
+    let is_permanent = |id: &ObjectId| {
+        state.objects[id]
+            .card_types
+            .core_types
+            .iter()
+            .any(|core| core.is_permanent_type())
+    };
+    let mut library: Vec<ObjectId> = state.library_of(P0).iter().copied().collect();
+    library.sort_by_key(is_permanent);
+    let at = library
+        .iter()
+        .position(|id| name_of(&state, *id) == "Woodland Cemetery")
+        .expect("Woodland Cemetery in P0's library");
+    let cemetery = library.remove(at);
+    library.insert(3, cemetery);
+    let player = state
+        .players
+        .iter_mut()
+        .find(|player| player.id == P0)
+        .expect("P0");
+    player.library = library.into_iter().collect();
+    assert!(
+        drive_to_offer(&mut state, kiki_beat),
+        "no offer: {:?}",
+        state.waiting_for
+    );
+    (state, stalker, cemetery)
+}
+
+fn descended(state: &GameState, seat: PlayerId) -> bool {
+    state
+        .players
+        .iter()
+        .any(|player| player.id == seat && player.descended_this_turn)
+}
+
+/// Plays on to the game's end, ordering Stalactite Stalker's end-step trigger to resolve first
+/// (CR 603.3b); Stalker's +1/+1 counters then.
+fn stalker_counters_at_game_end(state: &mut GameState, stalker: ObjectId) -> u32 {
+    use engine::types::counter::CounterType;
+    for _ in 0..10_000 {
+        match &state.waiting_for {
+            WaitingFor::GameOver { .. } => {
+                return state.objects[&stalker]
+                    .counters
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+                    .unwrap_or(0);
+            }
+            WaitingFor::OrderTriggers { player, triggers } => {
+                let player = *player;
+                let (mut order, stalkers): (Vec<usize>, Vec<usize>) =
+                    (0..triggers.len()).partition(|&at| triggers[at].source_id != stalker);
+                order.extend(stalkers);
+                let actor =
+                    engine::game::turn_control::authorized_submitter_for_player(state, player);
+                apply(state, actor, GameAction::OrderTriggers { order })
+                    .expect("the order applies");
+            }
+            _ => mill_step(state),
+        }
+    }
+    panic!("the game did not end: {:?}", state.waiting_for);
+}
+
+/// CR 700.11 + CR 701.17a + CR 732.1b: beside the Kiki-Jiki loop, Mesmeric Orb mills P0 a card
+/// on each untap of Kiki-Jiki, and a take of 10 mills Woodland Cemetery, a permanent card
+/// (CR 110.4), so P0 has descended whether the repetition milling it is applied or performed,
+/// and Stalactite Stalker's intervening "if" (CR 603.4) gives it a counter at P0's end step.
+#[test]
+fn a_permanent_card_milled_in_a_batched_take_counts_as_descending() {
+    let (offer, stalker, cemetery) = stalker_offer();
+    assert!(!descended(&offer, P0), "reach: P0 has not descended");
+    assert_eq!(offer.objects[&cemetery].zone, Zone::Library, "reach");
+    let mut batched = offer.clone();
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut batched, P0, 10);
+    let records = engine::game::perf_counters::take_cost_records();
+    let record = records.last().expect("a take record");
+    assert!(record.applied > 0, "reach: {record:?}");
+    let mut performed = offer.clone();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut performed, P0, 10);
+    }
+    for (leg, state) in [("batched", &batched), ("performed", &performed)] {
+        assert_eq!(state.objects[&cemetery].zone, Zone::Graveyard, "{leg}");
+        assert!(descended(state, P0), "{leg}");
+    }
+    assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
+    for (leg, mut state) in [("batched", batched), ("performed", performed)] {
+        assert_eq!(
+            stalker_counters_at_game_end(&mut state, stalker),
+            1,
+            "{leg}"
+        );
+    }
+}
+
 /// The window board (four seats at 40) with Kiki-Jiki, Mirror Breaker, Deceiver Exarch and
 /// `extra` planted on P0's battlefield, driven to its offer.
 fn window_kiki_offer(extra: &[&str]) -> GameState {

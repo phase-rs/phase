@@ -6105,6 +6105,57 @@ fn linked_exile_lki_keeps_one_entry_across_a_goblins_take() {
     }
 }
 
+/// CR 400.7 + CR 607.2a: Worldgorger Dragon's exile links belong to the object that leaves the
+/// battlefield, so a slice in which the Dragon leaves, applied to its start, ends with the links
+/// and this turn's exiled-with list the live play ends with.
+#[test]
+fn a_dragon_exit_slice_applied_prunes_the_links_the_live_exit_prunes() {
+    use engine::game::period_batch::apply_slice;
+    let mut frames = Vec::new();
+    run_observed(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        60,
+        |state| frames.push(state.clone()),
+    )
+    .expect("reach: the board builds");
+    let dragon_on_battlefield = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .find(|id| state.objects[*id].name == "Worldgorger Dragon")
+            .copied()
+    };
+    let mut exits = 0;
+    for pair in frames.windows(2) {
+        let [pre, post] = pair else { unreachable!() };
+        let Some(dragon) = dragon_on_battlefield(pre) else {
+            continue;
+        };
+        if dragon_on_battlefield(post).is_some() {
+            continue;
+        }
+        exits += 1;
+        assert!(
+            pre.exile_links.iter().any(|link| link.source_id == dragon),
+            "reach: the Dragon's links before it leaves"
+        );
+        let slice = slice_between(pre, post).expect("the later frame extends the earlier");
+        let mut applied = pre.clone();
+        apply_slice(&mut applied, &slice).expect("the slice applies");
+        assert_eq!(applied.exile_links, post.exile_links, "exit {exits}");
+        assert_eq!(
+            applied.cards_exiled_with_source_this_turn, post.cards_exiled_with_source_this_turn,
+            "exit {exits}"
+        );
+    }
+    assert!(exits > 0, "reach: the Dragon leaves the battlefield");
+}
+
 /// CR 732.1b + CR 732.2a: a group whose second member does not certify sends the rest of the take
 /// down the performed path: every repetition from the refusal on is performed, after repetitions
 /// before it were applied.

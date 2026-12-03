@@ -299,18 +299,10 @@ pub(super) fn capture_exit_lki(
     .expect("a last-known-information capture has no replay precondition");
 }
 
-/// CR 400.7: Snapshot LKI and apply all cleanup side effects when an object
-/// leaves its current zone. Shared by `move_to_zone` and `move_to_library_at_index`.
-///
-/// Handles: LKI snapshot (CR 400.7), layer pruning, and mana-tap cleanup. The
-/// departing object's own reset and its printed-values revert are
-/// [`finish_object_departure`], which every move runs once after this.
-/// `attachments` MUST be captured by the caller BEFORE
-/// `sever_battlefield_attachment_graph_on_exit` runs. This function cannot capture it
-/// itself: in `move_to_zone` the sever happens first, so by the time we get here the
-/// live object's attachment list is already empty. CR 608.2h needs the pre-sever set
-/// (see the `LKISnapshot::attachments` doc comment), so the caller — which is the only
-/// code that still has it — supplies it.
+/// CR 400.7: the whole exit cleanup, for the raw paths that move an object
+/// without the resolved core (`route_component` and
+/// `augment::combine_card_with_host`): [`apply_zone_exit_cleanup_before_core`],
+/// then [`zone_exit_bookkeeping`].
 pub(crate) fn apply_zone_exit_cleanup(
     state: &mut GameState,
     object_id: ObjectId,
@@ -318,32 +310,32 @@ pub(crate) fn apply_zone_exit_cleanup(
     to: Zone,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
 ) {
-    // CR 608.2h + CR 707.2: record the spell's stack entry and object before
-    // any of this function's own reverts (`cast_occurrence` clear below,
-    // modal/face-down face swap further down) erase what "that spell" looked
-    // like while it was on the stack.
-    if from == Zone::Stack && to != Zone::Stack {
-        let departed_entry = state
-            .stack
-            .iter()
-            .find(|entry| entry.id == object_id)
-            .cloned();
-        if let Some(entry) = departed_entry {
-            super::stack::record_departed_stack_spell(state, &entry);
-        }
-    }
-    // CR 400.7: An object that changes zones becomes a new object with no
-    // memory of its previous existence. The information authority receives the
-    // pre-move occurrence so the future Zone command can apply this same clear
-    // without ever exposing the new incarnation through the old reveal lease.
-    // `to` is passed too: CR 701.20a keeps a PUBLIC reveal alive when the card
-    // lands in a hand (the table already saw it), while CR 401.2 retires it on a
-    // move into a library — see `clear_revealed_information_on_zone_exit`.
     let occurrence = state
         .objects
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .expect("zone-exit cleanup must reference a live object");
+    apply_zone_exit_cleanup_before_core(state, object_id, from, to, attachments);
+    zone_exit_bookkeeping(state, occurrence, from, to);
+}
+
+/// CR 400.7: the zone move's departure writes that no journal command carries
+/// and the resolved core can make, run by [`apply_resolved_zone_change`] and by
+/// the raw paths through [`apply_zone_exit_cleanup`].
+fn zone_exit_bookkeeping(
+    state: &mut GameState,
+    occurrence: ObjectIncarnationRef,
+    from: Zone,
+    to: Zone,
+) {
+    let object_id = occurrence.object_id;
+    // CR 400.7: An object that changes zones becomes a new object with no
+    // memory of its previous existence, so the pre-move occurrence's reveal
+    // state ends without ever exposing the new incarnation through the old
+    // reveal lease. `to` is passed too: CR 701.20a keeps a PUBLIC reveal alive
+    // when the card lands in a hand (the table already saw it), while CR 401.2
+    // retires it on a move into a library — see
+    // `clear_revealed_information_on_zone_exit`.
     state.clear_revealed_information_on_zone_exit(occurrence, to);
     // CR 607.2q + CR 400.7 + CR 400.7d + CR 608.3a: a cast-cost link follows the spell
     // onto the stack and onto the battlefield as the permanent it becomes; any other
@@ -351,68 +343,24 @@ pub(crate) fn apply_zone_exit_cleanup(
     if !(to == Zone::Stack || (from == Zone::Stack && to == Zone::Battlefield)) {
         crate::game::exile_links::end_cast_cost_links(state, object_id);
     }
-    clear_exert_history_on_zone_change(state, object_id, from, to);
-
-    // CR 608.2h + CR 109.4: record characteristics (including controller)
-    // before normal exit cleanup. If a counter or fizzle had to restore the
-    // normal face before zone delivery, it already captured this incarnation
-    // while it still had its stack face. Do not replace that data.
-    if matches!(from, Zone::Battlefield | Zone::Exile)
-        || (from == Zone::Stack
-            && !state
-                .lki_by_incarnation
-                .get(&object_id)
-                .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
-    {
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
-    } else if from == Zone::Graveyard {
-        // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
-        // graveyard, and a relational restriction is then compared against
-        // that card as it last existed there, so the departing incarnation
-        // keeps its own record.
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
-    }
-
-    // CR 722.3c: the prepare-face copy remains in exile only while its linked
-    // permanent remains on the battlefield with the prepared designation.
-    if from == Zone::Battlefield {
-        // CR 730.2a + CR 400.7: the departure event and LKI have both
-        // captured the merged permanent. Retire its copy effect and restore
-        // the surviving card's token identity before resetting the object.
-        super::merge::remove_merge_layer_effect(state, object_id);
-        super::merge::restore_pre_merge_tokenness_for_leave(state, object_id);
-        crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
-    }
-
     if from == Zone::Exile {
         state.exile_links.retain(|link| link.exiled_id != object_id);
     }
-
     if from == Zone::Battlefield {
+        // CR 730.2a + CR 400.7: restore the surviving card's token identity
+        // before the object is reset.
+        super::merge::restore_pre_merge_tokenness_for_leave(state, object_id);
         // CR 701.54e: A player's Ring-bearer designation applies only while
         // that permanent remains on the battlefield under that player's control.
         super::effects::ring::clear_ring_bearer_if_object(state, object_id);
-    }
-
-    prune_object_bound_effects_on_exit(state, object_id, from, to);
-
-    // Prune host-bound transient effects and clean up mana-tap tracking
-    // when a permanent leaves the battlefield.
-    if from == Zone::Battlefield {
-        // CR 506.4: A permanent is removed from combat when it leaves the
-        // battlefield. Combat role is snapshotted into the zone-change record
-        // (capture_combat_status) before this cleanup runs so look-back
-        // triggers still read attacking/blocking status (CR 603.10a).
-        super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
+        // CR 702.95e: a paired creature that leaves the battlefield becomes unpaired.
         super::pairing::break_pair(state, object_id);
-        crate::game::layers::mark_layers_full(state);
-        super::layers::prune_host_left_effects(state, object_id);
-        // CR 611.2a + CR 400.7: `prune_host_left_effects` above covers only
+        // CR 611.2a + CR 400.7: `prune_host_left_effects` covers only
         // `transient_continuous_effects`. A play/cast permission whose duration
         // `ends_when_host_leaves_play` — the event deadline and both state
-        // readings — lives on the exiled object instead, so it is revoked here
-        // at the same lifecycle point; otherwise a card exiled by "you may play
-        // that card for as long as [this permanent] remains on the battlefield"
+        // readings — lives on the exiled object instead, so it is revoked at
+        // the same departure; otherwise a card exiled by "you may play that
+        // card for as long as [this permanent] remains on the battlefield"
         // stays playable after its host is gone.
         super::layers::prune_host_left_casting_permissions(state, object_id);
         for tapped in state.lands_tapped_for_mana.values_mut() {
@@ -445,9 +393,9 @@ pub(crate) fn apply_zone_exit_cleanup(
         // referent (CR 607.2a: the second ability refers to the cards put in exile
         // by the first). Preserve its links so a deferred `ExiledBySource` return
         // still finds the pile turns later — the blink-identity reset instead
-        // happens if that source RE-ENTERS the battlefield (paired entry prune
-        // below). Narrowed to the exile-exit so ordinary death/bounce (to
-        // graveyard/hand) still prunes.
+        // happens if that source RE-ENTERS the battlefield (the paired entry
+        // prune in `apply_resolved_zone_change`). Narrowed to the exile-exit so
+        // ordinary death/bounce (to graveyard/hand) still prunes.
         let source_exits_to_exile = to == Zone::Exile;
         state.exile_links.retain(|link| {
             link.source_id != object_id
@@ -471,6 +419,89 @@ pub(crate) fn apply_zone_exit_cleanup(
         // `move_to_library_at_index`) have already synced this list
         // (`sync_trigger_source_exiled_cards`), so their readers keep it.
         state.cards_exiled_with_source_this_turn.remove(&object_id);
+    }
+}
+
+/// CR 400.7: Snapshot LKI and apply the exit cleanup a live move runs before its
+/// resolved core. Shared by `move_to_zone` and `move_to_library_at_index`.
+///
+/// Handles: LKI snapshot (CR 400.7) and layer pruning. The departing object's
+/// own reset and its printed-values revert are [`finish_object_departure`],
+/// which every move runs once after this.
+/// `attachments` MUST be captured by the caller BEFORE
+/// `sever_battlefield_attachment_graph_on_exit` runs. This function cannot capture it
+/// itself: in `move_to_zone` the sever happens first, so by the time we get here the
+/// live object's attachment list is already empty. CR 608.2h needs the pre-sever set
+/// (see the `LKISnapshot::attachments` doc comment), so the caller — which is the only
+/// code that still has it — supplies it.
+fn apply_zone_exit_cleanup_before_core(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+    attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
+) {
+    // CR 608.2h + CR 707.2: record the spell's stack entry and object before
+    // any of this function's own reverts (`cast_occurrence` clear below,
+    // modal/face-down face swap further down) erase what "that spell" looked
+    // like while it was on the stack.
+    if from == Zone::Stack && to != Zone::Stack {
+        let departed_entry = state
+            .stack
+            .iter()
+            .find(|entry| entry.id == object_id)
+            .cloned();
+        if let Some(entry) = departed_entry {
+            super::stack::record_departed_stack_spell(state, &entry);
+        }
+    }
+    let occurrence = state
+        .objects
+        .get(&object_id)
+        .map(ObjectIncarnationRef::from_object)
+        .expect("zone-exit cleanup must reference a live object");
+    clear_exert_history_on_zone_change(state, object_id, from, to);
+
+    // CR 608.2h + CR 109.4: record characteristics (including controller)
+    // before normal exit cleanup. If a counter or fizzle had to restore the
+    // normal face before zone delivery, it already captured this incarnation
+    // while it still had its stack face. Do not replace that data.
+    if matches!(from, Zone::Battlefield | Zone::Exile)
+        || (from == Zone::Stack
+            && !state
+                .lki_by_incarnation
+                .get(&object_id)
+                .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
+    {
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
+    } else if from == Zone::Graveyard {
+        // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
+        // graveyard, and a relational restriction is then compared against
+        // that card as it last existed there, so the departing incarnation
+        // keeps its own record.
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
+    }
+
+    // CR 722.3c: the prepare-face copy remains in exile only while its linked
+    // permanent remains on the battlefield with the prepared designation.
+    if from == Zone::Battlefield {
+        // CR 730.2a + CR 400.7: the departure event and LKI have both
+        // captured the merged permanent. Retire its copy effect.
+        super::merge::remove_merge_layer_effect(state, object_id);
+        crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
+    }
+
+    prune_object_bound_effects_on_exit(state, object_id, from, to);
+
+    // Prune host-bound transient effects when a permanent leaves the battlefield.
+    if from == Zone::Battlefield {
+        // CR 506.4: A permanent is removed from combat when it leaves the
+        // battlefield. Combat role is snapshotted into the zone-change record
+        // (capture_combat_status) before this cleanup runs so look-back
+        // triggers still read attacking/blocking status (CR 603.10a).
+        super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
+        crate::game::layers::mark_layers_full(state);
+        super::layers::prune_host_left_effects(state, object_id);
         release_once_per_turn_permissions(state, object_id);
     }
 }
@@ -956,9 +987,10 @@ pub fn create_object(
 
 /// CR 700.11: A player has "descended this turn" when a permanent card has
 /// been put into their graveyard from anywhere this turn. Single authority for
-/// the descend bookkeeping, shared by `move_to_zone` and the merge-split
-/// component delivery (`merge::put_component_into_zone`). Tokens are not cards
-/// and do not count.
+/// the descend bookkeeping, shared by the resolved zone-change core
+/// ([`apply_resolved_zone_change`]), the merge-split component delivery
+/// (`merge::put_component_into_zone`) and the outside-game card entry. Tokens
+/// are not cards and do not count.
 pub(crate) fn record_descend_on_graveyard_arrival(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1595,13 +1627,9 @@ pub fn apply_resolved_zone_change(
     // double-applied; the returned ids are dropped because replay reproduces
     // state, not events (the live transition already emitted them).
     let _ = sever_battlefield_attachment_graph_on_exit(state, command.object.object_id);
-    // CR 400.7 + CR 701.20a: replay bypasses `apply_zone_exit_cleanup`, so it
-    // must reproduce that cleanup's stack-bound reveal drop for the departing
-    // occurrence (validated above), or a lease the live move ended survives as a
-    // stale row in replay. A same-zone reorder is not a new object and keeps it.
-    if command.from != command.to {
-        state.drop_stack_bound_reveals_for_occurrence(command.object);
-    }
+    // CR 400.7: the departure writes no command carries are made here, so an
+    // applied zone change makes them as the live move does.
+    zone_exit_bookkeeping(state, command.object, command.from, command.to);
     finish_object_departure(state, command.object.object_id, command.from, command.to);
     remove_from_zone(state, command.object.object_id, command.from, command.owner);
     let object = state
@@ -1691,6 +1719,30 @@ pub fn apply_resolved_zone_change(
                 found: turn_zone_change_index,
             },
         );
+    }
+    // CR 700.11: a permanent card was put into its owner's graveyard.
+    if command.to == Zone::Graveyard {
+        record_descend_on_graveyard_arrival(state, command.object.object_id, expected_owner);
+    }
+    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
+    // relation to its previous existence, so it sheds the "exiled with it"
+    // associations of its prior incarnation. The battlefield-exit prune in
+    // `zone_exit_bookkeeping` preserves a source's `TrackedBySource` links when it
+    // leaves TO EXILE (so a self-exiled source's pending linked return still finds
+    // its pile — Mechtitan Core); this paired entry prune is the blink-back reset
+    // that drops those stale links if that same source is later returned to the
+    // battlefield, preventing `ExiledBySource` from reading a prior incarnation's
+    // pile. Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry
+    // (the craft source returns transformed and must still read its materials).
+    if command.to == Zone::Battlefield {
+        let object_id = command.object.object_id;
+        state.exile_links.retain(|link| {
+            link.source_id != object_id
+                || !matches!(
+                    link.kind,
+                    crate::types::game_state::ExileLinkKind::TrackedBySource
+                )
+        });
     }
     Ok(())
 }
@@ -2020,7 +2072,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
 
     // CR 608.2h: hand the LKI the PRE-SEVER attachment set captured above — the sever
     // has already emptied the live object's attachment list by this point.
-    apply_zone_exit_cleanup(
+    apply_zone_exit_cleanup_before_core(
         state,
         object_id,
         from,
@@ -2080,31 +2132,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
             pre_bump_incarnation,
             new_incarnation,
         );
-    }
-
-    // CR 700.11: a permanent card was put into its owner's graveyard.
-    if to == Zone::Graveyard {
-        record_descend_on_graveyard_arrival(state, object_id, owner);
-    }
-
-    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
-    // relation to its previous existence, so it sheds the "exiled with it"
-    // associations of its prior incarnation. The battlefield-EXIT cleanup above
-    // now preserves a source's `TrackedBySource` links when it leaves TO EXILE
-    // (so a self-exiled source's pending linked return still finds its pile —
-    // Mechtitan Core); this paired entry prune is the blink-back reset that drops
-    // those stale links if that same source is later returned to the battlefield,
-    // preventing `ExiledBySource` from reading a prior incarnation's pile. Scoped
-    // to `TrackedBySource`: `CraftMaterial` links must survive re-entry (the craft
-    // source returns transformed and must still read its materials).
-    if to == Zone::Battlefield {
-        state.exile_links.retain(|link| {
-            link.source_id != object_id
-                || !matches!(
-                    link.kind,
-                    crate::types::game_state::ExileLinkKind::TrackedBySource
-                )
-        });
     }
 
     let static_dependency_after = crate::game::layers::static_layer_dependency_for_zone_transition(
@@ -3826,7 +3853,7 @@ pub fn move_to_library_at_index(
     let severed_attachments = sever_battlefield_attachment_graph_on_exit(state, object_id);
 
     // CR 608.2h: hand the LKI the PRE-SEVER attachment set captured above.
-    apply_zone_exit_cleanup(
+    apply_zone_exit_cleanup_before_core(
         state,
         object_id,
         from,
