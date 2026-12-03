@@ -214,6 +214,7 @@
 }
 
 .foil-phyrexian {
+  mix-blend-mode: normal;
   box-sizing: border-box;
   overflow: hidden;
   padding: calc(8 * var(--foil-pattern-unit)) calc(6 * var(--foil-pattern-unit));
@@ -228,7 +229,6 @@
 }
 
 .foil-ripple-spectrum,
-.foil-step-wash,
 .foil-mana-sweep { --foil-layer-opacity: .45; }
 
 .foil-phyrexian-base,
@@ -238,11 +238,11 @@
 .foil-mana-dots-base,
 .foil-masterpiece-sweep { --foil-layer-opacity: .60; }
 
-.foil-guilloche-base,
-.foil-textured-wash { --foil-layer-opacity: .35; }
+.foil-guilloche-base { --foil-layer-opacity: .35; }
 
 .foil-masterpiece-spectrum { --foil-layer-opacity: .25; }
 .foil-first-place-spectrum { --foil-layer-opacity: .20; }
+.foil-first-place-edge { mix-blend-mode: normal; }
 
 .foil-gold {
   background: linear-gradient(90deg,

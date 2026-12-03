@@ -26,6 +26,10 @@
 .card-foil-overlay > span {
   content: "";
   position: absolute;
+}
+
+.card-foil-overlay.foil-standard::before,
+.card-foil-overlay.foil-standard > span {
   inset: 0;
 }
 
@@ -320,7 +324,12 @@
   mask-size: 100% 100%;
 }
 
-.foil-fracture-bloom { --foil-layer-opacity: .35; }
+.foil-fracture-bloom {
+  --foil-layer-opacity: .35;
+  /* Match the information strip fade in the fracture textures. */
+  mask-image: var(--foil-band-mask), linear-gradient(#000 90%, transparent 91.5%);
+  mask-composite: intersect;
+}
 
 .foil-galaxy-tint {
   --foil-layer-opacity: .10;
@@ -348,7 +357,12 @@
   background: rgb(235 240 255 / .45);
 }
 
-.foil-etched-bloom { --foil-layer-opacity: .15; }
+.foil-etched-bloom {
+  --foil-layer-opacity: .15;
+  mask-image: var(--foil-band-mask), url("./etched-frame.png");
+  mask-size: auto, 100% 100%;
+  mask-composite: intersect;
+}
 
 .card-foil-overlay:where(.foil-layered) > span {
   opacity: calc(var(--foil-layer-opacity, 1) * var(--foil-motion-opacity, 1));

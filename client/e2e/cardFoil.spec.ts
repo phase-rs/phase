@@ -594,6 +594,133 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
   }
 });
 
+test("foil layers align with a centered preview image at a nonzero offset", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await loadBoard(page);
+  // Center the exact image within its preview frame to exercise the same offset
+  // as the compact preview, independently of the viewport and preview size.
+  await page.addStyleTag({ content: `
+    [data-card-preview] img[draggable="false"] {
+      position: absolute; left: 10%; top: 10%; width: 80%; height: 80%;
+    }
+  ` });
+  for (const recipe of ["fracture", "surge"] as const) {
+    const index = cards.findIndex((card) => card.recipe === recipe);
+    const card = cards[index];
+    await boardImage(page, index).hover();
+    const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
+    await expectExactImage(image, card);
+    const overlay = foilOverlay(image);
+    await expect(overlay).toHaveAttribute("data-foil-motion", "moving");
+    await expect.poll(() => overlay.evaluate((node) => {
+      const image = node.previousElementSibling as HTMLImageElement;
+      return Math.min(image.offsetTop, image.offsetLeft);
+    })).toBeGreaterThan(0);
+    const geometry = await overlay.evaluate((node) => {
+      const rect = (element: Element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      return {
+        image: rect(node.previousElementSibling!),
+        layers: Array.from(node.children, (layer) => ({ name: layer.className, rect: rect(layer) })),
+      };
+    });
+    expect(geometry.layers).toHaveLength(recipe === "surge" ? 6 : card.layers.length);
+    for (const layer of geometry.layers) {
+      for (const [axis, value] of layer.rect.entries()) {
+        expect.soft(Math.abs(value - geometry.image[axis]), layer.name).toBeLessThan(1);
+      }
+    }
+  }
+});
+
+async function samplePixels(image: Locator, points: readonly (readonly [number, number])[]) {
+  const png = await image.screenshot({ scale: "css" });
+  return image.evaluate(async (_, { data, points }) => {
+    const bitmap = new Image();
+    bitmap.src = `data:image/png;base64,${data}`;
+    await bitmap.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0);
+    return points.map(([x, y]) => {
+      const [r, g, b] = ctx.getImageData(Math.floor(x * bitmap.width), Math.floor(y * bitmap.height), 1, 1).data;
+      return r + g + b;
+    });
+  }, { data: png.toString("base64"), points });
+}
+
+test("Fracture and Etched blooms respect their region while the band passes through it", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await loadBoard(page);
+  const controls = await page.addStyleTag({ content: `
+    [data-card-foil="fracture"], [data-card-foil="etched"] { --foil-phase: .5 !important; }
+    [data-card-foil="fracture"] > :not(.foil-fracture-bloom),
+    [data-card-foil="etched"] > :not(.foil-etched-bloom) { visibility: hidden; }
+  ` });
+  for (const { recipe, points, limits } of [
+    // At phase .5 the 115deg band crosses the bottom strip left of center.
+    { recipe: "fracture", points: [[.5, .65], [.2, .96]], limits: [[.8, 1.2], [0, .05]] },
+    // The etched texture allows full light on the frame and attenuates the art
+    // and text box to 10% and 30% respectively.
+    { recipe: "etched", points: [[.05, .75], [.5, .4], [.5, .75]], limits: [[.8, 1.2], [0, .25], [.12, .5]] },
+  ] as const) {
+    const index = cards.findIndex((card) => card.recipe === recipe);
+    const image = boardImage(page, index);
+    await expectExactImage(image, cards[index]);
+    const bloom = foilOverlay(image).locator(`.foil-${recipe}-bloom`);
+    await expect(bloom).toBeVisible();
+    const masked = await samplePixels(image, points);
+    const selector = `[data-card-foil="${recipe}"] > .foil-${recipe}-bloom`;
+    const unmask = await page.addStyleTag({ content: `${selector} { mask-image: var(--foil-band-mask); }` });
+    const bandOnly = await samplePixels(image, points);
+    await unmask.evaluate((node) => (node as Element).remove());
+    const hide = await page.addStyleTag({ content: `${selector} { visibility: hidden; }` });
+    const baseline = await samplePixels(image, points);
+    await hide.evaluate((node) => (node as Element).remove());
+    for (const [index, [min, max]] of limits.entries()) {
+      const label = `${recipe} at ${points[index].join(", ")}`;
+      const bandLight = bandOnly[index] - baseline[index];
+      expect(bandLight, label).toBeGreaterThan(3);
+      const fraction = (masked[index] - baseline[index]) / bandLight;
+      expect.soft(fraction, label).toBeGreaterThanOrEqual(min);
+      expect.soft(fraction, label).toBeLessThanOrEqual(max);
+    }
+  }
+  await controls.evaluate((node) => (node as Element).remove());
+});
+
+test("ported foil layers use the approved blend and opacity at a fixed sweep phase", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await loadBoard(page);
+  await page.addStyleTag({ content: `[data-foil-motion="moving"] { --foil-phase: .375 !important; }` });
+  for (const [recipe, layers] of [
+    ["rainbow", [["rainbow-arcs", "color-dodge", "0.45"]]],
+    ["step_and_compleat", [
+      ["phyrexian-base", "normal", "0.12"], ["phyrexian-lit", "normal", "1"], ["step-wash", "color-dodge", "0.42"],
+    ]],
+    ["first_place", [["first-place-edge", "normal", "1"]]],
+    ["textured", [["textured-wash", "color-dodge", "0.42"]]],
+  ] as const) {
+    const index = cards.findIndex((card) => card.recipe === recipe);
+    const image = boardImage(page, index);
+    await expectExactImage(image, cards[index]);
+    const overlay = foilOverlay(image);
+    await expect(overlay).toHaveAttribute("data-foil-motion", "moving");
+    for (const [name, blend, opacity] of layers) {
+      const layer = overlay.locator(`.foil-${name}`);
+      await expect(layer).toBeVisible();
+      expect.soft(await layer.evaluate((node) => {
+        const css = getComputedStyle(node);
+        return [css.mixBlendMode, css.opacity];
+      }), name).toEqual([blend, opacity]);
+    }
+  }
+});
+
 test("Visual foil opt-out survives reload and toggles both sides without replacing the exact images", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await loadBoard(page);
