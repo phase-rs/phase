@@ -1392,6 +1392,7 @@ mod tests {
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),

@@ -8450,6 +8450,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                                    triggers::DelayedDepartureHandoff::PinnedOnly,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -8726,6 +8727,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                            triggers::DelayedDepartureHandoff::PinnedOnly,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -9240,6 +9242,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                        triggers::DelayedDepartureHandoff::PinnedOnly,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
@@ -12634,6 +12637,17 @@ pub(crate) fn run_batch_completion(
                 source_id: ability.source_id,
                 subject: None,
             });
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
+        BatchCompletion::DestroyEventsOnlySettled => {
+            // CR 701.8a + CR 608.2c: terminals report; the caller owns its result.
+            crate::game::zone_pipeline::BatchMoveResult::Done
+        }
+        BatchCompletion::StateBasedDestroyPopulationSettled { settled_deaths } => {
+            // CR 704.3 + CR 603.10a: align occurrences, claims and witnesses.
+            let deaths =
+                settled_deaths.expect("state-based destroy population completion must be settled");
+            crate::game::sba::stamp_sba_departures(state, events, &deaths);
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
         BatchCompletion::ChangeZonePopulationSettled { tail, settled } => {
