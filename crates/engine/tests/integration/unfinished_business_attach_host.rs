@@ -93,9 +93,9 @@ fn settle(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
 }
 
 /// Answer an open target prompt slot by slot: each slot takes the first of
-/// `picks` it offers that is not chosen yet, else declines. Returns the legal
-/// set of every slot that was offered, in order. Stops when the prompt closes
-/// and does not pass priority.
+/// `picks` it offers that is not chosen yet, else declines. Every pick must be
+/// offered and chosen. Returns the legal set of every slot that was offered, in
+/// order. Stops when the prompt closes and does not pass priority.
 fn answer_targets(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<Vec<TargetRef>> {
     let mut offered = Vec::new();
     let mut chosen: Vec<ObjectId> = Vec::new();
@@ -111,7 +111,14 @@ fn answer_targets(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<Vec<Target
                 selection,
                 ..
             } => (target_slots.clone(), selection.current_slot),
-            _ => return offered,
+            _ => {
+                assert_eq!(
+                    chosen.len(),
+                    picks.len(),
+                    "every pick must be offered and chosen; picks = {picks:?}, slots = {offered:?}"
+                );
+                return offered;
+            }
         };
         let legal = slots[current].legal_targets.clone();
         let pick = picks
@@ -145,6 +152,22 @@ fn assert_settled(runner: &GameRunner) {
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
     runner.state().objects[&id].zone
+}
+
+/// CR 303.4i: the card remained in its zone. A final-zone check alone would also
+/// pass for an Aura that entered and was put into the graveyard by CR 704.5m.
+fn assert_never_entered(events: &[GameEvent], id: ObjectId, label: &str) {
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == id
+        )),
+        "{label} must never enter the battlefield"
+    );
 }
 
 fn attached_to(runner: &GameRunner, id: ObjectId) -> Option<AttachTarget> {
@@ -244,6 +267,7 @@ fn unfinished_business_illegal_aura_stays_and_equipment_still_attaches() {
         Zone::Graveyard,
         "an Aura that can't enchant that creature remains in the graveyard"
     );
+    assert_never_entered(&events, holy, "Holy Strength");
     assert_on(&runner, splitter, knight, "Bonesplitter");
 }
 
@@ -329,6 +353,7 @@ fn unfinished_business_undefined_host_keeps_aura_and_unattaches_equipment() {
     assert_settled(&runner);
     assert_eq!(zone(&runner, bears), Zone::Graveyard, "the Cage stops it");
     assert_eq!(zone(&runner, holy), Zone::Graveyard);
+    assert_never_entered(&events, holy, "Holy Strength");
     assert_unattached_on_battlefield(&runner, splitter, "Bonesplitter");
     assert!(runner.state().objects[&bystander].attachments.is_empty());
 }
@@ -652,6 +677,7 @@ fn mantle_illegal_aura_stays_in_graveyard() {
 
     assert_settled(&runner);
     assert_eq!(zone(&runner, unholy), Zone::Graveyard);
+    assert_never_entered(&events, unholy, "Unholy Strength");
     assert_on(&runner, splitter, knight, "reach: Bonesplitter");
 }
 
@@ -764,6 +790,7 @@ fn mantle_and_host_gone(bystander_aura: bool) {
     );
     assert_eq!(zone(&runner, mantle), Zone::Graveyard);
     assert_eq!(zone(&runner, holy), Zone::Graveyard);
+    assert_never_entered(&events, holy, "Holy Strength");
     assert_unattached_on_battlefield(&runner, splitter, "Bonesplitter");
     if let Some(worn) = worn {
         assert_on(&runner, worn, bears, "the bystander keeps its Aura");
