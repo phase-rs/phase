@@ -496,7 +496,7 @@ fn pg_zero_land_pile_projects_full_pile_and_completes_on_empty_submit() {
 }
 
 /// R1 hostile: CR 101.3 + CR 609.3 — a library of exactly two cards projects a
-/// 2-card pile (`raw_keep_num.min(cards.len())` clamp); the look takes the
+/// 2-card pile (the look is limited by the library's size); the look takes the
 /// whole library, and the keep completes with the one unkept card bottomed as
 /// the entire library.
 #[test]
