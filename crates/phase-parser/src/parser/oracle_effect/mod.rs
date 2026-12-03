@@ -115,8 +115,8 @@ use super::oracle_target::{
     parse_parent_target_controller_population, parse_target, parse_target_with_ctx,
     parse_target_with_disjunctive_restriction, parse_target_with_syntax, parse_type_phrase_folding,
     parse_type_phrase_folding_with_ctx, population_drops_block_history_clause,
-    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
-    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
+    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -23568,6 +23568,19 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
         } else {
             after_counter_on
         };
+        // CR 608.2k: in a non-self triggered ability ("Whenever a creature you control
+        // attacks a player alone, ... put a +1/+1 counter on that creature for each ..."),
+        // "that creature" refers to the specific untargeted triggering object
+        // (`TriggeringSource`). Delegate to the single authority
+        // `oracle_target::resolve_demonstrative_target` (matching `counter.rs`'s
+        // precedence before `counter_anaphor_created_token_binding`), guarded on an
+        // empty trimmed remainder so compound phrases such as "that creature's
+        // controller" never falsely bind `TriggeringSource`. When `ctx.subject` is
+        // `None`, `SelfRef`, or `Any` (spells, delayed triggers from spells, and
+        // replacements like Grave Strength, Sacred Boon, and Vigor),
+        // `resolve_demonstrative_target` declines and `TargetFilter::ParentTarget`
+        // is preserved below.
+        //
         // CR 608.2c + CR 111.10: a same-chain counter anaphor ("it"/"that token"/
         // "the token"/"each of them"/…) placed after a token-creating clause binds to the
         // just-created token (`LastCreated`). The for-each counter dispatch
@@ -23580,37 +23593,41 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
         // `parse_subject_application` path, which correctly yields explicit typed
         // targets (Immaculate Magistrate's "target creature" stays `Typed`).
         let counter_target_text_lower = counter_target_text.to_lowercase();
-        let created_token_binding =
-            counter::counter_anaphor_created_token_binding(&counter_target_text_lower, ctx);
-        let target = created_token_binding.unwrap_or_else(|| {
-            // CR 608.2c: "put a counter on that <type> for each X" — when the
-            // counter target is an anaphoric back-reference (`that creature`,
-            // `that permanent`, etc.), `parse_subject_application` signals it
-            // with `inherits_parent: true` and returns the type filter as a
-            // suggestion. The contract documented inside `parse_subject_application`
-            // is that the call site must lower this to `TargetFilter::ParentTarget`
-            // so the counter lands on the inherited parent target (or, in passive
-            // contexts where there is no parent, on the post-replacement event
-            // recipient via the caller's post-parse rewrite). Without this, the
-            // typed `Creature` filter leaks through and the counter is placed on
-            // an unrelated creature.
-            parse_subject_application(counter_target_text, &mut ParseContext::default())
-                .map(|app| {
-                    if app.inherits_parent {
-                        TargetFilter::ParentTarget
-                    } else {
-                        app.affected
-                    }
-                })
-                .unwrap_or_else(|| {
-                    ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
-                        context: "unrecognized counter target".into(),
-                        text: after_counter_on.trim().into(),
-                        line_index: 0,
-                    });
-                    TargetFilter::Any
-                })
-        });
+        let target = resolve_demonstrative_target(counter_target_text_lower.trim(), ctx)
+            .filter(|rem| rem.trim().is_empty())
+            .map(|_| TargetFilter::TriggeringSource)
+            .or_else(|| {
+                counter::counter_anaphor_created_token_binding(&counter_target_text_lower, ctx)
+            })
+            .unwrap_or_else(|| {
+                // CR 608.2c: "put a counter on that <type> for each X" — when the
+                // counter target is an anaphoric back-reference (`that creature`,
+                // `that permanent`, etc.), `parse_subject_application` signals it
+                // with `inherits_parent: true` and returns the type filter as a
+                // suggestion. The contract documented inside `parse_subject_application`
+                // is that the call site must lower this to `TargetFilter::ParentTarget`
+                // so the counter lands on the inherited parent target (or, in passive
+                // contexts where there is no parent, on the post-replacement event
+                // recipient via the caller's post-parse rewrite). Without this, the
+                // typed `Creature` filter leaks through and the counter is placed on
+                // an unrelated creature.
+                parse_subject_application(counter_target_text, &mut ParseContext::default())
+                    .map(|app| {
+                        if app.inherits_parent {
+                            TargetFilter::ParentTarget
+                        } else {
+                            app.affected
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
+                            context: "unrecognized counter target".into(),
+                            text: after_counter_on.trim().into(),
+                            line_index: 0,
+                        });
+                        TargetFilter::Any
+                    })
+            });
         return Some(parsed_clause(Effect::PutCounter {
             counter_type,
             count: quantity,

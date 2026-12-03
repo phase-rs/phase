@@ -13,17 +13,18 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationRestriction, AggregateFunction, AttackSubject, BounceSelection, CardSelectionMode,
-    CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoinFlipRun, CombatHistoryScope,
-    Comparator, ContinuousModification, ControllerRef, CopyChooseScope, CopyRetargetPermission,
-    CountScope, CounterTransferMode, DamageAmountScope, DamageAmountThreshold, DamageChannel,
-    DamageModification, DamageSource, DelayedTriggerCondition, DiscardSelfScope, Duration, Effect,
-    EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
-    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
-    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, XModification,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoAttackerScope, CoinFlipRun,
+    CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
+    CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
+    DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
+    DelayedTriggerCondition, DiscardSelfScope, Duration, Effect, EffectScope, FilterProp,
+    ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice, ObjectProperty,
+    ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification, PlayerFilter,
+    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality, SiblingCondition,
+    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TurnJournalKind, TypeFilter, TypedFilter, XModification, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -6326,6 +6327,7 @@ fn trigger_first_combat_phase_followup_condition() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "attacks alone gates the main trigger; first-combat-phase is on the follow-up"
@@ -8251,9 +8253,15 @@ fn trigger_battalion() {
         );
     assert_eq!(def.mode, TriggerMode::Attacks);
     assert!(def.condition.is_some());
-    if let Some(TriggerCondition::MinCoAttackers { minimum, filter }) = &def.condition {
+    if let Some(TriggerCondition::MinCoAttackers {
+        minimum,
+        filter,
+        scope,
+    }) = &def.condition
+    {
         assert_eq!(*minimum, 2);
         assert_eq!(*filter, None);
+        assert_eq!(*scope, CoAttackerScope::Any);
     } else {
         panic!("Expected MinCoAttackers");
     }
@@ -8990,6 +8998,7 @@ fn trigger_self_or_class_subject_disjunction_not_split() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "CR 506.5: the alone gate applies to whichever subject attacked"
@@ -24059,6 +24068,7 @@ fn trigger_self_or_commander_attacks_alone() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "CR 506.5: the alone gate must survive the disjunctive subject"
@@ -24078,6 +24088,7 @@ fn trigger_samurai_or_warrior_attacks_alone() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "attacks alone must gate on zero co-attackers (CR 506.5)"
@@ -50695,4 +50706,194 @@ fn damage_each_player_non_self_negative_guards_with_reach_guards() {
         "CR 608.2k + CR 701.32b: A Premonition of Your Demise object-position 'put them' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
         premonition_put.effect
     );
+}
+
+/// CR 506.6 + CR 508.3a: Verbatim printed CR 506.6 cards ("attacks a player
+/// alone") lower to `TriggerMode::Attacks`, `AttackTargetFilter::Player`, and
+/// `Not(MinCoAttackers { minimum: 1, filter: None, scope: SameAttackTarget })`,
+/// distinct from CR 506.5's global `CoAttackerScope::Any`.
+#[test]
+fn attacks_a_player_alone_printed_cards_cr_506_6() {
+    let expected_cr_506_6 = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        }),
+    });
+
+    // Yuriko, Blade of the Mighty (verbatim Oracle text)
+    let yuriko = parse_oracle_text(
+        "During combat, players can't cast spells or activate abilities that aren't mana abilities.\n\
+         Whenever a creature you control attacks a player alone, it gains double strike until end of turn.",
+        "Yuriko, Blade of the Mighty",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Samurai".to_string()],
+    );
+    assert_eq!(yuriko.triggers.len(), 1);
+    let yuriko_trigger = &yuriko.triggers[0];
+    assert_eq!(yuriko_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(
+        yuriko_trigger.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(yuriko_trigger.condition, expected_cr_506_6);
+    let yuriko_body = yuriko_trigger
+        .execute
+        .as_deref()
+        .expect("Yuriko attack trigger must have an execute body");
+    assert_no_unimplemented(yuriko_body);
+
+    // Jiang Yanggu, Alone (verbatim Oracle text; trigger head pinned in Phase 1)
+    let jiang = parse_oracle_text(
+        "Menace (This creature can't be blocked except by two or more creatures.)\n\
+         Whenever a creature you control attacks a player alone, discard a card, then draw a card. Then put a +1/+1 counter on that creature for each card you've discarded this turn.",
+        "Jiang Yanggu, Alone",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Berserker".to_string()],
+    );
+    assert_eq!(jiang.triggers.len(), 1);
+    let jiang_trigger = &jiang.triggers[0];
+    assert_eq!(jiang_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(
+        jiang_trigger.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(jiang_trigger.condition, expected_cr_506_6);
+
+    // CR 506.5 contrast: Agent 13, Sharon Carter ("attacks alone") must keep
+    // `attack_target_filter: None` and `CoAttackerScope::Any`.
+    let agent_13 = parse_oracle_text(
+        "Whenever a creature you control attacks alone, investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")",
+        "Agent 13, Sharon Carter",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Spy".to_string(), "Hero".to_string()],
+    );
+    assert_eq!(agent_13.triggers.len(), 1);
+    let agent_trigger = &agent_13.triggers[0];
+    assert_eq!(agent_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(agent_trigger.attack_target_filter, None);
+    assert_eq!(
+        agent_trigger.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::Any,
+            }),
+        })
+    );
+}
+
+// SHAPE: no printed card currently combines post-target " alone" with these
+// player-destination forms; nearest printed cards are Yuriko, Blade of the
+// Mighty / Jiang Yanggu, Alone (CR 506.6 "attacks a player alone"), The Spear
+// of Bashenga (CR 725.1 "attacks the monarch"), and Curse of Predation
+// (CR 303.4e "attacks enchanted player"). Needed because `try_parse_event`
+// composes post-target " alone" directly with `parse_attack_target`'s
+// player-destination outputs rather than special-casing "a player".
+#[test]
+fn attacks_a_player_alone_composes_with_player_destinations_cr_506_6() {
+    let expected_condition = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        }),
+    });
+
+    let opp = parse_trigger_line(
+        "Whenever a creature you control attacks one of your opponents alone, draw a card.",
+        "Opponent Probe",
+    );
+    assert_eq!(opp.mode, TriggerMode::Attacks);
+    assert_eq!(opp.attack_target_filter, Some(AttackTargetFilter::Player));
+    assert_eq!(
+        opp.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent)
+        ))
+    );
+    assert_eq!(opp.condition, expected_condition);
+
+    let monarch = parse_trigger_line(
+        "Whenever a creature you control attacks the monarch alone, draw a card.",
+        "Monarch Probe",
+    );
+    assert_eq!(monarch.mode, TriggerMode::Attacks);
+    assert_eq!(
+        monarch.attack_target_filter,
+        Some(AttackTargetFilter::Monarch)
+    );
+    assert_eq!(monarch.condition, expected_condition);
+
+    let enchanted = parse_trigger_line(
+        "Whenever a creature attacks enchanted player alone, draw a card.",
+        "Curse Probe",
+    );
+    assert_eq!(enchanted.mode, TriggerMode::Attacks);
+    assert_eq!(
+        enchanted.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(enchanted.valid_target, Some(TargetFilter::AttachedTo));
+    assert_eq!(enchanted.condition, expected_condition);
+}
+
+// SHAPE: no printed card exhibits these unsupported post-target " alone..."
+// shapes; nearest printed cards are Yuriko, Blade of the Mighty / Jiang Yanggu,
+// Alone (CR 506.6) and Cunning Rhetoric (CR 508.3d "Whenever an opponent
+// attacks you..."). Needed solely to pin fail-closed rejection so unmodelled
+// post-target " alone" tails can never be silently dropped.
+#[test]
+fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
+    // Positive reach-guard: valid CR 506.6 shape parses cleanly to Attacks.
+    let positive = parse_trigger_line(
+        "Whenever a creature you control attacks a player alone, draw a card.",
+        "Reach Guard",
+    );
+    assert_eq!(positive.mode, TriggerMode::Attacks);
+    assert_eq!(
+        positive.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }),
+        })
+    );
+
+    for (label, text) in [
+        (
+            "planeswalker destination",
+            "Whenever a creature you control attacks a planeswalker alone, draw a card.",
+        ),
+        (
+            "battle destination",
+            "Whenever a creature you control attacks a battle alone, draw a card.",
+        ),
+        (
+            "trailing unmodelled qualifier",
+            "Whenever a creature you control attacks a player alone with flying, draw a card.",
+        ),
+        (
+            "trailing while clause",
+            "Whenever a creature you control attacks a player alone while tapped, draw a card.",
+        ),
+        (
+            "player-subject opponent attacks you",
+            "Whenever an opponent attacks you alone, draw a card.",
+        ),
+    ] {
+        let def = parse_trigger_line(text, "Fail Closed Probe");
+        assert!(
+            matches!(def.mode, TriggerMode::Unknown(_)),
+            "{label}: unsupported post-target 'alone' must fail closed to Unknown, got {:?}",
+            def.mode
+        );
+    }
 }

@@ -116407,3 +116407,311 @@ fn terminal_roll_die_chain_and_spell_following_table_forward_pending_tracked_set
         results[0].effect
     );
 }
+
+#[test]
+fn jiang_yanggu_alone_for_each_counter_binds_triggering_source() {
+    use crate::types::ability::{CoAttackerScope, PlayerScope, TriggerCondition};
+    use crate::types::counter::CounterType;
+    use crate::types::triggers::TriggerMode;
+
+    // Verbatim Oracle text from MTGJSON AtomicCards.json (`Jiang Yanggu, Alone`).
+    let oracle = "Menace (This creature can't be blocked except by two or more creatures.)\n\
+        Whenever a creature you control attacks a player alone, discard a card, then draw a card. \
+        Then put a +1/+1 counter on that creature for each card you've discarded this turn.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Jiang Yanggu, Alone",
+        &["Menace".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Berserker".to_string()],
+    );
+
+    let mut all_nodes = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut all_nodes);
+    assert!(
+        all_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Jiang Yanggu, Alone must parse with zero Effect::Unimplemented: {all_nodes:#?}"
+    );
+
+    assert_eq!(parsed.triggers.len(), 1, "expected exactly 1 trigger");
+    let trigger = &parsed.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::Attacks);
+    // CR 506.6: "attacks a player alone" uses CoAttackerScope::SameAttackTarget.
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }),
+        })
+    );
+
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("trigger must have an execute chain");
+    let effects = collect_chain_effects(execute);
+    assert_eq!(
+        effects.len(),
+        3,
+        "expected Discard -> Draw -> PutCounter chain, got {effects:#?}"
+    );
+    assert!(
+        matches!(effects[0], Effect::Discard { .. }),
+        "expected Discard first, got {:?}",
+        effects[0]
+    );
+    assert!(
+        matches!(effects[1], Effect::Draw { .. }),
+        "expected Draw second, got {:?}",
+        effects[1]
+    );
+    // CR 608.2k + CR 122.1: "on that creature" in a non-self trigger binds
+    // TargetFilter::TriggeringSource rather than ParentTarget.
+    assert!(
+        matches!(
+            effects[2],
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                target: TargetFilter::TriggeringSource,
+            }
+        ),
+        "expected PutCounter(+1/+1, CardsDiscardedThisTurn(Controller), TriggeringSource), got {:?}",
+        effects[2]
+    );
+}
+
+#[test]
+fn for_each_counter_that_creature_preserves_parent_target_outside_non_self_triggers() {
+    use crate::types::counter::CounterType;
+
+    // Verbatim Grave Strength (Sorcery — CR 608.2c spell target anaphor preserves ParentTarget).
+    let grave_strength = parse_oracle_text(
+        "Choose target creature. Mill three cards, then put a +1/+1 counter on that creature for \
+        each creature card in your graveyard. (To mill three cards, put the top three cards of \
+        your library into your graveyard.)",
+        "Grave Strength",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let mut gs_nodes = Vec::new();
+    collect_parsed_roots(&grave_strength, true, &mut gs_nodes);
+    assert!(
+        gs_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Grave Strength must have zero Unimplemented: {gs_nodes:#?}"
+    );
+    let gs_effects = collect_chain_effects(&grave_strength.abilities[0]);
+    assert!(
+        gs_effects.iter().any(|eff| matches!(
+            eff,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref { .. },
+                target: TargetFilter::ParentTarget,
+            }
+        )),
+        "Grave Strength must keep PutCounter.target == ParentTarget, got {gs_effects:#?}"
+    );
+
+    // Verbatim Sacred Boon (Instant creating delayed trigger — CR 608.2c preserves ParentTarget).
+    let sacred_boon = parse_oracle_text(
+        "Prevent the next 3 damage that would be dealt to target creature this turn. At the \
+        beginning of the next end step, put a +0/+1 counter on that creature for each 1 damage \
+        prevented this way.",
+        "Sacred Boon",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let mut sb_nodes = Vec::new();
+    collect_parsed_roots(&sacred_boon, true, &mut sb_nodes);
+    assert!(
+        sb_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Sacred Boon must have zero Unimplemented: {sb_nodes:#?}"
+    );
+    let sb_effects = collect_chain_effects(&sacred_boon.abilities[0]);
+    let delayed_put_counter = sb_effects.iter().find_map(|eff| match eff {
+        Effect::CreateDelayedTrigger { effect, .. } => Some(effect.effect.as_ref()),
+        _ => None,
+    });
+    assert!(
+        matches!(
+            delayed_put_counter,
+            Some(Effect::PutCounter {
+                counter_type: CounterType::PowerToughness {
+                    power: 0,
+                    toughness: 1,
+                },
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::ParentTarget,
+            })
+        ),
+        "Sacred Boon delayed trigger must keep PutCounter.target == ParentTarget, got {delayed_put_counter:#?}"
+    );
+
+    // Verbatim Vigor (Replacement effect — preserves ParentTarget before replacement rewrite to PostReplacementDamageTarget).
+    let vigor = parse_oracle_text(
+        "Trample\n\
+        If damage would be dealt to another creature you control, prevent that damage. Put a \
+        +1/+1 counter on that creature for each 1 damage prevented this way.\n\
+        When Vigor is put into a graveyard from anywhere, shuffle it into its owner's library.",
+        "Vigor",
+        &["Trample".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Incarnation".to_string()],
+    );
+    let mut vigor_nodes = Vec::new();
+    collect_parsed_roots(&vigor, true, &mut vigor_nodes);
+    assert!(
+        vigor_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Vigor must have zero Unimplemented: {vigor_nodes:#?}"
+    );
+    assert_eq!(vigor.replacements.len(), 1);
+    let vigor_exec = vigor.replacements[0]
+        .execute
+        .as_deref()
+        .expect("Vigor replacement must have execute");
+    assert!(
+        matches!(
+            vigor_exec.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::PostReplacementDamageTarget,
+            }
+        ),
+        "Vigor replacement must keep PutCounter.target == PostReplacementDamageTarget, got {:?}",
+        vigor_exec.effect
+    );
+}
+
+/// Real Cards attribution: No printed card currently combines a non-self
+/// creature trigger with `"put a ... counter on that creature's controller for
+/// each ..."`. Nearest printed cards are **Jiang Yanggu, Alone** (non-self
+/// creature trigger with `"put a +1/+1 counter on that creature for each ..."`,
+/// CR 608.2k) and **Blood Reckoning** / **Solitude** (possessive
+/// `"that creature's controller"`, CR 109.4). Because
+/// `oracle_target::resolve_demonstrative_target` is prefix-consuming and
+/// returns `Some(remainder)`, omitting `.filter(|rem| rem.trim().is_empty())`
+/// in `try_parse_for_each_effect` would drop `"'s controller"` and mis-bind
+/// `TargetFilter::TriggeringSource`.
+#[test]
+fn for_each_counter_demonstrative_requires_empty_remainder_and_precedes_token_binding() {
+    let creature_you_subject = Some(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::You),
+    ));
+
+    // Paired positive reach-guard: bare "that creature" binds TriggeringSource.
+    let mut positive_ctx = ParseContext {
+        subject: creature_you_subject.clone(),
+        ..ParseContext::default()
+    };
+    let positive = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut positive_ctx,
+    )
+    .expect("bare 'that creature' for-each counter clause must parse");
+    assert!(
+        matches!(
+            positive.effect,
+            Effect::PutCounter {
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "expected TriggeringSource for bare 'that creature', got {:?}",
+        positive.effect
+    );
+
+    // Prefix guard (CR 109.4 + CR 608.2k): "that creature's controller" has a
+    // non-empty remainder after "that creature", so it must NOT bind
+    // TriggeringSource and must fall through to ParentTargetController.
+    let mut possessive_ctx = ParseContext {
+        subject: creature_you_subject.clone(),
+        ..ParseContext::default()
+    };
+    let possessive = try_parse_for_each_effect(
+        "put a poison counter on that creature's controller for each card you've discarded this turn",
+        &mut possessive_ctx,
+    )
+    .expect("possessive 'that creature's controller' for-each counter clause must parse");
+    assert!(
+        matches!(
+            possessive.effect,
+            Effect::PutCounter {
+                target: TargetFilter::ParentTargetController,
+                ..
+            }
+        ),
+        "expected ParentTargetController (not TriggeringSource) for 'that creature's controller', got {:?}",
+        possessive.effect
+    );
+
+    // Precedence: resolve_demonstrative_target precedes
+    // counter_anaphor_created_token_binding (matching counter.rs).
+    let mut precedence_ctx = ParseContext {
+        subject: creature_you_subject,
+        token_created_in_chain: true,
+        ..ParseContext::default()
+    };
+    let precedence = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut precedence_ctx,
+    )
+    .expect("demonstrative target with token_created_in_chain must parse");
+    assert!(
+        matches!(
+            precedence.effect,
+            Effect::PutCounter {
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "non-self trigger subject must take precedence over token_created_in_chain, got {:?}",
+        precedence.effect
+    );
+
+    // Paired control: when ctx.subject is None and token_created_in_chain is true,
+    // counter_anaphor_created_token_binding still produces LastCreated.
+    let mut token_control_ctx = ParseContext {
+        subject: None,
+        token_created_in_chain: true,
+        ..ParseContext::default()
+    };
+    let token_control = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut token_control_ctx,
+    )
+    .expect("created-token anaphor control must parse");
+    assert!(
+        matches!(
+            token_control.effect,
+            Effect::PutCounter {
+                target: TargetFilter::LastCreated,
+                ..
+            }
+        ),
+        "with ctx.subject == None and token_created_in_chain == true, expected LastCreated, got {:?}",
+        token_control.effect
+    );
+}
