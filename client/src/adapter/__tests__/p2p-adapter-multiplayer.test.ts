@@ -22,6 +22,7 @@ import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supports
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
+import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
@@ -3432,6 +3433,87 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       .toHaveLength(1);
     expect(messages.some((message) => (message as { type?: string }).type === "kick")).toBe(false);
   });
+
+  it.each(["browser", "native guest attachment fallback"])(
+    "keeps saved AI deck registrations private in %s lobbies",
+    async (mode) => {
+      const usesNative = mode === "native guest attachment fallback";
+      const { adapter, emitConnection } = usesNative ? makeNativeHost(3) : makeHost(3);
+      if (usesNative) {
+        nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
+        nativeWebSocketMocks.initializePregame
+          .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
+          .mockRejectedValueOnce(new Error("native guest unavailable"));
+      }
+
+      const savedDeck = {
+        main_deck: ["Forest"], sideboard: ["Negate"], commander: [],
+        attraction_deck: ["Clown Extruder"],
+        contraption_deck: ["Arms Depot"],
+        sticker_sheets: ["Playable Delusionary Hydra"],
+        planar_deck: ["Academy at Tolaria West"],
+        scheme_deck: ["A Display of My Dark Power"],
+      };
+      const savedAi: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "DeckList", data: savedDeck } } };
+      const updatedAi: SeatKind = { type: "Ai", data: { ...savedAi.data, difficulty: "Hard" } };
+      const publicAi: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } };
+      const publicUpdatedAi: SeatKind = { type: "Ai", data: { ...publicAi.data, difficulty: "Hard" } };
+      for (const kind of [savedAi, updatedAi]) {
+        mocks.applySeatMutation.mockImplementationOnce(async (stateJson) => {
+          const state = JSON.parse(stateJson) as SeatState;
+          state.seats[1] = kind;
+          return {
+            state,
+            delta: {
+              mutatedSeats: [1], invalidatedTokens: [], removedAi: [],
+              newAi: [[1, kind.data.difficulty, savedDeck]], renumbering: null, nowStarted: false,
+            },
+          } as never;
+        });
+      }
+
+      try {
+        await adapter.initialize();
+        expect(adapter.usesNativeEngine()).toBe(usesNative);
+        await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: savedAi } });
+        const guest = await joinGuest(emitConnection, {
+          type: "guest_deck",
+          deckData: { player: { main_deck: ["Plains"], sideboard: [] } },
+        });
+        await vi.waitFor(async () => {
+          expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "seat_snapshot", view: expect.objectContaining({
+              seats: [{ type: "HostHuman" }, publicAi, { type: "JoinedHuman" }],
+            }),
+          }));
+        });
+        expect(adapter.usesNativeEngine()).toBe(false);
+        expect(adapter.getPlayerSlots()[1].kind).toEqual(savedAi);
+
+        await adapter.applySeatMutation({
+          type: "SetKind", data: { seatIndex: 1, kind: updatedAi, expectedKind: savedAi },
+        });
+        await vi.waitFor(async () => {
+          const messages = await guest.getSentMessages() as P2PMessage[];
+          const mutationIndex = messages.findIndex((message) => message.type === "seat_mutate");
+          expect(messages[mutationIndex]).toMatchObject({
+            type: "seat_mutate", mutation: {
+              type: "SetKind", data: { seatIndex: 1, kind: publicUpdatedAi, expectedKind: publicAi },
+            },
+          });
+          expect(messages.slice(mutationIndex + 1).find((message) => message.type === "seat_snapshot")?.view.seats)
+            .toEqual([{ type: "HostHuman" }, publicUpdatedAi, { type: "JoinedHuman" }]);
+          const wire = JSON.stringify(messages);
+          for (const section of Object.keys(savedDeck)) {
+            expect(wire).not.toContain(`"${section}"`);
+          }
+        });
+        expect(adapter.getPlayerSlots()[1].kind).toEqual(updatedAi);
+      } finally {
+        adapter.dispose();
+      }
+    },
+  );
 
   it("rejects a non-Oathbreaker guest signature spell before game setup", async () => {
     mockEvaluateDeckFormatGate.mockResolvedValueOnce({
