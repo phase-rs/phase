@@ -301,9 +301,9 @@ pub(super) fn capture_exit_lki(
 
 /// CR 400.7: the whole exit cleanup, for the raw paths that move an object
 /// without the resolved core (`route_component` and
-/// `augment::combine_card_with_host`): [`apply_zone_exit_cleanup_before_core`],
+/// `augment::combine_card_with_host`): [`apply_zone_exit_cleanup`],
 /// then [`zone_exit_bookkeeping`].
-pub(crate) fn apply_zone_exit_cleanup(
+pub(crate) fn apply_raw_zone_exit_cleanup(
     state: &mut GameState,
     object_id: ObjectId,
     from: Zone,
@@ -315,13 +315,14 @@ pub(crate) fn apply_zone_exit_cleanup(
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .expect("zone-exit cleanup must reference a live object");
-    apply_zone_exit_cleanup_before_core(state, object_id, from, to, attachments);
+    apply_zone_exit_cleanup(state, object_id, from, to, attachments);
     zone_exit_bookkeeping(state, occurrence, from, to);
 }
 
-/// CR 400.7: the zone move's departure writes that no journal command carries
-/// and the resolved core can make, run by [`apply_resolved_zone_change`] and by
-/// the raw paths through [`apply_zone_exit_cleanup`].
+/// CR 400.7: the departure writes below carry no journal command, so the
+/// resolved core ([`apply_resolved_zone_change`]) makes them for live and
+/// applied moves alike; the raw paths reach them through
+/// [`apply_raw_zone_exit_cleanup`].
 fn zone_exit_bookkeeping(
     state: &mut GameState,
     occurrence: ObjectIncarnationRef,
@@ -347,7 +348,7 @@ fn zone_exit_bookkeeping(
         state.exile_links.retain(|link| link.exiled_id != object_id);
     }
     if from == Zone::Battlefield {
-        // CR 730.2a + CR 400.7: restore the surviving card's token identity
+        // CR 730.2d + CR 400.7: restore the surviving card's token identity
         // before the object is reset.
         super::merge::restore_pre_merge_tokenness_for_leave(state, object_id);
         // CR 701.54e: A player's Ring-bearer designation applies only while
@@ -434,7 +435,7 @@ fn zone_exit_bookkeeping(
 /// live object's attachment list is already empty. CR 608.2h needs the pre-sever set
 /// (see the `LKISnapshot::attachments` doc comment), so the caller — which is the only
 /// code that still has it — supplies it.
-fn apply_zone_exit_cleanup_before_core(
+fn apply_zone_exit_cleanup(
     state: &mut GameState,
     object_id: ObjectId,
     from: Zone,
@@ -1627,8 +1628,8 @@ pub fn apply_resolved_zone_change(
     // double-applied; the returned ids are dropped because replay reproduces
     // state, not events (the live transition already emitted them).
     let _ = sever_battlefield_attachment_graph_on_exit(state, command.object.object_id);
-    // CR 400.7: the departure writes no command carries are made here, so an
-    // applied zone change makes them as the live move does.
+    // CR 400.7: `zone_exit_bookkeeping`'s writes carry no command, so an
+    // applied zone change makes them here as the live move does.
     zone_exit_bookkeeping(state, command.object, command.from, command.to);
     finish_object_departure(state, command.object.object_id, command.from, command.to);
     remove_from_zone(state, command.object.object_id, command.from, command.owner);
@@ -2072,7 +2073,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
 
     // CR 608.2h: hand the LKI the PRE-SEVER attachment set captured above — the sever
     // has already emptied the live object's attachment list by this point.
-    apply_zone_exit_cleanup_before_core(
+    apply_zone_exit_cleanup(
         state,
         object_id,
         from,
@@ -3853,7 +3854,7 @@ pub fn move_to_library_at_index(
     let severed_attachments = sever_battlefield_attachment_graph_on_exit(state, object_id);
 
     // CR 608.2h: hand the LKI the PRE-SEVER attachment set captured above.
-    apply_zone_exit_cleanup_before_core(
+    apply_zone_exit_cleanup(
         state,
         object_id,
         from,
@@ -4138,7 +4139,7 @@ pub(crate) fn route_component(state: &mut GameState, component_id: ObjectId, to:
         .get(&component_id)
         .map(|obj| capture_attachment_snapshot(state, obj))
         .unwrap_or_default();
-    apply_zone_exit_cleanup(state, component_id, Zone::Battlefield, to, attachments);
+    apply_raw_zone_exit_cleanup(state, component_id, Zone::Battlefield, to, attachments);
     finish_object_departure(state, component_id, Zone::Battlefield, to);
     // CR 730.2: the component is absorbed into the survivor and is not an
     // independent member of the battlefield list; defensively ensure it is not

@@ -28422,7 +28422,7 @@ mod tests {
     /// CR 611.2a + CR 702.26d: the EVENT deadline ("until ~ leaves the
     /// battlefield") is deliberately skipped by the continuous lapse pass —
     /// nothing but the host's actual battlefield exit may end it. The exit
-    /// hook (`zones::apply_zone_exit_cleanup` →
+    /// hook (`zones::zone_exit_bookkeeping` →
     /// `prune_host_left_casting_permissions`) is therefore its ONLY authority,
     /// and this is the test that discriminates that wiring. The two
     /// `host_departure_*` integration tests do NOT: their
@@ -28457,7 +28457,7 @@ mod tests {
              pass may end an event deadline"
         );
 
-        crate::game::zones::apply_zone_exit_cleanup(
+        crate::game::zones::apply_raw_zone_exit_cleanup(
             &mut state,
             host,
             Zone::Battlefield,

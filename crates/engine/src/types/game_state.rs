@@ -33833,7 +33833,7 @@ declare_game_state! {
     /// exile happens; cleared at the start of each turn so "cards exiled with
     /// ~ this turn" cast permissions (Maralen, Fae Ascendant) only see the
     /// current turn's pool. CR 400.7: a source's entry also ends when that
-    /// source leaves the battlefield (`zones::apply_zone_exit_cleanup`), so an
+    /// source leaves the battlefield (`zones::zone_exit_bookkeeping`), so an
     /// object that returns starts with none.
     ///
     /// Distinct from `exile_links`: those persist for the lifetime of the

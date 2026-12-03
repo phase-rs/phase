@@ -12060,8 +12060,8 @@ mod tests {
     /// owner's library becomes a new object. If that card is later drawn
     /// again, the persistent reveal memory must NOT leak into the new
     /// hand-zone object — opponents should not retroactively know the
-    /// freshly drawn card's identity. This drives the cleanup in
-    /// `apply_zone_exit_cleanup` (zones.rs) through real `move_to_zone`
+    /// freshly drawn card's identity. This drives the reveal clear in
+    /// `zone_exit_bookkeeping` (zones.rs) through real `move_to_zone`
     /// calls, not a shape assertion on the HashSet directly.
     #[test]
     fn public_reveal_memory_clears_when_card_changes_zones() {
