@@ -18,7 +18,7 @@ use super::token::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_nom::bridge::nom_on_lower;
-use crate::types::ability::{PtValue, QuantityExpr, QuantityRef};
+use crate::types::ability::{ContinuousModification, PtValue, QuantityExpr, QuantityRef};
 use crate::types::card_type::{noncreature_subtype_set, CoreType, Supertype};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
@@ -245,6 +245,35 @@ pub(crate) fn animation_modifications(
     modifications
 }
 
+/// The core types granted additively (`AddType`), in written order.
+pub(in crate::parser) fn added_card_types(
+    modifications: &[ContinuousModification],
+) -> impl Iterator<Item = CoreType> + '_ {
+    modifications.iter().filter_map(|modification| {
+        if let ContinuousModification::AddType { core_type } = modification {
+            Some(*core_type)
+        } else {
+            None
+        }
+    })
+}
+
+/// CR 205.1a: Set the named card types by collapsing the additive grants.
+/// The insertion index is measured after the grants are removed.
+pub(in crate::parser) fn replace_added_card_types(
+    mut modifications: Vec<ContinuousModification>,
+    insertion_index: usize,
+) -> Vec<ContinuousModification> {
+    let core_types = added_card_types(&modifications).collect();
+    modifications
+        .retain(|modification| !matches!(modification, ContinuousModification::AddType { .. }));
+    modifications.insert(
+        insertion_index,
+        ContinuousModification::SetCardTypes { core_types },
+    );
+    modifications
+}
+
 /// CR 205.1a + CR 613.1d (Layer 4): Build the layer-4 modifications for a
 /// "[subject] becomes a [type]" animation, applying SUBTYPE **replacement** (not
 /// addition) unless the effect is "in addition to its other types".
@@ -264,7 +293,6 @@ pub(crate) fn animation_modifications_with_replacement(
     spec: &AnimationSpec,
     is_additive: bool,
 ) -> Vec<crate::types::ability::ContinuousModification> {
-    use crate::types::ability::ContinuousModification;
     use crate::types::card_type::SubtypeSet;
 
     let base = animation_modifications(spec);
@@ -272,13 +300,7 @@ pub(crate) fn animation_modifications_with_replacement(
         return base;
     }
 
-    let replaces_card_types = base
-        .iter()
-        .filter_map(|modification| match modification {
-            ContinuousModification::AddType { core_type } => Some(*core_type),
-            _ => None,
-        })
-        .eq([CoreType::Artifact])
+    let replaces_card_types = added_card_types(&base).eq([CoreType::Artifact])
         && base.iter().any(|modification| {
             matches!(modification, ContinuousModification::AddSubtype { subtype }
                 if noncreature_subtype_set(subtype) == Some(SubtypeSet::Artifact))
@@ -296,16 +318,15 @@ pub(crate) fn animation_modifications_with_replacement(
                 removed_sets.push(set);
             }
         }
-        out.push(match modification {
-            ContinuousModification::AddType {
-                core_type: CoreType::Artifact,
-            } if replaces_card_types => ContinuousModification::SetCardTypes {
-                core_types: vec![CoreType::Artifact],
-            },
-            _ => modification,
-        });
+        out.push(modification);
     }
-    out
+    let artifact_slot = out
+        .iter()
+        .position(|modification| matches!(modification, ContinuousModification::AddType { .. }));
+    match artifact_slot {
+        Some(index) if replaces_card_types => replace_added_card_types(out, index),
+        _ => out,
+    }
 }
 
 /// Parse a color word prefix from animation text, handling "colorless" and
