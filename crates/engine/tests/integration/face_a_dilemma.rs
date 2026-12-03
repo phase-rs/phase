@@ -1450,6 +1450,14 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
         runner.state().waiting_for
     );
     assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "CR 117.3b: the dropped construction still owes priority to the active seat P0: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
         runner.state().pending_trigger.is_none(),
         "the half-built Grenzo entry's construction cursor is released"
     );
@@ -1662,8 +1670,9 @@ fn a_conceding_owner_rebuilds_the_trigger_target_prompt_around_the_returned_bear
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// F4 — CR 603.3d + CR 601.2c + CR 115.3: Vindictive Lich's death trigger
-/// chooses two modes, each "target opponent", and the chosen modes must target
+/// F4 — CR 603.3d + CR 601.2c + CR 700.2f: Vindictive Lich's death trigger
+/// chooses two modes, each "target opponent"; the card's printed "Each mode
+/// must target a different player" requires the two modes' targets to be
 /// different players. P2 leaves the game while the trigger is still choosing
 /// targets; every required slot still has P1 as a legal target, but no complete
 /// assignment can give two different players, so the half-built ability is
@@ -1783,8 +1792,11 @@ fn a_conceding_target_owner_drops_a_trigger_with_no_legal_target_combination() {
     );
     assert!(runner.state().pending_trigger_entry.is_none());
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "play resumes at priority: {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "CR 117.3b: the dropped construction still owes priority to the active seat P0: {:?}",
         runner.state().waiting_for
     );
     assert_eq!(
@@ -1808,7 +1820,7 @@ fn a_conceding_target_owner_drops_a_trigger_with_no_legal_target_combination() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// F4a — CR 603.3d + CR 601.2c + CR 115.3 + CR 800.4a: Vindictive Lich's death
+/// F4a — CR 603.3d + CR 601.2c + CR 700.2f + CR 800.4a: Vindictive Lich's death
 /// trigger chooses the discard and life-loss modes, each "target opponent", with
 /// the printed "Each mode must target a different player" constraint. P3 is
 /// selected for the first mode and then concedes. P1 and P2 still admit a
@@ -1970,8 +1982,9 @@ fn a_conceding_first_lich_target_rebuilds_the_prompt_and_keeps_the_trigger() {
         .find(|entry| entry.id == lich_entry)
         .expect("the completed trigger stays on the stack");
     let ability = entry.ability().expect("the trigger carries its ability");
-    // CR 700.2d: the chained modes each carry their own target; the second
-    // mode's target lives on the sub-ability chain, not the root's `targets`.
+    // CR 700.2f + CR 601.2c: each mode has its own targeting requirement, so
+    // the second mode's target lives on the sub-ability chain, not the root's
+    // `targets`.
     assert_eq!(
         flatten_targets_in_chain(ability),
         vec![TargetRef::Player(P1), TargetRef::Player(p2)],
