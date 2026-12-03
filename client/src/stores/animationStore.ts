@@ -21,6 +21,8 @@ interface DisplayedLifeTotals {
    */
   epoch: number;
   totals: Map<number, number>;
+  /** Same lifetime as totals: commits invalidate the epoch; clears drop both maps. */
+  eventOrders: Map<number, number>;
 }
 
 /** A step as queued, stamped with the `EngineSnapshot.seq` of the state it
@@ -88,7 +90,7 @@ interface AnimationStoreActions {
   getPosition: (objectId: number) => DOMRect | undefined;
   setAnimationNewState: (state: GameState | null) => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
-  recordDisplayedLife: (playerId: number, life: number, engineCommitEpoch: number) => void;
+  recordDisplayedLife: (members: readonly number[], life: number, engineCommitEpoch: number, sourceEventOrder: number) => void;
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
   /** Hide this object's card surfaces until its flight releases it. */
@@ -195,16 +197,24 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   setAnimationNewState: (state) => set({ animationNewState: state }),
 
-  recordDisplayedLife: (playerId, life, engineCommitEpoch) => {
+  recordDisplayedLife: (members, life, engineCommitEpoch, sourceEventOrder) => {
     set((state) => {
+      if (state.displayedLife && state.displayedLife.epoch > engineCommitEpoch) return state;
       // A commit landed since the last record, so those totals describe an older
       // snapshot and must not be carried forward beside this one.
       const previous = state.displayedLife?.epoch === engineCommitEpoch
-        ? state.displayedLife.totals
+        ? state.displayedLife
         : undefined;
-      const totals = new Map(previous);
-      totals.set(playerId, life);
-      return { displayedLife: { epoch: engineCommitEpoch, totals } };
+      // Regrouped heads and delayed callbacks can land out of engine order.
+      // Reject the whole side's stale reading before publishing any member.
+      if (members.some((member) => (previous?.eventOrders.get(member) ?? -1) > sourceEventOrder)) return state;
+      const totals = new Map(previous?.totals);
+      const eventOrders = new Map(previous?.eventOrders);
+      for (const member of members) {
+        totals.set(member, life);
+        eventOrders.set(member, sourceEventOrder);
+      }
+      return { displayedLife: { epoch: engineCommitEpoch, totals, eventOrders } };
     });
   },
 

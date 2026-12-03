@@ -16040,6 +16040,172 @@ mod state_transport_derived_tests {
     use engine::types::phase::Phase;
 
     #[tokio::test]
+    async fn shared_life_update_and_reconnect_read_the_damaged_side_not_the_seat_share() {
+        use engine::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use engine::types::{
+            events::GameEvent, format::FormatConfig, mana::ManaColor, zones::Zone,
+        };
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        // Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+        // CR 810.9a: every recipient reads the shared 27, not P3's stored 12.
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let format = FormatConfig::two_headed_giant();
+        let mut manager = SessionManager::new();
+        let (code, host) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                4,
+                Default::default(),
+                Some(format.clone()),
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let shared = Arc::new(Mutex::new(manager));
+        let mut session = handle.lock().await;
+        let mut tokens = vec![host];
+        for i in 1..4 {
+            tokens.push(
+                session
+                    .join_with_reservation(Default::default(), None, format!("Seat {i}"), None)
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut scenario = GameScenario::new_with_format(format, 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+        let secret = scenario.add_real_card(P3, "Island", Zone::Hand, &db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let mut runner = scenario.build();
+        runner.cast(bolt).target_player(P3).commit();
+        session.state = runner.state().clone();
+        for token in &tokens {
+            session
+                .handle_action(
+                    token,
+                    GameAction::SetPriorityPassingMode {
+                        mode: PriorityPassingMode::FullControl,
+                    },
+                )
+                .unwrap();
+        }
+        for token in &tokens[..3] {
+            session
+                .handle_action(token, GameAction::PassPriority)
+                .unwrap();
+        }
+        let result = session
+            .handle_action(&tokens[3], GameAction::PassPriority)
+            .unwrap();
+        assert!(session.state.stack.is_empty());
+        assert!(matches!(
+            session.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let source = game_executor::StateUpdateSource::from_result(&result, session.state_revision)
+            .guarded(&code)
+            .unwrap();
+        let key = server_core::FullSessionKey {
+            game_code: code.clone(),
+            generation: 1,
+        };
+        let inspect = |frame, viewer| {
+            let (state, derived) = match frame {
+                ServerMessage::StateUpdate {
+                    state,
+                    derived,
+                    events,
+                    ..
+                } => {
+                    let totals: Vec<_> = events
+                        .iter()
+                        .filter_map(|e| match e {
+                            GameEvent::LifeChanged {
+                                player_id,
+                                amount,
+                                new_total,
+                            } => Some((*player_id, *amount, new_total.0)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(totals, [(P3, -3, Some(27))]);
+                    (state, derived)
+                }
+                ServerMessage::GameStarted { state, derived, .. } => (state, derived),
+                _ => panic!("not a state frame"),
+            };
+            for (members, expected) in [([P0, P1], 30), ([P2, P3], 27)] {
+                let side = derived
+                    .shared_life
+                    .iter()
+                    .find(|s| s.members == members)
+                    .unwrap();
+                assert_eq!((side.current, side.starting), (expected, 30));
+            }
+            if viewer == P3 {
+                assert_eq!(state.objects.get(&secret).unwrap().name, "Island");
+            } else if matches!(viewer, P0 | P1 | SPECTATOR_PLAYER_ID) {
+                assert!(state
+                    .objects
+                    .get(&secret)
+                    .is_none_or(|card| card.name != "Island"));
+            }
+        };
+        // Positive owner reading first, before every masked negative.
+        for seat in [P3, P0, P1, P2] {
+            inspect(
+                build_state_update_message(&source, &key, seat, vec![], &[]),
+                seat,
+            );
+        }
+        inspect(
+            build_spectator_state_update_message(
+                &key,
+                &session.state,
+                source.events,
+                &[],
+                session.state_revision,
+            )
+            .unwrap(),
+            SPECTATOR_PLAYER_ID,
+        );
+        for seat in [P3, P0, P1, P2] {
+            let when = Instant::now();
+            session.mark_disconnected_at(seat, when);
+            shared.lock().await.record_disconnect(&code, seat, when);
+            reconnect_seat_while_session_locked(
+                &shared,
+                &mut session,
+                &tokens[usize::from(seat.0)],
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+            inspect(
+                build_game_started_message(
+                    &session,
+                    &DecisionSnapshot::from_state(&session.state),
+                    seat,
+                    None,
+                    vec![],
+                ),
+                seat,
+            );
+        }
+        inspect(
+            build_spectator_game_started_message(&session).unwrap(),
+            SPECTATOR_PLAYER_ID,
+        );
+    }
+
+    #[tokio::test]
     async fn native_messages_deliver_assigned_basic_art_on_play_and_reconnect() {
         use engine::types::actions::MulliganChoice;
         use engine::types::zones::Zone;

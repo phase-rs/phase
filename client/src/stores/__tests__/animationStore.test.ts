@@ -144,6 +144,37 @@ describe("animationStore", () => {
     });
   });
 
+  describe("displayed life event order", () => {
+    it("keeps three sides independent and rejects a stale shared write atomically", () => {
+      const record = useAnimationStore.getState().recordDisplayedLife;
+      record([0, 1], 26, 4, 47);
+      record([2, 3], 35, 4, 1);
+      record([4, 5], 42, 4, 0);
+      const before = useAnimationStore.getState().displayedLife;
+      const notify = vi.fn();
+      const unsubscribe = useAnimationStore.subscribe(notify);
+      record([0, 1], 27, 4, 45);
+      unsubscribe();
+      expect(notify).not.toHaveBeenCalled();
+      expect(useAnimationStore.getState().displayedLife).toBe(before);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([
+        [0, 26], [1, 26], [2, 35], [3, 35], [4, 42], [5, 42],
+      ]);
+    });
+
+    it("resets event order with the epoch and with clearQueue", () => {
+      const record = useAnimationStore.getState().recordDisplayedLife;
+      record([0, 1], 6, 4, 47);
+      record([0, 1], 9, 5, 0);
+      record([0, 1], 7, 4, 49);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 9], [1, 9]]);
+      useAnimationStore.getState().clearQueue();
+      expect(useAnimationStore.getState().displayedLife).toBeNull();
+      record([0, 1], 30, 1, 0);
+      expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 30], [1, 30]]);
+    });
+  });
+
   describe("clearQueue", () => {
     it("resets all animation state", () => {
       useAnimationStore.getState().enqueueSteps([makeStep(), makeStep()], 1);

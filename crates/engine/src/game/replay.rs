@@ -18,8 +18,8 @@ use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, REPLAY_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -63,6 +63,8 @@ pub enum ReplayError {
         "replay requires a card database to resolve its recorded deck data, but none was loaded"
     )]
     MissingCardDatabase,
+    #[error("invalid replay format configuration: {0}")]
+    InvalidFormat(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -95,11 +97,28 @@ fn reconstruct_initial_state_for_version(
     combos: &ComboTable,
     format_version: u32,
 ) -> Result<GameState, ReplayError> {
+    if header.format_config.format == crate::types::format::GameFormat::Horde {
+        header
+            .format_config
+            .validate_restored_for_player_count(header.player_count)
+            .map_err(ReplayError::InvalidFormat)?;
+    }
     let mut state = GameState::new(
         header.format_config.clone(),
         header.player_count,
         header.seed,
     );
+    if format_version < EXACT_TEAM_DEAL_VERSION {
+        if let crate::types::format::FormatTopology::FixedTeams { .. } =
+            state.format_config.topology()
+        {
+            state.fixed_team_seed_remainder = None;
+            let floor = state.format_config.starting_life_for_seat();
+            for player in &mut state.players {
+                player.life = floor;
+            }
+        }
+    }
     // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
@@ -1116,6 +1135,9 @@ mod tests {
         let WaitingFor::ChooseStartingPlayer { player: winner, .. } = live.waiting_for else {
             panic!("a current-format contest header reconstructs to the CR 103.1 choice");
         };
+        assert!(crate::game::derived_views::derive_views(&live, None)
+            .turn
+            .is_none());
         let starter = PlayerId(1 - winner.0);
         let answer = GameAction::ChooseStartingPlayer { player: starter };
         apply(&mut live, winner, answer.clone()).expect("the chooser names the other seat");
@@ -1135,7 +1157,180 @@ mod tests {
             live.current_starting_player
         );
         assert_eq!(replayed.turn_number, live.turn_number);
+        assert_eq!(
+            crate::game::derived_views::derive_views(replayed, None)
+                .turn
+                .unwrap()
+                .owner,
+            Some(crate::game::derived_views::TurnOwner::Individual(starter)),
+        );
         Ok(())
+    }
+
+    /// Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+    /// CR 810.9a: replayed reads use the writer's dealt baseline after real casts.
+    #[test]
+    fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
+        use crate::game::deck_loading::{DeckList, PlayerDeckList};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::{DebugAction, MulliganChoice};
+        fn record(state: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
+            apply(state, actor, action.clone()).expect("recorded public action applies");
+            log.push_action(actor, action);
+        }
+        // CR 805.5b: a parked representative's pass does not pass for its teammate.
+        fn passing_seat(state: &GameState, holder: PlayerId) -> PlayerId {
+            if state.priority_passes.contains(&holder) {
+                crate::game::players::teammates(state, holder)
+                    .into_iter()
+                    .find(|seat| !state.priority_passes.contains(seat))
+                    .unwrap_or(holder)
+            } else {
+                holder
+            }
+        }
+        let db = Arc::new(
+            CardDatabase::from_integration_fixture().expect("required integration fixture"),
+        );
+        let deck = PlayerDeckList {
+            main_deck: vec!["Lightning Bolt".into(); 60],
+            ..Default::default()
+        };
+        for version in 2..=EXACT_TEAM_DEAL_VERSION {
+            let mut config = FormatConfig::two_headed_giant().with_sandbox();
+            config.starting_life = 31;
+            let mut header = contest_header(config, 4, 7);
+            header.deck_data = Some(DeckList {
+                player: deck.clone(),
+                opponent: deck.clone(),
+                ai_decks: vec![deck.clone(); 2],
+                ..Default::default()
+            });
+            let mut live = reconstruct_initial_state_for_version(
+                &header,
+                Some(&db),
+                &ComboTable::default(),
+                version,
+            )
+            .unwrap();
+            let mut log = ReplayLog::new(header);
+            log.format_version = Some(version);
+            for _ in 0..64 {
+                if live.phase == Phase::PreCombatMain
+                    && matches!(live.waiting_for, WaitingFor::Priority { .. })
+                {
+                    break;
+                }
+                let (actor, action) = match &live.waiting_for {
+                    WaitingFor::ChooseStartingPlayer { player, candidates } => {
+                        assert!(candidates.contains(&PlayerId(2)));
+                        (
+                            *player,
+                            GameAction::ChooseStartingPlayer {
+                                player: PlayerId(2),
+                            },
+                        )
+                    }
+                    WaitingFor::MulliganDecision { pending, .. } => (
+                        pending[0].player,
+                        GameAction::MulliganDecision {
+                            choice: MulliganChoice::Keep,
+                        },
+                    ),
+                    WaitingFor::Priority { player } => {
+                        (passing_seat(&live, *player), GameAction::PassPriority)
+                    }
+                    other => panic!("unexpected startup prompt {other:?}"),
+                };
+                record(&mut live, &mut log, actor, action);
+            }
+            assert_eq!(live.phase, Phase::PreCombatMain);
+            assert!(matches!(live.waiting_for, WaitingFor::Priority { .. }));
+            let actor = live.active_player;
+            let starting = if version < EXACT_TEAM_DEAL_VERSION {
+                30
+            } else {
+                31
+            };
+            assert_eq!(live.starting_life_total(actor), starting);
+            let id = *live.players[usize::from(actor.0)]
+                .hand
+                .front()
+                .expect("opening Bolt");
+            assert_eq!(live.objects[&id].name, "Lightning Bolt");
+            let card_id = live.objects[&id].card_id;
+            // Sandbox funding is itself recorded; the life change is a normal paid Bolt cast.
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::Debug(DebugAction::AddMana {
+                    player_id: actor,
+                    mana: vec![ManaType::Red],
+                }),
+            );
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::CastSpell {
+                    object_id: id,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: Default::default(),
+                },
+            );
+            assert!(matches!(
+                live.waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ));
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(actor)),
+                },
+            );
+            assert!(!live.stack.is_empty(), "the cast committed");
+            for _ in 0..16 {
+                if live.stack.is_empty() {
+                    break;
+                }
+                let WaitingFor::Priority { player } = live.waiting_for else {
+                    panic!("Bolt priority")
+                };
+                let actor = passing_seat(&live, player);
+                record(&mut live, &mut log, actor, GameAction::PassPriority);
+            }
+            assert!(live.stack.is_empty());
+            assert!(matches!(live.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(
+                crate::game::players::team_life_total(&live, actor),
+                starting - 3
+            );
+            assert_eq!(live.objects[&id].zone, Zone::Graveyard);
+            let end = log.actions.len() as u32;
+            let mut replay = ReplayPlayer::load(log, Some(&db), &ComboTable::default()).unwrap();
+            for index in [end, 0, end] {
+                let state = replay.seek(index).unwrap();
+                assert_eq!(state.starting_life_total(actor), starting);
+                let views = crate::game::derived_views::derive_views(state, None);
+                let side = views
+                    .shared_life
+                    .iter()
+                    .find(|s| s.members.contains(&actor))
+                    .unwrap();
+                assert_eq!(
+                    (side.current, side.starting),
+                    (starting - if index == end { 3 } else { 0 }, starting)
+                );
+                assert_eq!(
+                    side.current,
+                    crate::game::players::team_life_total(state, actor)
+                );
+            }
+        }
     }
 
     /// CR 103.1: versions 2 and 3 predate the recorded choice, so their

@@ -21,12 +21,15 @@ export const presentLifeChanged: Choreography = (effect, context) => {
   // and those readouts keep their snapshot value as before.
   if (new_total !== undefined) {
     const impactEpoch = useGameStore.getState().engineCommitEpoch;
+    const members = useGameStore.getState().gameState?.derived?.shared_life
+      ?.find((side) => side.members.includes(player_id))?.members ?? [player_id];
     classic.scheduleStepTimeout(
-      () => useAnimationStore.getState().recordDisplayedLife(
-        player_id,
-        new_total,
-        impactEpoch,
-      ),
+      () => {
+        if (useGameStore.getState().engineCommitEpoch !== impactEpoch) return;
+        useAnimationStore.getState().recordDisplayedLife(
+          members, new_total, impactEpoch, effect.sourceEventOrder ?? 0,
+        );
+      },
       lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace,
     );
   }

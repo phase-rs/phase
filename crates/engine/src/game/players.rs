@@ -802,6 +802,17 @@ pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
     super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
 }
 
+/// CR 119.3 + CR 810.9a: event-time readback after a settled life change.
+/// Shared seats display the pool; individual seats display their stored life.
+pub fn displayed_life_total(state: &GameState, player: PlayerId) -> Option<i32> {
+    let seat = state.players.iter().find(|p| p.id == player)?;
+    if super::topology::has_shared_life(state, player) {
+        Some(team_life_total(state, player))
+    } else {
+        Some(seat.life)
+    }
+}
+
 /// CR 810.4 + CR 810.9: The stored life fields a life change to `player`
 /// adjusts, in the order the change is stored: `player`'s own field first,
 /// then the other living members of its shared life total in
