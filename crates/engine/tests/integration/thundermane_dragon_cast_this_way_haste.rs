@@ -406,6 +406,32 @@ fn rider_follows_the_permission_used() {
     );
 }
 
+/// V5b — CR 400.7h + CR 118.9: Thundermane Dragon entered first, but with no
+/// mana only Bolas's Citadel's life payment is payable, so the cast uses
+/// Citadel's permission and gains no haste. A rider read from the first
+/// matching permission instead of the one used would grant haste here.
+#[test]
+fn unpayable_thundermane_permission_lends_no_rider_to_citadel() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_thundermane(&mut scenario);
+    add_citadel(&mut scenario);
+    let top = add_craw_wurm_to_library_top(&mut scenario);
+    scenario.with_life(P0, 20);
+    let mut runner = scenario.build();
+
+    cast_and_resolve(&mut runner, top);
+    assert_eq!(
+        runner.life(P0),
+        14,
+        "reach guard: the cast paid Craw Wurm's mana value in life through Citadel"
+    );
+    assert!(
+        !has_haste(&runner, top),
+        "a creature cast through Citadel gains no haste from Thundermane"
+    );
+}
+
 /// V12 — CR 400.7: the hasty permanent that leaves the battlefield and returns
 /// is a new object without the granted haste. Cloudshift blinks it through the
 /// production resolution path.

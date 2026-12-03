@@ -17315,7 +17315,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .take()
         .map(|latch| (latch.source, latch.frequency, latch.enters_modifications))
         .or_else(|| {
-            // Older saved announcements predate the latch.
+            // Older saved announcements predate the latch. This lookup recovers
+            // only the permission's source and frequency. It reads the board at
+            // finalization, so it can't tell which permission the cast was
+            // announced through (CR 400.7h) and must not supply a gains rider.
             if origin_zone != Zone::Library || casting_permission_index.is_some() {
                 return None;
             }
@@ -17329,7 +17332,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 (
                     grant.source,
                     grant.frequency,
-                    grant.enters_modifications.clone(),
+                    crate::types::ability::PendingEntersModifications::default(),
                 )
             })
         });
