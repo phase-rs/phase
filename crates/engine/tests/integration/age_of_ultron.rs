@@ -207,9 +207,8 @@ fn has_deathtouch(runner: &GameRunner, id: ObjectId) -> bool {
         .any(|keyword| matches!(keyword, Keyword::Deathtouch))
 }
 
-/// Two bears per opponent: with a single candidate per slot, auto-selection
-/// would take them all with no prompt raised, and an untargeted sweep would
-/// be indistinguishable from correct per-opponent play.
+/// Two bears per opponent: each prompt must offer that opponent's whole pool,
+/// and the unchosen bear must survive, which an untargeted sweep would destroy.
 fn two_bears_each(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId, ObjectId) {
     let bear1a = scenario.add_creature(P1, "P1 Bear A", 2, 2).id();
     let bear1b = scenario.add_creature(P1, "P1 Bear B", 2, 2).id();
