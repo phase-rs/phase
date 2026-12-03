@@ -139,8 +139,9 @@ pub fn controls_start_your_engines(state: &GameState, player: PlayerId) -> bool 
     controls_start_your_engines_in(state, player, &state.battlefield_phased_in_ids())
 }
 
-/// CR 702.179a: Snapshot-backed Start your engines predicate for SBA evaluation.
-pub fn controls_start_your_engines_in(
+/// CR 702.179a: whether `player` controls a phased-in permanent with start your engines! among
+/// `battlefield_snapshot`.
+fn controls_start_your_engines_in(
     state: &GameState,
     player: PlayerId,
     battlefield_snapshot: &[ObjectId],

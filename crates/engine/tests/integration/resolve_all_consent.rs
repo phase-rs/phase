@@ -2983,6 +2983,86 @@ pub(crate) fn assert_parity_without_epoch(
     );
 }
 
+/// CR 502.1 + CR 702.26c + CR 613.1d + CR 702.131b + CR 702.195a + CR 702.195c + CR 503.1a: P0's
+/// Mycosynth Lattice ("All permanents are artifacts in addition to their other types.") phases in
+/// at P0's untap step, making ten permanents, every one an artifact. As the upkeep begins P0 gets
+/// the city's blessing and then an enduring story, before the first priority, and Bifur, Melodic
+/// Rider's doubling ("if a triggered ability of a Dwarf you control triggers, that ability
+/// triggers an additional time") puts Radiant Scrollwielder's upkeep trigger on the stack twice.
+#[test]
+fn the_blessing_is_granted_before_the_story_as_the_upkeep_begins() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    for name in ["Twilight Prophet", "Bifur, Melodic Rider"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let scrollwielder = scenario.add_real_card(P0, "Radiant Scrollwielder", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let lattice = scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    engine::game::phasing::phase_out_object(
+        &mut state,
+        lattice,
+        engine::game::game_object::PhaseOutCause::Directly,
+        &mut Vec::new(),
+    );
+    engine::game::layers::flush_layers(&mut state);
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    let mut events = Vec::new();
+    for _ in 0..50 {
+        if state.active_player == P0 && state.phase == Phase::Upkeep {
+            if let WaitingFor::Priority { .. } = state.waiting_for {
+                break;
+            }
+        }
+        let result = match &state.waiting_for {
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                apply(&mut state, player, GameAction::PassPriority)
+            }
+            WaitingFor::OrderTriggers { player, triggers } => {
+                let (player, order) = (*player, (0..triggers.len()).collect());
+                apply(&mut state, player, GameAction::OrderTriggers { order })
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        events.extend(result.expect("the action applies").events);
+    }
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::Upkeep),
+        "reach: P0's upkeep"
+    );
+    let position = |wanted: &GameEvent| {
+        events
+            .iter()
+            .position(|event| event == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} before the first priority"))
+    };
+    assert!(
+        position(&GameEvent::CityBlessingGained { player_id: P0 })
+            < position(&GameEvent::EnduringStoryGained { player_id: P0 })
+    );
+    assert!(state.city_blessing.contains(&P0) && state.enduring_story.contains(&P0));
+    assert_eq!(
+        state
+            .stack
+            .iter()
+            .filter(
+                |entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && entry.source_id == scrollwielder
+            )
+            .count(),
+        2
+    );
+}
+
 /// CR 704.5a + CR 800.4a + CR 117.5: under a unanimous Resolve All the first boundary commits the
 /// four members before P1's departing one; the fifth resolves alone and P1 leaves at 0 life, which
 /// ends the session; each later member costs P2, the only opponent left, one life. The end state
