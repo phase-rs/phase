@@ -4744,13 +4744,43 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | FilterProp::Cmc { value, .. }
             | FilterProp::PtComparison { value, .. },
         ) => quantity_expr_reads_zone(value, zone),
-        FilterGrammarNode::Player(PlayerFilter::ControlsCount { count, .. }) => {
-            quantity_expr_reads_zone(count, zone)
-        }
-        FilterGrammarNode::Player(PlayerFilter::PlayerAttribute { attr, value, .. }) => {
-            quantity_ref_reads_zone(attr, zone) || quantity_expr_reads_zone(value, zone)
-        }
-        _ => false,
+        FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
+        // No wildcard: a missed reader leaves a stale board, so a new variant
+        // must be classified here. The walker already routes nested filters.
+        FilterGrammarNode::Player(player) => match player {
+            PlayerFilter::ControlsCount { count, .. } => quantity_expr_reads_zone(count, zone),
+            PlayerFilter::PlayerAttribute { attr, value, .. } => {
+                quantity_ref_reads_zone(attr, zone) || quantity_expr_reads_zone(value, zone)
+            }
+            PlayerFilter::OpponentDealtDamage { .. }
+            | PlayerFilter::AllExcept { .. }
+            | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::TrackedSetPossessor { .. }
+            | PlayerFilter::Controller
+            | PlayerFilter::Opponent
+            | PlayerFilter::DefendingPlayer
+            | PlayerFilter::OpponentLostLife
+            | PlayerFilter::OpponentGainedLife
+            | PlayerFilter::HasLostTheGame
+            | PlayerFilter::OpponentAttacked { .. }
+            | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::All
+            | PlayerFilter::HighestSpeed
+            | PlayerFilter::ZoneChangedThisWay
+            | PlayerFilter::PerformedActionThisWay { .. }
+            | PlayerFilter::OwnersOfCardsExiledBySource
+            | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::OpponentOtherThanTriggering
+            | PlayerFilter::OpponentOfTriggeringPlayer
+            | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+            | PlayerFilter::VotedFor { .. }
+            | PlayerFilter::ParentObjectTargetController
+            | PlayerFilter::ChosenPlayer { .. }
+            | PlayerFilter::ParentObjectTargetOwner
+            | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
+            | PlayerFilter::GrantingObjectCaster => false,
+        },
     }
 }
 
