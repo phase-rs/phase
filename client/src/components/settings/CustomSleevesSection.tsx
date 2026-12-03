@@ -15,6 +15,8 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 export function CustomSleevesSection() {
   const { t, i18n } = useTranslation("common");
   const images = useCustomSleeveImages();
+  const shareOwnSleeves = usePreferencesStore((state) => state.shareOwnSleeves);
+  const setShareOwnSleeves = usePreferencesStore((state) => state.setShareOwnSleeves);
   const supported = supportsCustomSleeves();
   const headingId = useId();
   const messageId = useId();
@@ -72,6 +74,14 @@ export function CustomSleevesSection() {
           }}
           className="max-w-full file:mr-2 file:rounded file:border-0 file:bg-slate-700 file:px-2 file:py-1 file:text-slate-100"
         />
+      </label>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={shareOwnSleeves}
+          onChange={(event) => setShareOwnSleeves(event.target.checked)}
+        />
+        {t("sleeves.shareOwn")}
       </label>
       {!supported && <p id={messageId} className="text-slate-400">{t("sleeves.errors.secureContext")}</p>}
       {busy && <p role="status">{t("sleeves.saving")}</p>}

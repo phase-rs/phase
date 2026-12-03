@@ -77,7 +77,7 @@ import type {
   SeatView,
 } from "../multiplayer/seatTypes";
 import { readShareCopy } from "../services/customSleeves";
-import { createGameSleeveReceiver, type GameSleeveBindings } from "../services/gameSleeves";
+import { createGameSleeveReceiver, gameSleeveSharing, type GameSleeveBindings } from "../services/gameSleeves";
 import { admitSharedSleeve, encodeSharedSleeve, projectSleeveImage, type SleeveImageWire } from "../services/sharedSleeveImage";
 import type { BrokerClient } from "../services/brokerClient";
 import type { FullSessionKey } from "../services/multiplayerSession";
@@ -1611,20 +1611,20 @@ function hostDisposedError(): AdapterError {
 }
 
 interface HostSleeveSession {
-  abortController: AbortController;
   ready: boolean;
-  uploaded: boolean;
+  uploads: number;
   subscribed: boolean;
   snapshotPending: boolean;
   snapshotTimes: number[];
   changes: Map<PlayerId, SleeveImageWire | null>;
-  pumping: boolean;
+  pendingSend?: { cancel: AbortController; imageSeats: readonly PlayerId[] };
   timer?: ReturnType<typeof setTimeout>;
 }
 
 const SLEEVE_BUFFER_LIMIT = 1024 * 1024;
 const SLEEVE_SNAPSHOT_WINDOW = 60_000;
 const SLEEVE_SNAPSHOT_LIMIT = 3;
+const SLEEVE_UPLOAD_LIMIT = 3;
 
 /**
  * Host-side P2P adapter.
@@ -1749,6 +1749,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private readonly sleeveSessions = new Map<PeerSession, HostSleeveSession>();
   private readonly sharedSleeves = new Map<PlayerId, SleeveImageWire>();
   private sleeveSourceGeneration = 0;
+  private stopSleeveSharingWatch?: () => void;
+  private sleeveShareSources?: GameSleeveBindings;
   private sleeveSharingClosed = false;
   private kickedTokens = new Set<string>();
   /**
@@ -2361,11 +2363,25 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   setSleeveShareSources(bindings: GameSleeveBindings | undefined): void {
+    if (this.listing !== "unlisted" || this.sleeveSharingClosed) return;
+    this.sleeveShareSources = bindings;
+    this.stopSleeveSharingWatch ??= gameSleeveSharing.onSharingChange(() => this.refreshSleeveShareSources());
+    this.refreshSleeveShareSources();
+  }
+
+  private refreshSleeveShareSources(): void {
     const generation = ++this.sleeveSourceGeneration;
-    if (this.listing !== "unlisted" || !bindings) return;
+    if (!gameSleeveSharing.sharing()) {
+      for (const seat of this.sharedSleeves.keys()) {
+        if (seat === 0 || this.aiDecks.has(seat)) this.publishSleeveImage(seat, null);
+      }
+      return;
+    }
+    const bindings = this.sleeveShareSources;
+    if (!bindings) return;
     const isActive = (seat: PlayerId) => this.gameStarted && !this.disposed
       && this.ownsAuthority() && !this.sleeveSharingClosed
-      && generation === this.sleeveSourceGeneration && !this.eliminatedSeats.has(seat)
+      && generation === this.sleeveSourceGeneration && gameSleeveSharing.sharing() && !this.eliminatedSeats.has(seat)
       && (seat === 0 || this.aiDecks.has(seat));
 
     for (const [key, hashes] of Object.entries(bindings)) {
@@ -2392,7 +2408,9 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     for (const [pid, session] of this.guestSessions) {
       const sleeves = this.sleeveSessions.get(session);
-      if (pid === seat || !sleeves?.subscribed) continue;
+      if (pid === seat || !sleeves) continue;
+      if (image === null && sleeves.pendingSend?.imageSeats.includes(seat)) sleeves.pendingSend.cancel.abort();
+      if (!sleeves.subscribed) continue;
       sleeves.changes.set(seat, image);
       this.pumpSleeveOutbox(pid, session, sleeves);
     }
@@ -2401,6 +2419,9 @@ export class P2PHostAdapter implements EngineAdapter {
   private closeSleeveSharing(): void {
     if (this.sleeveSharingClosed) return;
     this.sleeveSharingClosed = true;
+    this.stopSleeveSharingWatch?.();
+    this.stopSleeveSharingWatch = undefined;
+    this.sleeveShareSources = undefined;
     for (const session of this.sleeveSessions.keys()) this.closeSleeveSession(session);
     this.sharedSleeves.clear();
     try { this.clearSharedSleeveDisplay?.(); } catch { /* cosmetic display is best-effort */ }
@@ -2409,7 +2430,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private closeSleeveSession(session: PeerSession): void {
     const sleeves = this.sleeveSessions.get(session);
     if (!sleeves) return;
-    sleeves.abortController.abort();
+    sleeves.pendingSend?.cancel.abort();
     if (sleeves.timer !== undefined) clearTimeout(sleeves.timer);
     sleeves.changes.clear();
     this.sleeveSessions.delete(session);
@@ -2423,7 +2444,7 @@ export class P2PHostAdapter implements EngineAdapter {
   // Only a frame ready for the transport enters its FIFO. Game delivery
   // never waits on this timer, the snapshot budget, or pending image work.
   private pumpSleeveOutbox(pid: PlayerId, session: PeerSession, sleeves: HostSleeveSession): void {
-    if (sleeves.pumping || sleeves.timer !== undefined || this.disposed || !this.ownsAuthority()
+    if (sleeves.pendingSend || sleeves.timer !== undefined || this.disposed || !this.ownsAuthority()
       || this.guestSessions.get(pid) !== session || this.sleeveSessions.get(session) !== sleeves) return;
     if (sleeves.ready && (!sleeves.subscribed || (!sleeves.snapshotPending && !sleeves.changes.size))) return;
 
@@ -2463,14 +2484,23 @@ export class P2PHostAdapter implements EngineAdapter {
       message = { type: "sleeve_image", seat, image };
     }
 
-    sleeves.pumping = true;
-    void this.send(session, message, sleeves.abortController.signal).then((accepted) => {
+    const cancel = new AbortController();
+    const imageSeats = message.type === "sleeve_images_snapshot" ? message.images.map(({ seat }) => seat)
+      : message.type === "sleeve_image" && message.image !== null ? [message.seat] : [];
+    sleeves.pendingSend = { cancel, imageSeats };
+    void this.send(session, message, cancel.signal).catch(() => false).then((accepted) => {
+      if (this.sleeveSessions.get(session) !== sleeves) return;
+      sleeves.pendingSend = undefined;
       if (message.type === "sleeve_images_ready") sleeves.ready = accepted;
-      return accepted;
-    }).catch(() => false).then((accepted) => {
-      sleeves.pumping = false;
-      if (accepted) this.pumpSleeveOutbox(pid, session, sleeves);
-      else this.closeSleeveSession(session);
+      if (!accepted && !cancel.signal.aborted) {
+        this.closeSleeveSession(session);
+        return;
+      }
+      if (!accepted && message.type === "sleeve_images_snapshot") {
+        sleeves.snapshotTimes.pop();
+        sleeves.snapshotPending = sleeves.subscribed;
+      }
+      this.pumpSleeveOutbox(pid, session, sleeves);
     });
   }
 
@@ -2481,8 +2511,12 @@ export class P2PHostAdapter implements EngineAdapter {
     const sleeves = this.sleeveSessions.get(session);
     if (!sleeves?.ready) return;
     if (msg.type === "sleeve_image_upload") {
-      if (sleeves.uploaded || !admitSharedSleeve(msg.image)) return;
-      sleeves.uploaded = true;
+      if (msg.image === null) {
+        this.publishSleeveImage(pid, null);
+        return;
+      }
+      if (sleeves.uploads >= SLEEVE_UPLOAD_LIMIT || !admitSharedSleeve(msg.image)) return;
+      sleeves.uploads++;
       this.publishSleeveImage(pid, projectSleeveImage(msg.image));
     } else if (msg.wanted !== sleeves.subscribed) {
       sleeves.subscribed = msg.wanted;
@@ -3157,8 +3191,8 @@ export class P2PHostAdapter implements EngineAdapter {
 
       if (!this.sleeveSharingClosed && this.listing === "unlisted" && msg.sleeveImages === 1) {
         this.sleeveSessions.set(session, {
-          abortController: new AbortController(), ready: false, uploaded: false, subscribed: false, snapshotPending: false,
-          snapshotTimes: [], changes: new Map(), pumping: false,
+          ready: false, uploads: 0, subscribed: false, snapshotPending: false,
+          snapshotTimes: [], changes: new Map(),
         });
       }
 
@@ -6485,9 +6519,11 @@ export class P2PGuestAdapter implements EngineAdapter {
   private session: PeerSession | null = null;
   private readonly sleeveReceiver = createGameSleeveReceiver();
   private readonly retiredSleeveSeats = new Set<PlayerId>();
-  private sleeveSession?: { session: PeerSession; uploadStarted: boolean };
+  private sleeveSession?: { session: PeerSession; uploads: number; upload?: AbortController };
+  private reconnectedForSleeveSharing = false;
   private ownSleeveSource?: { gameId: string; seat: PlayerId; hashes: readonly string[] | undefined };
   private stopSleevePreferenceWatch?: () => void;
+  private stopOwnSleevePreferenceWatch?: () => void;
   private hostLatencies: Record<number, number | null> = {};
   /** The current transport becomes authenticated only after its setup ACK. */
   private authenticatedSession: PeerSession | null = null;
@@ -6603,15 +6639,19 @@ export class P2PGuestAdapter implements EngineAdapter {
   private uploadOwnSleeve(): void {
     const sleeves = this.sleeveSession;
     const source = this.ownSleeveSource;
-    if (!sleeves || sleeves.uploadStarted || !source?.hashes?.length || source.seat !== this.assignedPlayerId) return;
-    sleeves.uploadStarted = true;
+    if (!gameSleeveSharing.sharing() || !sleeves || sleeves.upload || sleeves.uploads >= SLEEVE_UPLOAD_LIMIT
+      || !source?.hashes?.length || source.seat !== this.assignedPlayerId) return;
+    const upload = new AbortController();
+    sleeves.upload = upload;
     const authority = this.authority;
-    const isCurrent = () => this.sleeveSession === sleeves
+    const isCurrent = () => !upload.signal.aborted && gameSleeveSharing.sharing() && this.sleeveSession === sleeves
       && sleeves.session === this.currentAuthenticatedSession() && authority === this.authority;
     void readShareCopy(source.hashes).then(async (blob) => {
       if (!blob || !isCurrent()) return;
       const image = await encodeSharedSleeve(blob);
-      if (image && isCurrent()) await this.send({ type: "sleeve_image_upload", image });
+      if (image && isCurrent() && await this.send({ type: "sleeve_image_upload", image }, upload.signal)) {
+        sleeves.uploads++;
+      }
     }).catch(() => {});
   }
 
@@ -6619,7 +6659,19 @@ export class P2PGuestAdapter implements EngineAdapter {
     if (this.sleeveSession?.session === session || this.currentAuthenticatedSession() !== session
       || this.snapshot?.state.waiting_for?.type === "GameOver") return;
     this.endSleeveSession();
-    this.sleeveSession = { session, uploadStarted: false };
+    this.sleeveSession = { session, uploads: 0 };
+    const sleeves = this.sleeveSession;
+    const withdraw = () => {
+      sleeves.upload?.abort();
+      sleeves.upload = undefined;
+      void this.send({ type: "sleeve_image_upload", image: null });
+    };
+    this.stopOwnSleevePreferenceWatch = gameSleeveSharing.onSharingChange((sharing) => {
+      if (sharing) this.uploadOwnSleeve();
+      else withdraw();
+    });
+    // A reconnect can inherit an image the host cached during the disconnect.
+    if (this.reconnectedForSleeveSharing && !gameSleeveSharing.sharing()) withdraw();
     this.stopSleevePreferenceWatch = this.sleeveReceiver.onReceivingChange((wanted) => {
       if (!wanted) this.sleeveReceiver.clear();
       void this.send({ type: "sleeve_images_subscription", wanted });
@@ -6629,7 +6681,10 @@ export class P2PGuestAdapter implements EngineAdapter {
   }
 
   private endSleeveSession(): void {
+    this.sleeveSession?.upload?.abort();
     this.sleeveSession = undefined;
+    this.stopOwnSleevePreferenceWatch?.();
+    this.stopOwnSleevePreferenceWatch = undefined;
     this.stopSleevePreferenceWatch?.();
     this.stopSleevePreferenceWatch = undefined;
     this.sleeveReceiver.clear();
@@ -7077,6 +7132,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "reconnect_ack": {
+        this.reconnectedForSleeveSharing = true;
         this.authenticatedSession = session;
         this.assignedPlayerId = msg.assignedPlayerId;
         if (this.playerToken && isP2PAuthorityStamp(msg.authority)) {
@@ -7462,9 +7518,9 @@ export class P2PGuestAdapter implements EngineAdapter {
     return hasExactP2PAuthority(msg.authority, this.authority);
   }
 
-  private send(message: P2PMessage): Promise<boolean> {
+  private send(message: P2PMessage, signal?: AbortSignal): Promise<boolean> {
     if (!this.session) return Promise.resolve(false);
-    return this.session.send({ ...message, ...(this.authority ? { authority: this.authority } : {}) });
+    return this.session.send({ ...message, ...(this.authority ? { authority: this.authority } : {}) }, signal);
   }
 
   private currentAuthenticatedSession(): PeerSession | null {

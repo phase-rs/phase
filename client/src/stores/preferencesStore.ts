@@ -346,6 +346,7 @@ function buildDefaultPreferences(): PreferencesState {
     showOwnerPrintings: true,
     showOpponentsSleeves: true,
     receiveSharedSleeves: false,
+    shareOwnSleeves: false,
     defaultSleeve: null,
     stackDockSide: "right",
     logDockSide: "right",
@@ -471,6 +472,7 @@ interface PreferencesState {
   showOwnerPrintings: boolean;
   showOpponentsSleeves: boolean;
   receiveSharedSleeves: boolean;
+  shareOwnSleeves: boolean;
   defaultSleeve: ProfileSleeve;
   /** Screen edge the stack panel docks to and collapses toward. */
   stackDockSide: StackDockSide;
@@ -586,6 +588,7 @@ interface PreferencesActions {
   setShowOwnerPrintings: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
   setReceiveSharedSleeves: (receive: boolean) => void;
+  setShareOwnSleeves: (share: boolean) => void;
   setDefaultSleeve: (design: ProfileSleeve) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
   setAiSeatDeckId: (index: number, id: AiDeckSelection) => void;
@@ -773,6 +776,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setShowCardPreviewFooter: (show) => set({ showCardPreviewFooter: show }),
       setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
       setReceiveSharedSleeves: (receive) => set({ receiveSharedSleeves: receive }),
+      setShareOwnSleeves: (share) => set({ shareOwnSleeves: share }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
       setAiSeatDifficulty: (index, difficulty) =>
@@ -1306,6 +1310,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           receiveSharedSleeves: typeof saved.receiveSharedSleeves === "boolean"
             ? saved.receiveSharedSleeves
             : current.receiveSharedSleeves,
+          shareOwnSleeves: typeof saved.shareOwnSleeves === "boolean"
+            ? saved.shareOwnSleeves
+            : current.shareOwnSleeves,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",

@@ -843,6 +843,7 @@ describe("shared sleeve frames", () => {
     { type: "sleeve_images_ready" },
     { type: "sleeve_images_subscription", wanted: false },
     { type: "sleeve_image_upload", image },
+    { type: "sleeve_image_upload", image: null },
     { type: "sleeve_image", seat: 1, image: null },
     { type: "sleeve_images_snapshot", images: [{ seat: 1, image }] },
     { type: "guest_deck", deckData: {}, wireProtocolVersion: WIRE_PROTOCOL_VERSION, sleeveImages: 1 },

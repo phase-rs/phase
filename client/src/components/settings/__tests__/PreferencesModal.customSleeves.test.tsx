@@ -19,7 +19,7 @@ const png = new NodeFile([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "s
 
 beforeEach(async () => {
   localStorage.clear();
-  usePreferencesStore.setState({ defaultSleeve: null, showOpponentsSleeves: true, receiveSharedSleeves: false });
+  usePreferencesStore.setState({ defaultSleeve: null, showOpponentsSleeves: true, receiveSharedSleeves: false, shareOwnSleeves: false });
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("crypto", webcrypto);
   installFifoWebLocks();
@@ -180,7 +180,7 @@ it("explains who sees shared copies and flags a legacy image when mount backfill
   render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
   const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
   expect(section.getByText(
-    "Only players who opt in receive shared images in private P2P games from the multiplayer lobby. Draft matches are excluded.",
+    "Custom sleeve images are shared only when the owner enables sharing and the other player enables receiving. This applies to private P2P games from the multiplayer lobby, excluding draft matches.",
   )).toBeInTheDocument();
   const note = "This image can't be shared with other players from this browser. They'll see your pattern and color.";
   const legacy = (await section.findByRole("textbox", { name: "Rename Legacy sleeve" })).closest("li")!;
@@ -204,4 +204,22 @@ it("keeps a focused rename and its draft across a list refresh", async () => {
   expect(input).toHaveValue("My draft");
   await user.type(input, " name{Enter}");
   expect(await screen.findByRole("textbox", { name: "Rename My draft name" })).toHaveValue("My draft name");
+});
+
+it("offers and persists owner consent beside the custom sleeve upload", async () => {
+  const user = userEvent.setup();
+  render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
+  const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
+  expect(section.getByLabelText(uploadLabel)).toBeInTheDocument();
+  const sharing = section.getByRole("checkbox", {
+    name: "Share my custom sleeves with players who opt in, in private P2P games from the multiplayer lobby",
+  });
+  expect(sharing).not.toBeChecked();
+  await user.click(sharing);
+  expect(sharing).toBeChecked();
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.shareOwnSleeves).toBe(true);
+  expect(usePreferencesStore.getState().receiveSharedSleeves).toBe(false);
+  await user.click(sharing);
+  expect(sharing).not.toBeChecked();
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.shareOwnSleeves).toBe(false);
 });

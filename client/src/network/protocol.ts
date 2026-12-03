@@ -905,7 +905,7 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "seat_mutate"; mutation: SeatMutation }
   | { type: "seat_snapshot"; view: SeatView }
   | { type: "sleeve_images_ready" }
-  | { type: "sleeve_image_upload"; image: SleeveImageWire }
+  | { type: "sleeve_image_upload"; image: SleeveImageWire | null }
   | { type: "sleeve_images_subscription"; wanted: boolean }
   | { type: "sleeve_images_snapshot"; images: Array<{ seat: number; image: SleeveImageWire }> }
   | { type: "sleeve_image"; seat: number; image: SleeveImageWire | null }
@@ -1050,7 +1050,7 @@ export function validateMessage(raw: unknown, playerCount = MAX_P2P_PLAYERS): P2
       if (msg.sleeveImages !== undefined && msg.sleeveImages !== 1) throw new Error("Invalid sleeve capability");
       break;
     case "sleeve_image_upload":
-      if (!isSleeveImageWire(msg.image)) throw new Error("Invalid sleeve upload");
+      if (msg.image !== null && !isSleeveImageWire(msg.image)) throw new Error("Invalid sleeve upload");
       break;
     case "sleeve_images_subscription":
       if (typeof msg.wanted !== "boolean") throw new Error("Invalid sleeve subscription");

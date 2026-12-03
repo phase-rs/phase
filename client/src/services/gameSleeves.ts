@@ -34,6 +34,16 @@ export function gameSleeveImageForSeat(
   if (seat !== viewer && shared) return { url: shared, source: "shared" };
 }
 
+/** Owner consent is shared by the host and guest adapters. */
+export const gameSleeveSharing = {
+  sharing: () => usePreferencesStore.getState().shareOwnSleeves,
+  onSharingChange(listener: (sharing: boolean) => void): () => void {
+    return usePreferencesStore.subscribe((current, previous) => {
+      if (current.shareOwnSleeves !== previous.shareOwnSleeves) listener(current.shareOwnSleeves);
+    });
+  },
+};
+
 let gameGeneration = 0;
 
 /** Owns the asynchronous display work and URLs for one adapter. */

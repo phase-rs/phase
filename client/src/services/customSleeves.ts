@@ -229,7 +229,7 @@ async function ensureShareCopy(hash: string, image: Blob, mode: "missing" | "ret
           await shares.add(copy, hash);
           return true;
         }
-        if (previous && current.type === "unavailable" && current.reason === "canvas" &&
+        if (current.type === "unavailable" && current.reason === "canvas" &&
           !(copy.type === "unavailable" && copy.reason === "canvas")) {
           await shares.put(copy, hash);
           return true;

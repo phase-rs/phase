@@ -324,6 +324,31 @@ it("keeps the original and name when adding a share row throws, then backfills o
   expect((await listCustomSleeves())[0].shareable).toBe(true);
 });
 
+it("keeps a ready share copy when a concurrent canvas failure writes first", async () => {
+  await uploadCustomSleeve(file());
+  const [{ hash }] = await listCustomSleeves();
+  const db = await openDB("phase-custom-sleeves", 3);
+  await db.delete("shares", hash);
+
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const { exportImage } = mockShareCanvas({ waitForExport: () => blocked });
+  const ready = readShareCopy([hash]);
+  try {
+    await vi.waitFor(() => expect(exportImage).toHaveBeenCalledOnce());
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValueOnce(null);
+    await expect(readShareCopy([hash])).resolves.toBeUndefined();
+    expect(await db.get("shares", hash)).toEqual({ type: "unavailable", reason: "canvas" });
+    release();
+    await expect(ready).resolves.toMatchObject({ type: "image/jpeg" });
+    expect(await db.get("shares", hash)).toMatchObject({ type: "ready" });
+  } finally {
+    release();
+    await ready;
+    db.close();
+  }
+});
+
 it("does not resurrect a share row deleted while backfill is encoding", async () => {
   await uploadCustomSleeve(file());
   const [{ hash }] = await listCustomSleeves();

@@ -496,7 +496,8 @@
     "default": "Dos de carte par défaut",
     "showOpponents": "Afficher les protège-cartes adverses",
     "receiveShared": "Afficher les protège-cartes personnalisés des autres joueurs dans les parties P2P privées du salon multijoueur",
-    "sharingHelp": "Seuls les joueurs qui activent cette option reçoivent les images partagées dans les parties P2P privées du salon multijoueur. Les parties de draft sont exclues.",
+    "shareOwn": "Partager mes protège-cartes personnalisés avec les joueurs qui ont activé la réception dans les parties P2P privées lancées depuis le salon multijoueur",
+    "sharingHelp": "Les images de protège-cartes personnalisés sont partagées uniquement si leur propriétaire active le partage et que l’autre joueur active la réception. Cela s’applique aux parties P2P privées lancées depuis le salon multijoueur, hors parties de draft.",
     "unshareable": "Cette image ne peut pas être partagée avec les autres joueurs depuis ce navigateur. Ils verront votre motif et votre couleur.",
     "patterns": {
       "Panel": "Panel",

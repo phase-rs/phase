@@ -496,7 +496,8 @@
     "default": "Domyślny rewers karty",
     "showOpponents": "Pokazuj koszulki przeciwników",
     "receiveShared": "Pokazuj grafiki koszulek innych graczy w prywatnych grach P2P z lobby wieloosobowego",
-    "sharingHelp": "Grafiki otrzymują tylko gracze, którzy włączą tę opcję w prywatnych grach P2P z lobby wieloosobowego. Ta opcja nie dotyczy gier draftowych.",
+    "shareOwn": "Udostępniaj moje własne koszulki graczom, którzy włączyli odbieranie obrazów, w prywatnych grach P2P uruchamianych z lobby wieloosobowego",
+    "sharingHelp": "Obrazy własnych koszulek są udostępniane tylko wtedy, gdy właściciel włączy udostępnianie, a drugi gracz włączy odbieranie. Dotyczy to prywatnych gier P2P uruchamianych z lobby wieloosobowego, z wyjątkiem gier draftowych.",
     "unshareable": "Z tej przeglądarki nie można udostępnić tego obrazu innym graczom. Zobaczą oni Twój wzór i kolor.",
     "patterns": {
       "Panel": "Panel",

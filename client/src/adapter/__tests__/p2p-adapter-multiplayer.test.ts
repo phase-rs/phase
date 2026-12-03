@@ -1212,6 +1212,7 @@ describe("P2P guest sleeve sharing", () => {
   beforeEach(() => {
     activateGameSleeve(gameId);
     usePreferencesStore.getState().setReceiveSharedSleeves(true);
+    usePreferencesStore.getState().setShareOwnSleeves(true);
     let next = 0;
     vi.stubGlobal("URL", Object.assign(class extends URL {}, {
       createObjectURL: vi.fn(() => `blob:shared-${++next}`),
@@ -1223,6 +1224,7 @@ describe("P2P guest sleeve sharing", () => {
   afterEach(() => {
     activateGameSleeve("after-sleeve-test");
     usePreferencesStore.getState().setReceiveSharedSleeves(false);
+    usePreferencesStore.getState().setShareOwnSleeves(false);
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -1340,6 +1342,89 @@ describe("P2P guest sleeve sharing", () => {
       read.mockRestore();
     }
     expect(shared()).toEqual({});
+  });
+
+  it("keeps a bound guest sleeve private until opt-in and withdraws it on opt-out", async () => {
+    const prefs = usePreferencesStore.getState();
+    prefs.setShareOwnSleeves(false);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter({}, createFakePeer().peer as unknown as Peer,
+      "host", conn as unknown as DataConnection);
+    const read = vi.spyOn(customSleeves, "readShareCopy").mockResolvedValue(new Blob([jpeg], { type: image.mime }));
+    try {
+      guest.setOwnSleeveShareSource(gameId, 1, ["own-copy"]);
+      await guest.initialize();
+      await conn.simulateData({ type: "game_setup", ...setup, playerToken: "seat-token", events: [] });
+      await guest.initializeGame();
+      await conn.simulateData(ready);
+      await vi.waitFor(async () => expect(await sleeveFrames(conn)).toEqual([
+        { type: "sleeve_images_subscription", wanted: true },
+      ]));
+      expect(read).not.toHaveBeenCalled();
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        prefs.setShareOwnSleeves(true);
+        await vi.waitFor(async () => expect((await sleeveFrames(conn)).slice(1)).toHaveLength(2 * attempt - 1));
+        expect((await sleeveFrames(conn)).at(-1)).toEqual({ type: "sleeve_image_upload", image });
+        prefs.setShareOwnSleeves(false);
+        await vi.waitFor(async () => expect((await sleeveFrames(conn)).slice(1)).toHaveLength(2 * attempt));
+        expect((await sleeveFrames(conn)).at(-1)).toEqual({ type: "sleeve_image_upload", image: null });
+      }
+      prefs.setShareOwnSleeves(true);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      guest.dispose();
+      read.mockRestore();
+    }
+  });
+
+  it("withdraws a cached sleeve on an opted-out reconnect", async () => {
+    usePreferencesStore.getState().setShareOwnSleeves(false);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter({}, createFakePeer().peer as unknown as Peer,
+      "host", conn as unknown as DataConnection, "seat-token");
+    try {
+      await guest.initialize();
+      await conn.simulateData({ type: "reconnect_ack", ...setup });
+      await guest.initializeGame();
+      expect(await sleeveFrames(conn)).toEqual([]);
+      await conn.simulateData(ready);
+      await vi.waitFor(async () => expect(await sleeveFrames(conn)).toEqual([
+        { type: "sleeve_image_upload", image: null },
+        { type: "sleeve_images_subscription", wanted: true },
+      ]));
+    } finally {
+      guest.dispose();
+    }
+  });
+
+  it("cancels a share copy that finishes after the guest opts out", async () => {
+    const prefs = usePreferencesStore.getState();
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter({}, createFakePeer().peer as unknown as Peer,
+      "host", conn as unknown as DataConnection);
+    const copy = deferred<Blob>();
+    const read = vi.spyOn(customSleeves, "readShareCopy").mockReturnValue(copy.promise);
+    try {
+      guest.setOwnSleeveShareSource(gameId, 1, ["own-copy"]);
+      await guest.initialize();
+      await conn.simulateData({ type: "game_setup", ...setup, playerToken: "seat-token", events: [] });
+      await guest.initializeGame();
+      await conn.simulateData(ready);
+      expect(read).toHaveBeenCalledOnce();
+      prefs.setShareOwnSleeves(false);
+      const blob = new Blob([jpeg], { type: image.mime });
+      const encodeRead = vi.spyOn(blob, "arrayBuffer");
+      copy.resolve(blob);
+      await vi.waitFor(async () => expect(await sleeveFrames(conn)).toEqual([
+        { type: "sleeve_images_subscription", wanted: true },
+        { type: "sleeve_image_upload", image: null },
+      ]));
+      expect(encodeRead).not.toHaveBeenCalled();
+    } finally {
+      guest.dispose();
+      read.mockRestore();
+    }
   });
 
   it("starts a late binding once and drops its upload when the connection closes during lookup", async () => {
@@ -1522,7 +1607,7 @@ describe("P2P host sleeve sharing", () => {
     (await conn.getSentMessages() as P2PMessage[]).filter(({ type }) => type.startsWith("sleeve_image"));
   const subscribe = (conn: FakeOpenableConnection, wanted = true) =>
     conn.simulateData({ type: "sleeve_images_subscription", wanted });
-  const upload = (conn: FakeOpenableConnection, wire = image) =>
+  const upload = (conn: FakeOpenableConnection, wire: { mime: "image/jpeg"; data: string } | null = image) =>
     conn.simulateData({ type: "sleeve_image_upload", image: wire });
 
   function sleeveBroker() {
@@ -1566,7 +1651,6 @@ describe("P2P host sleeve sharing", () => {
       expect.soft(relay?.type === "sleeve_image" && relay.image).toStrictEqual(image);
       await subscribe(uploader);
       await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(2));
-      await upload(uploader, other);
       await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(2));
       expect((await frames(uploader)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
       expect(await frames(receiver)).toHaveLength(4);
@@ -1583,6 +1667,76 @@ describe("P2P host sleeve sharing", () => {
       await vi.waitFor(async () => expect(sleeveTestWireTypes(await receiver.getSentMessages())).toContain("player_kicked"));
       expect(await frames(receiver)).toHaveLength(5);
     } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("accepts three uploads and keeps withdrawals outside the connection budget", async () => {
+    const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
+      gameId: "sleeve-withdraw", roomCode: "ABCDE", listing: "unlisted",
+    });
+    try {
+      await adapter.initialize();
+      const uploader = await join(emitConnection);
+      const receiver = await join(emitConnection);
+      await adapter.initializeGame();
+      await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(1));
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
+
+      for (const [index, wire] of [image, other, image].entries()) {
+        await upload(uploader, wire);
+        await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(3 + 2 * index));
+        expect((await frames(receiver)).at(-1)).toEqual(expect.objectContaining({
+          type: "sleeve_image", seat: 1, image: wire,
+        }));
+        await upload(uploader, null);
+        await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(4 + 2 * index));
+        expect((await frames(receiver)).at(-1)).toEqual(expect.objectContaining({
+          type: "sleeve_image", seat: 1, image: null,
+        }));
+      }
+      await upload(uploader, other);
+      await subscribe(receiver, false);
+      await subscribe(receiver);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(9));
+      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  it("replaces a queued snapshot when the uploader withdraws its image", async () => {
+    const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
+      gameId: "sleeve-withdraw-queued", roomCode: "ABCDE", listing: "unlisted",
+    });
+    const encoding = vi.fn();
+    const release = deferred<void>();
+    const encode = vi.mocked(encodeWireMessage);
+    const realEncode = encode.getMockImplementation()!;
+    encode.mockImplementation(async (message) => {
+      if (message.type === "sleeve_images_snapshot" && message.images.length) {
+        encoding();
+        await release.promise;
+      }
+      return realEncode(message);
+    });
+    try {
+      await adapter.initialize();
+      const uploader = await join(emitConnection);
+      const receiver = await join(emitConnection);
+      await adapter.initializeGame();
+      await vi.waitFor(async () => expect(await frames(uploader)).toHaveLength(1));
+      await upload(uploader);
+      await subscribe(receiver);
+      await vi.waitFor(() => expect(encoding).toHaveBeenCalledOnce());
+      await upload(uploader, null);
+      release.resolve(undefined);
+      await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
+      expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
+    } finally {
+      release.resolve(undefined);
+      encode.mockImplementation(realEncode);
       adapter.dispose();
     }
   });
@@ -1775,7 +1929,7 @@ describe("P2P host sleeve sharing", () => {
     }
   });
 
-  it("seeds only the locally owned host and AI bindings, including a late share copy", async () => {
+  it("only shares host and AI sleeves while the host opts in", async () => {
     const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
       gameId: "sleeve-seed", roomCode: "ABCDE", listing: "unlisted",
     });
@@ -1812,16 +1966,33 @@ describe("P2P host sleeve sharing", () => {
       const slots = adapter.getPlayerSlots();
       const aiSeat = slots.find(({ kind }) => kind.type === "Ai")!.playerId;
       const guestSeat = slots.find(({ kind }) => kind.type === "JoinedHuman")!.playerId;
+      const prefs = usePreferencesStore.getState();
+      prefs.setShareOwnSleeves(false);
       adapter.setSleeveShareSources({ 0: ["host-copy"], [guestSeat]: ["guest-copy"], [aiSeat]: ["ai-copy"] });
+      expect(read).not.toHaveBeenCalled();
+      expect(await frames(guest)).toHaveLength(2);
+      prefs.setShareOwnSleeves(true);
       await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(3));
       expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_image", seat: 0, image });
       expect(read.mock.calls).toEqual([[["host-copy"]], [["ai-copy"]]]);
       deferredAi.resolve(toBlob(other));
       await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(4));
       expect((await frames(guest)).at(-1)).toMatchObject({ type: "sleeve_image", seat: aiSeat, image: other });
+      prefs.setShareOwnSleeves(false);
+      await vi.waitFor(async () => expect(await frames(guest)).toHaveLength(6));
+      expect((await frames(guest)).slice(-2)).toMatchObject([
+        { type: "sleeve_image", seat: 0, image: null },
+        { type: "sleeve_image", seat: aiSeat, image: null },
+      ]);
+      await subscribe(guest, false);
+      await subscribe(guest);
+      await vi.waitFor(async () => expect((await frames(guest)).at(-1)).toMatchObject({
+        type: "sleeve_images_snapshot", images: [],
+      }));
     } finally {
       read.mockRestore();
       adapter.dispose();
+      usePreferencesStore.getState().setShareOwnSleeves(false);
     }
   });
 
