@@ -157,7 +157,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     await Promise.all(calls);
 
     // In-flight update + ONE merged entry for the other 49 — not 50 entries.
-    expect(commits.length).toBeLessThanOrEqual(2);
+    expect(commits).toEqual([1, 50]);
     expect(useGameStore.getState().gameState?.turn_number).toBe(50);
     expect(logLabels()).toEqual(Array.from({ length: 50 }, (_, i) => `log-${i + 1}`));
     // No event lost or duplicated by the merge, and history keeps arrival order.
@@ -288,7 +288,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(useGameStore.getState().gameState?.turn_number).toBe(20);
     expect(logLabels()).toEqual(Array.from({ length: 20 }, (_, i) => `log-${i + 1}`));
-    expect(commits.length).toBeLessThanOrEqual(2);
+    expect(commits).toEqual([1, 20]);
     expect(sfx).not.toHaveBeenCalled();
     expect(isDispatchIdle()).toBe(true);
   });
@@ -417,6 +417,52 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(commits).toEqual([1, 2, 3, 4]);
     expect(logLabels()).toEqual(["r1", "local", "r2", "r3"]);
     expect(useGameStore.getState().gameState?.turn_number).toBe(4);
+  });
+
+  it("(c2) a full queue ending in a local action: the next remote gets its own entry and the one after merges into it", async () => {
+    const [r1, a, b, c, d, localSnap, e, f] = Array.from({ length: 8 }, (_, i) => snapshot(i + 1));
+    const commits = recordCommits();
+    const adapter = {
+      initialize: vi.fn(),
+      initializeGame: vi.fn(),
+      restoreState: vi.fn(),
+      estimateBracket: vi.fn(),
+      dispose: vi.fn(),
+      submitAction: vi.fn(async (): Promise<SubmitResult> => ({
+        events: [],
+        log_entries: [logEntry("local")],
+      })),
+      getSnapshot: vi.fn(async () => localSnap),
+    } as unknown as EngineAdapter;
+    useGameStore.setState({
+      gameId: null,
+      gameMode: "ai",
+      adapter,
+      gameState: buildGameState({ waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }) }),
+      waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }),
+      legalActions: [PASS],
+    });
+
+    const calls = [
+      processRemoteUpdate(r1, lifeEvent(), [logEntry("r1")]), // in flight
+      // Four visible entries fill the queue to MAX_ANIMATED_BACKLOG...
+      processRemoteUpdate(a, lifeEvent(), [logEntry("a")]),
+      processRemoteUpdate(b, lifeEvent(), [logEntry("b")]),
+      processRemoteUpdate(c, lifeEvent(), [logEntry("c")]),
+      processRemoteUpdate(d, lifeEvent(), [logEntry("d")]),
+      dispatchAction(PASS, 0), // ...a local action sits at the tail...
+      processRemoteUpdate(e, lifeEvent(), [logEntry("e")]), // ...so e gets its own entry
+      processRemoteUpdate(f, lifeEvent(), [logEntry("f")]), // ...and f merges into e
+    ];
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+
+    expect(adapter.submitAction).toHaveBeenCalledTimes(1);
+    // The local action is a barrier: nothing merged across it, and e+f shared one pair.
+    expect(commits).toEqual([1, 2, 3, 4, 5, 6, 8]);
+    expect(logLabels()).toEqual(["r1", "a", "b", "c", "d", "local", "e", "f"]);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(8);
+    expect(isDispatchIdle()).toBe(true);
   });
 
   it("(i) a hidden local action queues no animation steps and does not wait on timers", async () => {
@@ -583,6 +629,34 @@ describe("processRemoteUpdate queue coalescing", () => {
     await superseded;
     expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
     expect(stinger).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("a stale remote update skips the turn banner and animation steps; an accepted one plays them", async () => {
+    const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const me = getPlayerId();
+    const events = [turnStarted(me), ...lifeEvent()];
+
+    // Accepted: nothing newer is committed, so the banner shows and the step animates.
+    const accepted = processRemoteUpdate(snapshot(1), events, []);
+    await vi.runAllTimersAsync();
+    await accepted;
+    expect(banner).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalled();
+
+    // Stale: a newer pair is already committed, so this one is a history-only batch.
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    useGameStore.getState().commitEngineSnapshot(newer);
+    banner.mockClear();
+    enqueue.mockClear();
+    const stale = processRemoteUpdate(older, events, []);
+    await vi.runAllTimersAsync();
+    await stale;
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(banner).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
     expect(isDispatchIdle()).toBe(true);
   });
 });

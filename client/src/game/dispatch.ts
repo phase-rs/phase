@@ -123,10 +123,19 @@ let isAnimating = false;
  * Adjacent hidden remote updates share one snapshot. Once the queue holds
  * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
  * tail. Local actions are ordering barriers: a remote update that follows one
- * always gets its own entry, so the queue can exceed that length.
+ * always gets its own entry, so the queue can exceed that length. The queue is
+ * therefore NOT strictly bounded: an alternating remote/local pattern keeps
+ * adding entries, each holding its own snapshot.
  */
 const pendingQueue: PendingWork[] = [];
 
+/**
+ * Queue length at which visible remote updates start merging into the tail
+ * entry instead of getting their own. A merged batch carries only its latest
+ * snapshot, so animating earlier updates' events against it can misplace their
+ * objects (e.g. a token the later update already removed); any merged batch
+ * therefore commits without presentation.
+ */
 const MAX_ANIMATED_BACKLOG = 4;
 
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
