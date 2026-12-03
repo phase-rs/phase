@@ -22320,17 +22320,15 @@ pub(super) fn keyword_spell_target_slot(
         // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
         // (including Bestow) targets what its enchant ability can attach to.
         (filter, EffectKind::Attach)
-    } else if let Some(obj) = state
-        .objects
-        .get(&object_id)
-        .filter(|obj| obj.mutate_form.is_some())
-    {
+    } else {
+        let obj = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.mutate_form.is_some())?;
         // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
         // with the same owner as the spell. It merges during resolution, not
         // via an effect, so its slot displays the neutral Choose intent.
         (mutate_target_filter(obj.owner), EffectKind::NoOp)
-    } else {
-        return None;
     };
     Some(TargetSelectionSlot {
         legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
