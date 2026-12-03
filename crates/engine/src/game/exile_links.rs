@@ -602,9 +602,10 @@ pub(crate) fn resolving_exile_supplier(
 /// CR 607.2a: A permission supplied by the object's characteristic activated
 /// or triggered exile instructions reads that incarnation and characteristic set.
 /// This identifies the printed set, so all its exile suppliers share the pair.
-/// CR 607.2b: An object with no such instruction (Valgavoth, Terror Eater,
-/// whose pile comes from a replacement effect) returns `None` and keeps the
-/// source-wide pile.
+/// CR 607.2b: a permission on an object whose pile comes from a replacement
+/// effect (Valgavoth, Terror Eater) is linked to that replacement instead. This
+/// reader returns `None` for it, which leaves it on the engine's existing
+/// source-wide lookup.
 pub(crate) fn characteristic_exile_permission_reader(
     obj: &crate::game::GameObject,
 ) -> Option<ExileSupplier> {
