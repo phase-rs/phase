@@ -2074,3 +2074,447 @@ fn a_kiki_jiki_exarch_take_batched_equals_the_take_performed() {
     assert_eq!(performed.library_of(P3).len(), 0, "reach");
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
 }
+
+/// The window board (four seats at 40) with Kiki-Jiki, Mirror Breaker, Deceiver Exarch and
+/// `extra` planted on P0's battlefield, driven to its offer.
+fn window_kiki_offer(extra: &[&str]) -> GameState {
+    let mut state = restore_committed(&fixture("combo_infinite_pile_4p_offer.json.gz"))
+        .expect("restore the window board");
+    for name in ["Kiki-Jiki, Mirror Breaker", "Deceiver Exarch"]
+        .iter()
+        .chain(extra)
+    {
+        plant(&mut state, P0, name, Zone::Battlefield);
+    }
+    assert!(
+        drive_to_offer(&mut state, kiki_beat),
+        "no offer: {:?}",
+        state.waiting_for
+    );
+    state
+}
+
+fn exarch_copy_ids(state: &GameState) -> std::collections::BTreeSet<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token && name_of(state, *id) == "Deceiver Exarch")
+        .collect()
+}
+
+/// The object a delayed sacrifice on the stack refers to.
+fn referent(state: &GameState, entry: ObjectId) -> Option<ObjectId> {
+    let entry = state.stack.iter().find(|candidate| candidate.id == entry)?;
+    entry
+        .ability()?
+        .targets
+        .iter()
+        .find_map(|target| match target {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+}
+
+/// A take's run at P0's end step: the board at the order prompt, the copies the take made, and
+/// the copy the observed span made before the offer.
+struct TakenRunBoard {
+    state: GameState,
+    take_copies: std::collections::BTreeSet<ObjectId>,
+    pre_take_copy: ObjectId,
+}
+
+/// CR 603.7a + CR 732.2c: takes `count` repetitions of the Kiki-Jiki loop on the window board and
+/// passes to P0's end step, where every copy's delayed sacrifice triggers.
+fn kiki_run_at_end_step(extra: &[&str], count: u32) -> TakenRunBoard {
+    let mut state = window_kiki_offer(extra);
+    let before = exarch_copy_ids(&state);
+    let [pre_take_copy] = before.iter().copied().collect::<Vec<_>>()[..] else {
+        panic!("reach: the observed span made one copy, got {before:?}")
+    };
+    take(&mut state, P0, count);
+    let take_copies: std::collections::BTreeSet<_> = exarch_copy_ids(&state)
+        .difference(&before)
+        .copied()
+        .collect();
+    assert_eq!(
+        take_copies.len(),
+        count as usize,
+        "reach: the take delivered"
+    );
+    for _ in 0..200 {
+        match &state.waiting_for {
+            WaitingFor::OrderTriggers { player, .. } if *player == P0 => {
+                assert_eq!(state.phase, Phase::End);
+                return TakenRunBoard {
+                    state,
+                    take_copies,
+                    pre_take_copy,
+                };
+            }
+            _ => mill_step(&mut state),
+        }
+    }
+    panic!("no end-step order prompt: {:?}", state.waiting_for);
+}
+
+impl TakenRunBoard {
+    /// CR 603.3b: P0 orders the delayed sacrifices, placing the pre-take one `pre_take_at`
+    /// entries from the bottom and the take's in their pending order, and returns the take's
+    /// entries, top first, and the pre-take entry.
+    fn order(&mut self, pre_take_at: usize) -> (Vec<ObjectId>, ObjectId) {
+        let pending = &self
+            .state
+            .pending_trigger_order
+            .as_ref()
+            .expect("an ordering pass")
+            .groups
+            .iter()
+            .find(|group| !group.ordered)
+            .expect("P0's group")
+            .triggers;
+        let pre_take = pending
+            .iter()
+            .position(|trigger| {
+                trigger.pending.ability.targets == [TargetRef::Object(self.pre_take_copy)]
+            })
+            .expect("the pre-take sacrifice is pending");
+        let mut order: Vec<usize> = (0..pending.len()).filter(|i| *i != pre_take).collect();
+        order.insert(pre_take_at, pre_take);
+        apply(&mut self.state, P0, GameAction::OrderTriggers { order }).expect("P0 orders");
+        let mut members = Vec::new();
+        let mut pre_take = None;
+        for entry in self.state.stack.iter().rev() {
+            match referent(&self.state, entry.id) {
+                Some(copy) if self.take_copies.contains(&copy) => members.push(entry.id),
+                Some(copy) if copy == self.pre_take_copy => pre_take = Some(entry.id),
+                other => panic!("an entry outside the run: {other:?}"),
+            }
+        }
+        (
+            members,
+            pre_take.expect("the pre-take sacrifice is on the stack"),
+        )
+    }
+}
+
+/// Every seat's priority waits whose top is in `tops`, and the events of every action, through
+/// the stack's drain; `hook` sees each wait first and may answer it instead of a pass.
+fn drain_counting(
+    state: &mut GameState,
+    tops: &std::collections::BTreeSet<ObjectId>,
+    mut hook: impl FnMut(&mut GameState) -> Option<(PlayerId, GameAction)>,
+) -> (std::collections::BTreeMap<PlayerId, usize>, Vec<GameEvent>) {
+    let mut waits = std::collections::BTreeMap::new();
+    let mut events = Vec::new();
+    for _ in 0..4_000 {
+        if state.stack.is_empty() || matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+            return (waits, events);
+        }
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            panic!("unexpected prompt {:?}", state.waiting_for);
+        };
+        if state.stack.back().is_some_and(|top| tops.contains(&top.id)) {
+            *waits.entry(player).or_insert(0) += 1;
+        }
+        let (actor, action) = hook(state).unwrap_or_else(|| {
+            (
+                engine::game::turn_control::authorized_submitter_for_player(state, player),
+                GameAction::PassPriority,
+            )
+        });
+        events.extend(
+            apply(state, actor, action)
+                .expect("the action applies")
+                .events,
+        );
+    }
+    panic!("the stack did not drain");
+}
+
+fn per_seat(counts: [usize; 4]) -> std::collections::BTreeMap<PlayerId, usize> {
+    [P0, P1, P2, P3].into_iter().zip(counts).collect()
+}
+
+/// R2 under phase 13a's exclusion: equal events less `PriorityPassed`, and equal serialized
+/// states with the journal's prompt transitions and ordinals masked.
+fn assert_parity(row: &str, a: &(GameState, Vec<GameEvent>), b: &(GameState, Vec<GameEvent>)) {
+    let passes = |events: &[GameEvent]| -> Vec<GameEvent> {
+        events
+            .iter()
+            .filter(|event| !matches!(event, GameEvent::PriorityPassed { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(passes(&a.1), passes(&b.1), "{row}: events differ");
+    let a_state = crate::support::state_modulo_journal_ordinals(&a.0);
+    let b_state = crate::support::state_modulo_journal_ordinals(&b.0);
+    let (a_map, b_map) = (a_state.as_object().unwrap(), b_state.as_object().unwrap());
+    let differing: std::collections::BTreeSet<&String> = a_map
+        .keys()
+        .chain(b_map.keys())
+        .filter(|key| a_map.get(key.as_str()) != b_map.get(key.as_str()))
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{row}: states differ in {differing:?}"
+    );
+}
+
+/// CR 732.2c + CR 117.3b + CR 603.7c: a take of 60 Kiki-Jiki repetitions leaves 60 delayed
+/// sacrifices ("Sacrifice it at the beginning of the next end step."), each naming its own copy.
+/// Every seat gets a window over the run's first 10 and last 10 and none over the 40 between,
+/// and the run ends where the same run played with P3 in Full Control, every window real, ends.
+#[test]
+fn a_takes_run_of_delayed_sacrifices_passes_its_middle_in_one_boundary() {
+    let board = kiki_run_at_end_step(&[], 60);
+
+    let mut bulk = TakenRunBoard {
+        state: board.state.clone(),
+        take_copies: board.take_copies.clone(),
+        pre_take_copy: board.pre_take_copy,
+    };
+    let (members, pre_take) = bulk.order(0);
+    assert_eq!(
+        bulk.state.stack.front().map(|entry| entry.id),
+        Some(pre_take)
+    );
+    let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
+        &bulk.state.taken_trigger_run
+    else {
+        panic!(
+            "the take recorded its run: {:?}",
+            bulk.state.taken_trigger_run
+        );
+    };
+    assert_eq!(
+        placed.iter().rev().copied().collect::<Vec<_>>(),
+        members,
+        "the record holds the take's entries in resolution order"
+    );
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let (waits, events) = drain_counting(&mut bulk.state, &tops, |_| None);
+    assert_eq!(waits, per_seat([20, 20, 20, 20]));
+    assert!(bulk.state.taken_trigger_run.is_none());
+
+    let mut reference = TakenRunBoard {
+        state: board.state.clone(),
+        take_copies: board.take_copies.clone(),
+        pre_take_copy: board.pre_take_copy,
+    };
+    apply(
+        &mut reference.state,
+        P3,
+        GameAction::SetPriorityPassingMode {
+            mode: engine::types::game_state::PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P3 takes Full Control");
+    reference.order(0);
+    let (reference_waits, reference_events) = drain_counting(&mut reference.state, &tops, |_| None);
+    assert_eq!(
+        reference_waits[&P3], 60,
+        "reach: every window of P3's is real"
+    );
+    // Both legs end on the same action, as each apply clears the resolution-scoped carriers.
+    for state in [&mut bulk.state, &mut reference.state] {
+        apply(
+            state,
+            P3,
+            GameAction::SetPriorityPassingMode {
+                mode: engine::types::game_state::PriorityPassingMode::Standard,
+            },
+        )
+        .expect("P3 passes in Standard");
+    }
+    assert_parity(
+        "B1",
+        &(bulk.state, events),
+        &(reference.state, reference_events),
+    );
+}
+
+/// CR 603.2 + CR 405.5 + CR 704.5a: with Cauldron of Essence ("Whenever a creature you control
+/// dies, each opponent loses 1 life and you gain 1 life.") on P0's battlefield, each sacrifice's
+/// Cauldron trigger resolves before the next member. The session installed at the 11th member
+/// meets that member's Cauldron trigger at its checkpoint, so the bulk ends at its first member,
+/// and the 40th death takes the three opponents from 40 to 0: P0 wins with 21 of the 61 copies.
+#[test]
+fn a_takes_run_whose_member_triggers_ends_the_bulk_at_its_first_member() {
+    let mut board = kiki_run_at_end_step(&["Cauldron of Essence"], 60);
+    let (members, _) = board.order(0);
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let twelfth = members[11];
+    let mut lives_at_twelfth = None;
+    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
+        if lives_at_twelfth.is_none() && state.stack.back().is_some_and(|top| top.id == twelfth) {
+            lives_at_twelfth = Some(state.players.iter().map(|p| p.life).collect::<Vec<_>>());
+        }
+        None
+    });
+    assert_eq!(
+        lives_at_twelfth,
+        Some(vec![51, 29, 29, 29]),
+        "each of the first 11 members' Cauldron triggers resolved before the next member"
+    );
+    assert_eq!(waits, per_seat([39, 39, 39, 39]));
+    assert_eq!(
+        board.state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        board
+            .state
+            .players
+            .iter()
+            .map(|p| p.life)
+            .collect::<Vec<_>>(),
+        vec![80, 0, 0, 0]
+    );
+    assert_eq!(exarch_copy_ids(&board.state).len(), 21);
+}
+
+/// CR 104.3a + CR 800.4a: P1 concedes in the run's third window, so at the 11th member the
+/// proposal's seats are no longer the table's: nothing installs and every remaining member gets
+/// a window per living seat. The same board without the concession installs at the 11th member
+/// and gives every seat the first 10 and last 10 windows.
+#[test]
+fn a_departure_before_the_eleventh_member_keeps_every_window() {
+    let board = kiki_run_at_end_step(&[], 60);
+
+    let mut paired = TakenRunBoard {
+        state: board.state.clone(),
+        take_copies: board.take_copies.clone(),
+        pre_take_copy: board.pre_take_copy,
+    };
+    let (members, _) = paired.order(0);
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let (paired_waits, _) = drain_counting(&mut paired.state, &tops, |_| None);
+    assert_eq!(paired_waits, per_seat([20, 20, 20, 20]));
+
+    let mut departed = board;
+    departed.order(0);
+    let (third, eleventh) = (members[2], members[10]);
+    let mut eleventh_window = None;
+    let (waits, _) = drain_counting(&mut departed.state, &tops, |state| {
+        let top = state.stack.back().map(|entry| entry.id);
+        if top == Some(eleventh) && eleventh_window.is_none() {
+            eleventh_window = Some((
+                state.taken_trigger_run.clone(),
+                state.stack_resolution_session.is_some(),
+            ));
+        }
+        (top == Some(third) && state.waiting_for == WaitingFor::Priority { player: P1 })
+            .then_some((P1, GameAction::Concede { player_id: P1 }))
+    });
+    assert_eq!(eleventh_window, Some((None, false)));
+    assert_eq!(waits, per_seat([60, 3, 60, 60]));
+}
+
+/// CR 603.7c: a member whose targets are not its own referent is a different key, so the run's
+/// key admits only the members above it.
+fn add_player_target(state: &mut GameState, entry: ObjectId) {
+    let index = state
+        .stack
+        .iter()
+        .position(|candidate| candidate.id == entry)
+        .expect("the member is on the stack");
+    let Some(engine::types::game_state::StackEntry {
+        kind: engine::types::game_state::StackEntryKind::TriggeredAbility { ability, .. },
+        ..
+    }) = state.stack.get_mut(index)
+    else {
+        panic!("the member is a triggered ability");
+    };
+    ability.targets.push(TargetRef::Player(P1));
+}
+
+/// CR 603.7c: the delayed-referent key admits the 61 delayed sacrifices, each naming its own
+/// copy, and ends at a member whose targets add a player.
+#[test]
+fn the_delayed_referent_key_admits_each_members_own_referent() {
+    let mut board = kiki_run_at_end_step(&[], 60);
+    let (members, _) = board.order(0);
+    assert_eq!(
+        engine::game::stack::admitted_run_len(&mut board.state.clone()),
+        61
+    );
+    add_player_target(&mut board.state, members[49]);
+    assert_eq!(engine::game::stack::admitted_run_len(&mut board.state), 49);
+}
+
+/// CR 732.2c: a run whose middle no key admits whole is not the identical-trigger run the
+/// proposal left: with member 50 given a player target, the key admits 39 members at the 11th,
+/// fewer than the 40 the bulk would pass, so nothing installs and every member keeps its windows.
+#[test]
+fn a_take_run_its_key_does_not_admit_whole_keeps_every_window() {
+    let mut board = kiki_run_at_end_step(&[], 60);
+    let (members, _) = board.order(0);
+    add_player_target(&mut board.state, members[49]);
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let eleventh = members[10];
+    let mut at_eleventh = None;
+    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
+        if at_eleventh.is_none() && state.stack.back().is_some_and(|top| top.id == eleventh) {
+            at_eleventh = Some((
+                engine::game::stack::admitted_run_len(&mut state.clone()),
+                state.taken_trigger_run.clone(),
+                state.stack_resolution_session.is_some(),
+            ));
+        }
+        None
+    });
+    assert_eq!(at_eleventh, Some((39, None, false)));
+    assert_eq!(waits, per_seat([60, 60, 60, 60]));
+}
+
+/// CR 603.3b + CR 732.2c: P0 orders the pre-take sacrifice between the take's 30th and 31st
+/// members. The key admits it with them, but the accepted passes cover the take's entries only,
+/// so nothing installs and every member, the pre-take one included, keeps its windows.
+#[test]
+fn an_entry_ordered_inside_a_takes_run_keeps_every_window() {
+    let mut board = kiki_run_at_end_step(&[], 60);
+    let (members, pre_take) = board.order(30);
+    let position = board
+        .state
+        .stack
+        .iter()
+        .rev()
+        .position(|entry| entry.id == pre_take);
+    assert_eq!(
+        position,
+        Some(30),
+        "reach: the pre-take entry resolves 31st"
+    );
+    let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
+        &board.state.taken_trigger_run
+    else {
+        panic!("the take recorded its run");
+    };
+    assert_eq!(placed.len(), 60);
+    assert!(!placed.contains(&pre_take));
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let eleventh = members[10];
+    let mut at_eleventh = None;
+    let mut pre_take_waits = 0;
+    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
+        let top = state.stack.back().map(|entry| entry.id);
+        pre_take_waits += usize::from(top == Some(pre_take));
+        if at_eleventh.is_none() && top == Some(eleventh) {
+            at_eleventh = Some((
+                engine::game::stack::admitted_run_len(&mut state.clone()),
+                state.taken_trigger_run.clone(),
+                state.stack_resolution_session.is_some(),
+            ));
+        }
+        None
+    });
+    let (admitted, record, session) = at_eleventh.expect("member 11 gets a window");
+    assert!(
+        admitted >= 41,
+        "reach: the key spans the pre-take entry ({admitted})"
+    );
+    assert_eq!((record, session), (None, false));
+    assert_eq!(waits, per_seat([60, 60, 60, 60]));
+    assert_eq!(pre_take_waits, 4);
+}

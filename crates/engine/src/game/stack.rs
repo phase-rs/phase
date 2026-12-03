@@ -4483,6 +4483,17 @@ pub fn resolve_next_with_limit(
                 }
             }
         }
+        if let Some(run_len) = delayed_referent_run_len(state) {
+            let run_len = run_len.min(max_consumed);
+            if run_len >= 2 {
+                crate::game::perf_counters::record_stack_batch_candidate();
+                if let Some(consumed) =
+                    resolve_proven_inert_trigger_batch(state, events, run_len, None)
+                {
+                    return consumed;
+                }
+            }
+        }
         if let Some(run_len) = batch_run_len(state) {
             let run_len = run_len.min(max_consumed);
             if run_len >= 2 {
@@ -4507,6 +4518,25 @@ pub fn resolve_next_with_limit(
     // cursor by the pop authority's count. It reports zero for admission
     // refusals and final-part-only work, even when that work emits completion.
     resolve_top(state, events)
+}
+
+/// CR 732.2c: the longest run any key `resolve_next_with_limit` dispatches on admits at the top
+/// of the stack, 0 when none does. It reads admission only; the dispatch chooses the key.
+// A run length answers no game rule's greatest or least.
+#[allow(clippy::disallowed_methods)]
+pub fn admitted_run_len(state: &mut GameState) -> u32 {
+    [
+        inert_noop_run_len(state),
+        self_counter_run_len(state),
+        fixed_controller_gain_life_run_len(state),
+        fixed_opponent_effect_run_len(state),
+        batch_run_len(state),
+        delayed_referent_run_len(state),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(0)
 }
 
 fn created_token_ids(events: &[GameEvent]) -> Vec<ObjectId> {
@@ -4971,9 +5001,10 @@ fn top_matches_captured_member(state: &GameState, member: &CapturedBatchMember) 
 
 /// CR 117.4 + CR 117.5 + CR 608.2 + CR 704.3: Shared authority for proving a
 /// contiguous inert triggered-ability run may skip priority. Runs the exact
-/// sequential `resolve_top` → post-action-pipeline path on a clone; refuses
-/// when any checkpoint creates events, pushes triggers, pauses, or fails the
-/// optional class invariant. Callers specialize only run-key / candidate shape.
+/// sequential `resolve_top` → post-action-pipeline path on a clone and stops at
+/// the first member whose checkpoint creates events, pushes triggers, pauses, or
+/// fails the optional class invariant, committing the members before it; refuses
+/// when that is the first. Callers specialize only run-key / candidate shape.
 fn resolve_proven_inert_trigger_batch(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -4988,6 +5019,9 @@ fn resolve_proven_inert_trigger_batch(
         |_| {},
     )
 }
+
+/// Members proved between snapshots of the proof, so a refusal resolves at most this many again.
+const PROOF_SNAPSHOT_STRIDE: usize = 32;
 
 fn resolve_proven_inert_trigger_batch_with_proof_hook<F>(
     state: &mut GameState,
@@ -5015,59 +5049,124 @@ where
         player: proof.active_player,
     };
     let initial_len = proof.stack.len();
+    // The proof before member `at`, with the length of its events.
+    let mut snapshot = (proof.clone(), 0, 0);
 
     for (index, member) in members.iter().enumerate() {
-        if !top_matches_captured_member(&proof, member) {
-            return None;
+        if index > 0 && index % PROOF_SNAPSHOT_STRIDE == 0 {
+            snapshot = (proof.clone(), proof_events.len(), index);
         }
-        let event_start = proof_events.len();
-        let stack_before = proof.stack.len();
-        // CR 608.2: each ability still resolves individually via `resolve_top`.
-        resolve_top(&mut proof, &mut proof_events);
-        if stack_before.saturating_sub(proof.stack.len()) != 1 {
-            return None;
-        }
-        if !matches!(proof.waiting_for, WaitingFor::Priority { .. }) {
-            return None;
-        }
-
-        let events_after_resolution = proof_events.len();
-        let stack_after_resolution = proof.stack.len();
-        let counters_after_resolution = matches!(
-            pipeline_invariant,
-            Some(InertTriggerBatchPipelineInvariant::UnchangedBattlefieldCounters)
-        )
-        .then(|| battlefield_counter_snapshot(&proof));
-        // CR 117.5 + CR 704.3 + CR 603.3b: full priority checkpoint after each
-        // resolution; refuse when the effect would enqueue observers or other
-        // non-inert checkpoint work.
-        let wf = super::engine_priority::run_post_action_pipeline_from(
+        let proved = prove_batch_member(
             &mut proof,
             &mut proof_events,
-            event_start,
+            member,
+            index,
+            initial_len,
             &default_wf,
-            false,
-            false,
-        )
-        .ok()?;
-        if !matches!(wf, WaitingFor::Priority { .. })
-            || !matches!(proof.waiting_for, WaitingFor::Priority { .. })
-            || proof_events.len() != events_after_resolution
-            || proof.stack.len() != stack_after_resolution
-            || counters_after_resolution
-                .is_some_and(|before| battlefield_counter_snapshot(&proof) != before)
-            || initial_len.saturating_sub(proof.stack.len()) != index + 1
-            || !priority_checkpoint_is_settled(&proof)
-        {
-            return None;
-        }
-        if let Some(next) = members.get(index + 1) {
-            if !top_matches_captured_member(&proof, next) {
+            &pipeline_invariant,
+        );
+        if proved.is_none() {
+            if index == 0 {
                 return None;
             }
+            // CR 117.5: a refusal commits the members proved before it, so only the
+            // refusing member resolves again, as the next boundary's top.
+            let (mut committed, event_start, at) = snapshot;
+            proof_events.truncate(event_start);
+            for (replayed, member) in members.iter().enumerate().take(index).skip(at) {
+                prove_batch_member(
+                    &mut committed,
+                    &mut proof_events,
+                    member,
+                    replayed,
+                    initial_len,
+                    &default_wf,
+                    &pipeline_invariant,
+                )?;
+            }
+            let proved_members = u32::try_from(index).expect("a batch fits a u32 run length");
+            return Some(commit_proven_batch(
+                state,
+                events,
+                committed,
+                proof_events,
+                proved_members,
+            ));
         }
     }
 
+    Some(commit_proven_batch(
+        state,
+        events,
+        proof,
+        proof_events,
+        run_len,
+    ))
+}
+
+/// CR 608.2 + CR 117.5 + CR 704.3: resolves the captured `member` on the proof and runs the
+/// full priority checkpoint after it; `None` when it is not the top, or its resolution or
+/// checkpoint does anything an inert run may not.
+fn prove_batch_member(
+    proof: &mut GameState,
+    proof_events: &mut Vec<GameEvent>,
+    member: &CapturedBatchMember,
+    index: usize,
+    initial_len: usize,
+    default_wf: &WaitingFor,
+    pipeline_invariant: &Option<InertTriggerBatchPipelineInvariant>,
+) -> Option<()> {
+    if !top_matches_captured_member(proof, member) {
+        return None;
+    }
+    let event_start = proof_events.len();
+    let stack_before = proof.stack.len();
+    // CR 608.2: each ability still resolves individually via `resolve_top`.
+    resolve_top(proof, proof_events);
+    if stack_before.saturating_sub(proof.stack.len()) != 1 {
+        return None;
+    }
+    if !matches!(proof.waiting_for, WaitingFor::Priority { .. }) {
+        return None;
+    }
+
+    let events_after_resolution = proof_events.len();
+    let stack_after_resolution = proof.stack.len();
+    let counters_after_resolution = matches!(
+        pipeline_invariant,
+        Some(InertTriggerBatchPipelineInvariant::UnchangedBattlefieldCounters)
+    )
+    .then(|| battlefield_counter_snapshot(proof));
+    // CR 117.5 + CR 704.3 + CR 603.3b: full priority checkpoint after each
+    // resolution; refuse when the effect would enqueue observers or other
+    // non-inert checkpoint work.
+    let wf = super::engine_priority::run_post_action_pipeline_from(
+        proof,
+        proof_events,
+        event_start,
+        default_wf,
+        false,
+        false,
+    )
+    .ok()?;
+    (matches!(wf, WaitingFor::Priority { .. })
+        && matches!(proof.waiting_for, WaitingFor::Priority { .. })
+        && proof_events.len() == events_after_resolution
+        && proof.stack.len() == stack_after_resolution
+        && counters_after_resolution
+            .is_none_or(|before| battlefield_counter_snapshot(proof) == before)
+        && initial_len.saturating_sub(proof.stack.len()) == index + 1
+        && priority_checkpoint_is_settled(proof))
+    .then_some(())
+}
+
+fn commit_proven_batch(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    proof: GameState,
+    proof_events: Vec<GameEvent>,
+    consumed: u32,
+) -> u32 {
     *state = proof;
     // CR 603.2c: every member's checkpoint ran on the clone, so every proof event
     // was already collected; claim them at their positions in the caller's buffer.
@@ -5076,8 +5175,8 @@ where
     state.consumed_before_priority_trigger_events =
         consumed_trigger_event_occurrences(events, batch_start..events.len());
     crate::game::perf_counters::record_stack_batch_plan();
-    crate::game::perf_counters::record_stack_batched_entries(run_len);
-    Some(run_len)
+    crate::game::perf_counters::record_stack_batched_entries(consumed);
+    consumed
 }
 
 /// CR 117.4 + CR 608.2 + CR 704.3: Self-counter class — shared inert proof plus
@@ -5447,6 +5546,7 @@ fn fixed_controller_gain_life_run_len(state: &GameState) -> Option<u32> {
                     && inert_trigger_abilities_eq_ignoring_provenance(
                         key.ability,
                         top_key.ability,
+                        TargetComparison::Exact,
                     ) =>
             {
                 len += 1
@@ -5692,6 +5792,7 @@ fn fixed_opponent_effect_run_len(state: &GameState) -> Option<u32> {
                     && inert_trigger_abilities_eq_ignoring_provenance(
                         key.ability,
                         top_key.ability,
+                        TargetComparison::Exact,
                     ) =>
             {
                 len += 1
@@ -5905,6 +6006,91 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && control_change_instruction.is_none()
 }
 
+struct DelayedReferentRunKey<'a> {
+    controller: PlayerId,
+    ability: &'a ResolvedAbility,
+    condition: Option<&'a TriggerCondition>,
+    paid: Option<&'a StackPaidSnapshot>,
+}
+
+/// CR 603.7c + CR 603.3b + CR 608.2: Length of the top contiguous run of identical delayed
+/// triggered abilities, each referring to its own object. The trigger's controller is
+/// compared, never the referent's or the source's, and the members' referents are skipped;
+/// effect-agnostic, since the shared clone proof resolves every member before committing.
+fn delayed_referent_run_len(state: &GameState) -> Option<u32> {
+    let top = state.stack.back()?;
+    let top_key = delayed_referent_run_key(state, top)?;
+    let mut len = 1u32;
+    for entry in state.stack.iter().rev().skip(1) {
+        match delayed_referent_run_key(state, entry) {
+            Some(key)
+                if key.controller == top_key.controller
+                    && key.condition == top_key.condition
+                    && key.paid == top_key.paid
+                    && inert_trigger_abilities_eq_ignoring_provenance(
+                        key.ability,
+                        top_key.ability,
+                        TargetComparison::OwnReferent,
+                    ) =>
+            {
+                len += 1
+            }
+            _ => break,
+        }
+    }
+    Some(len)
+}
+
+fn delayed_referent_run_key<'a>(
+    state: &'a GameState,
+    entry: &'a StackEntry,
+) -> Option<DelayedReferentRunKey<'a>> {
+    let StackEntryKind::TriggeredAbility {
+        source_id: _,
+        ability,
+        condition,
+        trigger_event: _,
+        description: _,
+        source_name: _,
+        subject_match_count: _,
+        die_result: _,
+        provenance: None,
+    } = &entry.kind
+    else {
+        return None;
+    };
+    delayed_referent_ability_is_batch_candidate(ability).then(|| DelayedReferentRunKey {
+        controller: entry.controller,
+        ability,
+        condition: condition.as_ref(),
+        paid: state.stack_paid_facts.get(&entry.id),
+    })
+}
+
+/// CR 603.7a + CR 603.7c: a delayed triggered ability whose only targets are the objects it
+/// refers to, pinned as its referents and chosen by no one.
+fn delayed_referent_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
+    ability.delayed_origin.is_some()
+        && !ability.targets.is_empty()
+        && ability.modal_instruction_ordinal.is_none()
+        && matches!(ability.detached_remainder, DetachedRemainder::NoProducer)
+        && ability.control_change_instruction.is_none()
+        && targets_are_own_referents(ability)
+}
+
+fn targets_are_own_referents(ability: &ResolvedAbility) -> bool {
+    ability.target_pins.is_empty()
+        && ability.chosen_target_slots.slots().is_empty()
+        && ability.target_incarnations.len() == ability.targets.len()
+        && ability.targets.iter().all(|target| {
+            matches!(target, TargetRef::Object(id)
+                if ability.target_incarnations.iter().any(|pin| pin.object_id == *id))
+        })
+        && ability
+            .child_links()
+            .all(|(_, child)| targets_are_own_referents(child))
+}
+
 fn optional_ability_is_inert_under_auto_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -6082,6 +6268,13 @@ fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
     out
 }
 
+/// Whether a run's members must name the same targets, or each its own referent.
+#[derive(Clone, Copy)]
+enum TargetComparison {
+    Exact,
+    OwnReferent,
+}
+
 /// Non-allocating structural equality for `SourceIndependent` inert-trigger run
 /// identity (issue #5946). Ignores provenance stamps and `source_id` that vary
 /// across distinct ETB sources; recursively compares sub/else chains the same
@@ -6090,6 +6283,7 @@ fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
 fn inert_trigger_abilities_eq_ignoring_provenance(
     a: &ResolvedAbility,
     b: &ResolvedAbility,
+    comparison: TargetComparison,
 ) -> bool {
     let ResolvedAbility {
         effect: a_effect,
@@ -6128,7 +6322,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         description: _,
         selected_mode_labels: a_selected_mode_labels,
         // CR 700.2: deliberately NOT part of run identity. At the ROOT it is
-        // provably `None` — this function is entered ONLY through the three
+        // provably `None` — this function is entered ONLY through the four
         // `*_ability_is_batch_candidate` gates, each of which now requires
         // `modal_instruction_ordinal.is_none()`. That guarantee is ONE HOP
         // deep: the `sub_ability`/`else_ability` recursions below re-enter
@@ -6227,7 +6421,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         description: _,
         selected_mode_labels: b_selected_mode_labels,
         // CR 700.2: deliberately NOT part of run identity. At the ROOT it is
-        // provably `None` — this function is entered ONLY through the three
+        // provably `None` — this function is entered ONLY through the four
         // `*_ability_is_batch_candidate` gates, each of which now requires
         // `modal_instruction_ordinal.is_none()`. That guarantee is ONE HOP
         // deep: the `sub_ability`/`else_ability` recursions below re-enter
@@ -6290,33 +6484,44 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         control_change_instruction: _,
     } = b;
 
+    let referents_equal = match comparison {
+        // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
+        // DIFFERENT incarnations are not the same ability. Participating here
+        // keeps this manual comparison in agreement with the type's derived
+        // `PartialEq`; disagreeing with the derive would be the actual defect.
+        TargetComparison::Exact => {
+            a_targets == b_targets && a_target_incarnations == b_target_incarnations
+        }
+        // CR 603.7c: each delayed member refers to its own object, which the
+        // delayed-referent candidate predicate constrains instead.
+        TargetComparison::OwnReferent => true,
+    };
     a_effect == b_effect
         && match (a_coin_branches.as_deref(), b_coin_branches.as_deref()) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 (match (&a.won, &b.won) {
                     (None, None) => true,
-                    (Some(a), Some(b)) => inert_trigger_abilities_eq_ignoring_provenance(a, b),
+                    (Some(a), Some(b)) => {
+                        inert_trigger_abilities_eq_ignoring_provenance(a, b, comparison)
+                    }
                     (None, Some(_)) | (Some(_), None) => false,
                 }) && match (&a.lost, &b.lost) {
                     (None, None) => true,
-                    (Some(a), Some(b)) => inert_trigger_abilities_eq_ignoring_provenance(a, b),
+                    (Some(a), Some(b)) => {
+                        inert_trigger_abilities_eq_ignoring_provenance(a, b, comparison)
+                    }
                     (None, Some(_)) | (Some(_), None) => false,
                 }
             }
             (None, Some(_)) | (Some(_), None) => false,
         }
-        && a_targets == b_targets
+        && referents_equal
         && a_declares_chosen_group == b_declares_chosen_group
         && a_reads_chosen_group == b_reads_chosen_group
         && a_declares_return_result == b_declares_return_result
         && a_reads_return_result == b_reads_return_result
         && a_force_block_attacker == b_force_block_attacker
-        // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
-        // DIFFERENT incarnations are not the same ability. Participating here
-        // keeps this manual comparison in agreement with the type's derived
-        // `PartialEq`; disagreeing with the derive would be the actual defect.
-        && a_target_incarnations == b_target_incarnations
         && a.aligned_target_pins() == b.aligned_target_pins()
         && a_chosen_target_slots == b_chosen_target_slots
         // CR 608.2b: the resolution legality stamp participates for the same
@@ -6333,14 +6538,14 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && match (a_sub_ability, b_sub_ability) {
             (None, None) => true,
             (Some(a_sub), Some(b_sub)) => {
-                inert_trigger_abilities_eq_ignoring_provenance(a_sub, b_sub)
+                inert_trigger_abilities_eq_ignoring_provenance(a_sub, b_sub, comparison)
             }
             _ => false,
         }
         && match (a_else_ability, b_else_ability) {
             (None, None) => true,
             (Some(a_else), Some(b_else)) => {
-                inert_trigger_abilities_eq_ignoring_provenance(a_else, b_else)
+                inert_trigger_abilities_eq_ignoring_provenance(a_else, b_else, comparison)
             }
             _ => false,
         }
@@ -7775,13 +7980,15 @@ mod tests {
 
         assert!(inert_trigger_abilities_eq_ignoring_provenance(
             &a,
-            &same_shape_different_provenance
+            &same_shape_different_provenance,
+            TargetComparison::Exact
         ));
 
         same_shape_different_provenance.distribute = None;
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
             &a,
-            &same_shape_different_provenance
+            &same_shape_different_provenance,
+            TargetComparison::Exact
         ));
     }
 
@@ -7792,13 +7999,17 @@ mod tests {
         let mut second = first.clone();
         second.declares_chosen_group = Some(crate::types::ability::ChosenGroupId(2));
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
-            &first, &second
+            &first,
+            &second,
+            TargetComparison::Exact
         ));
 
         second.declares_chosen_group = first.declares_chosen_group;
         second.reads_chosen_group = Some(crate::types::ability::ChosenGroupId(2));
         assert!(!inert_trigger_abilities_eq_ignoring_provenance(
-            &first, &second
+            &first,
+            &second,
+            TargetComparison::Exact
         ));
     }
 
@@ -11056,7 +11267,7 @@ mod tests {
             fixed_controller_gain_life_run_len, fixed_opponent_effect_run_len,
             priority_checkpoint_is_settled, resolve_next, resolve_next_with_limit,
             resolve_proven_inert_trigger_batch_with_proof_hook, resolve_top, run_member_abilities,
-            self_counter_run_len,
+            self_counter_run_len, PROOF_SNAPSHOT_STRIDE,
         };
         use crate::game::game_object::ObjectIncarnationRefExt;
         // Test fixtures from the parent `tests` module.
@@ -11993,6 +12204,74 @@ mod tests {
                 .is_none());
                 assert_eq!(state, before, "failed proof must not touch live state");
                 assert!(events.is_empty());
+            }
+        }
+
+        /// CR 117.5: a refusal at member k commits the k members before it as k one-at-a-time
+        /// resolutions leave them, below the first snapshot and past one.
+        #[test]
+        fn a_refusal_commits_the_members_before_it_from_the_last_snapshot() {
+            let live = {
+                let mut state = setup();
+                let source = add_self_counter_source(&mut state, "Battered Golem");
+                for amount in 1..=50 {
+                    push_declined_noop_trigger(
+                        &mut state,
+                        source,
+                        life_event(PlayerId(amount as u8 % 2), amount),
+                    );
+                }
+                state
+            };
+            for k in [PROOF_SNAPSHOT_STRIDE - 2, PROOF_SNAPSHOT_STRIDE + 5] {
+                let refusing = live.stack[live.stack.len() - 1 - k].id;
+                let refuse = move |state: &mut GameState| {
+                    state
+                        .stack_paid_facts
+                        .insert(refusing, StackPaidSnapshot::default());
+                };
+
+                crate::game::perf_counters::reset();
+                let mut batched = live.clone();
+                let mut batched_events = Vec::new();
+                assert_eq!(
+                    resolve_proven_inert_trigger_batch_with_proof_hook(
+                        &mut batched,
+                        &mut batched_events,
+                        50,
+                        None,
+                        refuse,
+                    ),
+                    Some(k as u32)
+                );
+                assert_eq!(
+                    crate::game::perf_counters::snapshot().stack_batched_entries,
+                    k as u64
+                );
+
+                let mut sequential = live.clone();
+                refuse(&mut sequential);
+                let mut sequential_events = Vec::new();
+                for _ in 0..k {
+                    let start = sequential_events.len();
+                    resolve_top(&mut sequential, &mut sequential_events);
+                    let player = sequential.active_player;
+                    crate::game::engine_priority::run_post_action_pipeline_from(
+                        &mut sequential,
+                        &mut sequential_events,
+                        start,
+                        &crate::types::game_state::WaitingFor::Priority { player },
+                        false,
+                        false,
+                    )
+                    .expect("the checkpoint runs");
+                }
+                // The batch's claim of its members' trigger events is the one carrier it adds.
+                sequential.consumed_before_priority_trigger_events =
+                    batched.consumed_before_priority_trigger_events.clone();
+                assert_eq!(sequential.stack.len(), 50 - k, "reach");
+                assert_eq!(batched_events, sequential_events, "k = {k}");
+                assert_eq!(batched, sequential, "k = {k}");
             }
         }
 

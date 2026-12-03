@@ -2028,6 +2028,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // root carrier here as well as in the dedicated WASM client projection.
     filtered.next_delayed_trigger_token = 0;
     filtered.next_delayed_trigger_instance = 0;
+    filtered.taken_trigger_run = None;
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
     filtered.next_attach_operation_id = 0;

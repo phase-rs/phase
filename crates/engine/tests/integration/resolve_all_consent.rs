@@ -2835,3 +2835,206 @@ fn shared_team_consent_run_seeds_the_current_teammate_and_resolves() {
         "the consented run must resolve the stack instead of stalling on the teammate's missing pass"
     );
 }
+
+/// Three seats, P0 at 20 with Corpse Knight ("Whenever another creature you control enters,
+/// each opponent loses 1 life.") and two untapped Plains, P1 at 5, P2 at 40; P0 has cast Secure
+/// the Wastes ("Create X 1/1 white Warrior creature tokens.") for X = 20, so 20 Corpse Knight
+/// triggers wait on the stack at P0's priority, and a second Secure the Wastes is in P0's hand.
+fn corpse_knight_run() -> (GameState, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 0x13a);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .with_life(P0, 20)
+        .with_life(P1, 5)
+        .with_life(P2, 40);
+    scenario.add_real_card(P0, "Corpse Knight", Zone::Battlefield, db);
+    let first = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut pool = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])];
+    pool.extend((0..20).map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])));
+    scenario.with_mana_pool(P0, pool);
+    let mut runner = scenario.build();
+    runner.cast(first).x(20).commit();
+    let mut state = runner.state().clone();
+    while state.stack.iter().any(|entry| entry.id == first) || state.stack.is_empty() {
+        match &state.waiting_for {
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                apply(&mut state, player, GameAction::PassPriority).expect("the pass applies");
+            }
+            WaitingFor::OrderTriggers { player, triggers } => {
+                let (player, order) = (*player, (0..triggers.len()).collect());
+                apply(&mut state, player, GameAction::OrderTriggers { order })
+                    .expect("the order applies");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert_eq!(state.stack.len(), 20, "reach: one trigger per Warrior");
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    (state, second)
+}
+
+/// Passes every priority until the stack is empty; the events.
+fn pass_until_empty(state: &mut GameState) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    while !state.stack.is_empty() {
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            panic!("unexpected prompt {:?}", state.waiting_for);
+        };
+        events.extend(
+            apply(state, player, GameAction::PassPriority)
+                .expect("the pass applies")
+                .events,
+        );
+    }
+    events
+}
+
+/// P0 begins a shared, uncapped Resolve All and each living opponent grants with its prompt's
+/// epoch, which must be the counter's value when P0 began; the events.
+fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
+    let minted = state.next_resolve_all_consent_epoch;
+    let mut events = apply(
+        state,
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    )
+    .expect("P0 begins Resolve All")
+    .events;
+    while let WaitingFor::ResolveAllConsent {
+        epoch,
+        representative,
+    } = state.waiting_for
+    {
+        assert_eq!(
+            epoch, minted,
+            "the prompt carries this state's counter value"
+        );
+        events.extend(
+            apply(
+                state,
+                representative,
+                GameAction::RespondResolveAllConsent {
+                    epoch,
+                    decision: ResolveAllConsentDecision::Grant,
+                },
+            )
+            .expect("the grant is accepted")
+            .events,
+        );
+    }
+    events.extend(pass_until_empty(state));
+    events
+}
+
+/// R2 with phase 13a's two exclusions: events less `PriorityPassed`, and serialized states with
+/// the journal's prompt transitions and the consent epoch masked.
+fn assert_parity_without_epoch(
+    row: &str,
+    a: &(GameState, Vec<GameEvent>),
+    b: &(GameState, Vec<GameEvent>),
+) {
+    let passes = |events: &[GameEvent]| -> Vec<GameEvent> {
+        events
+            .iter()
+            .filter(|event| !matches!(event, GameEvent::PriorityPassed { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(passes(&a.1), passes(&b.1), "{row}: events differ");
+    let masked = |state: &GameState| {
+        let mut value = crate::support::state_modulo_journal_ordinals(state);
+        value
+            .as_object_mut()
+            .expect("state is an object")
+            .remove("next_resolve_all_consent_epoch");
+        value
+    };
+    let (a_state, b_state) = (masked(&a.0), masked(&b.0));
+    let (a_map, b_map) = (a_state.as_object().unwrap(), b_state.as_object().unwrap());
+    let differing: BTreeSet<&String> = a_map
+        .keys()
+        .chain(b_map.keys())
+        .filter(|key| a_map.get(key.as_str()) != b_map.get(key.as_str()))
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{row}: states differ in {differing:?}"
+    );
+}
+
+/// CR 704.5a + CR 800.4a + CR 117.5: under a unanimous Resolve All the first boundary commits the
+/// four members before P1's departing one; the fifth resolves alone and P1 leaves at 0 life, which
+/// ends the session; each later member costs P2, the only opponent left, one life. The end state
+/// is one-at-a-time play's, with priority to P0.
+#[test]
+fn a_bulk_commits_the_members_before_a_departing_one_and_play_goes_on_one_at_a_time() {
+    let (start, _) = corpse_knight_run();
+
+    let mut one_at_a_time = start.clone();
+    let one_events = pass_until_empty(&mut one_at_a_time);
+
+    let mut bulk = start;
+    engine::game::perf_counters::reset();
+    let bulk_events = unanimous_resolve_all(&mut bulk);
+    let counters = engine::game::perf_counters::snapshot();
+    assert_eq!(
+        (counters.stack_batch_plans, counters.stack_batched_entries),
+        (1, 4),
+        "one boundary committed members 1-4"
+    );
+
+    for state in [&one_at_a_time, &bulk] {
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            vec![20, 0, 20]
+        );
+        assert!(state.players[1].is_eliminated);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    assert_parity_without_epoch("B3c", &(bulk, bulk_events), &(one_at_a_time, one_events));
+}
+
+/// CR 732.2a: the consent epoch only numbers a Resolve All request. From the two end states of the
+/// departure row, one counter apart, a further Resolve All over a second Secure the Wastes for
+/// X = 1 is prompted with each state's own counter and granted with that epoch, and the two end
+/// states are again equal with the counter masked.
+#[test]
+fn the_consent_epoch_numbers_each_request_and_changes_nothing_else() {
+    let (start, second) = corpse_knight_run();
+    let mut one_at_a_time = start.clone();
+    pass_until_empty(&mut one_at_a_time);
+    let mut bulk = start;
+    unanimous_resolve_all(&mut bulk);
+    assert_eq!(
+        bulk.next_resolve_all_consent_epoch,
+        one_at_a_time.next_resolve_all_consent_epoch + 1,
+        "reach: the legs' counters differ"
+    );
+
+    let mut legs = Vec::new();
+    for state in [one_at_a_time, bulk] {
+        let mut runner = engine::game::scenario::GameRunner::from_state(state);
+        runner.cast(second).x(1).commit();
+        let mut state = runner.state().clone();
+        let events = unanimous_resolve_all(&mut state);
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            vec![20, 0, 19]
+        );
+        legs.push((state, events));
+    }
+    assert_eq!(
+        legs[1].0.next_resolve_all_consent_epoch,
+        legs[0].0.next_resolve_all_consent_epoch + 1
+    );
+    assert_parity_without_epoch("B3e", &legs[1], &legs[0]);
+}
