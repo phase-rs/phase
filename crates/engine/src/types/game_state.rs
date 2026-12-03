@@ -29666,7 +29666,8 @@ pub struct StackResolutionEntryFence {
     pub entry_id: ObjectId,
     pub source_id: ObjectId,
     pub controller: PlayerId,
-    pub provenance: StackResolutionEntryProvenance,
+    /// Shared between a state and its clones; written back only by a carrier walk that changes it.
+    pub provenance: Arc<StackResolutionEntryProvenance>,
     /// CR 400.7 / CR 603.7c: delayed-trigger referent pins.
     pub target_incarnations: Vec<ObjectIncarnationRef>,
     /// CR 400.7 / CR 601.2c: the captured entry's occurrence pins, aligned
@@ -29815,7 +29816,7 @@ impl StackResolutionEntryFence {
             entry_id: entry.id,
             source_id: entry.source_id,
             controller: entry.controller,
-            provenance,
+            provenance: Arc::new(provenance),
             target_incarnations,
             target_pins,
             legacy_selected_target_incarnations: Vec::new(),
@@ -29824,7 +29825,7 @@ impl StackResolutionEntryFence {
 
     /// The ability captured in this fence's own provenance, if any.
     fn provenance_ability(&self) -> Option<&ResolvedAbility> {
-        match &self.provenance {
+        match &*self.provenance {
             StackResolutionEntryProvenance::Spell { ability, .. } => ability.as_deref(),
             StackResolutionEntryProvenance::ActivatedAbility { ability, .. } => Some(ability),
             StackResolutionEntryProvenance::TriggeredAbility(triggered) => Some(&triggered.ability),
@@ -29855,7 +29856,116 @@ impl StackResolutionEntryFence {
     /// Compares captured stack data only. This stays correct even when the
     /// source object has left the battlefield and live LKI lookup is impossible.
     pub fn matches_captured_entry(&self, entry: &StackEntry) -> bool {
-        self == &Self::capture(entry)
+        let kind_matches = match &entry.kind {
+            StackEntryKind::Spell {
+                card_id,
+                ability,
+                casting_variant,
+                actual_mana_spent,
+            } => {
+                let StackResolutionEntryProvenance::Spell {
+                    card_id: captured_card_id,
+                    ability: captured_ability,
+                    casting_variant: captured_casting_variant,
+                    actual_mana_spent: captured_actual_mana_spent,
+                } = &*self.provenance
+                else {
+                    return false;
+                };
+                card_id == captured_card_id
+                    && ability == captured_ability
+                    && casting_variant == captured_casting_variant
+                    && actual_mana_spent == captured_actual_mana_spent
+            }
+            StackEntryKind::ActivatedAbility { source_id, ability } => {
+                let StackResolutionEntryProvenance::ActivatedAbility {
+                    source_id: captured_source_id,
+                    ability: captured_ability,
+                } = &*self.provenance
+                else {
+                    return false;
+                };
+                source_id == captured_source_id && ability == captured_ability
+            }
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                ability,
+                condition,
+                trigger_event,
+                description,
+                source_name,
+                subject_match_count,
+                die_result,
+                provenance,
+            } => {
+                let StackResolutionEntryProvenance::TriggeredAbility(captured) = &*self.provenance
+                else {
+                    return false;
+                };
+                let TriggeredAbilityProvenance {
+                    source_id: captured_source_id,
+                    ability: captured_ability,
+                    condition: captured_condition,
+                    trigger_event: captured_trigger_event,
+                    description: captured_description,
+                    source_name: captured_source_name,
+                    subject_match_count: captured_subject_match_count,
+                    die_result: captured_die_result,
+                    provenance: captured_provenance,
+                } = &**captured;
+                source_id == captured_source_id
+                    && ability == captured_ability
+                    && condition == captured_condition
+                    && trigger_event == captured_trigger_event
+                    && description == captured_description
+                    && source_name == captured_source_name
+                    && subject_match_count == captured_subject_match_count
+                    && die_result == captured_die_result
+                    && provenance == captured_provenance
+            }
+            StackEntryKind::KeywordAction { action } => {
+                let StackResolutionEntryProvenance::KeywordAction {
+                    action: captured_action,
+                } = &*self.provenance
+                else {
+                    return false;
+                };
+                action == captured_action
+            }
+            StackEntryKind::CombatDamage {
+                sub_step,
+                assignments,
+            } => {
+                let StackResolutionEntryProvenance::CombatDamage {
+                    sub_step: captured_sub_step,
+                    assignments: captured_assignments,
+                } = &*self.provenance
+                else {
+                    return false;
+                };
+                sub_step == captured_sub_step && assignments == captured_assignments
+            }
+        };
+        // `capture` stores no pins for an all-unpinned entry.
+        let pins_match = |pins: Vec<Option<ObjectIncarnationRef>>| {
+            if pins.iter().all(Option::is_none) {
+                self.target_pins.is_empty()
+            } else {
+                self.target_pins == pins
+            }
+        };
+        kind_matches
+            && self.entry_id == entry.id
+            && self.source_id == entry.source_id
+            && self.controller == entry.controller
+            && self.legacy_selected_target_incarnations.is_empty()
+            && match entry.ability() {
+                Some(ability) => {
+                    self.target_incarnations == ability.target_incarnations
+                        && pins_match(ability.aligned_target_pins())
+                }
+                None => self.target_incarnations.is_empty() && self.target_pins.is_empty(),
+            }
     }
 }
 
@@ -31121,7 +31231,8 @@ impl<'de> Deserialize<'de> for PendingLiminalEntryResume {
 /// GameState`, so no site needs them.
 #[derive(Debug, Clone)]
 pub struct LoopDetectSample {
-    pub normalized: GameState,
+    /// Derived from `live` on first read; the window fills it only for a fingerprint match.
+    pub(crate) normalized: std::cell::OnceCell<GameState>,
     pub live: GameState,
     /// The answered-decision tally when this beat was sampled.
     pub tally: LoopDecisionTally,
@@ -31132,6 +31243,14 @@ thread_local! {
     // Counts journal rows in strict collection/rewrite AND resource reduction.
     pub(crate) static LOOP_DAMAGE_JOURNAL_VISITS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+}
+
+impl LoopDetectSample {
+    /// CR 104.4b: the comparand half, normalized from `live` the first time it is read.
+    pub fn normalized(&self) -> &GameState {
+        self.normalized
+            .get_or_init(|| self.live.normalize_for_loop_sample())
+    }
 }
 
 /// CR 616.1: a replacement prompt is a decision point only as an order among two or more
@@ -49523,11 +49642,21 @@ impl GameState {
         // entry with its captured trigger event.
         if let Some(session) = self.stack_resolution_session.as_mut() {
             for fence in session.entries.iter_mut() {
-                if let StackResolutionEntryProvenance::TriggeredAbility(provenance) =
-                    &mut fence.provenance
-                {
-                    if let Some(event) = provenance.trigger_event.as_mut() {
-                        f(event);
+                let StackResolutionEntryProvenance::TriggeredAbility(provenance) =
+                    &*fence.provenance
+                else {
+                    continue;
+                };
+                let Some(event) = provenance.trigger_event.as_ref() else {
+                    continue;
+                };
+                let mut visited = event.clone();
+                f(&mut visited);
+                if visited != *event {
+                    if let StackResolutionEntryProvenance::TriggeredAbility(provenance) =
+                        Arc::make_mut(&mut fence.provenance)
+                    {
+                        provenance.trigger_event = Some(visited);
                     }
                 }
             }
@@ -51722,7 +51851,7 @@ mod loop_decision_profile_tests {
         let mut events = Vec::new();
         shuffle_library(&mut state, PlayerId(0), &mut events);
         let sample = LoopDetectSample {
-            normalized: state.normalize_for_loop(),
+            normalized: std::cell::OnceCell::from(state.normalize_for_loop()),
             live: state.clone(),
             tally: state.loop_decision_tally,
         };
@@ -80647,5 +80776,318 @@ mod legacy_damage_each_player_source_restore_tests {
             raw_err.to_string().contains("target_incarnation authority"),
             "unexpected error: {raw_err}"
         );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod lazy_sample_and_shared_fence_tests {
+    use super::*;
+    use crate::types::ability::{Effect, KeywordAction, ResolvedAbility, TriggerCondition};
+    use crate::types::identifiers::CardId;
+
+    /// The committed mill dump, restored through the production decoder.
+    pub(crate) fn mill_dump() -> GameState {
+        use std::io::Read;
+        let gz = &include_bytes!("../../tests/fixtures/mill_loop_sprout_altar_4p.json.gz")[..];
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(gz)
+            .read_to_string(&mut json)
+            .expect("the dump inflates");
+        let mut envelope: serde_json::Value = serde_json::from_str(&json).expect("the dump parses");
+        // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
+        record_captured_onsets(&mut envelope);
+        serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
+            .expect("the dump deserializes through the production decoder")
+            .into_game_state()
+            .expect("the dump restores")
+    }
+
+    /// CR 104.4b: a sample built without its comparand normalizes `live` on first read to the
+    /// form the eager sample stored.
+    #[test]
+    fn a_lazy_sample_reads_the_eager_normal_form() {
+        let state = mill_dump();
+        let sample = LoopDetectSample {
+            normalized: std::cell::OnceCell::new(),
+            live: state.loop_detect_live_sample(),
+            tally: state.loop_decision_tally,
+        };
+        let eager = state.normalize_for_loop_sample();
+        assert!(
+            sample.normalized.get().is_none(),
+            "reach: nothing is computed"
+        );
+        assert!(loop_states_equal(sample.normalized(), &eager));
+        assert_eq!(format!("{:?}", sample.normalized()), format!("{eager:?}"));
+    }
+
+    fn life_changed(amount: i32) -> GameEvent {
+        GameEvent::LifeChanged {
+            player_id: PlayerId(1),
+            amount,
+            new_total: crate::types::events::LifeTotalReading::default(),
+        }
+    }
+
+    fn targeted_ability(source: ObjectId) -> ResolvedAbility {
+        let pinned = ObjectId(8);
+        let mut ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(pinned)],
+            source,
+            PlayerId(0),
+        );
+        ability.target_pins = vec![None, Some(ObjectIncarnationRef::of(pinned, 5))];
+        ability
+    }
+
+    /// One entry of every kind, the triggered kind twice with distinct events.
+    fn entries() -> Vec<StackEntry> {
+        let source = ObjectId(7);
+        let entry = |id: u64, kind: StackEntryKind| StackEntry {
+            id: ObjectId(id),
+            source_id: source,
+            controller: PlayerId(0),
+            kind,
+        };
+        let triggered = |amount: i32| StackEntryKind::TriggeredAbility {
+            source_id: source,
+            ability: Box::new(targeted_ability(source)),
+            condition: Some(TriggerCondition::LostLife),
+            trigger_event: Some(life_changed(amount)),
+            description: Some("a trigger".to_string()),
+            source_name: "Source".to_string(),
+            subject_match_count: Some(2),
+            die_result: Some(3),
+            provenance: Some(SyntheticTriggerProvenance::Storm { copy_count: 2 }),
+        };
+        vec![
+            entry(
+                20,
+                StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: Some(Box::new(targeted_ability(source))),
+                    casting_variant: CastingVariant::Normal,
+                    actual_mana_spent: 3,
+                },
+            ),
+            entry(
+                21,
+                StackEntryKind::ActivatedAbility {
+                    source_id: source,
+                    ability: Box::new(targeted_ability(source)),
+                },
+            ),
+            entry(22, triggered(1)),
+            entry(23, triggered(2)),
+            entry(
+                24,
+                StackEntryKind::KeywordAction {
+                    action: KeywordAction::Crew {
+                        vehicle_id: source,
+                        paid_creature_ids: vec![ObjectId(9)],
+                    },
+                },
+            ),
+            entry(
+                25,
+                StackEntryKind::CombatDamage {
+                    sub_step: CombatDamageSubStep::Regular,
+                    assignments: Vec::new(),
+                },
+            ),
+        ]
+    }
+
+    /// Each edit changes one field of an entry, or does nothing when the entry lacks it.
+    fn field_edits() -> Vec<fn(&mut StackEntry)> {
+        vec![
+            |entry| entry.id = ObjectId(99),
+            |entry| entry.source_id = ObjectId(98),
+            |entry| entry.controller = PlayerId(1),
+            |entry| {
+                if let Some(ability) = entry.ability_mut() {
+                    ability.targets.push(TargetRef::Player(PlayerId(0)));
+                }
+            },
+            |entry| {
+                if let Some(ability) = entry.ability_mut() {
+                    ability
+                        .target_incarnations
+                        .push(ObjectIncarnationRef::of(ObjectId(8), 6));
+                }
+            },
+            |entry| {
+                if let Some(ability) = entry.ability_mut() {
+                    ability.target_pins = vec![None, None];
+                }
+            },
+            |entry| match &mut entry.kind {
+                StackEntryKind::Spell { card_id, .. } => *card_id = CardId(2),
+                StackEntryKind::ActivatedAbility { source_id, .. }
+                | StackEntryKind::TriggeredAbility { source_id, .. } => *source_id = ObjectId(97),
+                StackEntryKind::KeywordAction { action } => {
+                    *action = KeywordAction::Crew {
+                        vehicle_id: ObjectId(7),
+                        paid_creature_ids: Vec::new(),
+                    }
+                }
+                StackEntryKind::CombatDamage { sub_step, .. } => {
+                    *sub_step = CombatDamageSubStep::FirstStrike
+                }
+            },
+            |entry| match &mut entry.kind {
+                StackEntryKind::Spell { ability, .. } => *ability = None,
+                StackEntryKind::ActivatedAbility { ability, .. }
+                | StackEntryKind::TriggeredAbility { ability, .. } => ability.optional = true,
+                StackEntryKind::KeywordAction { .. } => {}
+                StackEntryKind::CombatDamage { assignments, .. } => {
+                    assignments.push(AssignedCombatDamage {
+                        source: ObjectIncarnationRef::of(ObjectId(7), 1),
+                        target: AssignedDamageRecipient::Object(ObjectIncarnationRef::of(
+                            ObjectId(8),
+                            5,
+                        )),
+                        amount: 2,
+                    })
+                }
+            },
+            |entry| match &mut entry.kind {
+                StackEntryKind::Spell {
+                    casting_variant, ..
+                } => *casting_variant = CastingVariant::Adventure,
+                StackEntryKind::TriggeredAbility { condition, .. } => *condition = None,
+                _ => {}
+            },
+            |entry| match &mut entry.kind {
+                StackEntryKind::Spell {
+                    actual_mana_spent, ..
+                } => *actual_mana_spent = 4,
+                StackEntryKind::TriggeredAbility { trigger_event, .. } => *trigger_event = None,
+                _ => {}
+            },
+            |entry| {
+                if let StackEntryKind::TriggeredAbility { description, .. } = &mut entry.kind {
+                    *description = None;
+                }
+            },
+            |entry| {
+                if let StackEntryKind::TriggeredAbility { source_name, .. } = &mut entry.kind {
+                    *source_name = "Other".to_string();
+                }
+            },
+            |entry| {
+                if let StackEntryKind::TriggeredAbility {
+                    subject_match_count,
+                    ..
+                } = &mut entry.kind
+                {
+                    *subject_match_count = None;
+                }
+            },
+            |entry| {
+                if let StackEntryKind::TriggeredAbility { die_result, .. } = &mut entry.kind {
+                    *die_result = None;
+                }
+            },
+            |entry| {
+                if let StackEntryKind::TriggeredAbility { provenance, .. } = &mut entry.kind {
+                    *provenance = None;
+                }
+            },
+        ]
+    }
+
+    /// The in-place check agrees with comparing against a fresh capture, for every entry
+    /// and every one-field edit of it.
+    #[test]
+    fn the_in_place_fence_check_agrees_with_a_recapture() {
+        let mut checked = 0;
+        let mut refused = 0;
+        for entry in entries() {
+            let fence = StackResolutionEntryFence::capture(&entry);
+            assert!(fence.matches_captured_entry(&entry));
+            for edit in field_edits() {
+                let mut edited = entry.clone();
+                edit(&mut edited);
+                let expected = fence == StackResolutionEntryFence::capture(&edited);
+                assert_eq!(
+                    fence.matches_captured_entry(&edited),
+                    expected,
+                    "{edited:?}"
+                );
+                checked += 1;
+                refused += usize::from(!expected);
+            }
+        }
+        assert_eq!(
+            (refused, checked),
+            (57, 90),
+            "reach: the edits change captured fields"
+        );
+    }
+
+    fn with_session() -> GameState {
+        let mut state = GameState::new_two_player(42);
+        for entry in entries() {
+            state.stack.push_back(entry);
+        }
+        state.stack_resolution_session = Some(StackResolutionSession {
+            entries: state
+                .stack
+                .iter()
+                .rev()
+                .map(StackResolutionEntryFence::capture)
+                .collect(),
+            cursor: 0,
+            representatives: BTreeSet::from([PlayerId(0)]),
+            verified_pass_owners: BTreeSet::new(),
+            budget: StackResolutionBudget::Unlimited,
+            policy: StackResolutionPolicy::Committed,
+            auto_pass_overlay: StackResolutionAutoPassOverlay {
+                baseline: BTreeMap::new(),
+            },
+        });
+        state
+    }
+
+    fn fences(state: &GameState) -> &[StackResolutionEntryFence] {
+        &state.stack_resolution_session.as_ref().unwrap().entries
+    }
+
+    /// A clone shares every fence's provenance; a walk that changes nothing keeps it shared,
+    /// and a walk that changes one fence's trigger event unshares that fence alone.
+    #[test]
+    fn fence_provenance_is_shared_until_a_walk_changes_it() {
+        let state = with_session();
+        let mut clone = state.clone();
+        let shared = |a: &GameState, b: &GameState| -> Vec<bool> {
+            fences(a)
+                .iter()
+                .zip(fences(b))
+                .map(|(x, y)| Arc::ptr_eq(&x.provenance, &y.provenance))
+                .collect()
+        };
+        assert_eq!(shared(&state, &clone), vec![true; 6]);
+
+        clone.for_each_trigger_event_carrier_mut(&mut |_| {});
+        assert_eq!(shared(&state, &clone), vec![true; 6]);
+
+        clone.for_each_trigger_event_carrier_mut(&mut |event| {
+            if *event == life_changed(2) {
+                *event = life_changed(5);
+            }
+        });
+        // Fences run top first: entry 23 (amount 2) is the third.
+        assert_eq!(
+            shared(&state, &clone),
+            vec![true, true, false, true, true, true]
+        );
+        let StackResolutionEntryProvenance::TriggeredAbility(edited) =
+            &*fences(&clone)[2].provenance
+        else {
+            panic!("the third fence is triggered");
+        };
+        assert_eq!(edited.trigger_event, Some(life_changed(5)));
     }
 }

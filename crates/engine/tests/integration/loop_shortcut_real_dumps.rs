@@ -2518,3 +2518,87 @@ fn an_entry_ordered_inside_a_takes_run_keeps_every_window() {
     assert_eq!(waits, per_seat([60, 60, 60, 60]));
     assert_eq!(pre_take_waits, 4);
 }
+
+/// CR 603.10a + CR 704.5g: the mill dump after a take of `count` (`count` + 3 Saprolings), with
+/// Blood Artist ("Whenever this creature or another creature dies, target player loses 1 life and
+/// you gain 1 life.") planted and Cauldron of Essence exiled. P0 casts Fiery Cannonade ("Fiery
+/// Cannonade deals 2 damage to each non-Pirate creature.") for Birds of Paradise's {R}, and every
+/// Blood Artist trigger targets P0. Returns the board at the first priority over the flood.
+fn cannonade_flood(count: u32) -> GameState {
+    let mut state = mill_offer(mill_dump());
+    take(&mut state, P0, count);
+    assert_eq!(
+        saprolings(&state, P0).len(),
+        count as usize + 3,
+        "reach: the take"
+    );
+    let cauldron = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| name_of(&state, *id) == "Cauldron of Essence")
+        .expect("Cauldron of Essence on the battlefield");
+    engine::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
+    plant(&mut state, P0, "Blood Artist", Zone::Battlefield);
+    let cannonade = plant(&mut state, P0, "Fiery Cannonade", Zone::Hand);
+    let mut state = GameRunner::from_state(state)
+        .cast(cannonade)
+        .commit()
+        .state()
+        .clone();
+    for _ in 0..5_000 {
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.len() > 1 => {
+                return state;
+            }
+            WaitingFor::Priority { player } => {
+                let actor =
+                    engine::game::turn_control::authorized_submitter_for_player(&state, *player);
+                apply(&mut state, actor, GameAction::PassPriority).expect("the pass applies");
+            }
+            WaitingFor::TriggerTargetSelection { player, .. } => {
+                let player = *player;
+                apply(
+                    &mut state,
+                    player,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P0)),
+                    },
+                )
+                .expect("Blood Artist targets P0");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    panic!("the Cannonade made no flood");
+}
+
+/// CR 603.10a + CR 117.3d: R1's flood under a unanimous Resolve All. No run key admits a Blood
+/// Artist trigger, which targets a player, so each window resolves one entry; the drain ends
+/// where one-at-a-time play ends, under the parity comparator with the consent epoch masked.
+#[test]
+fn a_cannonade_flood_under_resolve_all_ends_where_one_at_a_time_play_ends() {
+    let start = cannonade_flood(20);
+    assert_eq!(
+        start.stack.len(),
+        25,
+        "reach: 23 Saprolings, Birds and Blood Artist died"
+    );
+    engine::game::perf_counters::reset();
+    let mut resolve_all = start.clone();
+    let resolve_all_events = crate::resolve_all_consent::unanimous_resolve_all(&mut resolve_all);
+    let counters = engine::game::perf_counters::snapshot();
+    assert_eq!(
+        (counters.stack_batch_plans, counters.stack_batched_entries),
+        (0, 0),
+        "no key admits a member"
+    );
+    let mut one_at_a_time = start;
+    let one_at_a_time_events = crate::resolve_all_consent::pass_until_empty(&mut one_at_a_time);
+    assert!(saprolings(&one_at_a_time, P0).is_empty());
+    crate::resolve_all_consent::assert_parity_without_epoch(
+        "R1",
+        &(resolve_all, resolve_all_events),
+        &(one_at_a_time, one_at_a_time_events),
+    );
+}

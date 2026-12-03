@@ -6147,18 +6147,40 @@ fn ability_has_no_legal_resolution_targets(
     empty
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per `inert_noop_run_len` call: the entries it copied and the run length it returned.
+    static INERT_NOOP_COPIES: std::cell::RefCell<Vec<(usize, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn inert_noop_run_len(state: &mut GameState) -> Option<u32> {
-    // The classifier can consult mutable choice caches, so do not retain an
-    // immutable borrow into `state.stack` while it runs.
-    let entries = state.stack.iter().rev().cloned().collect::<Vec<_>>();
-    let count = entries
-        .iter()
-        // An already-recorded Decline is resolution-inert regardless of the
-        // trigger source or firing event.  The speculative runner still proves
-        // each exact entry and checkpoint before committing the prefix.
-        .take_while(|entry| stack_entry_is_inert_noop(state, entry))
-        .count()
-        .min(u32::MAX as usize) as u32;
+    let mut count = 0usize;
+    #[cfg(test)]
+    let mut copied = 0usize;
+    // The classifier can consult mutable choice caches, so each entry is copied out of
+    // `state.stack` before it runs. An already-recorded Decline is resolution-inert
+    // regardless of the trigger source or firing event; the speculative runner still
+    // proves each exact entry and checkpoint before committing the prefix.
+    while let Some(entry) = state
+        .stack
+        .len()
+        .checked_sub(count + 1)
+        .and_then(|index| state.stack.get(index))
+        .cloned()
+    {
+        #[cfg(test)]
+        {
+            copied += 1;
+        }
+        if !stack_entry_is_inert_noop(state, &entry) {
+            break;
+        }
+        count += 1;
+    }
+    let count = u32::try_from(count).unwrap_or(u32::MAX);
+    #[cfg(test)]
+    INERT_NOOP_COPIES.with(|copies| copies.borrow_mut().push((copied, count)));
     (count > 0).then_some(count)
 }
 
@@ -12204,6 +12226,154 @@ mod tests {
                 .is_none());
                 assert_eq!(state, before, "failed proof must not touch live state");
                 assert!(events.is_empty());
+            }
+        }
+
+        /// CR 603.10a + CR 117.3b: the mill dump after a take, with Blood Artist ("Whenever this
+        /// creature or another creature dies, target player loses 1 life and you gain 1 life.")
+        /// planted and Cauldron of Essence exiled; P0's Fiery Cannonade ("Fiery Cannonade deals 2
+        /// damage to each non-Pirate creature.") kills every creature but Witherbloom and the
+        /// Wight, and each Blood Artist trigger targets P0. Drained one entry per window with no
+        /// session, each classifier call copies at most the run it returns and one entry more.
+        #[test]
+        fn the_inert_classifier_copies_its_run_and_one_entry_more() {
+            use crate::analysis::decision_template::IterationCount;
+            use crate::analysis::loop_check::ShortcutResponse;
+            use crate::game::engine::apply;
+            use crate::game::scenario::GameRunner;
+            use crate::types::actions::GameAction;
+            use crate::types::game_state::WaitingFor;
+
+            const TAKE: u32 = 20;
+            let saprolings = |state: &GameState| -> Vec<ObjectId> {
+                state
+                    .battlefield
+                    .iter()
+                    .copied()
+                    .filter(|id| state.objects[id].name == "Saproling")
+                    .collect()
+            };
+            let named = |state: &GameState, name: &str| {
+                state
+                    .battlefield
+                    .iter()
+                    .copied()
+                    .find(|id| state.objects[id].name == name)
+            };
+            let plant = |state: &mut GameState, name: &str, zone: Zone| {
+                let face = crate::test_support::shared_card_db()
+                    .get_face_by_name(name)
+                    .unwrap_or_else(|| panic!("{name} in the card data"));
+                let id = crate::game::deck_loading::create_object_from_card_face(
+                    state,
+                    face,
+                    PlayerId(0),
+                );
+                crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
+                crate::game::zones::add_to_zone(state, id, zone, PlayerId(0));
+                state.objects.get_mut(&id).expect("planted").zone = zone;
+                id
+            };
+
+            // CR 702.51a: Sprout Swarm, convoking the newest untapped Saproling, until offered.
+            let mut state =
+                crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump();
+            for _ in 0..8 {
+                if matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }) {
+                    break;
+                }
+                let fodder = saprolings(&state)
+                    .into_iter()
+                    .filter(|id| !state.objects[id].tapped)
+                    .max_by_key(|id| id.0)
+                    .expect("an untapped Saproling");
+                state = GameRunner::from_state(state)
+                    .cast(ObjectId(70))
+                    .accept_optional()
+                    .convoke_with(&[fodder])
+                    .commit()
+                    .resolve()
+                    .state()
+                    .clone();
+            }
+            apply(
+                &mut state,
+                PlayerId(0),
+                GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(TAKE),
+                    template: None,
+                },
+            )
+            .expect("the declaration is accepted");
+            while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for {
+                apply(
+                    &mut state,
+                    player,
+                    GameAction::RespondToShortcut {
+                        response: ShortcutResponse::Accept,
+                    },
+                )
+                .expect("the response is accepted");
+            }
+            assert_eq!(
+                saprolings(&state).len(),
+                TAKE as usize + 3,
+                "reach: the take"
+            );
+
+            let cauldron = named(&state, "Cauldron of Essence").expect("Cauldron");
+            crate::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
+            plant(&mut state, "Blood Artist", Zone::Battlefield);
+            let cannonade = plant(&mut state, "Fiery Cannonade", Zone::Hand);
+            let mut state = GameRunner::from_state(state)
+                .cast(cannonade)
+                .commit()
+                .state()
+                .clone();
+            let lives = |state: &GameState| -> Vec<i32> {
+                state.players.iter().map(|player| player.life).collect()
+            };
+            let lives_before = lives(&state);
+
+            super::super::INERT_NOOP_COPIES.with(|copies| copies.borrow_mut().clear());
+            let mut deepest = 0;
+            for _ in 0..20_000 {
+                deepest = deepest.max(state.stack.len());
+                match state.waiting_for {
+                    _ if state.stack.is_empty() && deepest > 1 => break,
+                    WaitingFor::Priority { player } => {
+                        let actor = authorized_submitter_for_player(&state, player);
+                        apply(&mut state, actor, GameAction::PassPriority).expect("the pass");
+                    }
+                    WaitingFor::TriggerTargetSelection { player, .. } => {
+                        apply(
+                            &mut state,
+                            player,
+                            GameAction::ChooseTarget {
+                                target: Some(TargetRef::Player(PlayerId(0))),
+                            },
+                        )
+                        .expect("Blood Artist targets P0");
+                    }
+                    ref other => panic!("unexpected prompt {other:?}"),
+                }
+            }
+            assert!(state.stack.is_empty(), "the flood drained");
+            // Every Saproling, Birds of Paradise and Blood Artist died.
+            assert!(deepest >= TAKE as usize + 5, "reach: the flood ({deepest})");
+            assert!(saprolings(&state).is_empty());
+            assert_eq!(
+                lives(&state),
+                lives_before,
+                "each trigger drains and feeds P0"
+            );
+            let copies = super::super::INERT_NOOP_COPIES.with(|copies| copies.take());
+            assert!(copies.len() >= deepest, "reach: one call per resolution");
+            for (copied, run) in copies {
+                assert!(
+                    copied <= run as usize + 1,
+                    "copied {copied} for a run of {run}"
+                );
             }
         }
 

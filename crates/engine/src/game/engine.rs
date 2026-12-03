@@ -11104,14 +11104,16 @@ fn run_auto_pass_loop(
                             #[cfg(test)]
                             AUTO_PASS_WINDOW_SAMPLES.with(|samples| samples.set(samples.get() + 1));
                             let fingerprint = state.loop_fingerprint();
-                            let normalized = state.normalize_for_loop_sample();
+                            // Normalized only for a fingerprint match, the one comparison that reads it.
+                            let normalized = std::cell::OnceCell::new();
                             // CR 732.5: the out verdict is read only for a repeat; it needs each
                             // beat's live state.
                             if loop_window.iter().enumerate().any(|(at, (fp, prior))| {
                                 *fp == fingerprint
                                     && crate::types::game_state::loop_states_equal(
-                                        &normalized,
-                                        &prior.normalized,
+                                        normalized
+                                            .get_or_init(|| state.normalize_for_loop_sample()),
+                                        prior.normalized(),
                                     )
                                     && crate::types::game_state::LoopDecisionProfile::of_window(
                                         loop_window.iter().skip(at).map(|(_, sample)| sample),

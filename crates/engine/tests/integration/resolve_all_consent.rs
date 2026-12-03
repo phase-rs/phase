@@ -15,6 +15,7 @@ use engine::game::engine::{
 use engine::game::game_object::AttachTarget;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
+    submit_interaction,
 };
 use engine::game::scenario::GameScenario;
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -37,8 +38,8 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionResponse, InteractionSessionId,
-    InteractionSubmission,
+    InteractionActionCode, InteractionOpportunityResponse, InteractionPresentationSurface,
+    InteractionResponse, InteractionSessionId, InteractionSubmission,
 };
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
@@ -2880,7 +2881,7 @@ fn corpse_knight_run() -> (GameState, ObjectId) {
 }
 
 /// Passes every priority until the stack is empty; the events.
-fn pass_until_empty(state: &mut GameState) -> Vec<GameEvent> {
+pub(crate) fn pass_until_empty(state: &mut GameState) -> Vec<GameEvent> {
     let mut events = Vec::new();
     while !state.stack.is_empty() {
         let WaitingFor::Priority { player } = state.waiting_for else {
@@ -2897,7 +2898,7 @@ fn pass_until_empty(state: &mut GameState) -> Vec<GameEvent> {
 
 /// P0 begins a shared, uncapped Resolve All and each living opponent grants with its prompt's
 /// epoch, which must be the counter's value when P0 began; the events.
-fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
+pub(crate) fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
     let minted = state.next_resolve_all_consent_epoch;
     let mut events = apply(
         state,
@@ -2935,9 +2936,9 @@ fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
     events
 }
 
-/// R2 with phase 13a's two exclusions: events less `PriorityPassed`, and serialized states with
-/// the journal's prompt transitions and the consent epoch masked.
-fn assert_parity_without_epoch(
+/// R2 with phase 13a's exclusions: events less `PriorityPassed`, and serialized states with the
+/// journal's prompt transitions, the interaction ids and the consent epoch masked.
+pub(crate) fn assert_parity_without_epoch(
     row: &str,
     a: &(GameState, Vec<GameEvent>),
     b: &(GameState, Vec<GameEvent>),
@@ -2952,10 +2953,21 @@ fn assert_parity_without_epoch(
     assert_eq!(passes(&a.1), passes(&b.1), "{row}: events differ");
     let masked = |state: &GameState| {
         let mut value = crate::support::state_modulo_journal_ordinals(state);
-        value
-            .as_object_mut()
-            .expect("state is an object")
-            .remove("next_resolve_all_consent_epoch");
+        let object = value.as_object_mut().expect("state is an object");
+        object.remove("next_resolve_all_consent_epoch");
+        // CR 732.2c: a skipped priority window mints no interaction, so the serial and the
+        // live slot's id count prompts; the slot's owner and kind are still compared.
+        object.remove("next_interaction_serial");
+        for slot in object
+            .get_mut("active_interaction_slots")
+            .and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            slot.as_object_mut()
+                .expect("a slot is an object")
+                .remove("interactionId");
+        }
         value
     };
     let (a_state, b_state) = (masked(&a.0), masked(&b.0));
@@ -3037,4 +3049,68 @@ fn the_consent_epoch_numbers_each_request_and_changes_nothing_else() {
         legs[0].0.next_resolve_all_consent_epoch + 1
     );
     assert_parity_without_epoch("B3e", &legs[1], &legs[0]);
+}
+
+/// CR 732.2c: a skipped priority window mints no interaction, so the serial and the live slot's
+/// id only number prompts. With interaction authority bound, the departure row's two end states
+/// carry different ids for P0's priority; each state's own id answers P0's pass there and only
+/// there, and the two end states are again equal under the mask.
+#[test]
+fn the_interaction_id_numbers_each_prompt_and_changes_nothing_else() {
+    let (mut start, _) = corpse_knight_run();
+    bind_interaction_authority(&mut start, InteractionSessionId("b3f".to_string()))
+        .expect("P0's priority binds");
+    let mut one_at_a_time = start.clone();
+    pass_until_empty(&mut one_at_a_time);
+    let mut bulk = start;
+    unanimous_resolve_all(&mut bulk);
+    let pass_submission = |state: &GameState| {
+        let view = derive_viewer_interaction(state, &filter_state_for_viewer(state, P0), P0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("P0 has one opportunity: {:?}", view.opportunities);
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("priority is an exact choice");
+        };
+        let pass = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Action {
+                            code: InteractionActionCode::PassPriority,
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("P0 may pass");
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: pass.id.clone(),
+            },
+        }
+    };
+    let submissions = [pass_submission(&one_at_a_time), pass_submission(&bulk)];
+    assert_ne!(
+        submissions[0].interaction_id, submissions[1].interaction_id,
+        "reach: the legs' ids differ"
+    );
+
+    let mut legs = Vec::new();
+    for (index, mut state) in [one_at_a_time, bulk].into_iter().enumerate() {
+        let foreign = &submissions[1 - index];
+        assert!(
+            submit_interaction(&mut state.clone(), P0, foreign.clone()).is_err(),
+            "the other leg's id is refused"
+        );
+        let applied = submit_interaction(&mut state, P0, submissions[index].clone())
+            .expect("each leg's own id is accepted");
+        assert_eq!(applied.action, GameAction::PassPriority);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P2 });
+        legs.push((state, applied.result.events));
+    }
+    assert_parity_without_epoch("B3f", &legs[1], &legs[0]);
 }
