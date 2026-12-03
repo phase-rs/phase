@@ -45,18 +45,14 @@ fn try_parse_inverted_self_restriction(
         .parse(input)
     })?;
     let condition = parse_static_condition(&split.condition_text)?;
-    let modifications = parse_continuous_modifications(predicate);
-    if modifications.len() < 2
-        || !modifications.iter().any(|modification| {
-            matches!(modification, ContinuousModification::AddStaticMode { .. })
-        })
-    {
+    let (_, continuation) = split_leading_restriction(predicate)?;
+    if parse_continuous_modifications(continuation).is_empty() {
         return None;
     }
 
     let mut def = StaticDefinition::continuous()
         .affected(TargetFilter::SelfRef)
-        .modifications(modifications)
+        .modifications(parse_continuous_modifications(predicate))
         .description(description.to_string());
     attach_leading_condition(&mut def, condition);
     Some(def)
@@ -4524,6 +4520,26 @@ fn parse_counters_cant_be_removed_static(
 #[cfg(test)]
 mod structural_marker_tests {
     use super::*;
+
+    #[test]
+    fn inverted_self_restriction_declines_unsupported_prefix_before_quoted_grant() {
+        let continuation = r#"has "{T}: Draw a card." and is goaded."#;
+        let prefix = "can't be the target of blue spells";
+        assert!(parse_restriction_modes(prefix).is_none());
+        assert!(parse_continuous_modifications(continuation)
+            .iter()
+            .any(|modification| matches!(
+                modification,
+                ContinuousModification::GrantAbility { .. }
+            )));
+
+        let text = format!("As long as ~ is attached to a creature, ~ {prefix} and {continuation}");
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(&text, &lower))
+            .expect("expected an inverted conditional");
+        // The old count-based gate could use the unrelated goad modification.
+        assert!(try_parse_inverted_self_restriction(&split, &text).is_none());
+    }
 
     #[test]
     fn attacking_defender_scope_marker() {

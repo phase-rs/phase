@@ -70,6 +70,28 @@ fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_cond
     );
 }
 
+#[test]
+fn inverted_self_restriction_with_unknown_condition_uses_fallback() {
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    )
+    .replace("~ is attached to a creature", "the moon smiles");
+    let def = parse_static_line(&oracle).expect("expected an inverted conditional fallback");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Unrecognized {
+            text: "the moon smiles".to_string(),
+        })
+    );
+    assert!(matches!(
+        def.modifications.as_slice(),
+        [ContinuousModification::GrantTrigger { .. }]
+    ));
+}
+
 /// Synthetic line: no printed permanent has a qualified "can't be attacked".
 /// The nearest printed card is Island Sanctuary ("you can't be attacked except
 /// by creatures with flying and/or islandwalk"), which protects a player. The
