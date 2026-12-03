@@ -283,6 +283,67 @@ fn cipher_accept_and_decline_report_with_the_move_not_the_offer() {
     }
 }
 
+/// CR 702.99a + CR 616.1: declining to encode leaves the card's ordinary
+/// graveyard move subject to replacement, even though the draw has finished.
+#[test]
+fn declining_cipher_reports_after_the_replacement_delivers_the_spell() {
+    use engine::types::proposed_event::ProposedEvent;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let host = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let rip = s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    let leyline = s.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Last Thoughts", Zone::Hand, db());
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, db());
+    s.with_mana_pool(P0, mana(4, ManaType::Blue));
+    let mut r = s.build();
+    let mut prefix = r.cast(spell).commit().events().to_vec();
+    for _ in 0..2 {
+        prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::CipherEncodeChoice {player:P0,card_id,creatures} if *card_id == spell && creatures.contains(&host))
+    );
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    assert!(reports(&prefix, spell).is_empty());
+    let decline = answer_from_parked_state(&mut r, GameAction::CipherEncode { creature: None });
+    assert!(reports(&decline, spell).is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidate_count: 2,
+        candidates,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!(
+            "expected both graveyard replacements, got {:?}",
+            r.state().waiting_for
+        );
+    };
+    let choices = [rip, leyline].map(|source| {
+        candidates
+            .iter()
+            .position(|choice| choice.source_id == source)
+            .unwrap()
+    });
+    assert!(
+        matches!(&r.state().pending_replacement.as_ref().unwrap().proposed,
+        ProposedEvent::ZoneChange{object_id,from:Zone::Stack,to:Zone::Graveyard,..} if *object_id==spell)
+    );
+    let parked = r.state().clone();
+    for (index, source) in choices.into_iter().zip([rip, leyline]) {
+        *r.state_mut() = parked.clone();
+        let delivered = answer_from_parked_state(&mut r, GameAction::ChooseReplacement { index });
+        assert!(delivered.iter().any(|event|matches!(event,GameEvent::ReplacementApplied{source_id,..} if *source_id==source)));
+        exit_then_report(&delivered, spell, Zone::Exile, Resolved);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Exile);
+        assert!(!engine::game::cipher::encoded_cards_on_creature(r.state(), host).contains(&spell));
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert!(reports(&r.act(GameAction::PassPriority).unwrap().events, spell).is_empty());
+    }
+}
+
 #[test]
 fn looters_activation_reports_after_the_discard() {
     let mut s = GameScenario::new();

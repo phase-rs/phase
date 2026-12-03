@@ -2523,7 +2523,7 @@ fn viper_counter_triggers_raise_no_ordering_prompt_over_the_poll() {
 /// CR 118.12a: the Hag's trigger can retire its carrier at the first offer, but
 /// its instruction is complete only after the last opponent answers.
 #[test]
-fn hag_unless_prompt_settles_its_trigger_before_the_answer() {
+fn hag_retires_its_trigger_at_the_offer_and_reports_after_the_last_opponent_answers() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::Untap);
     let hag = scenario

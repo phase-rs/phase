@@ -7805,7 +7805,13 @@ fn migrate_legacy_merge_reports(value: &mut Value) -> Result<(), String> {
                         && fields.contains_key("data"))
                     || fields
                         .get("pending_cost_move_resume")
-                        .is_some_and(|resume| resume.get("ChosenDiscardUnlessPayment").is_some())
+                        .is_some_and(|resume| {
+                            resume.get("ChosenDiscardUnlessPayment").is_some()
+                                || resume
+                                    .get("PlayerScopeUnlessSettlement")
+                                    .and_then(|settlement| settlement.get("terminal_report"))
+                                    .is_some_and(|report| !report.is_null())
+                        })
                     || fields.values().any(has_detached_unless_report)
             }
             Value::Array(values) => values.iter().any(has_detached_unless_report),
