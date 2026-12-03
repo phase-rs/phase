@@ -33346,6 +33346,25 @@ impl TargetFilter {
             .collect()
     }
 
+    /// Whether every alternative positively confines its candidates to the stack.
+    pub fn is_stack_exclusive(&self) -> bool {
+        use crate::types::zones::Zone;
+
+        match self {
+            Self::StackSpell | Self::StackAbility { .. } => true,
+            Self::Typed(filter) => filter.properties.iter().any(|prop| match prop {
+                FilterProp::InZone { zone } => *zone == Zone::Stack,
+                FilterProp::InAnyZone { zones } => {
+                    !zones.is_empty() && zones.iter().all(|zone| *zone == Zone::Stack)
+                }
+                _ => false,
+            }),
+            Self::Or { filters } => filters.iter().all(Self::is_stack_exclusive),
+            Self::And { filters } => filters.iter().any(Self::is_stack_exclusive),
+            _ => false,
+        }
+    }
+
     /// CR 400.1: Returns the union of explicit zone constraints in this filter.
     /// Preserves the multi-zone semantics of `FilterProp::InAnyZone` (e.g.
     /// "search ... graveyard, hand, and library") that `extract_in_zone` collapses
@@ -49178,6 +49197,51 @@ mod tests {
         );
         // Depth 0 cannot even visit a leaf.
         assert!(!CardTypeSetSource::ExiledBySource.try_for_each_member(0, &mut |_| {}));
+    }
+
+    #[test]
+    fn stack_exclusive_requires_a_positive_stack_constraint_in_every_alternative() {
+        use crate::types::zones::Zone;
+
+        let zone = |zone| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::InZone { zone }]),
+            )
+        };
+        let zones = |zones| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::InAnyZone { zones }]),
+            )
+        };
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let stack_alternative = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::StackSpell,
+                TargetFilter::And {
+                    filters: vec![creature.clone(), zone(Zone::Stack)],
+                },
+                TargetFilter::StackAbility {
+                    controller: None,
+                    tag: None,
+                    kind: None,
+                },
+            ],
+        };
+        assert!(stack_alternative.is_stack_exclusive());
+        assert!(zones(vec![Zone::Stack]).is_stack_exclusive());
+        let mixed = TargetFilter::Or {
+            filters: vec![TargetFilter::StackSpell, creature],
+        };
+        assert!(!mixed.is_stack_exclusive());
+        assert!(!zones(vec![Zone::Stack, Zone::Graveyard]).is_stack_exclusive());
+        assert!(!TargetFilter::Not {
+            filter: Box::new(TargetFilter::StackSpell)
+        }
+        .is_stack_exclusive());
+        assert!(TargetFilter::And {
+            filters: vec![mixed, zone(Zone::Stack)],
+        }
+        .is_stack_exclusive());
     }
 
     /// CR 400.1: the population-zone authority reports EVERY zone a population

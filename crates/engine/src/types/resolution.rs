@@ -5394,10 +5394,23 @@ impl ResolutionStack {
                         context.events.iter_mut().for_each(&mut *f);
                     }
                 }
+                ResolutionFrame::RepeatFor(frame) => {
+                    for copy in frame.staged_copies.iter_mut().flatten() {
+                        if let crate::types::game_state::StackEntryKind::TriggeredAbility {
+                            trigger_event: Some(event),
+                            ..
+                        } = &mut copy.entry.kind
+                        {
+                            f(event);
+                        }
+                        if let Some(batch) = &mut copy.trigger_event_batch {
+                            batch.iter_mut().for_each(&mut *f);
+                        }
+                    }
+                }
                 // Exhaustive on purpose: a frame family that starts retaining a
                 // trigger event must be visited here.
-                ResolutionFrame::RepeatFor(_)
-                | ResolutionFrame::RepeatUntil(_)
+                ResolutionFrame::RepeatUntil(_)
                 | ResolutionFrame::RepeatedOptionalPayment(_)
                 | ResolutionFrame::ChangeZone(_)
                 | ResolutionFrame::BatchDelivery(_)

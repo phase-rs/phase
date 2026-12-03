@@ -4,12 +4,12 @@
 //! One walk shape serves two operations, selected by `CopyChoiceMode`:
 //!
 //! - **Retarget** (CR 707.10c): a copy that holds targets; its controller may
-//!   choose new ones. Positions are the copy's chain-addressed declared targets
-//!   (`chain_retarget_slots`). Each pick is `None` (keep) or `Some(t)` (choose),
+//!   choose new ones. Positions come from declared ability-chain targets or the
+//!   keyword payload. Each pick is `None` (keep) or `Some(t)` (choose),
 //!   and the offered picks at every step are exactly those with a legal
 //!   completion under the reducer's own validator
-//!   (`retarget_completion::RetargetSearch`). Finalization submits the picks to
-//!   `engine::validate_retarget_submission`.
+//!   (`retarget_completion::RetargetSearch`). Finalization writes the validated
+//!   target result to the corresponding stack payload.
 //! - **Announce** (CR 722.3c / CR 702.192a): a freshly cast copy announces its
 //!   targets (CR 601.2c). Nothing can be kept; the offered targets at every step
 //!   come from the production casting walk
@@ -30,7 +30,7 @@ use crate::game::casting_costs::{
 };
 use crate::game::engine::EngineError;
 use crate::game::players::{choosable_opponents, is_alive};
-use crate::game::retarget_completion::{RetargetPick, RetargetSearch};
+use crate::game::retarget_completion::{RetargetCompletion, RetargetPick, RetargetSearch};
 use crate::types::ability::{EffectKind, ResolvedAbility, TargetFilter};
 use crate::types::game_state::{
     AnnouncerElection, CopyChoiceMode, CopyTargetSlot, GameState, PersistedRestoreError,
@@ -592,15 +592,13 @@ pub(crate) fn keep_rest_is_admissible(
             .is_some_and(|search| search.can_keep_rest(picks))
 }
 
-/// The copy's ability as it stands after the walk's final picks, without
-/// writing: the retarget validator's result (Retarget), or the production
-/// announcement assignment with pin capture (Announce). `Ok(None)` for a copy
-/// whose spell has no ability: there is nothing to write (CR 707.12).
-pub(crate) fn finalized_copy_ability(
+/// Validate the walk's final picks and capture the pins to write back.
+/// `Ok(None)` for a fresh spell copy that announces no ability (CR 707.12).
+pub(crate) fn finalized_copy_targets(
     state: &GameState,
     walk: &CopyWalk,
     mut picks: Vec<RetargetPick>,
-) -> Result<Option<ResolvedAbility>, EngineError> {
+) -> Result<Option<RetargetCompletion>, EngineError> {
     match walk.mode {
         CopyChoiceMode::Retarget => {
             let search = copy_retarget_search(state, walk.copy_id).ok_or_else(|| {
@@ -615,7 +613,7 @@ pub(crate) fn finalized_copy_ability(
             };
             let mut ability = ability.clone();
             assign_selected_slots_in_chain(state, &mut ability, &picks)?;
-            Ok(Some(ability))
+            Ok(Some(RetargetCompletion::Ability(Box::new(ability))))
         }
     }
 }
@@ -701,8 +699,7 @@ pub(crate) fn walk_of(waiting_for: &WaitingFor) -> Option<(CopyWalk, Vec<Retarge
 }
 
 /// CR 707.10c: open the "may choose new targets" walk for a live or staged
-/// copy. Returns whether a prompt was armed, using the chain's addressed
-/// positions to determine whether the copy has targets.
+/// copy. Returns whether the copied payload exposed any retargetable positions.
 pub(crate) fn open_copy_retarget_walk(
     state: &mut GameState,
     player: PlayerId,

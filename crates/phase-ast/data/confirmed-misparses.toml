@@ -2401,7 +2401,6 @@ face = [
   { key = "ugin's conjurant", class = "condition_wrong", clauses = ["If damage would be dealt to this creature while it has a +1/+1 counter on it, prevent that damage and remove that many +1/+1 counters from this creature."] },
   { key = "ugin's mastery", class = "condition_wrong", clauses = ["Whenever you attack with creatures with total power 6 or greater, you may turn a face-down creature you control face up."] },
   { key = "ugin, the spirit dragon", class = "cost_wrong", clauses = ["[−X]: Exile each permanent with mana value X or less that's one or more colors."] },
-  { key = "ulalek, fused atrocity", class = "wrong_object", clauses = ["If you do, copy all spells you control, then copy all other activated and triggered abilities you control."] },
   { key = "ulamog's nullifier", class = "wrong_count", clauses = ["When this creature enters, you may put two cards your opponents own from exile into their owners' graveyards."] },
   { key = "ulasht, the hate seed", class = "wrong_count", clauses = ["Ulasht enters with a +1/+1 counter on it for each other red creature you control and a +1/+1 counter on it for each other green creature you control."] },
   { key = "ultimate spider-man", class = "missing_effect", clauses = ["He gains hexproof and becomes colorless until end of turn."] },
