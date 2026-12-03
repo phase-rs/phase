@@ -19,6 +19,7 @@ vi.mock("../../services/scryfall", async (original) => ({
 type TestP2PHostAdapter = {
   constructorArgs: unknown[];
   setSleeveShareSources: ReturnType<typeof vi.fn>;
+  setOwnSleeveShareSource: ReturnType<typeof vi.fn>;
   dispose: () => void;
   initialize: () => Promise<void>;
   onEvent: (listener: unknown) => () => void;
@@ -49,6 +50,7 @@ const {
     const adapter: TestP2PHostAdapter = {
       constructorArgs,
       setSleeveShareSources: vi.fn(),
+      setOwnSleeveShareSource: vi.fn(),
       dispose: vi.fn(() => {
         disposed = true;
       }),
@@ -482,6 +484,27 @@ describe("GameProvider P2P host lifecycle", () => {
     expect(art.joinRoom).toHaveBeenCalledWith("ABCDE", expect.any(AbortSignal));
   });
 
+  it("binds the guest share copy from the stored viewer binding on reconnect", async () => {
+    const gameId = "stored-guest-sleeve";
+    const authority = { sessionKey: "retained-authority" };
+    const key = "phase-local-game-sleeves";
+    const hashes = ["a".repeat(64), "b".repeat(64)];
+    const saved = localStorage.getItem(key);
+    localStorage.setItem(key, JSON.stringify([[gameId, { 2: hashes }]]));
+    art.loadP2PSession.mockResolvedValue({ playerToken: "retained-token", authority });
+    try {
+      render(<GameProvider gameId={gameId} mode="p2p-join" joinCode="ABCDE"><div /></GameProvider>);
+      await waitFor(() => expect(gameStore.initGame).toHaveBeenCalledOnce());
+      const adapter = adapters[0];
+      const identity = vi.mocked(adapter.onEvent).mock.calls[0][0] as (event: { type: string; playerId: number }) => void;
+      act(() => identity({ type: "playerIdentity", playerId: 2 }));
+      expect(adapter.setOwnSleeveShareSource).toHaveBeenCalledExactlyOnceWith(gameId, 2, hashes);
+    } finally {
+      if (saved === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, saved);
+    }
+  });
+
   it("V12 resumes retained C without selection while the next fresh host uses B", async () => {
     art.preferences.artOverrides = { Island: { scryfallId: "bbb", setCode: "bbb", collectorNumber: "002" } };
     art.activeDeck.mockReturnValue(null);
@@ -506,7 +529,11 @@ describe("GameProvider P2P host lifecycle", () => {
     if (useBroker) multiplayerStore.openBroker.mockResolvedValueOnce(null);
     render(<GameProvider gameId="fresh-listing" mode="p2p-host" useBroker={useBroker}><div /></GameProvider>);
     await waitFor(() => expect(adapters[0]?.setSleeveShareSources).toHaveBeenCalledExactlyOnceWith(undefined));
-    expect(adapters[0].constructorArgs[10]).toMatchObject({ listing: useBroker ? "public" : "unlisted" });
+    expect(adapters[0].constructorArgs[10]).toMatchObject({
+      listing: useBroker ? "public" : "unlisted",
+      onSharedSleeveImage: expect.any(Function),
+      clearSharedSleeveDisplay: expect.any(Function),
+    });
   });
 
   it("V4b host fences the final peer acquisition and releases a late peer", async () => {

@@ -3184,7 +3184,11 @@ describe("multiplayerStore", () => {
       useMultiplayerStore.setState({ hostingServer: "wss://dedicated.example/ws" });
       expect(await hosting).toBe(true);
       expect(useMultiplayerStore.getState().hostIsPublic).toBe(isPublic);
-      expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]?.listing).toBe(isPublic ? "public" : "unlisted");
+      expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toMatchObject({
+        listing: isPublic ? "public" : "unlisted",
+        onSharedSleeveImage: expect.any(Function),
+        clearSharedSleeveDisplay: expect.any(Function),
+      });
       expect(brokerMocks.openBrokerClient).toHaveBeenCalledWith("wss://broker.example/ws");
       expect(brokerMocks.registerHost).toHaveBeenCalledOnce();
       expect(brokerMocks.registerHost).toHaveBeenCalledWith(

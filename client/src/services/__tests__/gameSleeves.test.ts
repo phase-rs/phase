@@ -4,7 +4,8 @@ import { openDB } from "idb";
 import { installFifoWebLocks, uninstallWebLocks } from "../../test/helpers/webLocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "../customSleeves";
-import { activateGameSleeve, gameSleeveUrlForSeat, useGameSleeveImage } from "../gameSleeves";
+import { activateGameSleeve, createHostedSleeveDisplay, gameSleeveImageForSeat, useGameSleeveImage } from "../gameSleeves";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { PATTERNS, resolveBack, sleeveAsset, sleeveSvg, type BackPresentation } from "../sleeves";
 
 vi.mock("../customSleeves", async (importOriginal) => ({
@@ -20,7 +21,7 @@ const sleeve = { type: "Pattern", pattern: "Slash", color: "#763137" } as const;
 
 beforeEach(() => {
   localStorage.clear();
-  useGameSleeveImage.setState({ gameId: null, urls: {}, legacyViewerUrl: undefined });
+  useGameSleeveImage.setState({ gameId: null, urls: {}, shared: {}, legacyViewerUrl: undefined });
   vi.stubGlobal("URL", Object.assign(class extends URL {}, {
     createObjectURL: vi.fn().mockReturnValueOnce("blob:own").mockReturnValueOnce("blob:ai"),
     revokeObjectURL: vi.fn(),
@@ -72,7 +73,7 @@ it("falls back and revokes the old URL on focus after another tab deletes an ima
   vi.mocked(resolveCustomSleeve).mockImplementation(actual.resolveCustomSleeve);
   // Let production open the database and create its stores.
   await actual.resolveCustomSleeve([ownHash]);
-  const db = await openDB("phase-custom-sleeves", 2);
+  const db = await openDB("phase-custom-sleeves");
   try {
     await db.put("images", new NodeBlob([], { type: "image/png" }), ownHash);
     activateGameSleeve("cross-tab", { 0: [ownHash] });
@@ -97,14 +98,49 @@ it("opens legacy arrays as viewer-only and preserves them beside new seat maps",
   activateGameSleeve("legacy");
   await vi.waitFor(() => expect(useGameSleeveImage.getState().legacyViewerUrl).toBe("blob:own"));
   const images = useGameSleeveImage.getState();
-  expect(gameSleeveUrlForSeat(images, "legacy", 2, 2)).toBe("blob:own");
-  expect(gameSleeveUrlForSeat(images, "legacy", 0, 2)).toBeUndefined();
-  expect(gameSleeveUrlForSeat(images, "legacy", 2, null)).toBeUndefined();
+  expect(gameSleeveImageForSeat(images, "legacy", 2, 2)).toEqual({ url: "blob:own", source: "local" });
+  expect(gameSleeveImageForSeat(images, "legacy", 0, 2)).toBeUndefined();
+  expect(gameSleeveImageForSeat(images, "legacy", 2, null)).toBeUndefined();
 
   activateGameSleeve("new", { 2: [aiHash] });
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual([
     ["new", { 2: [aiHash] }], ["legacy", [ownHash]],
   ]);
+});
+
+it("keeps host-received images ephemeral and gives the viewer's local binding priority", async () => {
+  const preferences = usePreferencesStore.getState();
+  const hosted = createHostedSleeveDisplay("hosted");
+  const wire = {
+    mime: "image/jpeg",
+    data: btoa(String.fromCharCode(255, 216, 255, 192, 0, 11, 8, 0, 10, 0, 10, 1, 1, 17, 0)),
+  } as const;
+  const decode = vi.fn(async () => ({ width: 10, height: 10, close: vi.fn() }));
+  vi.stubGlobal("createImageBitmap", decode);
+  try {
+    preferences.setReceiveSharedSleeves(false);
+    activateGameSleeve("hosted", { 0: [ownHash] });
+    await vi.waitFor(() => expect(useGameSleeveImage.getState().urls).toEqual({ 0: "blob:own" }));
+    hosted.onSharedSleeveImage(1, wire);
+    expect(decode).not.toHaveBeenCalled();
+    preferences.setReceiveSharedSleeves(true);
+    await vi.waitFor(() => expect(useGameSleeveImage.getState().shared).toEqual({ 1: "blob:ai" }));
+    const images = useGameSleeveImage.getState();
+    expect(gameSleeveImageForSeat(images, "hosted", 1, 0)).toEqual({ url: "blob:ai", source: "shared" });
+    expect(gameSleeveImageForSeat(images, "hosted", 1, 1)).toBeUndefined();
+    expect(gameSleeveImageForSeat(images, "hosted", 1, null)).toBeUndefined();
+    expect(gameSleeveImageForSeat({ ...images, shared: { 0: "blob:remote" } }, "hosted", 0, 0))
+      .toEqual({ url: "blob:own", source: "local" });
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([["hosted", { 0: [ownHash] }]]);
+    expect(Object.values(localStorage).join(" ")).not.toContain("blob:ai");
+
+    activateGameSleeve("next");
+    expect(useGameSleeveImage.getState().shared).toEqual({});
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:ai");
+  } finally {
+    hosted.clearSharedSleeveDisplay();
+    preferences.setReceiveSharedSleeves(preferences.receiveSharedSleeves);
+  }
 });
 
 it("ignores late image loads from the previous game", async () => {

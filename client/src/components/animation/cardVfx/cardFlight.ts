@@ -376,7 +376,7 @@ export interface FlightWash {
 
 export interface FlightBackImage {
   seat: number;
-  local?: true;
+  source?: import("../../../services/gameSleeves").GameSleeveImage["source"];
   image: { loading: boolean; texture: Texture | null };
 }
 

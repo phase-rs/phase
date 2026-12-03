@@ -23,6 +23,7 @@ import {
 } from "three";
 
 import type { ManaColor, ObjectId } from "../../../adapter/types.ts";
+import type { GameSleeveImage } from "../../../services/gameSleeves";
 import { resolveBack, type BackPresentation } from "../../../services/sleeves.ts";
 import type { CardPose } from "./cardAnchors.ts";
 import {
@@ -117,8 +118,8 @@ export interface CardFlightRequest extends Omit<CardFlightParams, "from" | "back
   arrivalBack?: BackPresentation;
   viewer: number | null;
   showOpponentsSleeves: boolean;
-  departureLocalImage?: string;
-  arrivalLocalImage?: string;
+  departureImage?: GameSleeveImage;
+  arrivalImage?: GameSleeveImage;
   landingColors: readonly ManaColor[] | null;
 }
 
@@ -347,10 +348,10 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     image.loading = false;
   }
 
-  private loadFlightBack(back: BackPresentation | undefined, viewer: number | null, showOpponents: boolean, localImage?: string): FlightBackImage | undefined {
-    const src = resolveBack(back, viewer, showOpponents, localImage);
+  private loadFlightBack(back: BackPresentation | undefined, viewer: number | null, showOpponents: boolean, customImage?: GameSleeveImage): FlightBackImage | undefined {
+    const src = resolveBack(back, viewer, showOpponents, customImage?.url);
     if (!back || !src) return undefined;
-    const presentation = { seat: back.seat, ...(src === localImage && { local: true as const }) };
+    const presentation = { seat: back.seat, source: viewer !== null ? customImage?.source : undefined };
     const cached = this.sleeveTextures.get(src);
     if (cached) return { ...presentation, image: cached.image };
 
@@ -359,7 +360,7 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
     this.sleeveTextures.set(src, { element, image });
     element.onload = () => {
       const texture = this.uploadFace(element);
-      if (presentation.local) {
+      if (presentation.source === "local") {
         // The flight shader uses the repeat factors to crop around the texture center.
         const sourceAspect = element.naturalWidth / element.naturalHeight;
         const sleeveAspect = 488 / 680;
@@ -401,20 +402,21 @@ class CardVfxSceneRuntime implements CardVfxScene, EffectHost {
         : request.from && restingState(request.from, request.flip);
     if (!from) return false;
     const handedOff = previous && !previous.isReleased();
-    const { departureBack, arrivalBack, viewer, showOpponentsSleeves, departureLocalImage, arrivalLocalImage, landingColors, ...params } = request;
+    const { departureBack, arrivalBack, viewer, showOpponentsSleeves, departureImage, arrivalImage, landingColors, ...params } = request;
     const canShowBack = !params.front || params.flip !== "none" || from.flip !== 0;
     let startBack: FlightBackImage | undefined;
     let endBack: FlightBackImage | undefined;
     if (canShowBack) {
       if (handedOff) {
         const inheritedBack = previous.shownBack();
-        if (inheritedBack && (inheritedBack.seat === viewer || (showOpponentsSleeves && !inheritedBack.local))) {
+        if (inheritedBack && (inheritedBack.seat === viewer || (showOpponentsSleeves && inheritedBack.source !== "local"
+          && (viewer !== null || inheritedBack.source !== "shared")))) {
           startBack = inheritedBack;
         }
       } else {
-        startBack = this.loadFlightBack(departureBack, viewer, showOpponentsSleeves, departureLocalImage);
+        startBack = this.loadFlightBack(departureBack, viewer, showOpponentsSleeves, departureImage);
       }
-      endBack = this.loadFlightBack(arrivalBack, viewer, showOpponentsSleeves, arrivalLocalImage);
+      endBack = this.loadFlightBack(arrivalBack, viewer, showOpponentsSleeves, arrivalImage);
     }
     if (previous) {
       // One object, one flight.

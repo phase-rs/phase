@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 import i18n from "i18next";
 
 import { deckListIdentityKey } from "../multiplayer/deckListData";
-import { activateGameSleeve, activeHostedSleeveBindings, type GameSleeveBindings } from "../services/gameSleeves";
+import { activateGameSleeve, activeHostedSleeveBindings, createHostedSleeveDisplay, type GameSleeveBindings } from "../services/gameSleeves";
 
 import type { PlayerAvatarIdentity } from "../services/playerAvatars.ts";
 
@@ -3801,6 +3801,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
               gameId,
               roomCode: host.roomCode,
               listing: opts.brokerUrl !== null && settings.public ? "public" : "unlisted",
+              ...createHostedSleeveDisplay(gameId),
               hostDisplayName: get().displayName || undefined,
             },
             nativeP2P,
