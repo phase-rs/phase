@@ -9635,6 +9635,19 @@ pub(super) fn resume_pending_continuation_if_priority(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
+    // CR 608.2c + CR 707.10: an order or retarget answer resumes the
+    // staged copy batch of this resolving entry. Remember its existing
+    // obligation so its completion cannot retire a different carrier.
+    let copy_batch_entry = match state.resolving_stack_outcome {
+        Some(crate::types::game_state::StackReportDebt::Instructions { entry })
+            if state
+                .active_repeat_for()
+                .is_some_and(|frame| frame.staged_copies.is_some()) =>
+        {
+            Some(entry)
+        }
+        _ => None,
+    };
     loop {
         let before = state.resolution_stack.position();
         resume_pending_continuation_pass(state, events)?;
@@ -9664,6 +9677,18 @@ pub(super) fn resume_pending_continuation_if_priority(
             {
                 state.waiting_for =
                     super::casting_costs::resume_interrupted_cost_payment(state, events, None)?;
+            }
+            if copy_batch_entry.is_some_and(|entry| {
+                state
+                    .resolving_stack_entry
+                    .as_ref()
+                    .is_some_and(|live| live.id == entry)
+            }) && state.active_repeat_for().is_none()
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && resolution_instructions_are_done(state)
+            {
+                run_spell_final_part_if_due(state, events);
+                settle_resolving_stack_entry_after_continuation_resume(state);
             }
             return Ok(());
         }
@@ -10092,10 +10117,12 @@ pub(super) fn run_spell_final_part_if_due(
         if !super::stack::complete_parked_instructions(state, events) {
             return false;
         }
-        // CR 608.2c + CR 707.10: an ability may have put new stack
-        // objects there as part of its instructions. Those objects do not
-        // keep this completed carrier alive. Any unfinished construction
-        // or payment is already checked by resolution_instructions_are_done.
+        // A trigger-construction handoff retains the carrier and its own
+        // priority recipient. A completed copy batch settles its exact
+        // carrier at its continuation handback.
+        if triggers::ability_resolution_has_put_an_ability_on_the_stack(state) {
+            return false;
+        }
         settle_resolving_stack_entry_after_continuation_resume(state);
         return true;
     }
