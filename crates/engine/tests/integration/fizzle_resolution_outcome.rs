@@ -2249,6 +2249,10 @@ fn demonic_pact_exhausted_modes_drop_without_a_target_absence_report() {
         s.with_library_top(player, &["Island"; 12]);
     }
     let mut r = s.build();
+    let original_pact = engine::types::identifiers::ObjectIncarnationRef {
+        object_id: pact,
+        incarnation: r.state().objects[&pact].incarnation,
+    };
     let mut modes = 0;
     let mut countered_last = false;
     let mut last_entry = None;
@@ -2299,49 +2303,36 @@ fn demonic_pact_exhausted_modes_drop_without_a_target_absence_report() {
             countered_last |= step.events.iter().any(|event| matches!(event,
                 GameEvent::SpellCountered {object_id,countered_by,..} if *object_id==last && *countered_by==stifle));
         }
-        let upkeep_causes: Vec<_> = step
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::AbilityTriggered {
-                    source_id,
-                    stack_entry: None,
-                    causes,
-                    ..
-                } if *source_id == pact => Some(causes),
-                _ => None,
+        // The observer gate records entry/attack causes only. Upkeep is proven
+        // by the public turn transition after Stifle, not an observer record.
+        if countered_last
+            && r.state().active_player == P0
+            && step.events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::PhaseChanged {
+                        phase: Phase::Upkeep
+                    }
+                )
             })
-            .collect();
-        if let Some(causes) = upkeep_causes.first() {
+        {
             assert_eq!(modes, 4);
-            assert!(countered_last);
-            assert_eq!(upkeep_causes.len(), 1);
-            assert!(step.events.iter().any(|event| matches!(
-                event,
-                GameEvent::PhaseChanged {
-                    phase: Phase::Upkeep
-                }
-            )));
-            assert!(causes.iter().any(|cause| matches!(
-                cause,
-                GameEvent::PhaseChangedFor {
-                    phase: Phase::Upkeep,
-                    player: P0
-                } | GameEvent::PhaseChanged {
-                    phase: Phase::Upkeep
-                }
+            assert_eq!(r.state().phase, Phase::Upkeep);
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert!(!step.events.iter().any(|event| matches!(
+                event, GameEvent::AbilityTriggered { source_id, .. } if *source_id == pact
             )));
             assert!(r.state().stack.is_empty() && r.state().pending_trigger.is_none());
             assert!(r.state().game_end.is_none());
-            assert!(
-                (0..4).all(|idx| r.state().modal_modes_chosen_this_game.contains(&(
-                    engine::types::identifiers::ObjectIncarnationRef {
-                        object_id: pact,
-                        incarnation: r.state().objects[&pact].incarnation
-                    },
-                    idx
-                )))
+            assert_eq!(r.state().objects[&pact].zone, Zone::Battlefield);
+            assert_eq!(
+                r.state().objects[&pact].incarnation,
+                original_pact.incarnation
             );
+            assert!((0..4).all(|idx| r
+                .state()
+                .modal_modes_chosen_this_game
+                .contains(&(original_pact, idx))));
             assert!(!step.events.iter().any(|event| matches!(
                 event,
                 GameEvent::StackResolved {
