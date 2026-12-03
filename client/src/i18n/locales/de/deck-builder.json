@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Zusatzdecks",
+    "section": "Bereich",
+    "attraction_deck": "Attraktionen",
+    "contraption_deck": "Geräte",
+    "sticker_sheets": "Stickerbögen",
+    "chooseEntry": "Eintrag auswählen",
+    "add": "Hinzufügen"
+  },
   "search": {
     "title": "Suche",
     "subtitle": "Füge der aktuellen Liste Karten hinzu.",

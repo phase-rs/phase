@@ -71,8 +71,9 @@ use super::oracle_static::{
     typed_filter_for_subtype,
 };
 use super::oracle_target::{
-    attachment_kinds_filter_prop, parse_attachment_kind_disjunction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, starts_with_type_list_continuation, starts_with_type_word,
+    attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    starts_with_type_list_continuation, starts_with_type_word,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -93,8 +94,8 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     AdditionalCostOrigin, AdditionalCostPaymentSource, AttachmentKind, AttachmentReferent,
     AttackersDeclaredCountSubject, BlockPairDirection, BlockerCountThreshold, CardSelectionMode,
-    CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
+    CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoAttackerScope,
+    CoinFlipResult, CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
     CounterTriggerFilter, DamageAmountScope, DamageAmountThreshold, DamageChannel,
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
     DieResultFilter, Duration, Effect, EffectScope, FilterProp, GameRestriction,
@@ -13415,8 +13416,8 @@ fn parse_event_verb_start(input: &str) -> OracleResult<'_, ()> {
         parse_event_word("exploits"),
         parse_event_word("mutates"),
         parse_event_word("transforms"),
-        // Digital-only Specialize — not in the Comprehensive Rules (absent from
-        // both the pinned 2026-09-25 edition and the 2026-11-06 latest edition).
+        // Digital-only Specialize — absent from the pinned Comprehensive Rules.
+        //
         // Admitted so `split_or_event_compound` sees the second event in
         // "When this creature enters or specializes, …" (Lae'zel, Blessed /
         // Callous / Wrathful Warrior, Illithid Thrall, Primal Warrior). The
@@ -17198,6 +17199,25 @@ fn battlefield_scope_permanent(subject: &TargetFilter) -> TargetFilter {
     gate(subject)
 }
 
+/// CR 701.3a + CR 603.2e: host of an external-attachment trigger ("Whenever
+/// [an Aura] becomes attached to [host]"). A self-reference host stays
+/// `SelfRef` (Bramble Elemental, Brood Keeper); otherwise the host must be a
+/// fully consumed object type phrase ("a creature you control"). A player-axis
+/// or empty host (`Any`) fails closed, and so does any unconsumed qualifier
+/// (Eriette, the Beguiler's "with mana value less than or equal to that Aura's
+/// mana value"), so the trigger never widens past its printed host.
+fn parse_external_attach_host(remaining: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    if all_consuming(parse_attachment_self_host)
+        .parse(remaining)
+        .is_ok()
+    {
+        return Some(TargetFilter::SelfRef);
+    }
+    let (filter, rest) =
+        parse_type_phrase_folding_with_ctx(remaining, &mut ctx.clone_player_antecedents());
+    (rest.trim().is_empty() && is_object_host_filter(&filter)).then_some(filter)
+}
+
 fn parse_attachment_self_host(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -17399,9 +17419,9 @@ fn strip_attack_unblocked_qualifier(after: &str) -> (bool, &str) {
     (false, after)
 }
 
-/// CR 506.5: Strip a trailing " alone" qualifier from attack trigger event
-/// text ("attacks alone", Exalted / Sharon Carter class). Encoded as
-/// `Not(MinCoAttackers { minimum: 1 })` — zero same-controller co-attackers.
+/// CR 506.5 + CR 506.6: Strip a trailing " alone" qualifier from attack trigger
+/// event text — either pre-target ("attacks alone", CR 506.5, `CoAttackerScope::Any`)
+/// or post-target ("attacks a player alone", CR 506.6, `CoAttackerScope::SameAttackTarget`).
 fn strip_attack_alone_qualifier(after: &str) -> (bool, &str) {
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(" alone").parse(after) {
         (true, rest)
@@ -17796,6 +17816,7 @@ fn try_parse_event(
                 def.condition = Some(TriggerCondition::MinCoAttackers {
                     minimum: n,
                     filter: None,
+                    scope: CoAttackerScope::Any,
                 });
                 return Some((TriggerMode::Attacks, def));
             }
@@ -17817,7 +17838,7 @@ fn try_parse_event(
         });
     if let Some(after) = attacks_result {
         let (attacks_and_unblocked, after) = strip_attack_unblocked_qualifier(after);
-        let (attacks_alone, after) = strip_attack_alone_qualifier(after);
+        let (pre_target_alone, after) = strip_attack_alone_qualifier(after);
         // CR 603.2 + CR 508.1m: `strip_while_state_clause` consumes complete
         // event-time gates before this attack branch. If a `while` qualification
         // remains, its state was unrecognized or only partly parsed; a broad
@@ -17925,6 +17946,36 @@ fn try_parse_event(
             TriggerMode::AttackersDeclared
         } else {
             TriggerMode::Attacks
+        };
+        // CR 506.6: "attacks <player target> alone" — post-target " alone" scopes
+        // aloneness to co-attackers attacking the SAME player (not all attackers
+        // globally, as CR 506.5's pre-target "attacks alone" does). Restricted to
+        // per-attacker creature-subject `TriggerMode::Attacks` triggers targeting a
+        // player destination (`Player` | `Monarch`), guarded by `peek_clause_terminator`.
+        // If post-target " alone" is present on any unsupported shape, fail closed
+        // (`return None`) rather than silently dropping the qualifier.
+        let (post_target_alone, attack_target_parsed) = match attack_target_parsed {
+            Some((rest_after_target, filter)) => {
+                let (alone, after_alone) = strip_attack_alone_qualifier(rest_after_target);
+                if alone {
+                    if !pre_target_alone
+                        && !subject_is_player(subject)
+                        && matches!(def.mode, TriggerMode::Attacks)
+                        && matches!(
+                            filter,
+                            AttackTargetFilter::Player | AttackTargetFilter::Monarch
+                        )
+                        && nom_primitives::peek_clause_terminator(after_alone).is_ok()
+                    {
+                        (true, Some((after_alone, filter)))
+                    } else {
+                        return None;
+                    }
+                } else {
+                    (false, Some((rest_after_target, filter)))
+                }
+            }
+            None => (false, None),
         };
         // CR 508.1a + CR 508.5: player-subject attack triggers scope the attacking
         // player via `valid_source`, not `valid_card` — `TargetFilter::Player` never
@@ -18065,12 +18116,21 @@ fn try_parse_event(
         {
             def.valid_target = Some(TargetFilter::Controller);
         }
-        if attacks_alone {
-            // CR 506.5: attacks alone — zero same-controller co-attackers.
+        let co_attacker_scope = if pre_target_alone {
+            Some(CoAttackerScope::Any)
+        } else if post_target_alone {
+            Some(CoAttackerScope::SameAttackTarget)
+        } else {
+            None
+        };
+        if let Some(scope) = co_attacker_scope {
+            // CR 506.5 (`Any`) / CR 506.6 (`SameAttackTarget`): attacks [a player] alone
+            // — zero qualifying co-attackers.
             def.condition = Some(TriggerCondition::Not {
                 condition: Box::new(TriggerCondition::MinCoAttackers {
                     minimum: 1,
                     filter: None,
+                    scope,
                 }),
             });
         }
@@ -19339,14 +19399,8 @@ fn try_parse_event(
                         def.valid_target = Some(filter);
                     }
                 } else {
-                    // Pattern 2: "Whenever [an Aura] becomes attached to ~"
-                    if all_consuming(parse_attachment_self_host)
-                        .parse(remaining)
-                        .is_err()
-                    {
-                        return None;
-                    }
-                    def.valid_target = Some(TargetFilter::SelfRef);
+                    // Pattern 2: "Whenever [an Aura] becomes attached to [~ | object phrase]"
+                    def.valid_target = Some(parse_external_attach_host(remaining, ctx)?);
                 }
             }
         }
@@ -24121,6 +24175,17 @@ fn parse_player_action_phrase_nom(input: &str) -> OracleResult<'_, PlayerActionK
             alt((tag("surveils"), tag("surveil"))),
         ),
         value(PlayerActionKind::Scry, alt((tag("scries"), tag("scry")))),
+        // "Face(s) a dilemma" — choosing one or more modes for a spell or ability.
+        value(
+            PlayerActionKind::FaceDilemma,
+            (
+                alt((tag("faces"), tag("face"))),
+                space1,
+                tag("a"),
+                space1,
+                tag("dilemma"),
+            ),
+        ),
         // CR 701.61a: Forage — exile three cards from your graveyard or
         // sacrifice a Food.
         value(

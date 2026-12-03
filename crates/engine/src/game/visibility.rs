@@ -9,8 +9,8 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DistributionScope, GameState, LibraryKnowledgeStamp, PayCostKind,
-    StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
+    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -2949,6 +2949,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         library_owner,
         ref cards,
         keep_count,
+        public_keep_count,
         up_to,
         ref selectable_cards,
         kept_destination,
@@ -2959,28 +2960,96 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         source_id,
         enter_tapped,
         enters_attacking,
+        ref enter_with_counters,
+        ref second_keep,
+        ref prior_kept,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
-            filtered.waiting_for = WaitingFor::DigChoice {
-                player,
-                library_owner,
-                cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                keep_count,
-                up_to,
-                selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
-                kept_destination,
-                rest_destination,
-                rest_remainder,
-                // The split SIZE is public (it is printed on the card); only
-                // the identities of the cards are private, and those are
-                // blanked above.
-                rest_split_top_count,
-                rest_order,
-                source_id,
-                enter_tapped,
-                enters_attacking,
-            };
+            // CR 701.20a + CR 701.20e: a pile every card of which was
+            // revealed to every seat projects with eligibility lengths
+            // intact (public knowledge); a private pile projects the full
+            // pile with the carried public count, so the projection's shape
+            // cannot encode private-pile eligibility. The `.all()` is the
+            // fail-closed choice: a mixed pile projects private, and the
+            // vacuous-true empty pile leaks nothing since all lengths are 0
+            // either way.
+            let pile_public = cards
+                .iter()
+                .all(|id| revealed_to_every_seat(state, &state.revealed_cards, *id));
+            if pile_public {
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count,
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    // Blank the second keep's card identities like the first's.
+                    second_keep: second_keep.as_ref().map(|pending| {
+                        Box::new(DigSecondKeepPrompt {
+                            selectable_cards: pending
+                                .selectable_cards
+                                .iter()
+                                .map(|_| ObjectId(0))
+                                .collect(),
+                            prior_kept: pending.prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                            ..(**pending).clone()
+                        })
+                    }),
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            } else {
+                // CR 701.20e + CR 608.2h: private pile — every other viewer
+                // sees a pile of the right SIZE with no identities, and the
+                // carried public keep count instead of the authoritative
+                // eligibility-derived count. The pending second keep's
+                // existence is printed but its contents are secret, so the
+                // payload is stripped wholesale. CR 400.2 + CR 402.3: the
+                // settled `prior_kept` length stays public (kept-to-hand
+                // counts are countable; kept-to-public-zone contents are
+                // visible) with identities blanked. A saved prompt from before
+                // the carried count existed shows the public pile size: its
+                // `keep_count` can encode how many hidden cards match.
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count: public_keep_count.unwrap_or(cards.len()),
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    second_keep: None,
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            }
         }
     }
 
@@ -3967,6 +4036,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             pool.registered_planar_deck = Arc::new(Vec::new());
             pool.registered_scheme_deck = Arc::new(Vec::new());
             pool.current_scheme_deck = Arc::new(Vec::new());
+            pool.registered_attraction_deck = Arc::default();
+            pool.registered_contraption_deck = Arc::default();
+            // CR 103.2d: constructed players reveal the full registration. Limited players
+            // reveal only their chosen sheets, which remain on the player.
+            if state.format_config.format.uses_limited_construction()
+                || (Some(pool.player) != viewer
+                    && !state.players.iter().any(|player| {
+                        player.id == pool.player && !player.sticker_sheets.is_empty()
+                    }))
+            {
+                pool.registered_sticker_sheets = None;
+            }
             // CR 400.2 + CR 100.4: the record names this seat's library and sideboard
             // cards, so it leaves with the lists it annotates.
             pool.printings = DisplayOnly::new(None);

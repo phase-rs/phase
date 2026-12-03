@@ -16952,30 +16952,142 @@ fn effect_copy_retarget_plural_reaches_sibling_defs_banish_into_fable() {
     );
 }
 
-/// CR 707.10c: Ulalek, Fused Atrocity — copies all spells, THEN all other
-/// activated and triggered abilities: two sibling copy defs under one trigger.
+fn controlled_spell_population() -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            TargetFilter::StackSpell,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+        ],
+    }
+}
+
+fn controlled_ability_population() -> TargetFilter {
+    TargetFilter::StackAbility {
+        controller: Some(ControllerRef::You),
+        tag: None,
+        kind: None,
+    }
+}
+
+fn assert_bulk_copy(
+    node: &AbilityDefinition,
+    filter: TargetFilter,
+    retarget: CopyRetargetPermission,
+) {
+    assert_eq!(
+        *node.effect,
+        Effect::CopySpell {
+            target: TargetFilter::ParentTarget,
+            retarget,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
+    );
+    assert_eq!(
+        node.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        })
+    );
+    assert_eq!(node.multi_target, None);
+    assert!(!node.optional_targeting);
+}
+
+/// CR 608.2c + CR 707.10c: the payment gates two consecutive untargeted
+/// populations, each carrying the plural retarget rider.
 #[test]
-fn effect_copy_retarget_plural_reaches_sibling_defs_ulalek() {
-    let (retargets, orphaned) = copy_retarget_scan_card(
+fn effect_bulk_copy_ulalek_lowers_payment_and_both_populations() {
+    let parsed = parse_oracle_text(
         "Devoid (This card has no color.)\n\
          Whenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells \
          you control, then copy all other activated and triggered abilities you control. \
          You may choose new targets for the copies. (Mana abilities can't be copied.)",
         "Ulalek, Fused Atrocity",
-        &["Creature"],
-        &["Eldrazi"],
+        &[],
+        &["Creature".into()],
+        &["Eldrazi".into()],
     );
-    assert_eq!(orphaned, 0, "orphaned_copy_retarget must not survive");
-    assert!(
-        retargets.len() >= 2,
-        "both the spell-copy and the ability-copy must be present, got {retargets:?}"
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", parsed.triggers);
+    };
+    let payment = trigger.execute.as_deref().expect("payment instruction");
+    assert_eq!(
+        *payment.effect,
+        Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Colorless; 2],
+                    generic: 0,
+                },
+            },
+            scale: None,
+            payer: TargetFilter::Controller,
+        }
     );
-    assert!(
-        retargets
-            .iter()
-            .all(|r| *r == CopyRetargetPermission::MayChooseNewTargets),
-        "the plural clause must retarget EVERY sibling copy, got {retargets:?}"
+    assert!(payment.optional);
+    assert_eq!(payment.multi_target, None);
+    let spells = payment.sub_ability.as_deref().expect("spell population");
+    let abilities = spells.sub_ability.as_deref().expect("ability population");
+    for (node, population) in [
+        (spells, controlled_spell_population()),
+        (abilities, controlled_ability_population()),
+    ] {
+        assert_bulk_copy(
+            node,
+            population,
+            CopyRetargetPermission::MayChooseNewTargets,
+        );
+        assert_eq!(
+            node.condition,
+            Some(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            })
+        );
+        assert!(node.else_ability.is_none());
+    }
+    assert_eq!(spells.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(abilities.sub_link, SubAbilityLink::ContinuationStep);
+    assert!(abilities.sub_ability.is_none());
+}
+
+#[test]
+fn effect_bulk_copy_controlled_stack_population_forms() {
+    for (text, filter) in [
+        (
+            "Copy all spells you control.",
+            controlled_spell_population(),
+        ),
+        (
+            "Copy all activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+        (
+            "Copy all other activated and triggered abilities you control.",
+            controlled_ability_population(),
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_bulk_copy(&def, filter, CopyRetargetPermission::KeepOriginalTargets);
+        assert!(def.sub_ability.is_none());
+    }
+}
+
+#[test]
+fn effect_bulk_copy_preserves_single_target_spell_copy() {
+    let def = parse_effect_chain("Copy target spell.", AbilityKind::Spell);
+    assert_eq!(
+        *def.effect,
+        Effect::CopySpell {
+            target: TargetFilter::StackSpell,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            copier: None,
+            additional_modifications: vec![],
+            starting_loyalty_from_casualty_sacrifice: false,
+        }
     );
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
 }
 
 /// CR 707.10c: Sea Gate Stormcaller — the delayed-trigger copy and the
@@ -42833,6 +42945,377 @@ fn wernog_subject_only_who_doesnt_lowers_optional_decline_gate() {
     }
 }
 
+/// The scoped root of the first trigger whose `execute` carries a
+/// `player_scope` (the "target opponent may …" / "each opponent may …" node).
+fn scoped_trigger_root(parsed: &crate::parser::oracle::ParsedAbilities) -> &AbilityDefinition {
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| execute.player_scope.is_some())
+        .expect("REACH: a scoped trigger body parses")
+}
+
+fn not_effect_performed() -> Option<AbilityCondition> {
+    Some(AbilityCondition::Not {
+        condition: Box::new(AbilityCondition::effect_performed()),
+    })
+}
+
+/// The trigger whose clause sacrifices an announced target opponent. Its
+/// sacrifice node carries no `player_scope` (the opponent is a target), so
+/// `scoped_trigger_root` cannot find it.
+fn announced_opponent_sacrifice_trigger_root(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> &AbilityDefinition {
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| {
+            std::iter::successors(Some(*execute), |node| node.sub_ability.as_deref()).any(|node| {
+                matches!(
+                    &*node.effect,
+                    Effect::Sacrifice { target, .. }
+                        if super::target_filter_controller_ref(target)
+                            == Some(ControllerRef::TargetOpponent)
+                )
+            })
+        })
+        .expect("REACH: the trigger sacrifices an announced target opponent")
+}
+
+/// P1′ — CR 118.12 + CR 109.5 + CR 608.2c: Braids's Frightful Return chapter
+/// III. "If they don't, they lose 2 life and you draw a card": the draw is a
+/// continuation step of the gated life loss, and its "you" is the printed
+/// controller (`Controller` — the ability's controller, since chapter III no
+/// longer rebinds it through a seat fan-out). The gate is NOT copied onto the
+/// step (the engine keeps the step with its gated instruction). Chapter III now
+/// binds the ONE announced target opponent (no `player_scope`), like Invoke
+/// Despair.
+#[test]
+fn braids_frightful_return_decline_draw_is_a_continuation_step_with_no_gate_copy() {
+    use crate::types::ability::SubAbilityLink;
+    let parsed = parse_oracle_text(
+        "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may sacrifice a creature. If you do, each opponent discards a card.\nII — Return target creature card from your graveyard to your hand.\nIII — Target opponent may sacrifice a nonland, nontoken permanent of their choice. If they don't, they lose 2 life and you draw a card.",
+        "Braids's Frightful Return",
+        &["Read ahead".to_string()],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
+    assert!(
+        !chain_has_unimplemented(root),
+        "REACH: chapter III fully parses"
+    );
+    assert_eq!(
+        root.player_scope, None,
+        "chapter III binds one announced target opponent, not a seat fan-out"
+    );
+    assert!(root.optional);
+    assert_eq!(
+        root.optional_player,
+        Some(TargetFilter::Opponent),
+        "only the announced target opponent decides"
+    );
+    let Effect::Sacrifice { target, .. } = &*root.effect else {
+        panic!("chapter III is a Sacrifice, got {:?}", root.effect);
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent),
+        "the printed target opponent sacrifices"
+    );
+    let lose_life = root.sub_ability.as_deref().expect("decline LoseLife");
+    assert!(matches!(&*lose_life.effect, Effect::LoseLife { .. }));
+    assert_eq!(lose_life.condition, not_effect_performed());
+    assert_eq!(lose_life.sub_link, SubAbilityLink::SequentialSibling);
+    let draw = lose_life.sub_ability.as_deref().expect("decline Draw");
+    assert_eq!(draw.sub_link, SubAbilityLink::ContinuationStep);
+    assert_eq!(draw.condition, None, "no gate copy onto the step");
+    assert_eq!(draw.player_scope, None);
+    assert!(
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
+        "CR 109.5: \"you draw a card\" is the printed controller, got {:?}",
+        draw.effect
+    );
+}
+
+/// P2 — CR 115.1 + CR 701.21a: Braids's Frightful Return chapter III names ONE
+/// target opponent as the sacrificing player, exactly like the mandatory
+/// "Target opponent sacrifices …" (Cruel Edict). This is no longer a
+/// `wrong_player` witness: no `player_scope` fans the may-choice out. The
+/// decline tail's "you" stays the printed controller (`Controller`).
+#[test]
+fn braids_frightful_return_decline_draw_binds_printed_controller() {
+    let parsed = parse_oracle_text(
+        "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may sacrifice a creature. If you do, each opponent discards a card.\nII — Return target creature card from your graveyard to your hand.\nIII — Target opponent may sacrifice a nonland, nontoken permanent of their choice. If they don't, they lose 2 life and you draw a card.",
+        "Braids's Frightful Return",
+        &["Read ahead".to_string()],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
+    assert!(
+        !chain_has_unimplemented(root),
+        "REACH: chapter III fully parses"
+    );
+    assert_eq!(root.player_scope, None, "no seat fan-out");
+    assert!(root.optional);
+    assert_eq!(root.optional_player, Some(TargetFilter::Opponent));
+    let Effect::Sacrifice { target, .. } = &*root.effect else {
+        panic!("expected Sacrifice, got {:?}", root.effect);
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent)
+    );
+    let lose_life = root.sub_ability.as_deref().expect("decline LoseLife");
+    assert!(matches!(&*lose_life.effect, Effect::LoseLife { .. }));
+    assert_eq!(lose_life.condition, not_effect_performed());
+    let draw = lose_life.sub_ability.as_deref().expect("decline Draw");
+    assert_eq!(draw.condition, None);
+    assert!(
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
+        "CR 109.5: \"you draw a card\" is the printed controller, got {:?}",
+        draw.effect
+    );
+}
+
+/// CR 115.1 + CR 701.21a: the "target opponent may sacrifice …" class binds the
+/// ONE announced target opponent as the sacrificing player, mirroring the
+/// mandatory "target opponent sacrifices …" (Cruel Edict). Rakdos, Patron of
+/// Chaos is a second printed member of the class (a distinct sacrifice phrase
+/// and count), so the building block is exercised beyond Braids's Frightful
+/// Return.
+#[test]
+fn target_opponent_may_sacrifice_binds_the_announced_actor_class() {
+    let parsed = parse_oracle_text(
+        "Flying, trample\nAt the beginning of your end step, target opponent may sacrifice two nonland, nontoken permanents of their choice. If they don't, you draw two cards.",
+        "Rakdos, Patron of Chaos",
+        &["Flying".to_string(), "Trample".to_string()],
+        &["Creature".to_string()],
+        &["Demon".to_string()],
+    );
+    let root = announced_opponent_sacrifice_trigger_root(&parsed);
+    assert_eq!(
+        root.player_scope, None,
+        "the announced target opponent is not a seat fan-out"
+    );
+    assert!(root.optional);
+    assert_eq!(root.optional_player, Some(TargetFilter::Opponent));
+    let Effect::Sacrifice { target, count, .. } = &*root.effect else {
+        unreachable!("found above");
+    };
+    assert_eq!(
+        super::target_filter_controller_ref(target),
+        Some(ControllerRef::TargetOpponent)
+    );
+    assert_eq!(
+        count.count_expr(),
+        Some(&QuantityExpr::Fixed { value: 2 }),
+        "the printed count survives"
+    );
+    let draw = root.sub_ability.as_deref().expect("decline Draw");
+    assert_eq!(draw.condition, not_effect_performed());
+    assert!(
+        matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller),
+        "CR 109.5: \"you draw two cards\" is the printed controller, got {:?}",
+        draw.effect
+    );
+}
+
+/// P3′ — D1.3 idempotence: a scoped decline body keeps its gated
+/// `Mill{OriginalController}` → gated `DealDamage{ScopedPlayer}` shape when the
+/// rewrites run twice. No printed scoped card keeps a gated continuation after
+/// a gated decline node once Combustible Gearhulk declares its target opponent;
+/// nearest printed card: Braids, Arisen Nightmare ("For each opponent who
+/// doesn't, that player loses 2 life and you draw a card").
+#[test]
+fn scoped_decline_body_gated_continuation_is_idempotent_under_rewrites() {
+    let mut root = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Sacrifice {
+            target: TargetFilter::Any,
+            count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Fixed {
+                value: 1,
+            }),
+            min_count: 0,
+        },
+    )
+    .player_scope(PlayerFilter::Opponent)
+    .sub_ability(
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Mill {
+                count: QuantityExpr::Fixed { value: 3 },
+                target: TargetFilter::Controller,
+                destination: crate::types::zones::Zone::Graveyard,
+                position: LibraryPosition::Top,
+            },
+        )
+        .condition(not_effect_performed().expect("gate"))
+        .sub_ability(
+            AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::DealDamage {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::ScopedPlayer,
+                    damage_source: None,
+                    excess: None,
+                },
+            )
+            .condition(not_effect_performed().expect("gate")),
+        ),
+    );
+    root.optional = true;
+    super::apply_player_scope_rewrites(&mut root);
+    super::apply_player_scope_rewrites(&mut root);
+    let mill = root.sub_ability.as_deref().expect("decline Mill");
+    assert_eq!(mill.condition, not_effect_performed());
+    assert!(
+        matches!(&*mill.effect, Effect::Mill { target, .. } if *target == TargetFilter::OriginalController),
+        "mill: {:?}",
+        mill.effect
+    );
+    let damage = mill
+        .sub_ability
+        .as_deref()
+        .expect("REACH: decline DealDamage");
+    assert_eq!(damage.condition, not_effect_performed());
+    assert!(
+        matches!(&*damage.effect, Effect::DealDamage { target, .. } if *target == TargetFilter::ScopedPlayer),
+        "damage: {:?}",
+        damage.effect
+    );
+}
+
+/// CR 115.1 + CR 608.2d: the head a "target opponent may have <causee> …"
+/// clause lowers to — a `TargetOnly` over one opponent that declares group G,
+/// is optional for the declared player G, and carries no `player_scope`.
+/// Returns G and the causee's predicate node.
+fn targeted_causative_head(
+    head: &AbilityDefinition,
+) -> (crate::types::ability::ChosenGroupId, &AbilityDefinition) {
+    assert!(
+        matches!(
+            &*head.effect,
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters,
+                    controller: Some(ControllerRef::Opponent),
+                    properties,
+                })
+            } if type_filters.is_empty() && properties.is_empty()
+        ),
+        "head: {:?}",
+        head.effect
+    );
+    assert!(head.optional, "the target opponent's may");
+    assert_eq!(head.player_scope, None, "no seat fan-out");
+    let group = head
+        .declares_chosen_group
+        .expect("the head declares the target opponent");
+    assert_eq!(
+        head.optional_player,
+        Some(TargetFilter::DeclaredPlayer { group }),
+        "only the declared opponent decides"
+    );
+    let predicate = head.sub_ability.as_deref().expect("the causee's predicate");
+    (group, predicate)
+}
+
+/// P4 — preservation (CR 608.2c): Wernog, Rider's Chaplain. The trailing
+/// "You investigate X times …" is the next printed instruction
+/// (`SequentialSibling`); the continuation walk stops before it.
+#[test]
+fn wernog_trailing_instruction_is_outside_the_decline_body() {
+    use crate::types::ability::SubAbilityLink;
+    let parsed = parse_oracle_text(
+        "When Wernog, Rider's Chaplain enters or leaves the battlefield, each opponent may investigate. Each opponent who doesn't loses 1 life. You investigate X times, where X is one plus the number of opponents who investigated this way.\nPartner—Friends forever (You can have two commanders if both have this ability.)",
+        "Wernog, Rider's Chaplain",
+        &["Partner".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string()],
+    );
+    let root = scoped_trigger_root(&parsed);
+    let lose_life = root.sub_ability.as_deref().expect("decline LoseLife");
+    assert_eq!(lose_life.condition, not_effect_performed());
+    assert!(
+        matches!(
+            &*lose_life.effect,
+            Effect::LoseLife {
+                target: Some(TargetFilter::ScopedPlayer),
+                ..
+            }
+        ),
+        "REACH: the decline life loss is the scoped opponent's, got {:?}",
+        lose_life.effect
+    );
+    let investigate = lose_life
+        .sub_ability
+        .as_deref()
+        .expect("trailing Investigate");
+    assert!(matches!(&*investigate.effect, Effect::Investigate));
+    assert_eq!(investigate.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(investigate.condition, None);
+}
+
+/// P6 — CR 608.2c + CR 608.2e: the continuation walk visits a gated node's
+/// `ContinuationStep` descendants and stops at the next printed instruction
+/// (`SequentialSibling`) and at a descendant with its own `player_scope`. No
+/// printed card has a rebindable recipient past either stop; the nearest
+/// printed card is Wernog, Rider's Chaplain, whose `SequentialSibling`
+/// investigate carries no recipient.
+#[test]
+fn continuation_walk_stops_at_sequential_sibling_and_own_scope() {
+    use super::lower::{for_each_continuation_step_mut, rebind_decline_body_recipient};
+    use crate::types::ability::SubAbilityLink;
+    let draw = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+    };
+    let draw_target = |def: &AbilityDefinition| match &*def.effect {
+        Effect::Draw { target, .. } => target.clone(),
+        other => panic!("expected Draw, got {other:?}"),
+    };
+    let gated_lose_life = || {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: Some(TargetFilter::ScopedPlayer),
+            },
+        )
+        .condition(not_effect_performed().expect("gate"))
+    };
+
+    // LoseLife →ContinuationStep→ Draw →SequentialSibling→ Draw.
+    let mut sibling = draw();
+    sibling.sub_link = SubAbilityLink::SequentialSibling;
+    let mut chain = gated_lose_life().sub_ability(draw().sub_ability(sibling));
+    for_each_continuation_step_mut(chain.sub_ability.as_deref_mut(), |node| {
+        rebind_decline_body_recipient(&mut node.effect)
+    });
+    let step = chain.sub_ability.as_deref().expect("step");
+    assert_eq!(draw_target(step), TargetFilter::OriginalController);
+    let next_instruction = step.sub_ability.as_deref().expect("sibling");
+    assert_eq!(draw_target(next_instruction), TargetFilter::Controller);
+
+    // LoseLife →ContinuationStep→ Draw (own player_scope: All).
+    let mut chain = gated_lose_life().sub_ability(draw().player_scope(PlayerFilter::All));
+    for_each_continuation_step_mut(chain.sub_ability.as_deref_mut(), |node| {
+        rebind_decline_body_recipient(&mut node.effect)
+    });
+    let own_scope = chain.sub_ability.as_deref().expect("own-scope step");
+    assert_eq!(draw_target(own_scope), TargetFilter::Controller);
+}
+
 /// CR 118.12 + CR 508.1c + CR 109.5: The Second Doctor — subject-only
 /// OPTIONAL-ACCEPT consequence with a CROSS-SCOPE AddRestriction body.
 /// "each player may draw a card. Each opponent who does can't attack you or
@@ -45633,6 +46116,713 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
             "a no-duration chosen-target cast from {zone} must be during resolution; got {:?}",
             cast.effect
         );
+    }
+}
+
+/// CR 701.20a + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
+/// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
+/// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with
+/// an indestructible counter and whose SECOND keep routes a permanent to hand,
+/// rest to graveyard. No Effect::Unimplemented anywhere and no parse warnings.
+/// (Previously the first keep was silently overwritten by the second and the
+/// counter tail was silently dropped.)
+#[test]
+fn wakanda_forever_full_card_double_keep_with_counter() {
+    let parsed = parse_oracle_text(
+        "Reveal the top six cards of your library. You may put a permanent card from among them onto the battlefield with an indestructible counter on it. You may put a permanent card from among them into your hand. Put the rest into your graveyard.",
+        "Wakanda Forever!",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            reveal,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 6 }),
+                "reveal six, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "first keep is optional");
+            assert!(*reveal, "reveal-six is public");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Permanent]),
+                "first keep filters permanents, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Keyword(kind),
+                        QuantityExpr::Fixed { value: 1 }
+                    ) if *kind == crate::types::keywords::KeywordKind::Indestructible
+                ),
+                "indestructible counter, got {:?}",
+                enter_with_counters[0]
+            );
+            let second = second_keep
+                .as_ref()
+                .expect("the hand keep must lower to a second keep, not overwrite the first");
+            assert_eq!(second.destination, Some(Zone::Hand));
+            assert_eq!(second.keep_count, Some(1));
+            assert!(second.up_to, "second keep is optional");
+            assert!(
+                second.enter_with_counters.is_empty(),
+                "no counters on the hand keep, got {:?}",
+                second.enter_with_counters
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
+/// CR 701.20e + CR 608.2d + CR 608.2c: the WHOLE Choco, Seeker of Paradise
+/// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
+/// `YouAttack` trigger whose Dig keeps up to one looked-at card to hand (the
+/// declinable "you may" pick) with a second any-number land keep to the
+/// battlefield tapped, rest to graveyard, plus the landfall pump trigger. No
+/// `Effect::Unimplemented` anywhere and no parse warnings: the fix flips
+/// top-level `up_to`, which satisfies the `Optional_YouMay` swallow detector
+/// (`swallow_check.rs`'s `Effect::Dig { up_to: true, .. }` arm).
+#[test]
+fn choco_seeker_of_paradise_full_card_optional_hand_keep() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "Whenever one or more Birds you control attack, look at that many cards from the top of your library. You may put one of them into your hand. Then put any number of land cards from among them onto the battlefield tapped and the rest into your graveyard.\nLandfall — Whenever a land you control enters, Choco gets +1/+0 until end of turn.",
+        "Choco, Seeker of Paradise",
+        &[],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Bird".to_string()],
+    );
+    // Reach-guard for the confirmed-misparse removal: zero `Unimplemented`
+    // first, proving the clause is honestly supported.
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+    for t in &parsed.triggers {
+        let exec = t
+            .execute
+            .as_deref()
+            .expect("every Choco trigger carries an execute body");
+        crate::parser::test_support::assert_no_unimplemented(exec);
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        2,
+        "the attack trigger plus landfall, got {:?}",
+        parsed.triggers.len()
+    );
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::YouAttack);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the YouAttack trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(
+                *count,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount
+                },
+                "\"that many\" binds the attacker count, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the hand keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "the bare keep is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+            let second = second_keep
+                .as_ref()
+                .expect("the land keep must lower to a second keep");
+            assert_eq!(second.destination, Some(Zone::Battlefield));
+            assert_eq!(second.keep_count, Some(u32::MAX));
+            assert!(second.up_to, "the any-number land keep is optional");
+            assert!(
+                matches!(second.filter, TargetFilter::Typed(ref f) if f.type_filters == vec![TypeFilter::Land]),
+                "the land keep filters lands, got {:?}",
+                second.filter
+            );
+            assert!(second.enter_tapped, "the land keep enters tapped");
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let landfall = &parsed.triggers[1];
+    assert_eq!(landfall.mode, TriggerMode::ChangesZone);
+    let landfall_exec = landfall
+        .execute
+        .as_deref()
+        .expect("landfall carries an execute body");
+    match &*landfall_exec.effect {
+        Effect::Pump {
+            power,
+            toughness,
+            target,
+            ..
+        } => {
+            assert_eq!(power, &PtValue::Fixed(1));
+            assert_eq!(toughness, &PtValue::Fixed(0));
+            assert_eq!(target, &TargetFilter::SelfRef);
+        }
+        other => panic!("landfall must parse to a Pump, got {other:?}"),
+    }
+}
+
+/// CR 701.20e + CR 614.1a + CR 608.2c + CR 601.2a + CR 707.10: the WHOLE See
+/// the Truth card (verbatim Oracle text) parses to a DigAlt root — a keep-all
+/// Dig to hand with `rest None`, gated on the copy-correct
+/// `And[WasCast{None}, Not(WasCast{Hand})]`, with the keep-1 base as
+/// `else_ability`. No `Effect::Unimplemented` anywhere and no parse warnings.
+/// (Previously the cast-origin condition was seen, then dropped into an
+/// unconditional keep-all second keep.)
+#[test]
+fn see_the_truth_full_card_cast_origin_dig_alternative() {
+    let parsed = parse_oracle_text(
+        "Look at the top three cards of your library. Put one of those cards into your hand and the rest on the bottom of your library in any order. If this spell was cast from anywhere other than your hand, put each of those cards into your hand instead.",
+        "See the Truth",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    // Reach-guard: zero `Unimplemented` on both branches first, proving the
+    // clause is honestly supported (the helper walks the sub chain only, so
+    // the else base is checked explicitly below).
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "alt branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(u32::MAX), "alt branch keeps all");
+            assert!(!*up_to, "alt branch is exact (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "alt branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(
+                *rest_destination, None,
+                "alt inherits the look-only head's rest (no trailing PutRest), got {rest_destination:?}"
+            );
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("alt branch must parse to a Dig, got {other:?}"),
+    }
+    assert_eq!(
+        root.condition,
+        Some(AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::WasCast { zone: None },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                },
+            ],
+        }),
+        "cast-origin gate must be the copy-correct And-wrap, got {:?}",
+        root.condition
+    );
+    let base = root
+        .else_ability
+        .as_deref()
+        .expect("base See the Truth Dig must be stored as else_ability");
+    crate::parser::test_support::assert_no_unimplemented(base);
+    match &*base.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "base branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(1));
+            assert!(!*up_to, "base branch is exact-1 (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "base branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::PlayerChoice);
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("base branch must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// CR 601.2a + CR 614.1a: same-value REG pin — Delayed Blast Fireball's bare
+/// "was cast from exile" instead-condition keeps lowering through
+/// `parse_condition_text` to `ConditionInstead{WasCast{Some(Exile)}}` on the
+/// 5-damage sub-ability. The negated-only fragment must not steal it with a
+/// different value. Green at base and after.
+#[test]
+fn delayed_blast_fireball_bare_exile_instead_unchanged() {
+    let parsed = parse_oracle_text(
+        "Delayed Blast Fireball deals 2 damage to each opponent and each creature they control. If this spell was cast from exile, it deals 5 damage to each opponent and each creature they control instead.\nForetell {4}{R}{R} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)",
+        "Delayed Blast Fireball",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 2 },
+                "base deals 2, got {amount:?}"
+            );
+        }
+        other => panic!("base must parse to DamageAll, got {other:?}"),
+    }
+    let sub = root
+        .sub_ability
+        .as_deref()
+        .expect("the instead branch must lower to a sub-ability");
+    match &*sub.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 5 },
+                "instead branch deals 5, got {amount:?}"
+            );
+        }
+        other => panic!("instead branch must parse to DamageAll, got {other:?}"),
+    }
+    assert_eq!(
+        sub.condition,
+        Some(AbilityCondition::ConditionInstead {
+            inner: Box::new(AbilityCondition::WasCast {
+                zone: Some(Zone::Exile)
+            }),
+        }),
+        "Fireball's bare exile gate must keep its value, got {:?}",
+        sub.condition
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 701.20e + CR 608.2d + CR 608.2c: the WHOLE Planar Genesis card (verbatim
+/// Oracle text) parses to a Dig with the first keep intact (optional land to
+/// the battlefield tapped, rest to library bottom random) and NO unconditional
+/// second keep — the conditional hand keep fences to an explicit sibling
+/// receipt. No parse warnings: the fenced unit owns its receipt so its own
+/// detectors stay silent. (Previously the conditional keep entered the
+/// unconditional second-keep path with zero warnings — the silent lie.)
+#[test]
+fn planar_genesis_full_card_conditional_second_keep_fenced() {
+    let parsed = parse_oracle_text(
+        "Look at the top four cards of your library. You may put a land card from among them onto the battlefield tapped. If you don't, put a card from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Planar Genesis",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            enter_tapped,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 4 }),
+                "look at four, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the land keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Land]),
+                "the land keep filters lands, got {filter:?}"
+            );
+            assert!(*enter_tapped, "the land keep enters tapped");
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::Random);
+            assert!(
+                second_keep.is_none(),
+                "the conditional hand keep must not enter the unconditional carrier, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let sibling = root
+        .sub_ability
+        .as_deref()
+        .expect("the fenced keep must lower to a sibling receipt");
+    let Effect::Unimplemented { name, .. } = &*sibling.effect else {
+        panic!(
+            "sibling must be the fence receipt, got {:?}",
+            sibling.effect
+        );
+    };
+    assert_eq!(
+        name,
+        super::sequence::CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+        "sibling must mint the conditional-second-keep receipt"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// P1.6 guard-arm pin: Mitotic Manipulation keeps routing the dedicated
+/// same-name arm (`Up(1)` + `NameMatchesAnyPermanent` to the battlefield),
+/// untouched by the bare-arm fix.
+#[test]
+fn mitotic_manipulation_same_name_arm_unchanged() {
+    let parsed = parse_oracle_text(
+        "Look at the top seven cards of your library. You may put one of those cards onto the battlefield if it has the same name as a permanent. Put the rest on the bottom of your library in any order.",
+        "Mitotic Manipulation",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 7 }),
+                "look at seven, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the same-name keep is optional");
+            assert!(
+                matches!(
+                    filter,
+                    TargetFilter::Typed(f) if f.type_filters.is_empty()
+                        && f.properties.iter().any(|p| matches!(
+                            p,
+                            FilterProp::NameMatchesAnyPermanent { controller: None }
+                        ))
+                ),
+                "same-name filter, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Library));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard-arm pin: Sage of Days keeps routing the dedicated on-top arm
+/// (`Up(1)` back to the library), untouched by the bare-arm fix. Canonical
+/// of the five on-top forms (Gurmag Nightwatch, Gutless Plunderer, Devourer
+/// of Destiny, Voda Sea Scavenger).
+#[test]
+fn sage_of_days_on_top_arm_unchanged() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "When this creature enters, look at the top three cards of your library. You may put one of those cards back on top of your library. Put the rest into your graveyard.",
+        "Sage of Days",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::ChangesZone);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the enter trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "look at three, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Library));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the on-top keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "the on-top keep is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard-arm pin: the Search for Blex face keeps routing the bare
+/// any-number arm (`AnyNumber` to hand), untouched by the bare-arm explicit-count `Up`/`Exactly` fix.
+#[test]
+fn search_for_blex_any_number_arm_unchanged() {
+    let parsed = parse_oracle_text(
+        "Look at the top five cards of your library. You may put any number of them into your hand and the rest into your graveyard. You lose 3 life for each card you put into your hand this way.",
+        "Search for Blex",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 5 }),
+                "look at five, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*keep_count, Some(u32::MAX));
+            assert!(*up_to, "the any-number keep is optional");
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard pin: Zurgo and Ojutai clause 1 keeps its mandatory `Exactly(1)`
+/// bare keep (the reach-guard proving the bare arm was reached), while clause
+/// 3 ("to its owner's hand") fails the destination guard and routes to
+/// `Bounce` — never to a second keep.
+#[test]
+fn zurgo_and_ojutai_destination_guard_unchanged() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "Flying, haste\nZurgo and Ojutai has hexproof as long as it entered this turn.\nWhenever one or more Dragons you control deal combat damage to a player or battle, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may return one of those Dragons to its owner's hand.",
+        "Zurgo and Ojutai",
+        &["Flying".to_string(), "Haste".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::DamageDoneOnceByController);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the damage trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            keep_count,
+            up_to,
+            destination,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(*keep_count, Some(1));
+            assert!(!up_to, "clause 1 is mandatory");
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert!(
+                second_keep.is_none(),
+                "clause 3 must not route a second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let sub = exec
+        .sub_ability
+        .as_deref()
+        .expect("clause 3 lowers to a sub-ability");
+    assert!(
+        matches!(&*sub.effect, Effect::Bounce { .. }),
+        "clause 3 routes to Bounce, got {:?}",
+        sub.effect
+    );
+}
+
+/// CR 701.20e + CR 122.6 + CR 614.1c: Elspeth Resplendent's -3 (verbatim
+/// Oracle text) — a single battlefield keep WITH a shield counter — lowers
+/// the counter onto the Dig's `enter_with_counters` instead of dropping it.
+/// Same class as Wakanda Forever!'s first keep, without the second keep.
+#[test]
+fn elspeth_resplendent_minus_three_keep_carries_shield_counter() {
+    let parsed = parse_oracle_text(
+        "[\u{2212}3]: Look at the top seven cards of your library. You may put a permanent card with mana value 3 or less from among them onto the battlefield with a shield counter on it. Put the rest on the bottom of your library in a random order.",
+        "Elspeth Resplendent",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Elspeth".to_string()],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one loyalty ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            destination,
+            keep_count,
+            rest_destination,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Shield,
+                        QuantityExpr::Fixed { value: 1 }
+                    )
+                ),
+                "shield counter, got {:?}",
+                enter_with_counters[0]
+            );
+            assert!(
+                second_keep.is_none(),
+                "single keep only, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
     }
 }
 
@@ -51039,6 +52229,7 @@ fn reveal_until_unsafe_intervening_span_fails_closed() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );
@@ -51093,6 +52284,7 @@ fn reveal_until_all_to_zone_splits_even_when_reveal_has_prelinked_child() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );
@@ -81222,15 +82414,16 @@ fn chunk_level_you_may_have_keeps_the_may_with_the_controller() {
     }
 }
 
-/// CR 608.2c + CR 608.2d: the `Draw { target: OriginalController }` opponent-may
-/// class is a KNOWN NO-CHANGE (Deferral 6), not a fix. "Target opponent may have
-/// YOU draw a card" puts the DRAWER (not the announcer) in the effect's player
-/// slot, so no predicate over that slot can name the announcer correctly. This
-/// pins the honest non-change: admitting `OriginalController` would route the
-/// prompt to the drawer, which is worse than today's controller-held behaviour.
+/// CR 608.2c + CR 608.2d: "<actor> may have YOU draw a card" puts the DRAWER
+/// (not the announcer) in the effect's player slot, so no predicate over that
+/// slot can name the announcer. The targeted form ("target opponent may have you
+/// draw a card" — Bane, Lord of Darkness) declares its decider through a
+/// `TargetOnly` head instead; the untargeted defending-player form (Shakedown
+/// Heavy) keeps the drawer slot with no stamped announcer.
 #[test]
-fn target_opponent_may_have_you_draw_is_not_the_announcer_slot() {
-    // Bane, Lord of Darkness.
+fn target_opponent_may_have_you_draw_declares_the_announcer() {
+    // Bane, Lord of Darkness: the targeted causative declares its decider
+    // through its `TargetOnly` head; the drawer stays `OriginalController`.
     {
         let parsed = parse_oracle_text(
             "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
@@ -81244,17 +82437,12 @@ fn target_opponent_may_have_you_draw_is_not_the_announcer_slot() {
             .iter()
             .find_map(|t| t.execute.as_deref())
             .expect("Bane has a creature-dies trigger");
-        assert!(node.optional, "reach-guard: the clause carries a may");
-        assert_eq!(
-            node.optional_for, None,
-            "reach-guard: the shell peel drops the scope"
-        );
+        let (_, draw) = targeted_causative_head(node);
         assert!(
-            matches!(&*node.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController),
-            "reach-guard: expected Draw{{OriginalController}}, got {:?}",
-            node.effect
+            matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController),
+            "expected Draw{{OriginalController}}, got {:?}",
+            draw.effect
         );
-        assert_eq!(node.optional_player, None);
     }
 
     // Shakedown Heavy.
@@ -105778,44 +106966,24 @@ mod targeted_opponent_optional_tests {
         assert_eq!(root.player_scope, None);
     }
 
-    /// V8 (SHAPE, preservation) — CR 608.2d: the causative `"target opponent may
-    /// have you draw a card"` keeps the CONTROLLER as the DRAWER (`Draw` targets
-    /// `OriginalController`) and the TARGETED OPPONENT as the decider: the
-    /// opponent announces the may, and the controller draws only if they accept.
-    ///
-    /// `optional_player: None` here is a DEFERRED representation detail of this
-    /// untouched shape, not evidence that the controller decides. Under this
-    /// field's shipped meaning ("the announcer is this ability's controller"),
-    /// leaving it unset names the wrong actor for the causative, and its surviving
-    /// per-seat `player_scope` is the same not-yet-correct fan-out the class fix
-    /// corrects for the `may draw` shapes — which is why this row asserts neither
-    /// of those as correct behaviour.
-    ///
-    /// What the row DOES pin is that the whole-clause discriminator must not
-    /// reroute this shape: it stays optional, its draw targets
-    /// `OriginalController`, and its `optional_player` keeps the value the
-    /// targeted-optional shape does not have.
+    /// V8 (SHAPE) — CR 115.1 + CR 608.2d + CR 111.2: the causative "target
+    /// opponent may have you create two Lander tokens" (Terrapact Intimidator)
+    /// declares the TARGETED OPPONENT as the decider through a `TargetOnly`
+    /// head (optional for that declared player, no `player_scope` fan-out); the
+    /// CONTROLLER creates the tokens as the head's continuation step.
     #[test]
-    fn causative_target_opponent_may_have_is_unchanged() {
+    fn causative_target_opponent_may_have_declares_the_target() {
         let parsed = parse_named_face(
-            "When ~ enters, target opponent may have you draw a card.",
-            "Causative Opponent May",
+            "When this creature enters, target opponent may have you create two Lander tokens. If they don't, put two +1/+1 counters on this creature. (A Lander token is an artifact with \"{2}, {T}, Sacrifice this token: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.\")",
+            "Terrapact Intimidator",
             &["Creature"],
         );
         let execute = changes_zone_execute(&parsed);
-        let Effect::Draw { count, target } = &*execute.effect else {
-            panic!("expected the causative Draw, got {:?}", execute.effect);
-        };
-        assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-        assert_eq!(
-            *target,
-            TargetFilter::OriginalController,
-            "CR 608.2d: the CONTROLLER draws (the causative names WHO acts on you)"
-        );
-        assert!(execute.optional);
-        assert_eq!(
-            execute.optional_player, None,
-            "no announcer is stamped for the causative"
+        let (_, token) = super::targeted_causative_head(execute);
+        assert!(
+            matches!(&*token.effect, Effect::Token { name, .. } if name == "Lander"),
+            "the controller creates the Landers, got {:?}",
+            token.effect
         );
 
         // Hostile class sibling: "you may have target opponent draw a card" (the
@@ -112225,6 +113393,336 @@ fn each_target_player_bounds_comparison_to_the_sacrificing_player() {
     );
 }
 
+/// The class of "target opponent may have <causee> <predicate>" (CR 115.1 +
+/// CR 118.12 + CR 608.2d): one declared target opponent decides; the causee
+/// (the controller, CR 109.5, or the source) acts; body anaphors read the
+/// declared opponent. Rows Q1–Q10 use verbatim Oracle text.
+mod targeted_opponent_causative_tests {
+    use super::*;
+    use crate::parser::oracle_effect::subject::{
+        classify_targeted_opponent_may, TargetedOpponentMay,
+    };
+    use crate::types::ability::SubAbilityLink;
+
+    fn parse(text: &str, name: &str, types: &[&str]) -> crate::parser::oracle::ParsedAbilities {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        parse_oracle_text(text, name, &[], &types, &[])
+    }
+
+    /// The chain under `def`, in `sub_ability` order.
+    fn chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        let mut nodes = Vec::new();
+        let mut cursor = Some(def);
+        while let Some(node) = cursor {
+            nodes.push(node);
+            cursor = node.sub_ability.as_deref();
+        }
+        nodes
+    }
+
+    fn first_trigger(parsed: &crate::parser::oracle::ParsedAbilities) -> &AbilityDefinition {
+        parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("a trigger body")
+    }
+
+    fn declined(node: &AbilityDefinition) -> bool {
+        node.condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_not_optional_effect_performed)
+    }
+
+    /// Q1 — Tell Me What You See: the head declares G, the controller draws,
+    /// and on decline "they" (G) lose 4, then the controller surveils. This
+    /// test verifies target and decline bindings; the integration tests cover
+    /// draw restrictions.
+    #[test]
+    fn tell_me_what_you_see_declares_the_target_opponent() {
+        let parsed = parse(
+            "When this enchantment enters, target opponent may have you draw a card. If they don't, they lose 4 life and you surveil 1.\nWhenever you face a dilemma, you may return this enchantment to its owner's hand. (You face a dilemma as you choose one or more modes for a spell or ability.)",
+            "Tell Me What You See",
+            &["Enchantment"],
+        );
+        let head = first_trigger(&parsed);
+        assert!(!chain_has_unimplemented(head), "REACH: the ETB parses");
+        let (group, _) = super::targeted_causative_head(head);
+        let nodes = chain(head);
+        assert!(nodes.iter().all(|node| node.player_scope.is_none()));
+        assert!(
+            matches!(&*nodes[1].effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController)
+        );
+        assert_eq!(nodes[1].condition, None);
+        assert!(declined(nodes[2]));
+        assert_eq!(nodes[2].sub_link, SubAbilityLink::SequentialSibling);
+        assert!(
+            matches!(&*nodes[2].effect, Effect::LoseLife { target: Some(TargetFilter::DeclaredPlayer { group: g }), .. } if *g == group),
+            "{:?}",
+            nodes[2].effect
+        );
+        assert_eq!(nodes[3].sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(nodes[3].condition, None);
+        assert!(
+            matches!(&*nodes[3].effect, Effect::Surveil { target, .. } if *target == TargetFilter::Controller)
+        );
+    }
+
+    /// Q2 — Bane, Lord of Darkness: the decline body's put is the controller's,
+    /// from the controller's hand (CR 109.5 + CR 400.1). The toughness property
+    /// is a different seam and is not asserted.
+    #[test]
+    fn bane_decline_put_is_from_the_controllers_hand() {
+        let parsed = parse(
+            "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
+            "Bane, Lord of Darkness",
+            &["Creature"],
+        );
+        let head = first_trigger(&parsed);
+        let (_, draw) = super::targeted_causative_head(head);
+        assert!(
+            matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController)
+        );
+        let put = draw.sub_ability.as_deref().expect("decline put");
+        assert!(declined(put));
+        assert!(put.optional, "\"you may put\" is the controller's choice");
+        assert_eq!(put.optional_player, None);
+        assert_hand_origin_bound_to_you(&put.effect);
+    }
+
+    fn assert_hand_origin_bound_to_you(effect: &Effect) {
+        let Effect::ChangeZone {
+            origin: Some(crate::types::zones::Zone::Hand),
+            target: TargetFilter::Typed(tf),
+            ..
+        } = effect
+        else {
+            panic!("expected a hand-origin ChangeZone over a typed filter, got {effect:?}");
+        };
+        assert_eq!(tf.controller, Some(ControllerRef::You), "{tf:?}");
+        assert!(
+            tf.properties.contains(&FilterProp::InZone {
+                zone: crate::types::zones::Zone::Hand
+            }),
+            "{tf:?}"
+        );
+    }
+
+    /// Q3 — Combustible Gearhulk: "that player" in the decline body's second
+    /// chunk is the declared target opponent (CR 608.2c).
+    #[test]
+    fn gearhulk_decline_damage_targets_the_declared_opponent() {
+        let parsed = parse(
+            "First strike\nWhen this creature enters, target opponent may have you draw three cards. If the player doesn't, you mill three cards, then this creature deals damage to that player equal to the total mana value of those cards.",
+            "Combustible Gearhulk",
+            &["Artifact", "Creature"],
+        );
+        let head = parsed
+            .triggers
+            .iter()
+            .find(|trigger| trigger.mode == TriggerMode::ChangesZone)
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("enters trigger");
+        let (group, draw) = super::targeted_causative_head(head);
+        assert!(
+            matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::OriginalController)
+        );
+        let mill = draw.sub_ability.as_deref().expect("decline mill");
+        assert!(declined(mill));
+        assert!(
+            matches!(&*mill.effect, Effect::Mill { target, .. } if *target == TargetFilter::Controller)
+        );
+        let damage = mill.sub_ability.as_deref().expect("decline damage");
+        assert!(declined(damage));
+        assert!(
+            matches!(&*damage.effect, Effect::DealDamage { target: TargetFilter::DeclaredPlayer { group: g }, .. } if *g == group),
+            "{:?}",
+            damage.effect
+        );
+    }
+
+    /// Q5 — Terrapact Intimidator: the controller creates the Landers; the
+    /// decline body counters the source.
+    #[test]
+    fn terrapact_decline_counters_the_source() {
+        let parsed = parse(
+            "When this creature enters, target opponent may have you create two Lander tokens. If they don't, put two +1/+1 counters on this creature. (A Lander token is an artifact with \"{2}, {T}, Sacrifice this token: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle.\")",
+            "Terrapact Intimidator",
+            &["Creature"],
+        );
+        let head = first_trigger(&parsed);
+        let (_, token) = super::targeted_causative_head(head);
+        assert!(matches!(&*token.effect, Effect::Token { name, .. } if name == "Lander"));
+        let counters = token.sub_ability.as_deref().expect("decline counters");
+        assert!(declined(counters));
+        assert!(matches!(
+            &*counters.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ));
+    }
+
+    /// Q6 — Risk Factor: "them" is the declared target opponent, and the
+    /// chain has exactly one player-target slot (the head).
+    #[test]
+    fn risk_factor_them_is_the_declared_opponent() {
+        let parsed = parse(
+            "Target opponent may have Risk Factor deal 4 damage to them. If that player doesn't, you draw three cards.\nJump-start (You may cast this card from your graveyard by discarding a card in addition to paying its other costs. Then exile this card.)",
+            "Risk Factor",
+            &["Instant"],
+        );
+        let head = parsed
+            .abilities
+            .iter()
+            .find(|ability| ability.kind == AbilityKind::Spell)
+            .expect("spell ability");
+        let (group, damage) = super::targeted_causative_head(head);
+        assert!(
+            matches!(&*damage.effect, Effect::DealDamage { target: TargetFilter::DeclaredPlayer { group: g }, .. } if *g == group),
+            "{:?}",
+            damage.effect
+        );
+        let draw = damage.sub_ability.as_deref().expect("decline draw");
+        assert!(declined(draw));
+        assert!(
+            matches!(&*draw.effect, Effect::Draw { target, .. } if *target == TargetFilter::Controller)
+        );
+        assert!(
+            chain(head)
+                .iter()
+                .all(|node| !matches!(node.effect.target_filter(), Some(TargetFilter::Player))),
+            "no any-player target slot"
+        );
+    }
+
+    /// Q7 — the classifier: announced actor vs causative vs neither.
+    #[test]
+    fn classifier_separates_the_two_targeted_forms_from_everything_else() {
+        for announced in [
+            "target opponent may draw a card",
+            "target opponent may sacrifice a nonland, nontoken permanent of their choice",
+        ] {
+            assert_eq!(
+                classify_targeted_opponent_may(announced),
+                Some(TargetedOpponentMay::AnnouncedActor),
+                "{announced}"
+            );
+        }
+        for causative in [
+            "target opponent may have you draw a card",
+            "target opponent may have you create two lander tokens",
+            "target opponent may have ~ deal 4 damage to them",
+        ] {
+            assert_eq!(
+                classify_targeted_opponent_may(causative),
+                Some(TargetedOpponentMay::Causative),
+                "{causative}"
+            );
+        }
+        for other in [
+            "target opponent may exile a card from their hand",
+            "target opponent may have it deal 4 damage to them",
+            "defending player may have you draw a card",
+            "you may have target opponent draw a card",
+            "each opponent may have you draw a card",
+            "target opponent may",
+        ] {
+            assert_eq!(classify_targeted_opponent_may(other), None, "{other}");
+        }
+    }
+
+    /// Q8 — non-interference: the Pattern A "them" binding does not leak to a
+    /// clause with no declared antecedent (Browbeat, Vexing Devil).
+    #[test]
+    fn pattern_a_them_without_declared_antecedent_is_unchanged() {
+        let browbeat = parse(
+            "Any player may have Browbeat deal 5 damage to them. If no one does, target player draws three cards.",
+            "Browbeat",
+            &["Sorcery"],
+        );
+        let vexing = parse(
+            "When this creature enters, any opponent may have it deal 4 damage to them. If a player does, sacrifice this creature.",
+            "Vexing Devil",
+            &["Creature"],
+        );
+        let roots: Vec<&AbilityDefinition> = browbeat
+            .abilities
+            .iter()
+            .chain(vexing.triggers.iter().filter_map(|t| t.execute.as_deref()))
+            .collect();
+        assert_eq!(roots.len(), 2);
+        for root in roots {
+            assert!(!chain_has_unimplemented(root), "REACH");
+            let nodes = chain(root);
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| matches!(&*node.effect, Effect::DealDamage { .. })),
+                "REACH: the damage node parses"
+            );
+            for node in nodes {
+                assert_eq!(node.optional_player, None);
+                assert!(
+                    !matches!(
+                        node.effect.target_filter(),
+                        Some(TargetFilter::DeclaredPlayer { .. })
+                    ),
+                    "{:?}",
+                    node.effect
+                );
+            }
+        }
+    }
+
+    /// Q9 — shape 3 stays on the scoped path (not in this route).
+    #[test]
+    fn shape_three_stays_scoped() {
+        let parsed = parse(
+            "At the beginning of your upkeep, target opponent may exile a card from their graveyard. If that player doesn't, you may draw a card.",
+            "Gravestorm",
+            &["Enchantment"],
+        );
+        let root = first_trigger(&parsed);
+        assert!(!chain_has_unimplemented(root), "REACH");
+        assert_eq!(root.player_scope, Some(PlayerFilter::Opponent));
+        assert!(root.optional);
+    }
+
+    /// Q10 — CR 109.5 + CR 400.1: a "from your hand" origin inside the put
+    /// target span binds the hand's owner whatever property precedes it.
+    #[test]
+    fn put_origin_possessor_binds_the_controllers_hand() {
+        // "Synthetic Berserker" carries Arni Metalbrow's printed text; the real name is not used so the integration fixture generator does not export that (confirmed trigger_wrong) card as an executable row.
+        let fixtures: [(&str, &str, &[&str]); 4] = [
+            ("Synthetic Berserker", "Whenever a creature you control attacks or enters attacking, you may pay {1}{R}. If you do, you may put a creature card with mana value less than that creature's mana value from your hand onto the battlefield tapped and attacking.", &["Creature"]),
+            ("Minn, Wily Illusionist", "Whenever you draw your second card each turn, create a 1/1 blue Illusion creature token with \"This token gets +1/+0 for each other Illusion you control.\"\nWhenever an Illusion you control dies, you may put a permanent card with mana value less than or equal to that creature's power from your hand onto the battlefield.", &["Creature"]),
+            ("Dermoplasm", "Flying\nMorph {2}{U}{U} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, you may put a creature card with a morph ability from your hand onto the battlefield face up. If you do, return this creature to its owner's hand.", &["Creature"]),
+            ("Shadowfax, Lord of Horses", "Horses you control have haste. (They can attack and {T} as soon as they come under your control.)\nWhenever Shadowfax attacks, you may put a creature card with lesser power from your hand onto the battlefield tapped and attacking.", &["Creature"]),
+        ];
+        for (name, text, types) in fixtures {
+            let parsed = parse(text, name, types);
+            let put = parsed
+                .triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref())
+                .flat_map(chain)
+                .find(|node| {
+                    matches!(
+                        &*node.effect,
+                        Effect::ChangeZone {
+                            origin: Some(crate::types::zones::Zone::Hand),
+                            ..
+                        }
+                    )
+                })
+                .unwrap_or_else(|| panic!("REACH: {name} has a hand-origin put"));
+            assert_hand_origin_bound_to_you(&put.effect);
+        }
+    }
+}
+
 #[test]
 fn quoted_perpetual_faces_keep_the_exact_ordered_base_payload() {
     use crate::types::ability_visit::{visit_ability_def, visit_trigger};
@@ -115616,5 +117114,313 @@ fn terminal_roll_die_chain_and_spell_following_table_forward_pending_tracked_set
         ),
         "spell-ability die row must inherit Library origin from pre-roll search: {:#?}",
         results[0].effect
+    );
+}
+
+#[test]
+fn jiang_yanggu_alone_for_each_counter_binds_triggering_source() {
+    use crate::types::ability::{CoAttackerScope, PlayerScope, TriggerCondition};
+    use crate::types::counter::CounterType;
+    use crate::types::triggers::TriggerMode;
+
+    // Verbatim Oracle text from MTGJSON AtomicCards.json (`Jiang Yanggu, Alone`).
+    let oracle = "Menace (This creature can't be blocked except by two or more creatures.)\n\
+        Whenever a creature you control attacks a player alone, discard a card, then draw a card. \
+        Then put a +1/+1 counter on that creature for each card you've discarded this turn.";
+    let parsed = parse_oracle_text(
+        oracle,
+        "Jiang Yanggu, Alone",
+        &["Menace".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Berserker".to_string()],
+    );
+
+    let mut all_nodes = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut all_nodes);
+    assert!(
+        all_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Jiang Yanggu, Alone must parse with zero Effect::Unimplemented: {all_nodes:#?}"
+    );
+
+    assert_eq!(parsed.triggers.len(), 1, "expected exactly 1 trigger");
+    let trigger = &parsed.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::Attacks);
+    // CR 506.6: "attacks a player alone" uses CoAttackerScope::SameAttackTarget.
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }),
+        })
+    );
+
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("trigger must have an execute chain");
+    let effects = collect_chain_effects(execute);
+    assert_eq!(
+        effects.len(),
+        3,
+        "expected Discard -> Draw -> PutCounter chain, got {effects:#?}"
+    );
+    assert!(
+        matches!(effects[0], Effect::Discard { .. }),
+        "expected Discard first, got {:?}",
+        effects[0]
+    );
+    assert!(
+        matches!(effects[1], Effect::Draw { .. }),
+        "expected Draw second, got {:?}",
+        effects[1]
+    );
+    // CR 608.2k + CR 122.1: "on that creature" in a non-self trigger binds
+    // TargetFilter::TriggeringSource rather than ParentTarget.
+    assert!(
+        matches!(
+            effects[2],
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                target: TargetFilter::TriggeringSource,
+            }
+        ),
+        "expected PutCounter(+1/+1, CardsDiscardedThisTurn(Controller), TriggeringSource), got {:?}",
+        effects[2]
+    );
+}
+
+#[test]
+fn for_each_counter_that_creature_preserves_parent_target_outside_non_self_triggers() {
+    use crate::types::counter::CounterType;
+
+    // Verbatim Grave Strength (Sorcery — CR 608.2c spell target anaphor preserves ParentTarget).
+    let grave_strength = parse_oracle_text(
+        "Choose target creature. Mill three cards, then put a +1/+1 counter on that creature for \
+        each creature card in your graveyard. (To mill three cards, put the top three cards of \
+        your library into your graveyard.)",
+        "Grave Strength",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let mut gs_nodes = Vec::new();
+    collect_parsed_roots(&grave_strength, true, &mut gs_nodes);
+    assert!(
+        gs_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Grave Strength must have zero Unimplemented: {gs_nodes:#?}"
+    );
+    let gs_effects = collect_chain_effects(&grave_strength.abilities[0]);
+    assert!(
+        gs_effects.iter().any(|eff| matches!(
+            eff,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref { .. },
+                target: TargetFilter::ParentTarget,
+            }
+        )),
+        "Grave Strength must keep PutCounter.target == ParentTarget, got {gs_effects:#?}"
+    );
+
+    // Verbatim Sacred Boon (Instant creating delayed trigger — CR 608.2c preserves ParentTarget).
+    let sacred_boon = parse_oracle_text(
+        "Prevent the next 3 damage that would be dealt to target creature this turn. At the \
+        beginning of the next end step, put a +0/+1 counter on that creature for each 1 damage \
+        prevented this way.",
+        "Sacred Boon",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let mut sb_nodes = Vec::new();
+    collect_parsed_roots(&sacred_boon, true, &mut sb_nodes);
+    assert!(
+        sb_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Sacred Boon must have zero Unimplemented: {sb_nodes:#?}"
+    );
+    let sb_effects = collect_chain_effects(&sacred_boon.abilities[0]);
+    let delayed_put_counter = sb_effects.iter().find_map(|eff| match eff {
+        Effect::CreateDelayedTrigger { effect, .. } => Some(effect.effect.as_ref()),
+        _ => None,
+    });
+    assert!(
+        matches!(
+            delayed_put_counter,
+            Some(Effect::PutCounter {
+                counter_type: CounterType::PowerToughness {
+                    power: 0,
+                    toughness: 1,
+                },
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::ParentTarget,
+            })
+        ),
+        "Sacred Boon delayed trigger must keep PutCounter.target == ParentTarget, got {delayed_put_counter:#?}"
+    );
+
+    // Verbatim Vigor (Replacement effect — preserves ParentTarget before replacement rewrite to PostReplacementDamageTarget).
+    let vigor = parse_oracle_text(
+        "Trample\n\
+        If damage would be dealt to another creature you control, prevent that damage. Put a \
+        +1/+1 counter on that creature for each 1 damage prevented this way.\n\
+        When Vigor is put into a graveyard from anywhere, shuffle it into its owner's library.",
+        "Vigor",
+        &["Trample".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Incarnation".to_string()],
+    );
+    let mut vigor_nodes = Vec::new();
+    collect_parsed_roots(&vigor, true, &mut vigor_nodes);
+    assert!(
+        vigor_nodes
+            .iter()
+            .all(|node| !matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "Vigor must have zero Unimplemented: {vigor_nodes:#?}"
+    );
+    assert_eq!(vigor.replacements.len(), 1);
+    let vigor_exec = vigor.replacements[0]
+        .execute
+        .as_deref()
+        .expect("Vigor replacement must have execute");
+    assert!(
+        matches!(
+            vigor_exec.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                target: TargetFilter::PostReplacementDamageTarget,
+            }
+        ),
+        "Vigor replacement must keep PutCounter.target == PostReplacementDamageTarget, got {:?}",
+        vigor_exec.effect
+    );
+}
+
+/// Real Cards attribution: No printed card currently combines a non-self
+/// creature trigger with `"put a ... counter on that creature's controller for
+/// each ..."`. Nearest printed cards are **Jiang Yanggu, Alone** (non-self
+/// creature trigger with `"put a +1/+1 counter on that creature for each ..."`,
+/// CR 608.2k) and **Blood Reckoning** / **Solitude** (possessive
+/// `"that creature's controller"`, CR 109.4). Because
+/// `oracle_target::resolve_demonstrative_target` is prefix-consuming and
+/// returns `Some(remainder)`, omitting `.filter(|rem| rem.trim().is_empty())`
+/// in `try_parse_for_each_effect` would drop `"'s controller"` and mis-bind
+/// `TargetFilter::TriggeringSource`.
+#[test]
+fn for_each_counter_demonstrative_requires_empty_remainder_and_precedes_token_binding() {
+    let creature_you_subject = Some(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::You),
+    ));
+
+    // Paired positive reach-guard: bare "that creature" binds TriggeringSource.
+    let mut positive_ctx = ParseContext {
+        subject: creature_you_subject.clone(),
+        ..ParseContext::default()
+    };
+    let positive = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut positive_ctx,
+    )
+    .expect("bare 'that creature' for-each counter clause must parse");
+    assert!(
+        matches!(
+            positive.effect,
+            Effect::PutCounter {
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "expected TriggeringSource for bare 'that creature', got {:?}",
+        positive.effect
+    );
+
+    // Prefix guard (CR 109.4 + CR 608.2k): "that creature's controller" has a
+    // non-empty remainder after "that creature", so it must NOT bind
+    // TriggeringSource and must fall through to ParentTargetController.
+    let mut possessive_ctx = ParseContext {
+        subject: creature_you_subject.clone(),
+        ..ParseContext::default()
+    };
+    let possessive = try_parse_for_each_effect(
+        "put a poison counter on that creature's controller for each card you've discarded this turn",
+        &mut possessive_ctx,
+    )
+    .expect("possessive 'that creature's controller' for-each counter clause must parse");
+    assert!(
+        matches!(
+            possessive.effect,
+            Effect::PutCounter {
+                target: TargetFilter::ParentTargetController,
+                ..
+            }
+        ),
+        "expected ParentTargetController (not TriggeringSource) for 'that creature's controller', got {:?}",
+        possessive.effect
+    );
+
+    // Precedence: resolve_demonstrative_target precedes
+    // counter_anaphor_created_token_binding (matching counter.rs).
+    let mut precedence_ctx = ParseContext {
+        subject: creature_you_subject,
+        token_created_in_chain: true,
+        ..ParseContext::default()
+    };
+    let precedence = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut precedence_ctx,
+    )
+    .expect("demonstrative target with token_created_in_chain must parse");
+    assert!(
+        matches!(
+            precedence.effect,
+            Effect::PutCounter {
+                target: TargetFilter::TriggeringSource,
+                ..
+            }
+        ),
+        "non-self trigger subject must take precedence over token_created_in_chain, got {:?}",
+        precedence.effect
+    );
+
+    // Paired control: when ctx.subject is None and token_created_in_chain is true,
+    // counter_anaphor_created_token_binding still produces LastCreated.
+    let mut token_control_ctx = ParseContext {
+        subject: None,
+        token_created_in_chain: true,
+        ..ParseContext::default()
+    };
+    let token_control = try_parse_for_each_effect(
+        "put a +1/+1 counter on that creature for each card you've discarded this turn",
+        &mut token_control_ctx,
+    )
+    .expect("created-token anaphor control must parse");
+    assert!(
+        matches!(
+            token_control.effect,
+            Effect::PutCounter {
+                target: TargetFilter::LastCreated,
+                ..
+            }
+        ),
+        "with ctx.subject == None and token_created_in_chain == true, expected LastCreated, got {:?}",
+        token_control.effect
     );
 }
