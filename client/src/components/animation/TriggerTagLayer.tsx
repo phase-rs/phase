@@ -233,7 +233,11 @@ export function TriggerTagLayer() {
     lastEvents.current = events;
     if (events.length === 0) return;
     for (const event of events) {
-      if (event.type === "StackResolved") resolvedIds.current.add(event.data.object_id);
+      if (event.type !== "StackResolved") continue;
+      // Older events omitted the outcome and kept the tag visible after landing.
+      if (event.data.outcome === "Resolved" || event.data.outcome === undefined) {
+        resolvedIds.current.add(event.data.object_id);
+      }
     }
     if (typeof document === "undefined" || document.visibilityState === "hidden") return;
 
