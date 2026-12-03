@@ -2,13 +2,14 @@
 //! to a creature you control, create a 1/1 white Human Soldier creature token."
 //!
 //! CR 701.3a + CR 603.2e: an external-attachment trigger with a filtered
-//! attachment (`valid_card`) and a filtered object host (`valid_target`), judged
-//! against the `GameEvent::Attached` attachment and host immediately after the
-//! attach (CR 603.10). The rows follow Siona's printed rulings: the Aura's own
-//! continuous effects (control change, type change, ability loss) already apply
-//! when the trigger is checked; an opponent's Aura, a host an opponent controls,
-//! a player host and a same-host re-attach never trigger; an Aura that enters
-//! attached (spell, return, token) or moves onto a creature you control does.
+//! attachment (`valid_card`) and a filtered object host (`valid_target`). No row
+//! has a later instruction that changes the Aura or its host between the attach
+//! and the trigger scan (CR 603.10). The rows follow Siona's printed rulings: the
+//! Aura's own continuous effects (control change, type change, ability loss)
+//! already apply when the trigger is checked; an opponent's Aura, a host an
+//! opponent controls, a player host and a same-host re-attach never trigger; an
+//! Aura that enters attached (spell, return, token) or moves onto a creature you
+//! control does.
 
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -696,15 +697,35 @@ fn siona_etb_choosing_nothing_bottoms_all_seven() {
     }
 }
 
-/// S14 sibling: with no Aura among the top seven, nothing is selectable.
+/// S14 sibling: with no Aura among the top seven nothing is selectable, and all
+/// seven go to the bottom, below the formerly-lower cards.
 #[test]
-fn siona_etb_without_an_aura_offers_nothing() {
-    let (runner, _filler, _below) = cast_siona_over_stacked_library(false);
-    match &runner.state().waiting_for {
-        WaitingFor::DigChoice {
-            selectable_cards, ..
-        } => assert!(selectable_cards.is_empty(), "no Aura: nothing selectable"),
-        WaitingFor::Priority { .. } => {}
-        other => panic!("expected DigChoice or a settled game, got {other:?}"),
-    }
+fn siona_etb_without_an_aura_bottoms_all_seven() {
+    let (mut runner, _filler, below) = cast_siona_over_stacked_library(false);
+    let WaitingFor::DigChoice {
+        cards,
+        selectable_cards,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Siona's DigChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 7);
+    assert!(selectable_cards.is_empty(), "no Aura: nothing selectable");
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("take nothing");
+    runner.advance_until_stack_empty();
+
+    assert_settled(&runner);
+    assert!(
+        runner.state().players[0].hand.is_empty(),
+        "no card was taken"
+    );
+    let library = library(&runner);
+    assert_eq!(library.len(), 10);
+    assert_eq!(library[..3], below[..], "the cards below now sit on top");
 }

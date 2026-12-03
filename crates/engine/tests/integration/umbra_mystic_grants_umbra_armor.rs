@@ -250,19 +250,31 @@ fn two_armored_auras_prompt_their_hosts_controller_and_destroy_one() {
         );
     };
     assert_eq!(player, P0, "the enchanted creature's controller chooses");
-    assert_eq!(candidates.len(), 2);
+    let sources: Vec<ObjectId> = candidates.iter().map(|c| c.source_id).collect();
+    assert_eq!(sources.len(), 2);
+    assert!(
+        sources.contains(&mine) && sources.contains(&theirs),
+        "both Auras are offered, got {sources:?}"
+    );
+    // The second option, so always applying the first one fails the test.
+    let (kept, chosen) = (sources[0], sources[1]);
     runner
-        .act(GameAction::ChooseReplacement { index: 0 })
+        .act(GameAction::ChooseReplacement { index: 1 })
         .expect("choose an Aura to destroy");
     runner.advance_until_stack_empty();
 
     assert_settled(&runner);
     assert_eq!(zone(&runner, bears), Zone::Battlefield);
-    let destroyed = [mine, theirs]
-        .iter()
-        .filter(|&&aura| zone(&runner, aura) == Zone::Graveyard)
-        .count();
-    assert_eq!(destroyed, 1, "exactly one Aura is destroyed");
+    assert_eq!(
+        zone(&runner, chosen),
+        Zone::Graveyard,
+        "the chosen Aura is destroyed"
+    );
+    assert_eq!(
+        zone(&runner, kept),
+        Zone::Battlefield,
+        "the other Aura stays"
+    );
 }
 
 /// M5 (ruling 3): an Umbra that already has umbra armor gains a redundant

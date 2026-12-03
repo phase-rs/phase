@@ -4281,9 +4281,10 @@ pub(super) fn match_exiled(
 /// (`valid_card`) with the host it is attached to (`valid_target`).
 ///
 /// A trigger whose subject is not its own source ("Whenever an Aura you control
-/// becomes attached to a creature you control") must declare a host filter; it
-/// is judged against the event's attachment and host as they exist immediately
-/// after the attach (CR 603.10).
+/// becomes attached to a creature you control") must declare a host filter. Both
+/// filters are evaluated on the state the trigger scan passes in. CR 603.10 reads
+/// the objects immediately after the attach; when more instructions of the same
+/// resolution run before the scan, they can change the answer.
 pub(super) fn match_attached(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -8878,9 +8879,23 @@ mod tests {
             "an external Aura attaching to a matching object host must fire"
         );
 
-        state.objects.get_mut(&aura).unwrap().attached_to = Some(AttachTarget::Player(PlayerId(0)));
+        let curse = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Curse of the Pierced Heart".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&curse).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types
+                .subtypes
+                .extend(["Aura".to_string(), "Curse".to_string()]);
+            obj.attached_to = Some(AttachTarget::Player(PlayerId(0)));
+        }
         let player_event = GameEvent::Attached {
-            attachment_id: aura,
+            attachment_id: curse,
             target: TargetRef::Player(PlayerId(0)),
         };
         assert!(
@@ -8890,6 +8905,7 @@ mod tests {
 
         // Reach guard: a player-compatible host filter does match the same
         // player-host event, so the rejection above is the object-host check.
+        // Synthetic filter: no printed attach trigger names a player host.
         trigger.valid_target = Some(TargetFilter::Typed(
             TypedFilter::default().controller(ControllerRef::You),
         ));
