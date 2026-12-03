@@ -382,6 +382,7 @@ async function loadBoard(page: Page) {
   });
 
   await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language: "en", battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
       animationSpeedMultiplier: 0, showOwnerPrintings: true, nativeEngineEnabled: false, priorityPassingMode: "FullControl",
@@ -423,17 +424,32 @@ async function loadBoard(page: Page) {
   await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  return await Promise.all(cards.map(async (card, index) => {
-    const image = page.locator(`[data-object-id="${index + 10}"]`).getByRole("img", { name: card.name, exact: true });
-    await expect(image).toBeVisible();
-    await expect.poll(() => image.evaluate((node) => {
-      const img = node as HTMLImageElement;
-      return img.complete && img.naturalWidth > 0 ? img.currentSrc.replace("/small/", "/normal/") : "";
-    })).toBe(imageUrl(card));
-    const overlay = image.locator("xpath=following-sibling::*[1]");
-    await expect(overlay).toHaveAttribute("data-card-foil", card.recipe);
-    return overlay;
-  }));
+}
+
+function boardImage(page: Page, index: number) {
+  return page.locator(`[data-object-id="${index + 10}"]`).getByRole("img", { name: cards[index].name, exact: true });
+}
+
+async function expectExactImage(image: Locator, card: typeof cards[number]) {
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((node: HTMLImageElement) =>
+    node.complete && node.naturalWidth > 0 ? node.currentSrc.replace("/small/", "/normal/") : "",
+  )).toBe(imageUrl(card));
+}
+
+function foilOverlay(image: Locator) {
+  return image.locator("xpath=following-sibling::*[1][@data-card-foil]");
+}
+
+async function openFoilSettings(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  return {
+    checkbox: settings.getByRole("checkbox", { name: "Show foil effects", exact: true }),
+    close: settings.getByRole("button", { name: "Close Settings", exact: true }),
+  };
 }
 
 async function sample(overlay: Locator, selectors: readonly string[]) {
@@ -485,7 +501,14 @@ async function sampleKnownPhases(overlay: Locator, [selector, property]: NonNull
 
 test("exact foil recipes paint at a fixed phase under reduced motion and advance in moving mode", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const overlays = await loadBoard(page);
+  await loadBoard(page);
+  const overlays = await Promise.all(cards.map(async (card, index) => {
+    const image = boardImage(page, index);
+    await expectExactImage(image, card);
+    const overlay = foilOverlay(image);
+    await expect(overlay).toHaveAttribute("data-card-foil", card.recipe);
+    return overlay;
+  }));
   for (const [index, card] of cards.entries()) {
     const overlay = overlays[index];
     await expect(overlay).toHaveAttribute("data-foil-motion", "static");
@@ -569,4 +592,66 @@ test("exact foil recipes paint at a fixed phase under reduced motion and advance
     const { first, later } = await sample(overlay, [selector]);
     expect(later.layers[0][property], selector).not.toBe(first.layers[0][property]);
   }
+});
+
+test("Visual foil opt-out survives reload and toggles both sides without replacing the exact images", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await loadBoard(page);
+  const visible = [0, cards.findIndex(({ recipe }) => recipe === "ripple")].map((index) => {
+    const image = boardImage(page, index);
+    return { card: cards[index], image, overlay: foilOverlay(image) };
+  });
+  const expectPaint = async () => {
+    for (const { card, image, overlay } of visible) {
+      await expectExactImage(image, card);
+      await expect(overlay).toHaveAttribute("data-card-foil", card.recipe);
+      await expect(overlay).toHaveAttribute("data-foil-motion", "static");
+      const layer = overlay.locator(`.foil-${card.layers[0]}`);
+      await expect(layer).toBeVisible();
+      expect(await layer.evaluate((node) => Number(getComputedStyle(node).opacity))).toBeGreaterThan(0);
+    }
+  };
+  const expectPlain = async () => {
+    for (const { card, image, overlay } of visible) {
+      await expectExactImage(image, card);
+      await expect(overlay).toHaveCount(0);
+    }
+  };
+
+  await expectPaint();
+  const originalImages = await Promise.all(visible.map(({ image }) => image.elementHandle()));
+  const expectSameImages = async (originals: typeof originalImages) => {
+    for (const [index, { image }] of visible.entries()) {
+      expect(await image.evaluate((node, original) => node === original, originals[index])).toBe(true);
+    }
+  };
+  const initial = await openFoilSettings(page);
+  await expect(initial.checkbox).toBeChecked();
+  await initial.checkbox.uncheck();
+  await initial.close.click();
+  await expectPlain();
+  await expectSameImages(originalImages);
+
+  const enable = await openFoilSettings(page);
+  await enable.checkbox.check();
+  await enable.close.click();
+  await expectPaint();
+  await expectSameImages(originalImages);
+
+  const disable = await openFoilSettings(page);
+  await disable.checkbox.uncheck();
+  await disable.close.click();
+  await expectPlain();
+
+  await page.reload();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await expectPlain();
+
+  const reloadedImages = await Promise.all(visible.map(({ image }) => image.elementHandle()));
+  const persisted = await openFoilSettings(page);
+  await expect(persisted.checkbox).not.toBeChecked();
+  await persisted.checkbox.check();
+  await persisted.close.click();
+  await expectPaint();
+  await expectSameImages(reloadedImages);
 });

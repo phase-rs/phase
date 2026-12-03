@@ -5,6 +5,7 @@ import {
 import type { MotionValue } from "framer-motion";
 import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
 import { displayFinish } from "../../../services/cardImageLookup.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { cardImageRungs, getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
 import "./cardFoil.css";
 import "./cardFoilAdditional.css";
@@ -70,8 +71,9 @@ type ImageProps = ComponentPropsWithoutRef<"img"> & {
 
 /** Wrap the observation lifecycle around the original image and keep its layout intact. */
 export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, ...image }: ImageProps) {
+  const overlayEnabled = usePreferencesStore((state) => !!ownerFace && !foilHidden && state.showFoilEffects);
   if (!ownerFace) return <img {...image} />;
-  const finish = foilHidden ? undefined : displayFinish(ownerFace.printing);
+  const finish = displayFinish(ownerFace.printing);
   const { source } = ownerFace;
   const asset = source.kind === "installed" ? [source.packId, source.catalogRoot, source.assetKey] : source.kind;
   const generation = JSON.stringify([
@@ -79,7 +81,15 @@ export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, .
     asset, image.src, image.srcSet,
   ]);
   return (
-    <ObservedFace key={generation} image={image} finish={finish} source={source} objectId={foilObjectId} tilt={foilTilt} />
+    <ObservedFace
+      key={generation}
+      image={image}
+      finish={finish}
+      overlayEnabled={overlayEnabled}
+      source={source}
+      objectId={foilObjectId}
+      tilt={foilTilt}
+    />
   );
 }
 
@@ -192,9 +202,10 @@ function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
   overlay.style.setProperty("--foil-width", overlay.style.width);
 }
 
-function ObservedFace({ image, finish, source, objectId, tilt }: {
+function ObservedFace({ image, finish, overlayEnabled, source, objectId, tilt }: {
   image: ComponentPropsWithoutRef<"img">;
   finish: Finish;
+  overlayEnabled: boolean;
   source: OwnerImageFace["source"];
   objectId?: number;
   tilt?: CardFoilTilt;
@@ -202,6 +213,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
   const imageRef = useRef<HTMLImageElement>(null);
   const overlayRef = useRef<HTMLSpanElement>(null);
   const observer = useRef<(event?: "load" | "error") => boolean>(() => true);
+  const paintRevision = useRef(0);
   const [paint, setPaint] = useState<{ finish: Finish; url: string; revision: number }>();
   const moving = useContext(FoilClock);
   const slot = useId();
@@ -224,7 +236,6 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     const allowed = new Set([src, small, normal]
       .map((url) => url && normalize(url, node)).filter(Boolean));
     let retired = false;
-    let revision = 0;
     let lastUrl = "";
     let lastComplete = false;
     let failedUrl = "";
@@ -246,23 +257,25 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
       if (event === "error") failedUrl = url || normalize(src, node);
       if (event === "load" && complete) failedUrl = "";
       const ready = complete && allowed.has(url) && failedUrl !== url;
+      // Keep image event validation active without publishing foil paint.
+      if (!overlayEnabled) return event !== "load" || ready;
       if (lastUrl === url && lastComplete === ready) return event !== "load" || ready;
       lastUrl = url;
       lastComplete = ready;
-      const observed = ++revision;
+      const observed = ++paintRevision.current;
       // A still-committed overlay must disappear before the error handler
       // advances its source, and while a replacement is decoding.
       if (overlayRef.current) overlayRef.current.style.display = "none";
       setPaint(undefined);
       if (!ready) return event !== "load";
       const publish = () => {
-        if (retired || imageRef.current !== node || observed !== revision) return;
+        if (retired || imageRef.current !== node || observed !== paintRevision.current) return;
         const live = read();
         if (live.complete && live.url === url && failedUrl !== url) setPaint({ finish, url, revision: observed });
       };
       if (typeof node.decode === "function") {
         void node.decode().then(publish, () => {
-          if (observed === revision) lastComplete = false;
+          if (observed === paintRevision.current) lastComplete = false;
         });
       } else {
         publish();
@@ -271,6 +284,12 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     };
 
     observer.current = observe;
+    const retire = () => {
+      retired = true;
+      observer.current = () => false;
+    };
+    if (!overlayEnabled) return retire;
+
     const reconcile = () => {
       observe();
       if (overlayRef.current) alignOverlay(node, overlayRef.current);
@@ -285,18 +304,17 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     node.addEventListener("transitionend", reconcile);
     reconcile();
     return () => {
-      retired = true;
-      observer.current = () => false;
+      retire();
       resize?.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize", reconcile);
       visualViewport?.removeEventListener("resize", reconcile);
       node.removeEventListener("transitionend", reconcile);
     };
-  }, [finish, exactSrc, src, srcSet, small, normal]);
+  }, [finish, overlayEnabled, exactSrc, src, srcSet, small, normal]);
 
   const recipe = foilRecipe(finish);
-  const visible = finish !== undefined && paint?.finish === finish;
+  const visible = overlayEnabled && finish !== undefined && paint?.finish === finish;
   const tiltX = tilt?.x;
   const tiltY = tilt?.y;
   useLayoutEffect(() => {

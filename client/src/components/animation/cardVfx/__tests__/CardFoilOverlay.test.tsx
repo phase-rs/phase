@@ -3,11 +3,12 @@ import { resolve } from "node:path";
 import { StrictMode } from "react";
 import { createPortal } from "react-dom";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { motionValue } from "framer-motion";
 import type { CardPrinting } from "../../../../adapter/types.ts";
 import type { OwnerImageFace } from "../../../../hooks/useCardImage.ts";
 import { getCardImageSrcSetProps } from "../../../card/cardImageSrcSet.ts";
+import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { CardFoilClockProvider, CardFoilImage } from "../CardFoilOverlay.tsx";
 
 const stylesheet = readFileSync(resolve(__dirname, "../cardFoil.css"), "utf8");
@@ -503,4 +504,123 @@ it("checks the complete selected rung and retires pending decode when it changes
   fireEvent.load(image);
   await act(async () => decodes[2]());
   expect(finishOf(image)).toBe("standard");
+});
+
+describe("viewer foil preference", () => {
+  const setFoil = (enabled: boolean) =>
+    act(() => usePreferencesStore.getState().setShowFoilEffects(enabled));
+
+  it("keeps filtering replaced image events and forwards the live failure while foil is off", async () => {
+    const { src } = witness.source;
+    const small = src.replace("/normal/", "/small/");
+    const onError = vi.fn();
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    render(<CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+      alt="Eternal Witness" onError={onError} />);
+    const image = screen.getByRole("img", { name: "Eternal Witness" });
+    await act(async () => {
+      imageState(image, small);
+      fireEvent.load(image);
+    });
+    expect(finishOf(image)).toBe("standard");
+
+    try {
+      setFoil(false);
+      expect(finishOf(image)).toBeNull();
+      imageState(image, src, false);
+      fireEvent.error(image);
+      imageState(image, src);
+      fireEvent.error(image);
+      expect(onError).not.toHaveBeenCalled();
+
+      imageState(image, src, false);
+      Object.defineProperty(image, "complete", { value: true });
+      fireEvent.error(image);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "error" }));
+      expect(finishOf(image)).toBeNull();
+    } finally {
+      setFoil(true);
+    }
+  });
+
+  it("releases foil work and recovers cached paint on the same image without a load", async () => {
+    const { src } = witness.source;
+    const small = src.replace("/normal/", "/small/");
+    const decodes: Array<() => void> = [];
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(
+      () => new Promise<void>((resolve) => decodes.push(resolve)),
+    );
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const requestFrame = vi.fn(() => 1);
+    const cancelFrame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
+    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+    const disconnectResize = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      disconnect = disconnectResize;
+    });
+    const disconnectMutations = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const onLoad = vi.fn();
+    const x = motionValue(0);
+    const y = motionValue(0);
+    const stopTilt = vi.fn();
+    vi.spyOn(x, "on").mockReturnValue(stopTilt);
+    vi.spyOn(y, "on").mockReturnValue(stopTilt);
+    const { rerender } = render(
+      <CardFoilClockProvider>
+        <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+          alt="Eternal Witness" onLoad={onLoad} foilTilt={{ x, y }} />
+        <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness} alt="Second Eternal Witness" />
+      </CardFoilClockProvider>,
+    );
+    const image = screen.getByRole<HTMLImageElement>("img", { name: "Eternal Witness" });
+    const pendingImage = screen.getByRole<HTMLImageElement>("img", { name: "Second Eternal Witness" });
+    imageState(image, src);
+    fireEvent.load(image);
+    await act(async () => decodes[0]());
+    expect(finishOf(image)).toBe("standard");
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+
+    imageState(pendingImage, small);
+    fireEvent.load(pendingImage);
+    expect(decode).toHaveBeenCalledTimes(2);
+
+    try {
+      setFoil(false);
+      expect(finishOf(image)).toBeNull();
+      expect(cancelFrame).toHaveBeenCalledWith(1);
+      expect(stopTilt).toHaveBeenCalledTimes(2);
+      expect(disconnectResize).toHaveBeenCalledTimes(2);
+      expect(disconnectMutations).toHaveBeenCalledTimes(2);
+
+      await act(async () => decodes[1]());
+      expect(finishOf(pendingImage)).toBeNull();
+      onLoad.mockClear();
+      fireEvent.load(image);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+      expect(decode).toHaveBeenCalledTimes(2);
+      expect(image.currentSrc).toBe(src);
+
+      setFoil(true);
+      expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(image);
+      expect(decode).toHaveBeenCalledTimes(4);
+      await act(async () => { decodes[2](); decodes[3](); });
+      expect(finishOf(image)).toBe("standard");
+      expect(finishOf(pendingImage)).toBe("standard");
+      expect(image.currentSrc).toBe(src);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <CardFoilClockProvider>
+          <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+            alt="Eternal Witness" foilHidden />
+        </CardFoilClockProvider>,
+      );
+      expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(image);
+      expect(finishOf(image)).toBeNull();
+    } finally {
+      setFoil(true);
+    }
+  });
 });
