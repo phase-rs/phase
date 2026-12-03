@@ -10836,6 +10836,52 @@ fn stored_entrant_superseded_by_projection(
     liminal_entry_ref(event) == Some(source) && state.liminal_entries.contains_key(&source)
 }
 
+/// CR 614.12 + CR 712.14a: the entrant of a transformed battlefield entry as it
+/// would exist on the battlefield — back face up, transformed, in
+/// `Zone::Battlefield`, under the controller the entry installs. `None` unless
+/// `event` is a transformed entry of a stored object that is front face up now
+/// (the [`transformed_entry_entrant`] guard, applied whole). Pure: the stored
+/// object is untouched. The single derivation behind both the staged
+/// `TransformedEntry` projection ([`stage_transformed_entry_projection`])
+/// and the cheap first read of the Aura-host consult's entrant view
+/// (`zone_pipeline::aura_entry_view`, both consult branches), which runs
+/// after the staged projection has been released.
+pub(crate) fn transformed_entry_view(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> Option<GameObject> {
+    let entrant = transformed_entry_entrant(state, event)?;
+    let controller_override = match event {
+        ProposedEvent::ZoneChange {
+            controller_override,
+            ..
+        } => *controller_override,
+        _ => unreachable!("transformed_entry_entrant only returns Some for a ZoneChange"),
+    };
+
+    let mut projected = state.objects.get(&entrant)?.clone();
+    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
+    // characteristics through the single symmetric face-swap authority,
+    // which also preserves the stored slot's `layout_kind` — the same call
+    // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
+    crate::game::printed_cards::swap_object_faces(&mut projected);
+    projected.transformed = true;
+    // CR 614.12: replacement effects check "the permanent as it would exist
+    // on the battlefield", so the projection IS that entering object — in
+    // `Zone::Battlefield`, as `reserve_liminal_token_object` stages a
+    // liminal token — and every `controller_or_owner()` reader
+    // (`replacement_source_player`) answers its controller, not the
+    // CR 108.4a owner fallback of the zone it is leaving.
+    // CR 110.2 + CR 110.2a + CR 110.2b: that controller mirrors delivery
+    // exactly — `GameObject::reset_for_battlefield_entry` resets it to the
+    // owner and `zones::apply_battlefield_entry_controller_override` installs
+    // the event's override (always `Some(caster)` on the cast route).
+    // allow-raw-zone: sets the zone of a detached projection clone staged in `liminal_entries`; the stored object and zone containers are untouched, so no zone change occurs (CR 614.12).
+    projected.zone = Zone::Battlefield;
+    projected.controller = controller_override.unwrap_or(projected.owner);
+    Some(projected)
+}
+
 /// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: stage the
 /// back-face projection for a transformed battlefield entry so the
 /// replacement pipeline consults the face the permanent will have on the
@@ -10872,36 +10918,14 @@ fn stage_transformed_entry_projection(
         }
     }
 
-    let entrant = transformed_entry_entrant(state, event)?;
-    let (controller_override, enters_attacking) = match event {
+    let projected = transformed_entry_view(state, event)?;
+    let entrant = projected.id;
+    let enters_attacking = match event {
         ProposedEvent::ZoneChange {
-            controller_override,
-            enters_attacking,
-            ..
-        } => (*controller_override, *enters_attacking),
-        _ => unreachable!("transformed_entry_entrant only returns Some for a ZoneChange"),
+            enters_attacking, ..
+        } => *enters_attacking,
+        _ => unreachable!("transformed_entry_view only returns Some for a ZoneChange"),
     };
-
-    let mut projected = state.objects.get(&entrant)?.clone();
-    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
-    // characteristics through the single symmetric face-swap authority,
-    // which also preserves the stored slot's `layout_kind` — the same call
-    // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
-    crate::game::printed_cards::swap_object_faces(&mut projected);
-    projected.transformed = true;
-    // CR 614.12: replacement effects check "the permanent as it would exist
-    // on the battlefield", so the projection IS that entering object — in
-    // `Zone::Battlefield`, as `reserve_liminal_token_object` stages a
-    // liminal token — and every `controller_or_owner()` reader
-    // (`replacement_source_player`) answers its controller, not the
-    // CR 108.4a owner fallback of the zone it is leaving.
-    // CR 110.2 + CR 110.2a + CR 110.2b: that controller mirrors delivery
-    // exactly — `GameObject::reset_for_battlefield_entry` resets it to the
-    // owner and `zones::apply_battlefield_entry_controller_override` installs
-    // the event's override (always `Some(caster)` on the cast route).
-    // allow-raw-zone: sets the zone of a detached projection clone staged in `liminal_entries`; the stored object and zone containers are untouched, so no zone change occurs (CR 614.12).
-    projected.zone = Zone::Battlefield;
-    projected.controller = controller_override.unwrap_or(projected.owner);
     let name = projected.name.clone();
     let controller = projected.controller;
 
@@ -21047,6 +21071,98 @@ fn resume_pending_replacement(
 
 #[cfg(test)]
 mod tests {
+    /// CR 614.12 + CR 712.14a: Radiant Grace // Radiant Restraints. Front
+    /// (Enchantment - Aura): "Enchant creature / Enchanted creature gets +1/+0
+    /// and has vigilance. / When enchanted creature dies, return this card to
+    /// the battlefield transformed under your control attached to target
+    /// opponent."; back (Enchantment - Aura Curse): "Enchant player /
+    /// Creatures enchanted player controls enter tapped." The view of its
+    /// transformed entry is the permanent as it would exist on the
+    /// battlefield: the back face's "Enchant player", not the front's
+    /// "Enchant creature". BUILDER-level row: it does not run the consult.
+    #[test]
+    fn radiant_grace_transformed_entry_view_carries_back_face_enchant_filter() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::TargetFilter;
+        use crate::types::keywords::Keyword;
+        use crate::types::proposed_event::ProposedEvent;
+        use crate::types::zones::Zone;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let grace = scenario.add_real_card(P0, "Radiant Grace", Zone::Graveyard, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+        let state = &scenario.state;
+        let enchant_filters = |obj: &super::GameObject| -> Vec<TargetFilter> {
+            obj.keywords
+                .iter()
+                .filter_map(|keyword| match keyword {
+                    Keyword::Enchant(filter) => Some(filter.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let transformed_entry = |object_id, controller_override| {
+            let mut event =
+                ProposedEvent::zone_change(object_id, Zone::Graveyard, Zone::Battlefield, None);
+            if let ProposedEvent::ZoneChange {
+                enter_transformed,
+                controller_override: event_override,
+                ..
+            } = &mut event
+            {
+                *enter_transformed = true;
+                *event_override = controller_override;
+            }
+            event
+        };
+
+        // Reach guard: the stored object is the front face, so a swap is
+        // observable.
+        let stored = &state.objects[&grace];
+        assert!(stored.back_face.is_some(), "the real double-faced card");
+        assert!(
+            matches!(enchant_filters(stored).as_slice(), [TargetFilter::Typed(_)]),
+            "the stored front face enchants a creature; got {:?}",
+            enchant_filters(stored)
+        );
+
+        let view = super::transformed_entry_view(state, &transformed_entry(grace, Some(P1)))
+            .expect("a transformed entry of a front-face-up DFC has a view");
+        assert_eq!(view.name, "Radiant Restraints");
+        assert_eq!(
+            enchant_filters(&view),
+            vec![TargetFilter::Player],
+            "the view carries the back face's Enchant filter"
+        );
+        assert!(view.transformed, "CR 712.14a: it enters transformed");
+        assert_eq!(view.zone, Zone::Battlefield);
+        assert_eq!(
+            view.controller, P1,
+            "CR 110.2a: the entry's controller override"
+        );
+
+        let owned = super::transformed_entry_view(state, &transformed_entry(grace, None))
+            .expect("view without an override");
+        assert_eq!(owned.controller, P0, "no override: its owner");
+
+        // The stored object is untouched.
+        let stored = &state.objects[&grace];
+        assert_eq!(stored.name, "Radiant Grace");
+        assert!(!stored.transformed);
+        assert!(matches!(
+            enchant_filters(stored).as_slice(),
+            [TargetFilter::Typed(_)]
+        ));
+
+        // Hostile: a card with no back face has no transformed view, and an
+        // untransformed entry of the DFC has none either.
+        assert!(super::transformed_entry_view(state, &transformed_entry(bears, None)).is_none());
+        let plain = ProposedEvent::zone_change(grace, Zone::Graveyard, Zone::Battlefield, None);
+        assert!(super::transformed_entry_view(state, &plain).is_none());
+    }
+
     #[test]
     fn entry_counter_quantity_choice_dependencies_are_structural() {
         use crate::types::ability::{

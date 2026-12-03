@@ -11063,8 +11063,12 @@ pub(super) fn parse_put_ast(
         }
     }
 
-    if let Some((effect, choice_count, enters_under)) =
-        super::try_parse_put_zone_change_parts(lower, text, ctx)
+    if let Some(super::PutZoneChangeParts {
+        effect,
+        choice_count,
+        enters_under,
+        attach_host,
+    }) = super::try_parse_put_zone_change_parts(lower, text, ctx)
     {
         // CR 110.2a: the control clause is bound by the seam that owns the
         // destination text and returned alongside the `Effect`, so the AST
@@ -11160,6 +11164,7 @@ pub(super) fn parse_put_ast(
                     up_to,
                     choice_count: choice_count.map(Box::new),
                     enter_with_counters,
+                    attach_host,
                 })
             }
             _ => None,
@@ -11272,7 +11277,15 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             up_to,
             choice_count: _,
             enter_with_counters,
+            attach_host,
         } => {
+            // CR 303.4i: a host is installed as an `Attach` sub by
+            // `lower_imperative_family_ast`, the only producer of this AST's
+            // lowering, which intercepts every `attach_host: Some(_)` first.
+            debug_assert!(
+                attach_host.is_none(),
+                "put attach host must be lowered by lower_imperative_family_ast"
+            );
             // CR 110.2a: fail closed. This lowering receives NO text, which
             // is exactly why `EntersUnderSpec::UnboundAnaphor` carries the
             // possessor — the printed clause is recoverable here without a
@@ -19286,6 +19299,63 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         // Intercepted here (rather than in lower_zone_counter_ast which returns
         // a bare Effect) because the chain requires a sub_ability linkage that
         // only ParsedEffectClause can express.
+        // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield attached
+        // to it" inside a per-member iteration (Liberated Livestock). The bare
+        // `Effect` lowering cannot carry the Attach sub — nest it here exactly
+        // as the `ReturnToBattlefield { attach_host: Some(_) }` arm does, so
+        // assembly forwards the moved object into the `Attach`.
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin,
+            destination,
+            target,
+            enters_under,
+            enter_tapped,
+            enter_transformed,
+            enters_attacking,
+            up_to,
+            choice_count,
+            enter_with_counters,
+            attach_host: Some(host),
+        }) => {
+            // CR 110.2a: fail closed before the attachment is installed; an
+            // executable Attach beneath an honest gap would attach a permanent
+            // that never entered the battlefield.
+            if let Some(p) = enters_under.unbound_possessor() {
+                return parsed_clause(Effect::unimplemented(
+                    "change_zone_enters_under_anaphor",
+                    p.printed_clause(),
+                ));
+            }
+            let multi_target = choice_count.as_deref().cloned();
+            let mut clause = parsed_clause(lower_put_ast(PutImperativeAst::ZoneChange {
+                origin,
+                destination,
+                target,
+                enters_under,
+                enter_tapped,
+                enter_transformed,
+                enters_attacking,
+                up_to,
+                choice_count,
+                enter_with_counters,
+                attach_host: None,
+            }));
+            clause.multi_target = multi_target;
+            // CR 701.3a: the moved object is SelfRef; the host is the iterated
+            // member captured on the IR.
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: host,
+                    // The attachment is the moved object; only the host is chosen.
+                    selection: AttachSelection::AtResolution {
+                        count: AttachCardinality::One,
+                    },
+                },
+            )));
+            clause
+        }
         ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
             origin,
             destination,
@@ -19297,6 +19367,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             up_to,
             choice_count: Some(choice_count),
             enter_with_counters,
+            attach_host: None,
         }) => {
             let effect = lower_put_ast(PutImperativeAst::ZoneChange {
                 origin,
@@ -19309,6 +19380,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 up_to,
                 choice_count: Some(choice_count.clone()),
                 enter_with_counters,
+                attach_host: None,
             });
             let mut clause = parsed_clause(effect);
             clause.multi_target = Some(*choice_count);
@@ -36220,5 +36292,60 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&opponent_scope),
             "a controller-only Typed is a player read"
         );
+    }
+}
+
+#[cfg(test)]
+mod put_attach_host_lowering_tests {
+    use super::*;
+    use crate::types::ability::{AttachCardinality, AttachSelection};
+
+    fn counted_put(attach_host: Option<TargetFilter>) -> ImperativeFamilyAst {
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::Typed(TypedFilter::default()),
+            enters_under: EntersUnderSpec::Default,
+            enter_tapped: false,
+            enter_transformed: false,
+            enters_attacking: false,
+            up_to: true,
+            choice_count: Some(Box::new(MultiTargetSpec::fixed(0, 2))),
+            enter_with_counters: Vec::new(),
+            attach_host,
+        })
+    }
+
+    /// CR 303.4i + CR 608.2c: a counted put with the member host keeps
+    /// its resolution-choice cardinality AND gains the `Attach` sub. The host
+    /// arm intercepts every `attach_host: Some(_)` whatever its
+    /// `choice_count`, so dropping `multi_target` would lower a counted put as
+    /// a single pick. Synthetic: no printed card has a counted put onto an
+    /// iteration member; the nearest printed card is Stormkeld Curator ("you
+    /// may put any number of Aura cards from your graveyard and/or hand onto
+    /// the battlefield attached to it"), a counted put with a self host.
+    #[test]
+    fn counted_put_with_member_host_keeps_multi_target_and_attach() {
+        let hosted = lower_imperative_family_clause(counted_put(Some(TargetFilter::ParentTarget)));
+        assert_eq!(hosted.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        let attach = hosted.sub_ability.as_deref().expect("the Attach sub");
+        assert_eq!(
+            *attach.effect,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One,
+                },
+            }
+        );
+        assert!(matches!(hosted.effect, Effect::ChangeZone { .. }));
+
+        // Reach guard: the same AST without a host takes the counted arm,
+        // keeping `multi_target` with no sub.
+        let bare = lower_imperative_family_clause(counted_put(None));
+        assert_eq!(bare.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        assert!(bare.sub_ability.is_none());
+        assert!(matches!(bare.effect, Effect::ChangeZone { .. }));
     }
 }

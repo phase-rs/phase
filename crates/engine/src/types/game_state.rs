@@ -4319,6 +4319,10 @@ pub struct PendingContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_kind: Option<EffectKind>,
     /// CR 303.4f: Attach host captured before SearchChoice overwrites parent targets.
+    /// CR 303.4i: also the specified host of a paused untargeted pick, parked on
+    /// the pick's own record (`effects::resolve_chain_body`) and taken
+    /// once at its `EffectZoneChoice` answer
+    /// (`change_zone::take_paused_pick_attach_host`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_attach_host: Option<AttachTarget>,
     /// CR 608.2: The resolving ability's trigger-event context, snapshotted at

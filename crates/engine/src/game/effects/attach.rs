@@ -2354,6 +2354,17 @@ fn can_move_attachment_to_object(
             crate::game::sba::is_valid_attachment_target(state, attachment_id, target_id)
         }
         AttachmentAuthority::Projected(projection) => {
+            // CR 702.5a + CR 701.3b: the complete host gate `Stored` runs
+            // (protection/prohibition, the Enchant filter, and the battlefield
+            // default), judged on the projected attachment.
+            if !crate::game::sba::is_valid_attachment_target_for_attacher(
+                state,
+                attachment_id,
+                projection,
+                target_id,
+            ) {
+                return false;
+            }
             // CR 702.5c: the host must match every enchant instance.
             let ctx =
                 FilterContext::from_source_with_controller(attachment_id, projection.controller);

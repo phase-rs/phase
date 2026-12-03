@@ -4479,8 +4479,27 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
 ///    target to `TargetFilter::LastCreated`. At delayed-trigger creation
 ///    time, `delayed_trigger::resolve` snapshots
 ///    `state.last_created_token_ids` into the delayed ability's targets.
+///
+/// A def whose `repeat_for` iterates a published population
+/// ([`QuantityExpr::iterates_published_population`]: "For each of those
+/// tokens, … attached to it") is skipped whole, its sub chain included: its
+/// object pronoun names the iteration's member, bound per iteration by the
+/// repeat driver, not the last token created (CR 608.2c). The skip is per def,
+/// so a def after the consumer is still rewritten.
 pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
     for i in 0..defs.len() {
+        // CR 608.2c: inside a "for each of <population>" instruction the object
+        // pronoun names the iteration's member, bound by the repeat driver, never
+        // the last token created; this pass exists for the `LastCreated` referent
+        // only, so a published-population consumer is left whole (its sub chain
+        // included).
+        if defs[i]
+            .repeat_for
+            .as_ref()
+            .is_some_and(QuantityExpr::iterates_published_population)
+        {
+            continue;
+        }
         let Some(nearest_creator) = defs[..i]
             .iter()
             .rev()
@@ -20520,6 +20539,86 @@ mod token_anaphor_rewrite_tests {
             "reach guard: the rewrite ran"
         );
         assert_eq!(attack_destination, destination);
+    }
+
+    /// `Attach { SelfRef onto ParentTarget }`: "… attached to it".
+    fn attach_to_parent() -> AbilityDefinition {
+        use crate::types::ability::{AttachCardinality, AttachSelection};
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One,
+                },
+            },
+        )
+    }
+
+    fn attach_host(def: &AbilityDefinition) -> &TargetFilter {
+        match &*def.effect {
+            Effect::Attach { target, .. } => target,
+            other => panic!("expected Attach, got {other:?}"),
+        }
+    }
+
+    /// CR 608.2c: the post-token pass skips a def whose `repeat_for`
+    /// iterates a published population, sub chain included, and only that
+    /// def. Synthetic defs [Token, D1, D2]: D1 repeats over `repeat_for` with
+    /// an `Attach { SelfRef, ParentTarget }` sub, D2 is the same `Attach`
+    /// after it. The Token def is Liberated Livestock's Cat clause, parsed.
+    /// No printed card has a population consumer followed by
+    /// another token-anaphor def; the nearest printed cards are Liberated
+    /// Livestock and Dack Fayden, Helping Hand.
+    #[test]
+    fn population_consumer_survives_the_post_token_pass() {
+        let token = crate::parser::oracle_effect::parse_effect_chain(
+            "Create a 1/1 white Cat creature token with lifelink.",
+            AbilityKind::Spell,
+        );
+        assert!(matches!(&*token.effect, Effect::Token { .. }));
+        let run = |repeat_for: QuantityExpr| -> Vec<AbilityDefinition> {
+            let mut consumer = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::unimplemented("consumer", "the consumer's own effect"),
+            );
+            consumer.repeat_for = Some(repeat_for);
+            consumer.sub_ability = Some(Box::new(attach_to_parent()));
+            let mut defs = vec![token.clone(), consumer, attach_to_parent()];
+            resolve_populated_token_anaphors(&mut defs);
+            defs
+        };
+        let population = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::reveal_population_on_battlefield(
+                    crate::types::identifiers::TrackedSetId(0),
+                ),
+            },
+        };
+        let tracked_set_size = QuantityExpr::Ref {
+            qty: QuantityRef::TrackedSetSize,
+        };
+        for repeat_for in [population, tracked_set_size] {
+            let defs = run(repeat_for.clone());
+            assert_eq!(
+                attach_host(defs[1].sub_ability.as_deref().expect("the sub")),
+                &TargetFilter::ParentTarget,
+                "{repeat_for:?}: the consumer's member host survives"
+            );
+            assert_eq!(
+                attach_host(&defs[2]),
+                &TargetFilter::LastCreated,
+                "{repeat_for:?}: the def after the consumer is still rewritten"
+            );
+        }
+        // Reach guard: a fixed repeat is not a population, so the Attach arm
+        // rewrites the same shape.
+        let fixed = run(QuantityExpr::Fixed { value: 2 });
+        assert_eq!(
+            attach_host(fixed[1].sub_ability.as_deref().expect("the sub")),
+            &TargetFilter::LastCreated
+        );
     }
 }
 
