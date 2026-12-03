@@ -5,8 +5,11 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
+use crate::parser::oracle_target::is_object_host_filter;
+use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{BlockPairDirection, PlayerScope};
+use crate::types::text_grammar::starts_with_type_phrase_lead;
 use nom::bytes::complete::is_not;
 use nom::character::complete::anychar;
 use nom::combinator::{map_opt, not, peek, success, value};
@@ -5563,6 +5566,43 @@ fn parse_bare_compound_subtype_subject_filter(subject: &TextPair<'_>) -> Option<
     Some(TargetFilter::Or { filters })
 }
 
+/// CR 303.4b + CR 701.3a + CR 611.3a: "Auras attached to <object class>"
+/// (Umbra Mystic: "Auras attached to permanents you control have umbra armor.")
+/// — every Aura whose current host matches the class, re-evaluated as hosts and
+/// their controllers change. Only the printed shape is admitted: the subject is
+/// exactly the bare "Auras" class (no controller or other qualifier), and the
+/// host is a bare type phrase with no article or determiner ("permanents you
+/// control"), fully consumed and naming objects (never players). Anything else
+/// ("Auras attached to it", "each Aura attached to a creature") returns `None`
+/// and falls through to the other subject grammars.
+fn parse_attached_to_host_subject_filter(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (_, (base_lower, host_lower)) =
+        nom_primitives::split_once_on(tp.lower, " attached to ").ok()?;
+    let base_original = lower_subslice_to_original(tp, base_lower)?.trim();
+    let (base, base_rest) = parse_type_phrase_folding(base_original);
+    if !base_rest.trim().is_empty()
+        || base != TargetFilter::Typed(TypedFilter::default().subtype("Aura".to_string()))
+    {
+        return None;
+    }
+    if !starts_with_type_phrase_lead(host_lower) {
+        return None;
+    }
+    let host_original = lower_subslice_to_original(tp, host_lower)?.trim();
+    let (host, host_rest) = parse_type_phrase_folding(host_original);
+    if !host_rest.trim().is_empty() || !is_object_host_filter(&host) {
+        return None;
+    }
+    Some(add_property(
+        base,
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(host),
+            },
+        },
+    ))
+}
+
 pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFilter> {
     let trimmed = subject.trim();
     let lower = trimmed.to_lowercase();
@@ -5664,6 +5704,10 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
 
     if let Some(rest_tp) = nom_tag_tp(&tp, "other ") {
         return parse_continuous_subject_filter(rest_tp.original.trim()).map(add_another_filter);
+    }
+
+    if let Some(filter) = parse_attached_to_host_subject_filter(&tp) {
+        return Some(filter);
     }
 
     // CR 105.4 / CR 205.3m: "Creatures [you control] of the chosen color/type [opponent control]"

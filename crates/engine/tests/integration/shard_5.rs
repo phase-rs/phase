@@ -408,6 +408,7 @@ mod uba_mask_draw_to_exile_play;
 mod ugin_ineffable_token_tracked_set;
 mod ultimate_magic_meteor_per_opponent_destroy;
 mod ultimate_nullification;
+mod umbra_mystic_grants_umbra_armor;
 mod umbra_stalker_graveyard_chroma_4066;
 mod umbris_fear_manifest;
 mod un_card_actions;
