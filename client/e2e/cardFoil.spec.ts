@@ -364,11 +364,11 @@ async function loadBoard(page: Page) {
     mana_cost: card.mana, cmc: card.cmc, colors: card.colors, color_identity: card.colorIdentity, keywords: card.keywords,
     face_names: [card.name.toLowerCase()], faces: [{ normal: card.canonicalImage, orientation: "portrait" }],
   }]));
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: names }));
-  await page.route("**/scryfall-printings.json", (route) => route.fulfill({ json: catalog }));
-  await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
-  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: names }));
+  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: catalog }));
+  await page.route((url) => url.pathname === "/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
+  await page.route((url) => url.pathname === "/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://cards.scryfall.io/**", (route) => {
     const url = new URL(route.request().url());
     const card = cards.find((row) => url.pathname.endsWith(`/${row.printingId}.jpg`)

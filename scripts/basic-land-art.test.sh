@@ -233,6 +233,16 @@ check_finish_tuples
 cmp "$index" "$dir/original-index.json"
 cmp "$singletons" "$dir/original-singletons.json"
 
+# An empty singleton index is stale even when the multiple index is current.
+echo '{}' > "$singletons"
+generate "$dir/bulk.json" "$index" > "$dir/log"
+cmp "$singletons" "$dir/original-singletons.json"
+cmp "$index" "$dir/original-index.json"
+if grep -Fq "Generating $index..." "$dir/log"; then
+  echo "Regenerated the current multiple-printing index" >&2
+  exit 1
+fi
+
 # A current frame cannot mask a malformed singleton or finish metadata.
 for mutation in '.faces = []' '.faces[0].orientation = null' '.frame_effects = [false]' \
   '.full_art = "false"' 'del(.collector_number)' '.frame = 2015' '.promo_types = [false]'; do

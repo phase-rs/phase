@@ -40,7 +40,7 @@ current_singletons() {
       and (.frame_effects | string_array) and (.full_art | type == "boolean")
       and (.faces | type == "array" and length > 0 and all(.[]; face))
       and finish_metadata;
-    length == 1 and (.[0] | type == "object" and all(.[]; singleton_row))
+    length == 1 and (.[0] | type == "object" and length > 0 and all(.[]; singleton_row))
   ' "$1" >/dev/null
 }
 
