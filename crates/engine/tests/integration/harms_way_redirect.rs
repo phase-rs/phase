@@ -999,7 +999,10 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
         .id();
     scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
     let sturdy = scenario.add_creature(P0, "Sturdy", 0, 8).id();
-    let primary = scenario.add_creature(P1, "Primary", 1, 1).id();
+    let primary = scenario
+        .add_creature(P1, "Zhalfirin Crusader", 2, 2)
+        .from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER)
+        .id();
     let nomads = scenario
         .add_creature(P1, "Nomads en-Kor", 1, 1)
         .from_oracle_text(NOMADS_EN_KOR)
@@ -1021,9 +1024,6 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
     let pass = scenario
         .add_spell_to_hand_from_oracle(P1, "Shielded Passage", true, SHIELDED_PASSAGE)
         .id();
-    let harms_way = scenario
-        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
-        .id();
     let ram = scenario
         .add_spell_to_hand_from_oracle(P0, "Ram Through", true, RAM_THROUGH)
         .id();
@@ -1035,6 +1035,13 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
             "Target creature gets +3/+3 until end of turn.",
         )
         .id();
+    scenario.with_mana_pool(
+        P1,
+        [ManaType::Colorless, ManaType::White]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+    );
     let mut runner = scenario.build();
     attach_to(runner.state_mut(), hammer, elf);
     attach_to(runner.state_mut(), pariah, nomads);
@@ -1064,14 +1071,11 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
     give_defender_priority(&mut runner);
     runner.activate(nomads, 0).target_object(wall).resolve();
     give_defender_priority(&mut runner);
-    let response = runner.cast(harms_way).target_object(sturdy).resolve();
-    assert!(
-        matches!(response.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
-        if *player == P1 && options.contains(&elf))
-    );
-    runner
-        .act(GameAction::ChooseDamageSource { source: elf })
-        .unwrap();
+    let response = runner.activate(primary, 0).target_object(sturdy).resolve();
+    assert!(matches!(
+        response.final_waiting_for(),
+        WaitingFor::Priority { player } if *player == P0
+    ));
     runner.cast(ram).target_objects(&[elf, primary]).resolve();
     let WaitingFor::ReplacementChoice {
         player, candidates, ..
@@ -1105,6 +1109,7 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
         let mut branch = reload_redirect(&runner);
         branch.act(GameAction::ChooseReplacement { index }).unwrap();
         assert_eq!(branch.life(P0), 5);
+        assert_eq!(gain_at_order_prompt(&branch, P0), if extra { 7 } else { 6 });
         assert!(branch
             .state()
             .damage_dealt_this_turn
@@ -1190,9 +1195,9 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
             .iter()
             .all(|record| record.source_incarnation == Some(incarnation)));
         let expected = [
-            (TargetRef::Object(sturdy), 2),
+            (TargetRef::Object(sturdy), 1),
             (TargetRef::Object(primary), 1),
-            (TargetRef::Object(nomads), 3),
+            (TargetRef::Object(nomads), 4),
         ];
         for (target, amount) in expected {
             let index = records
@@ -1216,10 +1221,53 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
     }
 }
 
-/// CR 120.4a + CR 614.9: a capped part returning to its own target counts
-/// toward lethal once. Returning the detached overflow does not partition it again.
+/// CR 120.4a–b + CR 614.9: a cap assigned to the primary recipient
+/// changes its two-point leg without touching Ram Through's five-point excess.
 #[test]
-fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
+fn partial_redirect_partitions_intrinsic_excess_before_a_creature_redirect() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let trampler = scenario
+        .add_creature(P0, "Trampler", 7, 7)
+        .from_oracle_text_with_keywords(&["Trample"], "Trample")
+        .id();
+    let crusader = scenario
+        .add_creature(P1, "Zhalfirin Crusader", 2, 2)
+        .from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER)
+        .id();
+    let wall = scenario.add_creature(P0, "Wall", 0, 5).id();
+    let ram = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ram Through", true, RAM_THROUGH)
+        .id();
+    let mut runner = scenario.build();
+    for mana in [ManaType::Colorless, ManaType::White] {
+        assert!(runner
+            .state_mut()
+            .add_mana_to_pool(P1, ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .is_some());
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    let activation = runner.activate(crusader, 0).target_object(wall).resolve();
+    assert!(matches!(
+        activation.final_waiting_for(),
+        WaitingFor::Priority { player } if *player == P0
+    ));
+    let outcome = runner
+        .cast(ram)
+        .target_objects(&[trampler, crusader])
+        .resolve();
+
+    assert_eq!(outcome.zone_of(ram), Zone::Graveyard);
+    assert_eq!(outcome.state().objects[&wall].damage_marked, 1);
+    assert_eq!(outcome.life_delta(P1), -5);
+    assert_eq!(outcome.state().objects[&crusader].damage_marked, 1);
+    assert_eq!(outcome.zone_of(crusader), Zone::Battlefield);
+}
+
+/// CR 120.4a + CR 120.10 + CR 614.9: returning the overflow does not
+/// change the original allocation. The returned damage can be dealt in excess.
+#[test]
+fn partial_redirect_reports_actual_excess_when_intrinsic_overflow_returns() {
     use engine::game::effects::attach::attach_to;
 
     for return_overflow in [false, true] {
@@ -1230,7 +1278,11 @@ fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
             .add_artifact_from_oracle(P0, "Loxodon Warhammer", WARHAMMER)
             .with_subtypes(vec!["Equipment"])
             .id();
-        let target = scenario.add_creature(P1, "Five toughness", 0, 5).id();
+        let target = scenario
+            .add_creature(P1, "Nomads en-Kor", 1, 1)
+            .from_oracle_text(NOMADS_EN_KOR)
+            .id();
+        scenario.with_counter(target, engine::types::counter::CounterType::Plus1Plus1, 4);
         let pariah = return_overflow.then(|| {
             scenario
                 .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
@@ -1248,9 +1300,6 @@ fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
                 "Gut Shot deals 1 damage to any target.",
             )
             .id();
-        let harms_way = scenario
-            .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
-            .id();
         let mut runner = scenario.build();
         attach_to(runner.state_mut(), hammer, baloth);
         assert!(runner.state().objects[&baloth]
@@ -1264,17 +1313,15 @@ fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
         }
         runner.cast(mark).target_object(target).resolve();
         assert_eq!(damage_marked(&runner, target), 1);
-        let mut ram_cast = runner.cast(ram).target_objects(&[baloth, target]).commit();
-        ram_cast.act(GameAction::PassPriority).unwrap();
-        let shield = ram_cast.cast(harms_way).target_object(target).resolve();
-        assert!(
-            matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
-            if *player == P1 && options.contains(&baloth))
-        );
-        ram_cast
-            .act(GameAction::ChooseDamageSource { source: baloth })
-            .unwrap();
-        let outcome = ram_cast.resolve();
+        assert_eq!(runner.state().objects[&target].toughness, Some(5));
+        pass_to_redirect_seat(&mut runner, P1);
+        let shield = runner.activate(target, 0).target_object(target).resolve();
+        assert!(matches!(
+            shield.final_waiting_for(),
+            WaitingFor::Priority { player } if *player == P0
+        ));
+        let outcome = runner.cast(ram).target_objects(&[baloth, target]).resolve();
+        assert_eq!(outcome.zone_of(ram), Zone::Graveyard);
         let records = outcome
             .state()
             .damage_dealt_this_turn
@@ -1288,20 +1335,17 @@ fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
             TargetRef::Player(P1)
         };
         assert_eq!(records.len(), 3);
+        assert!(records.contains(&(
+            TargetRef::Object(target),
+            1,
+            if return_overflow { 1 } else { 0 }
+        )));
+        assert!(records.contains(&(TargetRef::Object(target), 3, 0)));
+        assert!(records.contains(&(overflow_target, 3, if return_overflow { 2 } else { 0 })));
         assert_eq!(
-            records
-                .iter()
-                .filter(
-                    |(recipient, amount, excess)| *recipient == TargetRef::Object(target)
-                        && *amount == 2
-                        && *excess == 0
-                )
-                .count(),
-            2
+            records.iter().map(|(_, _, excess)| excess).sum::<u32>(),
+            if return_overflow { 3 } else { 0 }
         );
-        assert!(records
-            .iter()
-            .any(|(recipient, amount, _)| *recipient == overflow_target && *amount == 3));
         let gains = outcome
             .events()
             .iter()

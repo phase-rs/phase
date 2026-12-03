@@ -2056,16 +2056,6 @@ pub enum DamageBatchOrigin {
     },
 }
 
-/// CR 120.4a: A cap-capable instruction partitions its intrinsic excess once,
-/// after the original replacement choices and before the damage results.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DamageExcessPhase {
-    #[default]
-    Ordinary,
-    RequiresPartition,
-    Partitioned,
-}
-
 /// CR 702.15e: Split damage results must be gathered once per source, even
 /// if a replacement effect prevents one of the resulting portions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2078,7 +2068,6 @@ pub enum DamageBatchSplit {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageBatchSchedule {
     pub origin: DamageBatchOrigin,
-    pub excess: DamageExcessPhase,
     pub split: DamageBatchSplit,
 }
 

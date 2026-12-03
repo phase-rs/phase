@@ -20,7 +20,7 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, CommittedDamageRecipient,
     DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit, DamageContextSnapshot,
-    DamageExcessPhase, DamageInstructionResult, DamageKindFilter, DamagePortionGate, DamageSource,
+    DamageInstructionResult, DamageKindFilter, DamagePortionGate, DamageSource,
     DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind, EventOutcomes,
     ExcessRecipient, NamedDamageSource, ParkedDamageBatch, PlayerFilter, QuantityExpr,
     RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
@@ -73,8 +73,6 @@ pub(crate) struct DamageContext {
     /// `ProtectionTarget::ChosenCardName`. Set from captured LKI name when
     /// the source has departed its observed zone (e.g. Clone in graveyard or ceased token).
     pub(crate) source_name: Option<String>,
-    /// A prepared primary has already detached its intrinsic overflow.
-    prepared_excess: Option<u32>,
     /// Recipient retained when a split batch deals its damage before processing results.
     committed_recipient: Option<CommittedDamageRecipient>,
 }
@@ -467,7 +465,6 @@ impl DamageContext {
             // context, so the resume restores the bonus from the parked record.
             lifelink_bonus: 0,
             source_name: Some(obj.name.clone()),
-            prepared_excess: None,
             committed_recipient: None,
         })
     }
@@ -490,7 +487,6 @@ impl DamageContext {
             excess_recipient: None,
             lifelink_bonus: 0,
             source_name: None,
-            prepared_excess: None,
             committed_recipient: None,
         }
     }
@@ -514,7 +510,6 @@ impl From<DamageContextSnapshot> for DamageContext {
             // resumed from a snapshot still gains the combined total.
             lifelink_bonus: snapshot.lifelink_bonus,
             source_name: None,
-            prepared_excess: None,
             committed_recipient: None,
         }
     }
@@ -918,7 +913,6 @@ pub(crate) fn apply_damage_after_replacement(
     let excess = ctx
         .committed_recipient
         .map(|recipient| recipient.excess)
-        .or(ctx.prepared_excess)
         .unwrap_or_else(|| damage_excess_beyond_lethal(state, t, actual_amount, ctx));
 
     // CR 120.4a: an excess-redirect rider modifies the damage event so that only
@@ -2517,9 +2511,6 @@ fn run_damage_batch_phases(
         awaited_context: _,
         mut lifelink,
     } = parked;
-    if schedule.excess == DamageExcessPhase::Ordinary && replacement::damage_may_split(state) {
-        schedule.excess = DamageExcessPhase::RequiresPartition;
-    }
     let mut split = prepare_queued_portions(state, ability.controller, split);
     // CR 104.1: "A game ends immediately when a player wins": a batch resumed after the game
     // ended has nothing left to replace, deal or complete.
@@ -2568,15 +2559,6 @@ fn run_damage_batch_phases(
                 // Every choice is made: what waited for one goes on.
                 None => match waiting.pop_front() {
                     Some((ctx, event)) => (BatchPortion::Gated { ctx, event }, None),
-                    None if schedule.excess == DamageExcessPhase::RequiresPartition => {
-                        schedule.excess = DamageExcessPhase::Partitioned;
-                        let overflow = prepare_intrinsic_overflow(state, &mut replaced);
-                        if !overflow.is_empty() {
-                            schedule.split = DamageBatchSplit::Split;
-                        }
-                        portions.extend(overflow);
-                        continue;
-                    }
                     None => break,
                 },
             },
@@ -3014,9 +2996,7 @@ fn commit_split_damage(
             continue;
         };
         let totals = siblings.entry(*object).or_default();
-        recipient.excess = ctx
-            .prepared_excess
-            .unwrap_or_else(|| damage_excess_with_siblings(state, target, *amount, ctx, *totals));
+        recipient.excess = damage_excess_with_siblings(state, target, *amount, ctx, *totals);
         totals.amount = totals.amount.saturating_add(*amount);
         ctx.committed_recipient = Some(recipient);
     }
@@ -3212,97 +3192,6 @@ pub(crate) fn return_split_lifelink_answer(
         });
     }
     true
-}
-
-/// CR 120.4b–d: a capped owner completes replacement for a detached
-/// intrinsic overflow before asking any of the damage results' choices.
-fn prepare_intrinsic_overflow(
-    state: &GameState,
-    replaced: &mut Vec<(DamageContext, ProposedEvent)>,
-) -> Vec<BatchPortion> {
-    let portions: Vec<_> = replaced
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (context, event))| {
-            let ProposedEvent::Damage {
-                target: TargetRef::Object(object),
-                amount,
-                ..
-            } = event
-            else {
-                return None;
-            };
-            let recipient = state.objects.get(object)?;
-            if !matches!(
-                context.excess_recipient,
-                Some(ExcessRecipient::TargetController {
-                    source_keyword: None
-                })
-            ) || !recipient
-                .card_types
-                .core_types
-                .contains(&CoreType::Creature)
-                || recipient.zone != crate::types::zones::Zone::Battlefield
-            {
-                return None;
-            }
-            let siblings = replaced
-                .iter()
-                .enumerate()
-                .filter_map(|(other, (other_context, event))| match event {
-                    ProposedEvent::Damage {
-                        target: TargetRef::Object(target),
-                        amount,
-                        ..
-                    } if other != index && target == object && *amount > 0 => {
-                        Some((*amount, other_context.has_deathtouch))
-                    }
-                    _ => None,
-                })
-                .fold(
-                    DamageSiblingTotals::default(),
-                    |mut totals, (amount, deathtouch)| {
-                        totals.amount = totals.amount.saturating_add(amount);
-                        if deathtouch {
-                            totals.deathtouch_amount =
-                                totals.deathtouch_amount.saturating_add(amount);
-                        }
-                        totals
-                    },
-                );
-            let excess = damage_excess_with_siblings(
-                state,
-                &TargetRef::Object(*object),
-                *amount,
-                context,
-                siblings,
-            );
-            let (primary, overflow, reported) =
-                partition_intrinsic_excess(context, Some(recipient), *amount, excess);
-            Some((index, primary, overflow, reported, recipient.controller))
-        })
-        .collect();
-    let mut detached = Vec::new();
-    for (index, primary, overflow, reported, controller) in portions {
-        let (context, event) = &mut replaced[index];
-        context.excess_recipient = None;
-        context.prepared_excess = Some(reported);
-        if let ProposedEvent::Damage { amount, .. } = event {
-            *amount = primary;
-        }
-        if overflow > 0 {
-            let mut context = context.clone();
-            context.prepared_excess = None;
-            context.lifelink_bonus = 0;
-            detached.push(BatchPortion::Ungated {
-                ctx: context,
-                target: TargetRef::Player(controller),
-                amount: overflow,
-            });
-        }
-    }
-    replaced.retain(|(_, event)| !matches!(event, ProposedEvent::Damage { amount: 0, .. }));
-    detached
 }
 
 /// CR 104.4a: the outcomes the batch's simultaneous event has recorded so far, to park with it
@@ -3515,15 +3404,78 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .unwrap_or_default()
 }
 
+/// CR 120.4a–b: partition original damage before proposing either leg for
+/// replacement. Both legs keep the source snapshot and go through the same batch.
+fn partition_original_damage(
+    state: &GameState,
+    portions: &mut Vec<(DamageContext, TargetRef, u32)>,
+) -> DamageBatchSplit {
+    let allocations: Vec<_> = portions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (context, target, amount))| {
+            context.excess_recipient?;
+            let TargetRef::Object(object) = target else {
+                return None;
+            };
+            let recipient = state.objects.get(object)?;
+            if recipient.zone != crate::types::zones::Zone::Battlefield {
+                return None;
+            }
+            // CR 120.4a: only other sources' original damage counts alongside
+            // damage already marked when determining how much to allocate here.
+            let siblings = portions
+                .iter()
+                .filter(|(other, other_target, _)| {
+                    other_target == target && other.source_id != context.source_id
+                })
+                .fold(
+                    DamageSiblingTotals::default(),
+                    |mut totals, (other, _, amount)| {
+                        totals.amount = totals.amount.saturating_add(*amount);
+                        if other.has_deathtouch {
+                            totals.deathtouch_amount =
+                                totals.deathtouch_amount.saturating_add(*amount);
+                        }
+                        totals
+                    },
+                );
+            let excess = damage_excess_with_siblings(state, target, *amount, context, siblings);
+            let (primary, overflow, _) =
+                partition_intrinsic_excess(context, Some(recipient), *amount, excess);
+            (overflow > 0).then_some((index, primary, overflow, recipient.controller))
+        })
+        .collect();
+    // A replacement may send either leg to a creature. The instruction's
+    // allocation is already fixed, even when it produced no overflow.
+    for (context, _, _) in portions.iter_mut() {
+        context.excess_recipient = None;
+    }
+    if allocations.is_empty() {
+        return DamageBatchSplit::Intact;
+    }
+    for (index, primary, overflow, controller) in allocations {
+        let (context, _, amount) = &mut portions[index];
+        *amount = primary;
+        let context = DamageContext {
+            lifelink_bonus: 0,
+            ..context.clone()
+        };
+        portions.push((context, TargetRef::Player(controller), overflow));
+    }
+    DamageBatchSplit::Split
+}
+
 /// CR 120.4b + CR 120.4c: run `portions` (each source's context, recipient and amount) as one
 /// two-phase damage batch that completes as `kind` (a fight's two directions, CR 701.14a).
 pub(crate) fn run_object_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
     kind: EffectKind,
-    portions: Vec<(DamageContext, TargetRef, u32)>,
+    mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
+    let split = partition_original_damage(state, &mut portions);
     let origin = match kind {
         EffectKind::DealDamage | EffectKind::DamageAll | EffectKind::DamageEachPlayer => {
             DamageBatchOrigin::IndividualDamageInstruction
@@ -3545,10 +3497,7 @@ pub(crate) fn run_object_damage_batch(
         Vec::new(),
         portions,
         ParkedDamageBatch {
-            schedule: DamageBatchSchedule {
-                origin,
-                ..DamageBatchSchedule::default()
-            },
+            schedule: DamageBatchSchedule { origin, split },
             ..ParkedDamageBatch::default()
         },
         events,
@@ -3616,7 +3565,6 @@ fn run_internal_damage_batch(
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
                     origin: DamageBatchOrigin::InternalDamage { lifelink_credit },
-                    excess: DamageExcessPhase::RequiresPartition,
                     ..DamageBatchSchedule::default()
                 },
                 ..ParkedDamageBatch::default()
@@ -3916,7 +3864,6 @@ pub(crate) fn park_damage_batch(
                 amount: *amount,
                 is_combat: *is_combat,
                 source_name: ctx.source_name.clone(),
-                prepared_excess: ctx.prepared_excess,
                 committed_recipient: ctx.committed_recipient,
             }),
             _ => None,
@@ -4134,7 +4081,6 @@ pub(crate) fn return_answered_portion_to_batch(
         amount: *amount,
         is_combat: *is_combat,
         source_name: context.name,
-        prepared_excess: None,
         committed_recipient: None,
     });
     true
@@ -4180,7 +4126,6 @@ pub(crate) fn resolve_resume_damage_batch(
         .map(|portion| {
             let ctx = DamageContext {
                 source_name: portion.source_name.clone(),
-                prepared_excess: portion.prepared_excess,
                 committed_recipient: portion.committed_recipient,
                 ..DamageContext::from(portion.context)
             };
@@ -4770,8 +4715,8 @@ fn resolve_with_splice(
     };
 
     // CR 120.4a + CR 608.2c: attach the active excess-redirect rider parsed onto
-    // this DealDamage so `apply_damage_after_replacement` can redirect excess to
-    // the target's controller. Keyword-gated riders read the resolved damage
+    // this DealDamage so its resolution can redirect excess to the target's
+    // controller. Keyword-gated riders read the resolved damage
     // source (for DamageSource::Target, the first object target), not the spell.
     if let Effect::DealDamage { excess, .. } = &ability.effect {
         ctx.excess_recipient = active_excess_recipient(state, &ctx, *excess);
