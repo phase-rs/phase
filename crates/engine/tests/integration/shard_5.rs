@@ -312,6 +312,7 @@ mod terror_of_the_peaks_issue_2911;
 mod text_substitution_cr612;
 mod teysa_wojek_investigate_per_opponent;
 mod that_players_graveyard_cast_9334;
+mod the_aetherspark_cant_be_attacked;
 mod the_black_arrow_dragon_gated_destroy;
 mod the_chain_veil_loyalty_grants;
 mod the_fourteenth_doctor_graveyard_copy;
