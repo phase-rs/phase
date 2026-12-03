@@ -33166,8 +33166,8 @@ fn chain_prior_mass_tap_selection(clauses: &[ClauseIr]) -> Option<TargetFilter> 
 
 /// CR 608.2c: the nearest ungated clause's mass or continuous-grant population,
 /// the antecedent of a following distributive "each of them". A pronoun takes
-/// its nearest antecedent, so an intervening clause blocks the read. Only a
-/// membership-preserving mass producer qualifies (see
+/// its nearest antecedent, so an intervening clause blocks the read. Only a P/T-change,
+/// counter or mass tap/untap producer, or a continuous grant, qualifies (see
 /// [`mass_effect_preserves_population_membership`]).
 fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     let prev = nearest_ungated_clause(clauses)?;
@@ -33177,29 +33177,29 @@ fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     clause_ir_continuous_grant_population(prev)
 }
 
-/// CR 608.2c + CR 611.2c: does this mass effect leave its population's
-/// membership unchanged, so a live filter still names the same objects at the
-/// next instruction? P/T changes, counters and tapping keep every member inside
-/// the population filter; control changes, zone changes, damage (lethal damage
-/// leads to destruction) and countering can move members across the filter
-/// boundary, so their population is not rebound by a live filter.
+/// CR 608.2c + CR 611.2c: is this mass effect one that moves no member out of
+/// its zone or out of its controller's control, so a live filter can still name
+/// the same objects at the next instruction? Only P/T changes, counters and
+/// mass tap/untap are admitted. Every other mass effect is refused: control,
+/// zone, damage (lethal damage leads to destruction) and countering can move
+/// members across the filter boundary, and explore is refused conservatively.
+/// The producer alone does not guarantee membership: a filter that tests the
+/// very property its producer changes ("Tap all untapped creatures ...",
+/// "Creatures with power 2 or less get +2/+2 ...") would still drift. That
+/// case is assumed absent, not checked: among printed "counter(s) on each of
+/// them" cards, only Age of Ultron III and Summon: Knights of Round V have a
+/// mass antecedent, and neither filter tests what its producer changes.
 fn mass_effect_preserves_population_membership(effect: &Effect) -> bool {
-    match effect {
+    matches!(
+        effect,
         Effect::PumpAll { .. }
-        | Effect::DoublePTAll { .. }
-        | Effect::PutCounterAll { .. }
-        | Effect::SetTapState {
-            scope: EffectScope::All,
-            ..
-        } => true,
-        Effect::CounterAll { .. }
-        | Effect::GainControlAll { .. }
-        | Effect::DamageAll { .. }
-        | Effect::DestroyAll { .. }
-        | Effect::BounceAll { .. }
-        | Effect::ExploreAll { .. } => false,
-        _ => false,
-    }
+            | Effect::DoublePTAll { .. }
+            | Effect::PutCounterAll { .. }
+            | Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            }
+    )
 }
 
 /// CR 611.2a + CR 400.7: An `Otherwise, return it ... and it's a <animation>` else
