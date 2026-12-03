@@ -134,7 +134,7 @@ const pendingQueue: PendingWork[] = [];
  * entry instead of getting their own. A merged batch carries only its latest
  * snapshot, so animating earlier updates' events against it can misplace their
  * objects (e.g. a token the later update already removed); any merged batch
- * therefore commits without presentation.
+ * therefore commits without animation steps or per-event notices.
  */
 const MAX_ANIMATED_BACKLOG = 4;
 

@@ -1,5 +1,5 @@
 /**
- * Remote-update queue is bounded, and a backgrounded tab does not stall on timers.
+ * Remote-update queue retention is limited (see `MAX_ANIMATED_BACKLOG` for its exception), and a backgrounded tab does not stall on timers.
  *
  * Observed: in a long multi-seat game, a hidden tab throttles `setTimeout` to
  * >= 1 s (about once a minute when intensively throttled) while the server
