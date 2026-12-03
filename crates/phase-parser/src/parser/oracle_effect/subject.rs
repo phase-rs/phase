@@ -581,6 +581,9 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
     if let Some(clause) = try_parse_contracted_subject_additive_type_clause(text, ctx) {
         return Some(clause);
     }
+    if let Some(clause) = try_parse_plural_arrival_additive_type_clause(text, ctx) {
+        return Some(clause);
+    }
 
     let lower = text.to_lowercase();
     let (subject_lower, predicate_lower) = nom_primitives::scan_split_at_phrase(&lower, |i| {
@@ -609,6 +612,39 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
             sub_ability: clause.sub_ability,
             // CR 611.2e: the copula "is/are … in addition" applies with the entry.
             onset: predicate_onset(predicate_lower),
+        }),
+    })
+}
+
+fn try_parse_plural_arrival_additive_type_clause(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<ClauseAst> {
+    let affected = ctx.prior_battlefield_arrivals.clone()?;
+    let lower = text.to_lowercase();
+    let (_, descriptor) = nom_on_lower(text, &lower, |input| {
+        value(
+            (),
+            (
+                tag("they"),
+                nom_condition::parse_apostrophe,
+                tag("re "),
+                not(alt((tag("a "), tag("an ")))),
+            ),
+        )
+        .parse(input)
+    })?;
+    let application = subject_filter_application(affected, false)?;
+    let clause = build_additive_type_continuous_clause(&application, &format!("are {descriptor}"))?;
+
+    Some(ClauseAst::SubjectPredicate {
+        subject: Box::new(subject_phrase_ast(Some(application))),
+        predicate: Box::new(PredicateAst::Continuous {
+            effect: clause.effect,
+            duration: clause.duration,
+            sub_ability: clause.sub_ability,
+            // CR 611.2e: the contraction expresses the characteristic with entry.
+            onset: ContinuousEffectOnset::WithEntry,
         }),
     })
 }

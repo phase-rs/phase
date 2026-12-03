@@ -3958,10 +3958,20 @@ pub(super) fn rewire_result_anchored_subchain(def: &mut AbilityDefinition) {
             && rebind_attach_attachment_to_forwarded_source_if_anaphor_names_moved_card(
                 &mut sub.effect,
             );
-        if parent_moves_to_battlefield
-            && (sub_is_attach_with_zone_changed_cond
-                || attach_anaphor_names_moved_card
-                || sub_targets_moved_card(sub))
+        let mass_move_feeds_entry_rider = matches!(
+            *def.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ) && sub.entry_onset == ContinuousEffectOnset::WithEntry
+            && matches!(&*sub.effect, Effect::GenericEffect { target: None, .. })
+            && super::effect_is_parent_target_carrier(&sub.effect);
+        if mass_move_feeds_entry_rider
+            || (parent_moves_to_battlefield
+                && (sub_is_attach_with_zone_changed_cond
+                    || attach_anaphor_names_moved_card
+                    || sub_targets_moved_card(sub)))
         {
             def.forward_result = true;
         }
