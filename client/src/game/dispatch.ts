@@ -141,9 +141,10 @@ let isAnimating = false;
 /**
  * Unified queue for local actions and remote state updates.
  *
- * Adjacent hidden remote updates share one snapshot. Visible bursts retain at
- * most MAX_ANIMATED_BACKLOG queued snapshots, merging overflow into the tail.
- * Local actions remain ordering barriers.
+ * Adjacent hidden remote updates share one snapshot. Once the queue holds
+ * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
+ * tail. Local actions are ordering barriers: a remote update that follows one
+ * always gets its own entry, so the queue can exceed that length.
  */
 const pendingQueue: PendingWork[] = [];
 
@@ -659,7 +660,7 @@ async function processAction(
         }
         settleOutcome?.({ status: "refused", error: retryErr });
         if (isEnginePanic(retryErr)) {
-          notifyEngineLost("getSnapshot-retry-panic");
+          notifyEngineLost("getSnapshot-retry-panic", retryErr.panic);
         } else {
           notifyEngineLost("getSnapshot-retry");
         }
