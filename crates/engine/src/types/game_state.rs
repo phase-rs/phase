@@ -16634,7 +16634,7 @@ impl PlayerDeckPool {
             match (left, right) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 (None, None) => true,
-                _ => false,
+                (Some(_), None) | (None, Some(_)) => false,
             }
         }
         *player == other.player
