@@ -8,12 +8,14 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::{CounterMatch, CounterType};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, CounterCostChoice, PayCostKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const DAWNHAND: &str = "Dawnhand Dissident";
@@ -51,6 +53,7 @@ fn board_with_shield_counters(
 }
 
 fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: ObjectId) {
+    let controller = runner.state().objects[&dawnhand].controller;
     runner
         .act(GameAction::ActivateAbility {
             source_id: dawnhand,
@@ -78,7 +81,7 @@ fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: Ob
     else {
         panic!("expected Blight 2, got {:?}", runner.state().waiting_for);
     };
-    assert_eq!((*player, *counters), (P0, 2));
+    assert_eq!((*player, *counters), (controller, 2));
     assert!(creatures.contains(&bearer));
     runner
         .act(GameAction::SelectCards {
@@ -543,6 +546,127 @@ fn turn_gate_and_normal_spell_timing_both_apply() {
         );
         assert!(!offered(&runner, card));
     }
+}
+
+#[test]
+fn dawnhand_casts_for_the_second_seat_on_its_shared_team_turn() {
+    let p2 = PlayerId(2);
+    let p3 = PlayerId(3);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 10834);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, p2, p3] {
+        scenario.with_library_top(player, &["Island", "Island"]);
+    }
+    let dawnhand = scenario.add_real_card(P1, DAWNHAND, Zone::Battlefield, parser_db());
+    let second_dawnhand = scenario.add_real_card(P1, DAWNHAND, Zone::Battlefield, parser_db());
+    let retriever = scenario.add_real_card(P1, "Myr Retriever", Zone::Graveyard, db());
+    let mastermind = scenario.add_real_card(P1, "Faerie Mastermind", Zone::Graveyard, db());
+    let bearer = scenario.add_real_card(P1, "Phyrexian Walker", Zone::Battlefield, db());
+    let second_bearer = scenario.add_real_card(P1, "Phyrexian Walker", Zone::Battlefield, db());
+    scenario.with_counter(bearer, CounterType::Shield, 3);
+    let islands: [ObjectId; 4] =
+        std::array::from_fn(|_| scenario.add_basic_land(P1, ManaColor::Blue));
+    let mut runner = scenario.build();
+
+    // CR 805.5a-b: move the priority window to P1 while P1's team holds priority.
+    let give_p1_priority = |runner: &mut GameRunner| {
+        if runner.state().waiting_for == (WaitingFor::Priority { player: P0 }) {
+            runner.act(GameAction::PassPriority).expect("P0 passes");
+        }
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+    };
+    give_p1_priority(&mut runner);
+    exile(&mut runner, dawnhand, retriever, bearer);
+    give_p1_priority(&mut runner);
+    exile(&mut runner, second_dawnhand, mastermind, second_bearer);
+    give_p1_priority(&mut runner);
+
+    // CR 805.4 + CR 117.1a: P1 can cast the noninstant on the team's main phase.
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        offered(&runner, retriever),
+        "P1 can cast the linked Retriever"
+    );
+    runner
+        .act(cast_action(&runner, retriever, CastPaymentMode::Auto))
+        .expect("announce Myr Retriever");
+    let WaitingFor::PayCost {
+        player,
+        kind: PayCostKind::RemoveCounter { count: 3, .. },
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Dawnhand's counter cost");
+    };
+    assert_eq!(*player, P1);
+    assert!(choices.contains(&bearer));
+    runner
+        .act(GameAction::ChooseRemoveCounterCostDistribution {
+            distribution: vec![CounterCostChoice {
+                object_id: bearer,
+                counter_type: CounterType::Shield,
+                count: 3,
+            }],
+        })
+        .expect("pay three shield counters");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&retriever].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&retriever].controller, P1);
+
+    finish_combat_and_reach_end_step(&mut runner);
+    give_p1_priority(&mut runner);
+    // CR 702.8a + CR 805.4: the flash spell is payable in the team's end step.
+    assert!(offered(&runner, mastermind));
+
+    // Step to the opposing team's precombat main phase.
+    for _ in 0..32 {
+        let state = runner.state();
+        if state.phase == Phase::PreCombatMain && state.active_player == p2 {
+            break;
+        }
+        match state.waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass priority");
+            }
+            // CR 805.6a: the drawing team orders its draws.
+            WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("order the team's draws");
+            }
+            other => panic!("unexpected prompt before the opposing turn: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().active_player, p2);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    runner.pass_holding_team().expect("opposing team passes");
+    give_p1_priority(&mut runner);
+    assert_eq!(runner.state().objects[&mastermind].zone, Zone::Exile);
+    assert_eq!(
+        islands
+            .iter()
+            .filter(|&&id| !runner.state().objects[&id].tapped)
+            .count(),
+        2
+    );
+    for walker in [bearer, second_bearer] {
+        assert_eq!(
+            runner.state().objects[&walker]
+                .counters
+                .get(&CounterType::Minus1Minus1),
+            Some(&2)
+        );
+    }
+    // CR 805.4: the permission is inactive on the other team's turn.
+    assert!(!offered(&runner, mastermind));
 }
 
 #[test]

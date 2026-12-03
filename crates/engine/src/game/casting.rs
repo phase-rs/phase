@@ -6541,9 +6541,8 @@ fn exile_permission_pool_contains(
     }
 }
 
-/// CR 117.1c: Whether a source's timing gate is currently satisfied.
-/// `YourTurnOnly` requires the active player to be the source controller;
-/// `AnyTime` is always satisfied.
+/// CR 805.4: A source's `YourTurnOnly` timing gate holds for each member
+/// of the active team during a shared team turn.
 fn exile_permission_timing_active(
     state: &GameState,
     source: &ExilePermissionSource<'_>,
@@ -6551,7 +6550,7 @@ fn exile_permission_timing_active(
 ) -> bool {
     match source.timing {
         ExileCastTiming::AnyTime => true,
-        ExileCastTiming::YourTurnOnly => state.active_player == player,
+        ExileCastTiming::YourTurnOnly => super::players::is_turn_player(state, player),
     }
 }
 
@@ -9897,15 +9896,20 @@ fn casting_variant_choice_option(
     // CR 601.2f: an exile permission's own rider (Dawnhand Dissident's three
     // counters) is part of that route's cost, read from the same lookup its
     // payment charges.
-    let residual = residual.or_else(|| match candidate.prepared.casting_variant {
-        CastingVariant::ExilePermission { source, .. } => exile_static_permission_extra_cost(
-            &candidate.transformed_state,
-            player,
-            candidate.prepared.object_id,
-            source,
-        )
-        .map(|extra| extra.cost),
-        _ => None,
+    let residual = residual.or_else(|| {
+        candidate
+            .prepared
+            .casting_variant
+            .exile_permission_source()
+            .and_then(|source| {
+                exile_static_permission_extra_cost(
+                    &candidate.transformed_state,
+                    player,
+                    candidate.prepared.object_id,
+                    source,
+                )
+                .map(|extra| extra.cost)
+            })
     });
     Some(CastingVariantChoiceOption {
         variant: candidate.prepared.casting_variant,
