@@ -512,7 +512,10 @@ impl From<CedhBracketError> for StartGameError {
 impl std::fmt::Display for StartGameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StartGameError::InvalidSupplementaryDeck { seat_index, reasons } => write!(f, "Seat {seat_index} deck: {}", reasons.join("; ")),
+            StartGameError::InvalidSupplementaryDeck {
+                seat_index,
+                reasons,
+            } => write!(f, "Seat {seat_index} deck: {}", reasons.join("; ")),
             StartGameError::Bracket(inner) => write!(f, "Cannot start cEDH game: {inner}"),
             StartGameError::SeatDeckMissing { seat_index } => write!(
                 f,
