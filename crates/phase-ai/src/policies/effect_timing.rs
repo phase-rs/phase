@@ -854,6 +854,7 @@ Wilson, Subtle Bear can't be blocked.
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal_targets,
+                repair: None,
             },
         };
     }
@@ -2175,6 +2176,7 @@ Wilson, Subtle Bear can't be blocked.
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: targets,
+                repair: None,
             },
         };
         let candidate = CandidateAction {

@@ -10,26 +10,25 @@
 //! immediately" (CR 104.1), so no object moves and no control effect ends.
 
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-/// Act of Treason's Oracle text.
-const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that \
-    creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
-
 #[test]
 fn two_player_lethal_damage_loss_preserves_loser_battlefield() {
+    let db = crate::support::shared_card_db().expect("printed Lightning Bolt fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P1, 3);
 
     let p0_creature = scenario.add_creature(P0, "Attacker", 4, 4).id();
     let p1_creature = scenario.add_creature(P1, "Defender Bear", 2, 2).id();
-    let bolt_id = scenario.add_bolt_to_hand(P0);
+    let bolt_id = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
 
     let mut runner = scenario.build();
 
@@ -123,13 +122,14 @@ fn two_player_concession_preserves_conceding_player_battlefield() {
 /// and sweeping the other zones exiles Act of Treason and the card in hand.
 #[test]
 fn two_player_concession_keeps_a_resolved_control_effect_and_every_zone() {
+    let db = crate::support::shared_card_db().expect("printed control-effect fixtures");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let treason = scenario
-        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON)
-        .with_mana_cost(ManaCost::zero())
-        .id();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let treason = scenario.add_real_card(P0, "Act of Treason", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
     let in_hand = scenario.add_creature_to_hand(P0, "Spare Bear", 2, 2).id();
     let mut runner = scenario.build();
 
@@ -173,12 +173,15 @@ fn two_player_activated_ability_loss_preserves_ability_on_terminal_stack() {
     use engine::types::identifiers::ObjectId;
     use engine::types::mana::{ManaType, ManaUnit};
 
+    let db = crate::support::shared_card_db().expect("printed Grizzly Bears fixture");
+
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let door = scenario
         .add_artifact_from_oracle(P0, "Door to Nothingness", DOOR_TO_NOTHINGNESS)
+        .with_mana_cost(ManaCost::generic(5))
         .id();
-    let p1_bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p1_bear = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     scenario.with_mana_pool(
         P0,
         [
@@ -264,14 +267,6 @@ fn two_player_activated_ability_loss_preserves_ability_on_terminal_stack() {
     ));
 }
 
-/// Verified Scryfall Oracle texts for Rhystic Study, Opt, and Laboratory Maniac.
-const RHYSTIC_STUDY: &str =
-    "Whenever an opponent casts a spell, you may draw a card unless that player pays {1}.";
-const OPT: &str =
-    "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
-const LABORATORY_MANIAC: &str =
-    "If you would draw a card while your library has no cards in it, you win the game instead.";
-
 fn setup_rhystic_study_unless_prompt(
     with_lab_maniac: bool,
 ) -> (
@@ -280,23 +275,15 @@ fn setup_rhystic_study_unless_prompt(
     engine::types::identifiers::ObjectId,
     engine::types::identifiers::ObjectId,
 ) {
-    use engine::types::mana::{ManaColor, ManaCostShard};
+    let db = crate::support::shared_card_db().expect("printed cast-observer fixtures");
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let study = scenario
-        .add_enchantment_from_oracle(P0, "Rhystic Study", RHYSTIC_STUDY)
-        .id();
+    let study = scenario.add_real_card(P0, "Rhystic Study", Zone::Battlefield, db);
     if with_lab_maniac {
-        scenario.add_creature_from_oracle(P0, "Laboratory Maniac", 2, 2, LABORATORY_MANIAC);
+        scenario.add_real_card(P0, "Laboratory Maniac", Zone::Battlefield, db);
     }
-    let opt = scenario
-        .add_spell_to_hand_from_oracle(P1, "Opt", true, OPT)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Blue],
-            generic: 0,
-        })
-        .id();
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
     scenario.add_basic_land(P1, ManaColor::Blue);
     scenario.add_basic_land(P1, ManaColor::Blue);
 

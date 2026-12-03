@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Mazzi supplementari",
+    "section": "Sezione",
+    "attraction_deck": "Attrazioni",
+    "contraption_deck": "Congegni",
+    "sticker_sheets": "Fogli di adesivi",
+    "chooseEntry": "Scegli una voce",
+    "add": "Aggiungi"
+  },
   "search": {
     "title": "Cerca",
     "subtitle": "Aggiungi carte alla lista corrente.",

@@ -1017,6 +1017,7 @@ describe("MultiplayerPage host server", () => {
       harness.deckText = "Deck\n2 Island (AAA) 001\nSideboard\n1 Forest";
       harness.deckExtras = {
         commander: ["Commander"], planar_deck: ["Plane"], scheme_deck: ["Scheme"],
+        attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
         companion: "Companion", signature_spell: ["Spell"], sticker_sheets: ["Stickers"],
       };
       useMultiplayerStore.setState(realHosting);
@@ -1039,6 +1040,7 @@ describe("MultiplayerPage host server", () => {
       expect(frame.data.deck).toEqual({
         main_deck: ["Island", "Island"], sideboard: ["Forest"], commander: ["Commander"],
         planar_deck: ["Plane"], scheme_deck: ["Scheme"], combo_declaration: { kind: "none_intended" }, printings: expected,
+        attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
         companion: ["Companion"], signature_spell: ["Spell"], sticker_sheets: ["Stickers"],
       });
     });

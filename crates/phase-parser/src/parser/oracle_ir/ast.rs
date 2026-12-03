@@ -691,6 +691,13 @@ pub(crate) enum ContinuationAst {
         /// action-agnostic (`None`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caused_by: Option<ThisWayCause>,
+        /// CR 122.6 + CR 614.1c: entry counters from a "with [N] [type]
+        /// counter(s) on it" tail on the keep clause ("... onto the
+        /// battlefield with an indestructible counter on it" — Wakanda
+        /// Forever!). Patched onto the Dig's `enter_with_counters` (first
+        /// keep) or the second keep's, matching the clause that carried it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
     },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
@@ -3984,9 +3991,12 @@ pub(crate) struct ModalHeaderAst {
     /// CR 700.2e: The player who chooses the mode(s). `Controller` (CR 700.2a)
     /// for standard `Choose one —` headers and the `you choose —` alias.
     pub(crate) chooser: PlayerFilter,
-    /// CR 700.2b (override) + CR 701.9b (analogous): `Random` for "choose one at
-    /// random" headers (Cult of Skaro) — the game selects the mode(s), not the
-    /// chooser. `Chosen` for all standard modal headers.
+    /// CR 701.9b (analogous): `Random` for "choose one at random"
+    /// headers (Cult of Skaro) — the game draws the mode(s). Ruling 2025-06-06
+    /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
+    /// random", so the controller is the mode chooser and the choice faces a
+    /// dilemma. `Chosen` for all
+    /// standard modal headers.
     pub(crate) selection: crate::types::ability::TargetSelectionMode,
     /// CR 700.2 + CR 107.3m: Dynamic max ("choose up to X —") — `Some` carries
     /// the cost {X} reference resolved live at runtime; `None` for fixed caps.
