@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useCardImage } from "../../hooks/useCardImage";
@@ -11,12 +11,16 @@ import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { commanderRowKey, isCurrentDeckCardTarget, type CommanderTarget, groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
   deck: ParsedDeck;
   commanders: string[];
+  commanderTargets?: CommanderTarget[];
+  onOpenCommanderPicker?: (target: CommanderTarget, launcher: HTMLButtonElement) => void;
+  onSetAsCommander?: (entry: DeckEntry) => void;
+  isCommanderEligible?: (name: string) => boolean;
   cardDataCache: Map<string, ScryfallCard>;
   onAddCard: (entry: DeckEntry) => void;
   /** CR 100.2a: engine-resolved copy-limit predicate — disables the `+` on a
@@ -24,7 +28,7 @@ interface DeckStackProps {
   canAddCard: (name: string) => boolean;
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
-  onRemoveCommander: (cardName: string) => void;
+  onRemoveCommander: (card: string | CommanderTarget) => void;
   onCardHover?: CardHoverHandler;
   /** Deck format — resolves the sideboard policy so the second section
    *  is labelled "Sideboard" or "Maybeboard" consistently with the list view. */
@@ -45,6 +49,7 @@ interface DeckStackItem extends DeckEntry {
   sortKey: [number, number, string];
   scryfallId?: string;
   printingLabel?: string;
+  commanderTarget?: CommanderTarget;
 }
 
 type DeckStackTitle = DeckGroup | "maybeboardGroup" | "sideboardGroup";
@@ -73,16 +78,22 @@ function sortDeckStackItems(items: DeckStackItem[]): DeckStackItem[] {
 function createDeckStackItems(
   deck: ParsedDeck,
   commanders: string[],
+  commanderTargets: CommanderTarget[] | undefined,
   cardDataCache: Map<string, ScryfallCard>,
   mode: GroupMode,
   translate: Parameters<typeof printingLabel>[2],
 ): Record<DeckStackSection, DeckStackItem[]> {
   const commandersItems: DeckStackItem[] = [];
-  for (const name of commanders) {
+  const slots = commanderTargets
+    ? commanderTargets.map((target) => ({ entry: target.entry, target }))
+    : commanders.map((name) => ({ entry: { count: 1, name }, target: undefined }));
+  for (const { entry, target } of slots) {
+    const { name } = entry;
     const card = cardDataCache.get(name);
     commandersItems.push({
-      count: 1,
-      name,
+      ...entry,
+      commanderTarget: target,
+      printingLabel: printingLabel(entry, new Set(), translate, true),
       scryfallId: card?.id,
       section: "commander",
       groupTitle: null,
@@ -171,6 +182,8 @@ function DeckStackCard({
   onRemoveCommander,
   onCardHover,
   onContextMenu,
+  onOpenCommanderPicker,
+  onSetAsCommander,
 }: {
   item: DeckStackItem;
   zIndex: number;
@@ -180,9 +193,11 @@ function DeckStackCard({
   onAddCard: (entry: DeckEntry) => void;
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
-  onRemoveCommander: (cardName: string) => void;
+  onRemoveCommander: (card: string | CommanderTarget) => void;
   onCardHover?: CardHoverHandler;
   onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
+  onOpenCommanderPicker?: DeckStackProps["onOpenCommanderPicker"];
+  onSetAsCommander?: DeckStackProps["onSetAsCommander"];
 }) {
   const { t } = useTranslation("deck-builder");
   const { oracleId, scryfallId } = useDeckEntryPrinting(item);
@@ -193,7 +208,7 @@ function DeckStackCard({
   const isCommander = item.section === "commander";
   const hoverInfo = {
     name: item.name,
-    scryfallId: scryfallId ?? item.scryfallId,
+    scryfallId: scryfallId ?? (isCommander && item.sourcePrinting ? undefined : item.scryfallId),
     sourcePrinting: item.sourcePrinting,
   };
   const showAddButton = item.section === "main";
@@ -220,7 +235,7 @@ function DeckStackCard({
   const handleRemove = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (item.section === "commander") {
-      onRemoveCommander(item.name);
+      onRemoveCommander(item.commanderTarget ?? item.name);
       return;
     }
     onRemoveCard(item, item.section);
@@ -243,6 +258,8 @@ function DeckStackCard({
   return (
     <div
       className={`relative ${onCardHover ? "cursor-pointer" : ""} ${className ?? ""}`}
+      data-card-name={isCommander ? item.name.toLowerCase() : undefined}
+      data-commander-row={isCommander ? "" : undefined}
       style={{ zIndex, width: CARD_WIDTH }}
       // Tap previews the card on touch; hover previews on mouse (guarded so the
       // touch-compat mouseleave can't tear down the overlay the tap just opened).
@@ -266,14 +283,27 @@ function DeckStackCard({
               {t("stack.commanderBadge")}
             </span>
           )}
-          {hasAlternates && (
+          {hasAlternates && (item.commanderTarget && onOpenCommanderPicker ? (
+            <button
+              type="button"
+              aria-label={t("card.chooseArtFor", { name: item.name })}
+              title={t("card.alternateArtTap")}
+              className="rounded-full bg-sky-500/70 px-1.5 py-0.5 text-[10px] text-sky-50"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (item.commanderTarget) onOpenCommanderPicker(item.commanderTarget, event.currentTarget);
+              }}
+            >
+              ✦
+            </button>
+          ) : (
             <span
               className="rounded-full bg-sky-500/70 px-1.5 py-0.5 text-[10px] text-sky-50"
               title={t("card.alternateArtRightClick")}
             >
               ✦
             </span>
-          )}
+          ))}
         </div>
         {/* Quantity controls are always visible (not hover-gated) so they're
             usable on touch, where :hover never fires. */}
@@ -296,6 +326,20 @@ function DeckStackCard({
         >
           -
         </button>
+        {onSetAsCommander && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onSetAsCommander(item);
+            }}
+            className="absolute bottom-10 right-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/78 text-sm font-bold text-purple-300 transition hover:bg-purple-500/85 hover:text-white"
+            aria-label={t("card.makeCommander", { name: controlName })}
+            title={t("card.makeCommanderTitle")}
+          >
+            ♛
+          </button>
+        )}
         {isLoading || !src ? (
           <div
             className="animate-pulse bg-slate-800"
@@ -352,6 +396,9 @@ function DeckStackSectionLane({
   onRemoveCommander,
   onCardHover,
   onContextMenu,
+  onOpenCommanderPicker,
+  onSetAsCommander,
+  isCommanderEligible,
 }: {
   title: string;
   badge: string;
@@ -366,9 +413,12 @@ function DeckStackSectionLane({
   canAddCard: (item: DeckStackItem) => boolean;
   onRemoveCard: (entry: DeckEntry, section: "main" | "sideboard") => void;
   onMoveCard: (entry: DeckEntry, from: "main" | "sideboard") => void;
-  onRemoveCommander: (cardName: string) => void;
+  onRemoveCommander: (card: string | CommanderTarget) => void;
   onCardHover?: CardHoverHandler;
   onContextMenu?: (item: DeckStackItem, x: number, y: number) => void;
+  onOpenCommanderPicker?: DeckStackProps["onOpenCommanderPicker"];
+  onSetAsCommander?: DeckStackProps["onSetAsCommander"];
+  isCommanderEligible?: DeckStackProps["isCommanderEligible"];
 }) {
   const { t } = useTranslation("deck-builder");
   const groups = useMemo(() => {
@@ -419,7 +469,7 @@ function DeckStackSectionLane({
                 >
                   {group.entries.map((item, itemIndex) => (
                     <DeckStackCard
-                      key={`${item.section}:${deckEntryKey(item)}`}
+                      key={item.commanderTarget ? commanderRowKey(item.commanderTarget) : `${item.section}:${deckEntryKey(item)}`}
                       item={item}
                       zIndex={group.entries.length - itemIndex}
                       canAdd={canAddCard(item)}
@@ -430,6 +480,8 @@ function DeckStackSectionLane({
                       onRemoveCommander={onRemoveCommander}
                       onCardHover={onCardHover}
                       onContextMenu={onContextMenu}
+                      onOpenCommanderPicker={onOpenCommanderPicker}
+                      onSetAsCommander={item.section === "main" && isCommanderEligible?.(item.name) ? onSetAsCommander : undefined}
                     />
                   ))}
                 </div>
@@ -445,6 +497,10 @@ function DeckStackSectionLane({
 export function DeckStack({
   deck,
   commanders,
+  commanderTargets,
+  onOpenCommanderPicker,
+  onSetAsCommander,
+  isCommanderEligible,
   cardDataCache,
   onAddCard,
   canAddCard,
@@ -461,10 +517,10 @@ export function DeckStack({
   const { t } = useTranslation("deck-builder");
   const isMaybeboard = isMaybeboardPolicy(useSideboardPolicy(format));
   const sections = useMemo(
-    () => createDeckStackItems(deck, commanders, cardDataCache, groupMode, t),
-    [deck, commanders, cardDataCache, groupMode, t],
+    () => createDeckStackItems(deck, commanders, commanderTargets, cardDataCache, groupMode, t),
+    [deck, commanders, commanderTargets, cardDataCache, groupMode, t],
   );
-  const mainDeckCount = totalCards(deck.main) + commanders.length;
+  const mainDeckCount = totalCards(deck.main) + sections.commander.length;
   const sideboardCount = totalCards(deck.sideboard);
   const hasCards =
     sections.commander.length > 0
@@ -501,6 +557,12 @@ export function DeckStack({
   const [contextMenu, setContextMenu] = useState<{ item: DeckStackItem; x: number; y: number } | null>(null);
   const [pickerCard, setPickerCard] = useState<{ cardName: string; oracleId: string; target?: DeckCardTarget } | null>(null);
 
+  useEffect(() => {
+    if (!commanderTargets) return;
+    if (!isCurrentDeckCardTarget(contextMenu?.item.commanderTarget, commanderTargets)) setContextMenu(null);
+    if (!isCurrentDeckCardTarget(pickerCard?.target, commanderTargets)) setPickerCard(null);
+  }, [commanderTargets, contextMenu, pickerCard]);
+
   const handleContextMenu = useCallback((item: DeckStackItem, x: number, y: number) => {
     setContextMenu({ item, x, y });
   }, []);
@@ -509,7 +571,7 @@ export function DeckStack({
   const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
   const contextTarget = contextItem && contextItem.section !== "commander"
     ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
-    : undefined;
+    : contextItem?.commanderTarget;
   const handleChooseArt = () => {
     if (!contextMenu) return;
     const oracleId = resolveOracleIdSync(contextMenu.item.name);
@@ -566,6 +628,7 @@ export function DeckStack({
                 onRemoveCommander={onRemoveCommander}
                 onCardHover={onCardHover}
                 onContextMenu={handleContextMenu}
+                onOpenCommanderPicker={onOpenCommanderPicker}
               />
             )}
             <DeckStackSectionLane
@@ -577,6 +640,8 @@ export function DeckStack({
                     : t("stack.mainSideBadge", { main: mainDeckCount, side: sideboardCount })
                   : t("stack.cardCount", { count: mainDeckCount })
               }
+              onSetAsCommander={onSetAsCommander}
+              isCommanderEligible={isCommanderEligible}
               entries={sections.main}
               emptyLabel={t("stack.mainEmpty")}
               showGroupSections

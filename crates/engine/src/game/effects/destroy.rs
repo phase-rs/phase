@@ -9,12 +9,12 @@ use crate::types::ability::{
     TargetRef, TypedFilter,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, ZoneChangeAnnouncement};
+use crate::types::game_state::{GameState, PendingDestroyProvenance, ZoneChangeAnnouncement};
 use crate::types::identifiers::ObjectId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::zones::Zone;
 
-/// CR 701.8a + CR 614: Apply an accepted Destroy proposed event.
+/// CR 701.8a + CR 614.5 + CR 614.6: Apply an accepted Destroy proposed event.
 ///
 /// Routes the inner `ZoneChange(Battlefield → Graveyard)` through the
 /// replacement pipeline (CR 614.6) so regeneration (CR 701.8c), redirects
@@ -26,19 +26,23 @@ use crate::types::zones::Zone;
 ///
 /// Returns `true` on success, `false` if the inner ZoneChange itself
 /// needed a replacement choice (caller must not advance).
-pub fn apply_destroy_after_replacement(
+pub(crate) fn destroy_approved_outer(
     state: &mut GameState,
     event: ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     match event {
         ProposedEvent::Destroy {
-            object_id, source, ..
+            object_id,
+            source,
+            applied,
+            ..
         } => {
-            // CR 701.8a: Destruction resolved — now propose the inner ZoneChange
-            // so Moved replacements can intercept the actual zone transfer.
-            let zone_proposed =
+            // CR 614.5: replacements spent on the destruction cannot apply
+            // again to its modified inner move.
+            let mut zone_proposed =
                 ProposedEvent::zone_change(object_id, Zone::Battlefield, Zone::Graveyard, source);
+            zone_proposed.applied_set_mut().extend(applied);
             match replacement::replace_event(state, zone_proposed, events) {
                 ReplacementResult::Execute(zone_event) => {
                     // CR 701.8a + CR 614: the inner ZoneChange already cleared the
@@ -53,6 +57,14 @@ pub fn apply_destroy_after_replacement(
                 }
                 ReplacementResult::Prevented => {}
                 ReplacementResult::NeedsChoice(player) => {
+                    // CR 701.8a + CR 702.89a: the approved destruction still
+                    // owes its report after the nested Aura move resumes.
+                    if let Some(pending) = state.pending_replacement.as_mut() {
+                        pending.destroy_provenance = Some(PendingDestroyProvenance {
+                            object_id,
+                            source_id: source,
+                        });
+                    }
                     state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
                     return false;
                 }
@@ -71,6 +83,15 @@ pub fn apply_destroy_after_replacement(
         }
         _ => true,
     }
+}
+
+/// CR 701.8a + CR 614.6: deliver an already-approved held child destruction.
+pub fn apply_destroy_after_replacement(
+    state: &mut GameState,
+    event: ProposedEvent,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    destroy_approved_outer(state, event, events)
 }
 
 /// CR 701.8a + CR 614.6: Deliver a post-replacement destruction `ZoneChange`
@@ -138,6 +159,32 @@ pub(crate) fn destroy_single_object(
     cant_regenerate: bool,
     events: &mut Vec<GameEvent>,
 ) -> DestroyOutcome {
+    // CR 614.1 + CR 616.1: retain a terminal owner before any pausable consult.
+    if replacement::destruction_may_pause(state, object_id, Some(source), cant_regenerate) {
+        return match zone_pipeline::admit_staged_single_destroy_events_only(
+            state,
+            object_id,
+            Some(source),
+            cant_regenerate,
+            None,
+            events,
+        ) {
+            zone_pipeline::StagedFamilyOutcome::Settled => DestroyOutcome::Completed,
+            zone_pipeline::StagedFamilyOutcome::Paused => DestroyOutcome::NeedsChoice,
+        };
+    }
+    destroy_single_object_known_no_pause(state, object_id, source, cant_regenerate, events)
+}
+
+/// CR 114.5 + CR 701.8a + CR 702.12b: guarded destruction after the population's
+/// pause predicate has ruled out retained delivery.
+fn destroy_single_object_known_no_pause(
+    state: &mut GameState,
+    object_id: ObjectId,
+    source: ObjectId,
+    cant_regenerate: bool,
+    events: &mut Vec<GameEvent>,
+) -> DestroyOutcome {
     let Some(obj) = state.objects.get(&object_id) else {
         return DestroyOutcome::Skipped;
     };
@@ -167,7 +214,7 @@ pub(crate) fn destroy_single_object(
 
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
-            if apply_destroy_after_replacement(state, event, events) {
+            if destroy_approved_outer(state, event, events) {
                 DestroyOutcome::Completed
             } else {
                 DestroyOutcome::NeedsChoice
@@ -194,7 +241,7 @@ fn destroy_group_start(state: &GameState, ability: &ResolvedAbility, events_len:
 }
 
 /// CR 701.8a: Destroy moves permanent from battlefield to owner's graveyard.
-/// CR 701.8b: Indestructible permanents can't be destroyed.
+/// CR 702.12b: Indestructible permanents can't be destroyed.
 /// Skips objects with the "indestructible" keyword.
 pub fn resolve(
     state: &mut GameState,
@@ -219,7 +266,17 @@ pub fn resolve(
             }
         }
     }
-    if unique_targets.len() >= 2 {
+    // CR 614.1 + CR 616.1: even a singleton needs an owner if it can pause.
+    if unique_targets.len() >= 2
+        || unique_targets.iter().any(|&object_id| {
+            replacement::destruction_may_pause(
+                state,
+                object_id,
+                Some(ability.source_id),
+                cant_regenerate,
+            )
+        })
+    {
         let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
             state,
             &ZoneChangeAnnouncement::all(&unique_targets, Zone::Graveyard),
@@ -239,7 +296,7 @@ pub fn resolve(
             requests,
             logical_zone_change_group,
             ability,
-            ability.source_id,
+            Some(ability.source_id),
             cant_regenerate,
             events,
         );
@@ -249,7 +306,13 @@ pub fn resolve(
     let instruction_start = destroy_group_start(state, ability, events.len());
     for target in destroyed_targets(state, ability) {
         if let TargetRef::Object(obj_id) = target {
-            match destroy_single_object(state, obj_id, ability.source_id, cant_regenerate, events) {
+            match destroy_single_object_known_no_pause(
+                state,
+                obj_id,
+                ability.source_id,
+                cant_regenerate,
+                events,
+            ) {
                 DestroyOutcome::Completed | DestroyOutcome::Skipped => {}
                 DestroyOutcome::NeedsChoice => return Ok(()),
             }
@@ -263,6 +326,7 @@ pub fn resolve(
     // slot of a list restamps the whole list, so every slot's departure is in
     // one group.
     crate::game::zones::stamp_simultaneous_from_slice(state, &mut events[instruction_start..]);
+    crate::game::triggers::restamp_collected_occurrence_copies(state, &events[instruction_start..]);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -438,10 +502,19 @@ pub fn resolve_all(
             .sub_ability
             .as_deref()
             .is_none_or(|next| next.instruction_join == Some(InstructionJoin::Own));
+    // CR 614.1 + CR 616.1: preserve singleton ownership when delivery can pause.
     if !matching.is_empty()
         && (matching.len() >= 2
             || ability.declares_return_result.is_some()
-            || standalone_instruction)
+            || standalone_instruction
+            || matching.iter().any(|&object_id| {
+                replacement::destruction_may_pause(
+                    state,
+                    object_id,
+                    Some(ability.source_id),
+                    cant_regenerate,
+                )
+            }))
     {
         let logical_zone_change_group = crate::game::triggers::allocate_logical_zone_change_group(
             state,
@@ -462,7 +535,7 @@ pub fn resolve_all(
             requests,
             logical_zone_change_group,
             ability,
-            ability.source_id,
+            Some(ability.source_id),
             cant_regenerate,
             events,
         );
@@ -477,36 +550,26 @@ pub fn resolve_all(
 
     let instruction_start = destroy_group_start(state, ability, events.len());
     for &obj_id in &matching {
-        let proposed = ProposedEvent::Destroy {
-            object_id: obj_id,
-            source: Some(ability.source_id),
+        match destroy_single_object_known_no_pause(
+            state,
+            obj_id,
+            ability.source_id,
             cant_regenerate,
-            applied: HashSet::new(),
-        };
-
-        match replacement::replace_event(state, proposed, events) {
-            ReplacementResult::Execute(event) => {
-                if !apply_destroy_after_replacement(state, event, events) {
-                    return Ok(());
-                }
-            }
-            ReplacementResult::Prevented => {} // Regenerated or other replacement
-            ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
-                return Ok(());
-            }
+            events,
+        ) {
+            DestroyOutcome::Completed | DestroyOutcome::Skipped => {}
+            DestroyOutcome::NeedsChoice => return Ok(()),
         }
     }
 
-    // CR 603.10a + CR 608.2c: every permanent destroyed by this effect left
-    // the battlefield simultaneously, so co-departing leaves-the-battlefield/dies
-    // observers (Blood Artist, Zulaport Cutthroat) must observe each other. The
+    // CR 603.10a + CR 608.2c: all departures of this instruction are simultaneous.
     // group is read from this instruction's own events, so a permanent a
     // destruction replacement moved instead (CR 702.89a: umbra armor destroys
     // the Aura) is part of it. CR 701.19a/b: a regenerated member (and any
     // other Prevented destruction) stays on the battlefield and emits no
     // departure, so it is in no survivor's co-departed group.
     crate::game::zones::stamp_simultaneous_from_slice(state, &mut events[instruction_start..]);
+    crate::game::triggers::restamp_collected_occurrence_copies(state, &events[instruction_start..]);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -1687,5 +1750,69 @@ mod tests {
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
 
         assert_eq!(state.players[0].life, starting_life + 1);
+    }
+    /// Synthetic resolver contract: no printed DestroyAll declares this result.
+    /// The Eagles Are Coming! is the printed BounceAll result producer;
+    /// Decree of Pain is the printed destruction/count-reader analogue.
+    #[test]
+    fn return_result_singleton_skips_pause_probe() {
+        use crate::types::ability::ReturnResultId;
+        use crate::types::game_state::ReturnResultOccurrenceId;
+        for (declared, populated) in [(true, true), (false, true), (true, false)] {
+            let mut state = GameState::new_two_player(42);
+            let victim = populated.then(|| battlefield_creature(&mut state, "Grizzly Bears"));
+            let occurrence = ReturnResultOccurrenceId(1);
+            let result_id = ReturnResultId(1);
+            state
+                .return_result_frames
+                .insert(occurrence, Default::default());
+            state.active_return_result_occurrence = Some(occurrence);
+            let mut ability = ResolvedAbility::new(
+                Effect::DestroyAll {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    cant_regenerate: false,
+                },
+                Vec::new(),
+                ObjectId(100),
+                PlayerId(0),
+            );
+            ability.instruction_join = None;
+            ability.declares_return_result = declared.then_some(result_id);
+            let mut events = Vec::new();
+            let (result, work) = replacement::measure_replacement_work(|| {
+                resolve_all(&mut state, &ability, &mut events)
+            });
+            result.unwrap();
+            let staged = u64::from(declared && populated);
+            assert_eq!(work.destroy_stagings, staged);
+            assert_eq!(work.staged_outer_consults, staged);
+            assert_eq!(work.staged_inner_consults, staged);
+            assert_eq!(work.pause_probes, u64::from(!declared && populated));
+            assert_eq!(
+                [
+                    work.staged_zone_move_consults,
+                    work.staged_held_reconsults,
+                    work.armor_admission_entries,
+                    work.reconciliation_entries,
+                    work.reconciliation_member_visits,
+                    work.destruction_index_builds,
+                    work.destruction_index_lookups
+                ],
+                [0; 7]
+            );
+            if let Some(victim) = victim {
+                assert!(state.players[0].graveyard.contains(&victim));
+                assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == victim)).count(), 1);
+            }
+            if declared {
+                let records = &state.return_result_frames[&occurrence][&result_id];
+                assert_eq!(records.len(), usize::from(populated));
+                if let Some(victim) = victim {
+                    assert_eq!(records[0].object_id, victim);
+                }
+            } else {
+                assert!(state.return_result_frames[&occurrence].is_empty());
+            }
+        }
     }
 }

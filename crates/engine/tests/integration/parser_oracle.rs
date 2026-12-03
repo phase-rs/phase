@@ -1244,3 +1244,60 @@ mod token_creation_details_render_every_non_unit_count {
         assert_eq!(detail("Cackling Counterpart", text, "count"), None);
     }
 }
+
+#[test]
+fn plumb_the_forbidden_exports_supported_payment_gated_copy_trigger() {
+    use engine::game::coverage::card_face_coverage;
+    use engine::types::ability::{
+        AdditionalCostOrigin, AdditionalCostPaymentMeasure, AdditionalCostPaymentSource,
+        CopyRetargetPermission, QuantityExpr, QuantityRef, TriggerCondition,
+    };
+    use engine::types::zones::Zone;
+
+    let face = oracle_face_for(
+        "Plumb the Forbidden",
+        "As an additional cost to cast this spell, you may sacrifice one or more creatures. When you do, copy this spell for each creature sacrificed this way.\nYou draw a card and lose 1 life.",
+        &["Instant"],
+        &[],
+    );
+    let coverage = card_face_coverage(&face);
+    let gaps = coverage.explained_gap_details("plumb the forbidden", &face);
+    assert!(coverage.is_supported(), "{gaps:?}");
+    let [trigger] = face.triggers.as_slice() else {
+        panic!("expected a single payment trigger, got {:?}", face.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    assert_eq!(trigger.trigger_zones, [Zone::Stack]);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+    assert!(matches!(
+        trigger.condition,
+        Some(TriggerCondition::AdditionalCostPaid {
+            source: AdditionalCostPaymentSource::NonKicker,
+            origin: Some(AdditionalCostOrigin::Printed),
+            origin_ordinal: Some(0),
+            variant: None,
+            kicker_cost: None,
+            min_count: 1,
+        })
+    ));
+    let execute = trigger.execute.as_deref().expect("copy ability");
+    // CR 707.10: the copies inherit the original spell's targets.
+    assert!(matches!(
+        execute.effect.as_ref(),
+        Effect::CopySpell {
+            target: TargetFilter::SelfRef,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            ..
+        }
+    ));
+    assert_eq!(
+        execute.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::AdditionalCostPaymentCountFor {
+                origin: AdditionalCostOrigin::Printed,
+                origin_ordinal: Some(0),
+                measure: AdditionalCostPaymentMeasure::ObjectsPaid,
+            },
+        })
+    );
+}

@@ -340,6 +340,9 @@ fn drive(
                 }
             }
             WaitingFor::SurveilChoice { cards, .. } => GameAction::SelectCards { cards },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             other => panic!("driver stopped at an unexpected prompt: {other:?}"),
         };
@@ -1574,4 +1577,205 @@ fn decimate_slot_after_a_replacement_choice_does_not_see_the_earlier_slots_zombi
         20,
         "Carnival of Souls left in the event that created the Zombie"
     );
+}
+
+/// CR 608.2c + CR 603.10a + CR 603.2c: later Decimate list-slot stamps must
+/// not invalidate the first slot's already-collected Soulherder exile.
+#[test]
+fn decimate_synchronous_slot_restamp_does_not_double_soulherder() {
+    decimate_soulherder_case(false);
+}
+#[test]
+fn decimate_replacement_paused_slot_restamp_does_not_double_soulherder() {
+    decimate_soulherder_case(true);
+}
+fn decimate_soulherder_case(paused: bool) {
+    let db = shared_card_db().expect("integration fixture");
+    let mut s = main_phase();
+    let artifact = s.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let enchantment = s.add_real_card(P0, "Propaganda", Zone::Battlefield, db);
+    let land = s.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let soulherder = s.add_real_card(P0, "Soulherder", Zone::Battlefield, db);
+    s.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    if paused {
+        s.add_real_card(P0, "Dauthi Voidwalker", Zone::Battlefield, db);
+    }
+    let decimate = s.add_real_card(P0, "Decimate", Zone::Hand, db);
+    let mut runner = s.build();
+    add_mana(&mut runner, P0, &[ManaType::Red, ManaType::Green], 2);
+    if paused {
+        runner
+            .cast(decimate)
+            .target_objects(&[artifact, bears, enchantment, land])
+            .commit();
+        let mut saw_pause = false;
+        for _ in 0..128 {
+            if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+                drain_order_triggers_with_identity(runner.state_mut());
+                continue;
+            }
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                && !on_stack(&runner, decimate)
+            {
+                break;
+            }
+            let action = match &runner.state().waiting_for {
+                WaitingFor::ReplacementChoice { candidates, .. } => {
+                    assert_eq!(candidates.len(), 2);
+                    assert_eq!(
+                        runner
+                            .state()
+                            .pending_replacement
+                            .as_ref()
+                            .unwrap()
+                            .proposed
+                            .affected_object_id(),
+                        Some(artifact)
+                    );
+                    saw_pause = true;
+                    GameAction::ChooseReplacement { index: 0 }
+                }
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                other => panic!("unexpected Decimate prompt: {other:?}"),
+            };
+            runner.act(action).unwrap();
+        }
+        assert!(saw_pause);
+        assert!(!on_stack(&runner, decimate));
+    } else {
+        let counters =
+            cast_and_settle(&mut runner, decimate, &[artifact, bears, enchantment, land]);
+        assert_eq!(counters.unstamped_departures, 0);
+    }
+    assert_eq!(runner.state().objects[&artifact].zone, Zone::Exile);
+    for id in [bears, enchantment, land] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert_eq!(runner.state().objects[&soulherder].zone, Zone::Battlefield);
+    assert_eq!(triggers_from(&runner, soulherder).len(), 1);
+    let mut events = vec![];
+    drive(&mut runner, &mut events, P1, |r| r.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&soulherder]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1)
+    );
+}
+
+/// CR 603.6c + CR 603.10a: Blood Artist looks back, while the
+/// from-anywhere Bloodchief Ascension must still exist immediately afterward.
+#[test]
+fn planar_cleansing_does_not_lend_blood_artists_lookback_to_bloodchief_ascension() {
+    let db = shared_card_db().expect("integration fixture");
+    for cleansing in [true, false] {
+        let mut s = main_phase();
+        let artist = s.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+        let ascension = s.add_real_card(P0, "Bloodchief Ascension", Zone::Battlefield, db);
+        s.with_counter(ascension, CounterType::Generic("quest".into()), 3);
+        let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let wipe = s
+            .add_spell_to_hand_from_oracle(
+                P0,
+                if cleansing {
+                    "Planar Cleansing"
+                } else {
+                    "Day of Judgment"
+                },
+                false,
+                if cleansing {
+                    "Destroy all nonland permanents."
+                } else {
+                    "Destroy all creatures."
+                },
+            )
+            .with_mana_cost(engine::types::mana::ManaCost::zero())
+            .id();
+        let mut runner = s.build();
+        let mut events = runner.cast(wipe).commit().events().to_vec();
+        drive(&mut runner, &mut events, P1, |r| !on_stack(r, wipe));
+        assert_eq!(runner.state().objects[&artist].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+        assert_eq!(triggers_from(&runner, artist).len(), 2);
+        assert_eq!(
+            triggers_from(&runner, ascension).len(),
+            usize::from(!cleansing)
+        );
+        assert_eq!(
+            runner.state().objects[&ascension].zone,
+            if cleansing {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        drive(&mut runner, &mut events, P1, |r| r.state().stack.is_empty());
+        assert_eq!(runner.life(P0), if cleansing { 22 } else { 24 });
+        assert_eq!(runner.life(P1), if cleansing { 18 } else { 16 });
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+/// CR 704.5m + CR 701.8b: a later unattached-Aura SBA is neither destruction
+/// nor part of its host's earlier destruction population.
+#[test]
+fn aura_sba_after_doom_blade_is_not_the_planar_cleansing_population() {
+    let db = shared_card_db().expect("integration fixture");
+    for mass in [true, false] {
+        let mut s = main_phase();
+        let host = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let aura = s.add_real_card(P1, "Faith's Fetters", Zone::Battlefield, db);
+        let spell = s
+            .add_spell_to_hand_from_oracle(
+                P0,
+                if mass {
+                    "Planar Cleansing"
+                } else {
+                    "Doom Blade"
+                },
+                !mass,
+                if mass {
+                    "Destroy all nonland permanents."
+                } else {
+                    "Destroy target nonblack creature."
+                },
+            )
+            .with_mana_cost(engine::types::mana::ManaCost::zero())
+            .id();
+        let mut runner = s.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), aura, host);
+        engine::game::layers::flush_layers(runner.state_mut());
+        let outcome = if mass {
+            runner.cast(spell).resolve()
+        } else {
+            runner.cast(spell).target_object(host).resolve()
+        };
+        let events = outcome.events();
+        for id in [host, aura] {
+            assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+            assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == id)).count(), 1);
+        }
+        assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == aura)).count(), usize::from(mass));
+        assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == host)).count(), 1);
+        let stamp = events
+            .iter()
+            .find_map(|e| match e {
+                GameEvent::ZoneChanged {
+                    object_id, record, ..
+                } if *object_id == host => Some(&record.co_departed),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(stamp.contains(&aura), mass);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+    }
 }

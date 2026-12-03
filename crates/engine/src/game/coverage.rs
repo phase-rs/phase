@@ -29,20 +29,21 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
     ActivationRestriction, AdditionalCost, AggregateFunction, AttachmentReferent, AttackSubject,
     AttackedYouScope, AttackerBlockStatus, AttackersDeclaredCountSubject, CardTypeSetSource,
-    ChoiceAssignmentSide, ChoiceType, CoinFlipResult, CoinFlipRun, CombatHistoryScope,
-    CommanderOwnership, Comparator, ContinuousEffectOnset, ContinuousModification, ControllerRef,
-    CountScope, CounterKindChooser, CounterKindDomain, CounterSourceRider, DamageSource,
-    DelayedTriggerCondition, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
-    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
-    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, SeatDirection, SharedQuality, SharedQualityRelation, SourceExclusion,
-    SpeedDelta, SpellCastingOption, SpellCastingOptionKind, SpellStackToGraveyardReplacement,
-    StackAbilityKind, StaticCondition, StaticDefinition, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+    ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
+    CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
+    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneRef,
 };
 use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
@@ -2383,11 +2384,17 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         QuantityRef::AdditionalCostPaymentCountFor {
             origin,
             origin_ordinal,
+            measure,
         } => {
+            use crate::types::ability::AdditionalCostPaymentMeasure;
+            let metric = match measure {
+                AdditionalCostPaymentMeasure::Elections => "additional cost payments",
+                AdditionalCostPaymentMeasure::ObjectsPaid => "objects paid for additional cost",
+            };
             if let Some(ordinal) = origin_ordinal {
-                format!("{origin:?} additional cost payments for instance {ordinal}")
+                format!("{origin:?} {metric} for instance {ordinal}")
             } else {
-                format!("{origin:?} additional cost payments for this spell")
+                format!("{origin:?} {metric} for this spell")
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
@@ -5495,7 +5502,12 @@ fn fmt_trigger_condition(
         }
         TC::SourceEnteredThisTurn => "source entered this turn".into(),
         TC::EchoDue => "echo due".into(),
-        TC::MinCoAttackers { minimum, .. } => format!("with {minimum}+ other attackers"),
+        TC::MinCoAttackers { minimum, scope, .. } => match scope {
+            CoAttackerScope::Any => format!("with {minimum}+ other attackers"),
+            CoAttackerScope::SameAttackTarget => {
+                format!("with {minimum}+ other attackers attacking the same target")
+            }
+        },
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
@@ -23235,6 +23247,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                         }]),
                 )),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
         face
@@ -24737,6 +24750,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             cost: AbilityCost::Unimplemented {
                 description: "mystery cost".to_string(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
 

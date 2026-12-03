@@ -4036,6 +4036,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             pool.registered_planar_deck = Arc::new(Vec::new());
             pool.registered_scheme_deck = Arc::new(Vec::new());
             pool.current_scheme_deck = Arc::new(Vec::new());
+            pool.registered_attraction_deck = Arc::default();
+            pool.registered_contraption_deck = Arc::default();
+            // CR 103.2d: constructed players reveal the full registration. Limited players
+            // reveal only their chosen sheets, which remain on the player.
+            if state.format_config.format.uses_limited_construction()
+                || (Some(pool.player) != viewer
+                    && !state.players.iter().any(|player| {
+                        player.id == pool.player && !player.sticker_sheets.is_empty()
+                    }))
+            {
+                pool.registered_sticker_sheets = None;
+            }
             // CR 400.2 + CR 100.4: the record names this seat's library and sideboard
             // cards, so it leaves with the lists it annotates.
             pool.printings = DisplayOnly::new(None);
@@ -9683,6 +9695,8 @@ mod tests {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,

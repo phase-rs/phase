@@ -391,8 +391,12 @@ fn damage_prevented_to_zero_raises_no_damage_event() {
 fn paused_check_keeps_deathtouch_record_of_unreached_candidate() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P1, "Kalitas, Traitor of Ghet", 3, 4, KALITAS);
-    scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+    let kalitas = scenario
+        .add_creature_from_oracle(P1, "Kalitas, Traitor of Ghet", 3, 4, KALITAS)
+        .id();
+    let rip = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
     let bears = scenario
         .add_creature_from_oracle(P0, "Grizzly Bears", 2, 2, "")
         .id();
@@ -419,28 +423,72 @@ fn paused_check_keeps_deathtouch_record_of_unreached_candidate() {
 
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ),
-        "got {:?}",
-        runner.state().waiting_for
-    );
+    let WaitingFor::ReplacementDecisionOrder { player, objects } = &runner.state().waiting_for
+    else {
+        panic!("both victims require replacement ordering");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(objects.len(), 2);
+    assert!(objects.contains(&bears) && objects.contains(&courser));
     assert_eq!(runner.state().objects[&courser].zone, Zone::Battlefield);
     assert!(runner.state().objects[&courser].dealt_deathtouch_damage);
     assert!(!runner.state().objects[&gargoyle].dealt_deathtouch_damage);
 
-    for _ in 0..2 {
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ));
-        runner
-            .act(GameAction::ChooseReplacement { index: 0 })
-            .expect("answer the CR 616.1 choice");
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    for subject in [bears, courser] {
+        let WaitingFor::ReplacementChoice {
+            player,
+            kind: engine::types::game_state::ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("missing {subject:?} decision")
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(
+            runner
+                .state()
+                .pending_replacement
+                .as_ref()
+                .unwrap()
+                .proposed
+                .affected_object_id(),
+            Some(subject)
+        );
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == kalitas));
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == rip)
+            .unwrap();
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
     }
-    check_state_based_actions(runner.state_mut(), &mut events);
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty() =>
+            {
+                break
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("unexpected settlement prompt: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(!runner.state().objects[&gargoyle].dealt_deathtouch_damage);
 
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);

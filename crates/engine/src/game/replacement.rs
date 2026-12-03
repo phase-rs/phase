@@ -2025,7 +2025,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
         AbilityCost::PayLife { .. } => "Pay life".to_string(),
         // CR 614.12a: Karoo self-ETB cost lands.
         AbilityCost::Sacrifice(cost) => match &cost.requirement {
-            crate::types::ability::SacrificeRequirement::Count { count } => {
+            crate::types::ability::SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::Exactly { count } } => {
                 if *count == 1 {
                     "Sacrifice a permanent".to_string()
                 } else {
@@ -2038,6 +2038,10 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 value,
             } => {
                 format!("Sacrifice creatures with total power {value} ({comparator:?} constraint)")
+            }
+            crate::types::ability::SacrificeRequirement::ObjectCount { bounds: crate::types::ability::CostObjectCount::AtLeast { .. } }
+            | crate::types::ability::SacrificeRequirement::Variable => {
+                "Unsupported sacrifice cost".to_string()
             }
             crate::types::ability::SacrificeRequirement::All => {
                 "Sacrifice all permanents".to_string()
@@ -5088,7 +5092,7 @@ fn apply_commander_hand_or_library_return_replacement(
 /// remove all damage marked on it and destroy this Aura." Applied as a virtual
 /// destroy-replacement keyed on the host (`rid.source`). Unlike regeneration
 /// (CR 701.19), it does NOT tap the permanent or remove it from combat, and the
-/// "shield" consumed is the Aura itself, which is destroyed.
+/// "shield" consumed is the Aura, after consulting its own replacements.
 #[allow(clippy::result_large_err)]
 fn apply_umbra_armor_replacement(
     state: &mut GameState,
@@ -5117,19 +5121,39 @@ fn apply_umbra_armor_replacement(
         obj.dealt_deathtouch_damage = false;
     }
 
-    // CR 702.89a: destroy this Aura. Routed through the post-replacement destroy so
-    // the Aura's leave-the-battlefield triggers fire; it is not a creature, so
-    // `cant_regenerate` is irrelevant.
-    let _ = crate::game::effects::destroy::apply_destroy_after_replacement(
-        state,
-        ProposedEvent::Destroy {
+    // CR 702.89a + CR 614.4 + CR 701.8c: consult the Aura's own outer
+    // destruction, including recursive armor and Reknit's regeneration shield.
+    let aura_destroyable = state.objects.get(&umbra_id).is_some_and(|aura| {
+        aura.zone == Zone::Battlefield
+            && !aura.has_keyword(&crate::types::keywords::Keyword::Indestructible)
+    });
+    if aura_destroyable {
+        let ProposedEvent::Destroy { applied, .. } = event else {
+            unreachable!("armor applies only to destruction");
+        };
+        let proposed = ProposedEvent::Destroy {
             object_id: umbra_id,
             source,
             cant_regenerate: false,
-            applied: std::collections::HashSet::new(),
-        },
-        events,
-    );
+            applied,
+        };
+        // CR 702.89a + CR 400.6: the same owner must approve all moves
+        // before delivering any of them.
+        let Some(proposed) =
+            crate::game::zone_pipeline::defer_replacement_destruction(state, object_id, proposed)
+        else {
+            return Err(ApplyResult::Prevented);
+        };
+        match replace_event(state, proposed, events) {
+            ReplacementResult::Execute(event) => {
+                let _ = crate::game::effects::destroy::destroy_approved_outer(state, event, events);
+            }
+            ReplacementResult::Prevented => {}
+            ReplacementResult::NeedsChoice(player) => {
+                state.waiting_for = replacement_choice_waiting_for(player, state);
+            }
+        }
+    }
 
     // The enchanted permanent's destruction is replaced.
     Err(ApplyResult::Prevented)
@@ -10832,6 +10856,52 @@ fn stored_entrant_superseded_by_projection(
     liminal_entry_ref(event) == Some(source) && state.liminal_entries.contains_key(&source)
 }
 
+/// CR 614.12 + CR 712.14a: the entrant of a transformed battlefield entry as it
+/// would exist on the battlefield — back face up, transformed, in
+/// `Zone::Battlefield`, under the controller the entry installs. `None` unless
+/// `event` is a transformed entry of a stored object that is front face up now
+/// (the [`transformed_entry_entrant`] guard, applied whole). Pure: the stored
+/// object is untouched. The single derivation behind both the staged
+/// `TransformedEntry` projection ([`stage_transformed_entry_projection`])
+/// and the cheap first read of the Aura-host consult's entrant view
+/// (`zone_pipeline::aura_entry_view`, both consult branches), which runs
+/// after the staged projection has been released.
+pub(crate) fn transformed_entry_view(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> Option<GameObject> {
+    let entrant = transformed_entry_entrant(state, event)?;
+    let controller_override = match event {
+        ProposedEvent::ZoneChange {
+            controller_override,
+            ..
+        } => *controller_override,
+        _ => unreachable!("transformed_entry_entrant only returns Some for a ZoneChange"),
+    };
+
+    let mut projected = state.objects.get(&entrant)?.clone();
+    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
+    // characteristics through the single symmetric face-swap authority,
+    // which also preserves the stored slot's `layout_kind` — the same call
+    // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
+    crate::game::printed_cards::swap_object_faces(&mut projected);
+    projected.transformed = true;
+    // CR 614.12: replacement effects check "the permanent as it would exist
+    // on the battlefield", so the projection IS that entering object — in
+    // `Zone::Battlefield`, as `reserve_liminal_token_object` stages a
+    // liminal token — and every `controller_or_owner()` reader
+    // (`replacement_source_player`) answers its controller, not the
+    // CR 108.4a owner fallback of the zone it is leaving.
+    // CR 110.2 + CR 110.2a + CR 110.2b: that controller mirrors delivery
+    // exactly — `GameObject::reset_for_battlefield_entry` resets it to the
+    // owner and `zones::apply_battlefield_entry_controller_override` installs
+    // the event's override (always `Some(caster)` on the cast route).
+    // allow-raw-zone: sets the zone of a detached projection clone staged in `liminal_entries`; the stored object and zone containers are untouched, so no zone change occurs (CR 614.12).
+    projected.zone = Zone::Battlefield;
+    projected.controller = controller_override.unwrap_or(projected.owner);
+    Some(projected)
+}
+
 /// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: stage the
 /// back-face projection for a transformed battlefield entry so the
 /// replacement pipeline consults the face the permanent will have on the
@@ -10868,36 +10938,14 @@ fn stage_transformed_entry_projection(
         }
     }
 
-    let entrant = transformed_entry_entrant(state, event)?;
-    let (controller_override, enters_attacking) = match event {
+    let projected = transformed_entry_view(state, event)?;
+    let entrant = projected.id;
+    let enters_attacking = match event {
         ProposedEvent::ZoneChange {
-            controller_override,
-            enters_attacking,
-            ..
-        } => (*controller_override, *enters_attacking),
-        _ => unreachable!("transformed_entry_entrant only returns Some for a ZoneChange"),
+            enters_attacking, ..
+        } => *enters_attacking,
+        _ => unreachable!("transformed_entry_view only returns Some for a ZoneChange"),
     };
-
-    let mut projected = state.objects.get(&entrant)?.clone();
-    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
-    // characteristics through the single symmetric face-swap authority,
-    // which also preserves the stored slot's `layout_kind` — the same call
-    // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
-    crate::game::printed_cards::swap_object_faces(&mut projected);
-    projected.transformed = true;
-    // CR 614.12: replacement effects check "the permanent as it would exist
-    // on the battlefield", so the projection IS that entering object — in
-    // `Zone::Battlefield`, as `reserve_liminal_token_object` stages a
-    // liminal token — and every `controller_or_owner()` reader
-    // (`replacement_source_player`) answers its controller, not the
-    // CR 108.4a owner fallback of the zone it is leaving.
-    // CR 110.2 + CR 110.2a + CR 110.2b: that controller mirrors delivery
-    // exactly — `GameObject::reset_for_battlefield_entry` resets it to the
-    // owner and `zones::apply_battlefield_entry_controller_override` installs
-    // the event's override (always `Some(caster)` on the cast route).
-    // allow-raw-zone: sets the zone of a detached projection clone staged in `liminal_entries`; the stored object and zone containers are untouched, so no zone change occurs (CR 614.12).
-    projected.zone = Zone::Battlefield;
-    projected.controller = controller_override.unwrap_or(projected.owner);
     let name = projected.name.clone();
     let controller = projected.controller;
 
@@ -11419,6 +11467,48 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
         }
         MatchedProtectionQuality::RingBearers => "protection from Ring-bearers".to_string(),
     }
+}
+
+/// CR 614.1 + CR 616.1 + CR 730.3: conservative pause predicate using the
+/// execution applicability authority, component delivery and queued tail work.
+pub(crate) fn zone_move_may_pause(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
+    let Some(object) = state.objects.get(&object_id) else {
+        return false;
+    };
+    if !object.merged_components.is_empty() || state.has_post_replacement_drain() {
+        return true;
+    }
+    let proposed = ProposedEvent::zone_change(object_id, object.zone, to, None);
+    !find_applicable_replacements(state, &proposed, replacement_registry()).is_empty()
+}
+
+/// CR 614.1 + CR 616.1 + CR 701.8a: include both outer replacements and every
+/// inner-delivery pause source before choosing scalar destruction.
+pub(crate) fn destruction_may_pause(
+    state: &GameState,
+    object_id: ObjectId,
+    source: Option<ObjectId>,
+    cant_regenerate: bool,
+) -> bool {
+    count_replacement_work(|work| work.pause_probes += 1);
+    let Some(object) = state.objects.get(&object_id) else {
+        return false;
+    };
+    // CR 114.5 + CR 701.8a + CR 702.12b: no event exists beyond these guards.
+    if object.is_emblem
+        || object.zone != Zone::Battlefield
+        || object.has_keyword(&crate::types::keywords::Keyword::Indestructible)
+    {
+        return false;
+    }
+    let proposed = ProposedEvent::Destroy {
+        object_id,
+        source,
+        cant_regenerate,
+        applied: HashSet::new(),
+    };
+    !find_applicable_replacements(state, &proposed, replacement_registry()).is_empty()
+        || zone_move_may_pause(state, object_id, Zone::Graveyard)
 }
 
 /// CR 614.1 + CR 616.1: every replacement that could apply to `event` now.
@@ -12655,12 +12745,23 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// answered decision continuing it), one `index_rebuilds` per full rebuild
 /// of the active replacement index, which scans every object, and one
 /// `blocking_refreshes` per pass of a staged population over its members to
-/// recompute which of them wait on an outstanding decision.
+/// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplacementWork {
     pub pipeline_entries: u64,
     pub index_rebuilds: u64,
     pub blocking_refreshes: u64,
+    pub destroy_stagings: u64,
+    pub staged_zone_move_consults: u64,
+    pub staged_outer_consults: u64,
+    pub staged_inner_consults: u64,
+    pub staged_held_reconsults: u64,
+    pub armor_admission_entries: u64,
+    pub reconciliation_entries: u64,
+    pub reconciliation_member_visits: u64,
+    pub destruction_index_builds: u64,
+    pub destruction_index_lookups: u64,
+    pub pause_probes: u64,
 }
 
 thread_local! {
@@ -17252,6 +17353,7 @@ fn park_entry_controller_choice(
         settled_damage_guards: Vec::new(),
         proposed,
         sacrifice_provenance: None,
+        destroy_provenance: None,
         candidates: vec![rid],
         search_found_candidates: Vec::new(),
         ordering_peers: Vec::new(),
@@ -17442,6 +17544,7 @@ fn park_as_enters_named_choice(
         settled_damage_guards: Vec::new(),
         proposed,
         sacrifice_provenance: None,
+        destroy_provenance: None,
         candidates: vec![rid],
         search_found_candidates: Vec::new(),
         ordering_peers: Vec::new(),
@@ -17788,6 +17891,7 @@ fn park_as_enters_pay_choice(
         settled_damage_guards: Vec::new(),
         proposed,
         sacrifice_provenance: None,
+        destroy_provenance: None,
         candidates: vec![rid],
         search_found_candidates: Vec::new(),
         ordering_peers: Vec::new(),
@@ -18712,6 +18816,7 @@ fn pipeline_loop(
                     settled_damage_guards: settled_damage_guards(state),
                     proposed,
                     sacrifice_provenance: None,
+                    destroy_provenance: None,
                     candidates,
                     search_found_candidates,
                     ordering_peers: Vec::new(),
@@ -18825,6 +18930,7 @@ fn pipeline_loop(
                 settled_damage_guards: settled_damage_guards(state),
                 proposed,
                 sacrifice_provenance: None,
+                destroy_provenance: None,
                 candidates,
                 search_found_candidates,
                 ordering_peers: Vec::new(),
@@ -20168,6 +20274,7 @@ fn continue_replacement_impl(
         let reparked_candidates = pending.candidates.clone();
         let reparked_depth = pending.depth;
         let reparked_sacrifice_provenance = pending.sacrifice_provenance;
+        let reparked_destroy_provenance = pending.destroy_provenance;
         let reparked_choice_player = pending.choice_player;
         // CR 614.12a + CR 616.1: preserve the unanswered delivery boundary
         // before marking the accepted replacement on the re-parked proposal.
@@ -20311,6 +20418,7 @@ fn continue_replacement_impl(
                     settled_damage_guards: Vec::new(),
                     proposed: proposed.clone(),
                     sacrifice_provenance: reparked_sacrifice_provenance,
+                    destroy_provenance: reparked_destroy_provenance,
                     candidates: reparked_candidates,
                     search_found_candidates: Vec::new(),
                     ordering_peers: Vec::new(),
@@ -21043,6 +21151,98 @@ fn resume_pending_replacement(
 
 #[cfg(test)]
 mod tests {
+    /// CR 614.12 + CR 712.14a: Radiant Grace // Radiant Restraints. Front
+    /// (Enchantment - Aura): "Enchant creature / Enchanted creature gets +1/+0
+    /// and has vigilance. / When enchanted creature dies, return this card to
+    /// the battlefield transformed under your control attached to target
+    /// opponent."; back (Enchantment - Aura Curse): "Enchant player /
+    /// Creatures enchanted player controls enter tapped." The view of its
+    /// transformed entry is the permanent as it would exist on the
+    /// battlefield: the back face's "Enchant player", not the front's
+    /// "Enchant creature". BUILDER-level row: it does not run the consult.
+    #[test]
+    fn radiant_grace_transformed_entry_view_carries_back_face_enchant_filter() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::TargetFilter;
+        use crate::types::keywords::Keyword;
+        use crate::types::proposed_event::ProposedEvent;
+        use crate::types::zones::Zone;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let grace = scenario.add_real_card(P0, "Radiant Grace", Zone::Graveyard, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+        let state = &scenario.state;
+        let enchant_filters = |obj: &super::GameObject| -> Vec<TargetFilter> {
+            obj.keywords
+                .iter()
+                .filter_map(|keyword| match keyword {
+                    Keyword::Enchant(filter) => Some(filter.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let transformed_entry = |object_id, controller_override| {
+            let mut event =
+                ProposedEvent::zone_change(object_id, Zone::Graveyard, Zone::Battlefield, None);
+            if let ProposedEvent::ZoneChange {
+                enter_transformed,
+                controller_override: event_override,
+                ..
+            } = &mut event
+            {
+                *enter_transformed = true;
+                *event_override = controller_override;
+            }
+            event
+        };
+
+        // Reach guard: the stored object is the front face, so a swap is
+        // observable.
+        let stored = &state.objects[&grace];
+        assert!(stored.back_face.is_some(), "the real double-faced card");
+        assert!(
+            matches!(enchant_filters(stored).as_slice(), [TargetFilter::Typed(_)]),
+            "the stored front face enchants a creature; got {:?}",
+            enchant_filters(stored)
+        );
+
+        let view = super::transformed_entry_view(state, &transformed_entry(grace, Some(P1)))
+            .expect("a transformed entry of a front-face-up DFC has a view");
+        assert_eq!(view.name, "Radiant Restraints");
+        assert_eq!(
+            enchant_filters(&view),
+            vec![TargetFilter::Player],
+            "the view carries the back face's Enchant filter"
+        );
+        assert!(view.transformed, "CR 712.14a: it enters transformed");
+        assert_eq!(view.zone, Zone::Battlefield);
+        assert_eq!(
+            view.controller, P1,
+            "CR 110.2a: the entry's controller override"
+        );
+
+        let owned = super::transformed_entry_view(state, &transformed_entry(grace, None))
+            .expect("view without an override");
+        assert_eq!(owned.controller, P0, "no override: its owner");
+
+        // The stored object is untouched.
+        let stored = &state.objects[&grace];
+        assert_eq!(stored.name, "Radiant Grace");
+        assert!(!stored.transformed);
+        assert!(matches!(
+            enchant_filters(stored).as_slice(),
+            [TargetFilter::Typed(_)]
+        ));
+
+        // Hostile: a card with no back face has no transformed view, and an
+        // untransformed entry of the DFC has none either.
+        assert!(super::transformed_entry_view(state, &transformed_entry(bears, None)).is_none());
+        let plain = ProposedEvent::zone_change(grace, Zone::Graveyard, Zone::Battlefield, None);
+        assert!(super::transformed_entry_view(state, &plain).is_none());
+    }
+
     #[test]
     fn entry_counter_quantity_choice_dependencies_are_structural() {
         use crate::types::ability::{
@@ -21101,6 +21301,7 @@ mod tests {
                 applied: std::collections::HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![finality_counter_replacement_id(ObjectId(1))],
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
@@ -24452,6 +24653,7 @@ mod tests {
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: ObjectId(20),
                 index: 0,
@@ -24524,6 +24726,7 @@ mod tests {
                     None,
                 ),
                 sacrifice_provenance: None,
+                destroy_provenance: None,
                 candidates: vec![commander_hand_or_library_return_replacement_id(commander)],
                 search_found_candidates: Vec::new(),
                 ordering_peers: Vec::new(),
@@ -24609,6 +24812,7 @@ mod tests {
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             // The candidate's own source is the sentinel; `index` addresses the
             // handler list above.
             candidates: vec![ReplacementId {
@@ -28239,6 +28443,7 @@ mod tests {
             source_incarnation: None,
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: qualities.map(protection_replacement_id).to_vec(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
@@ -32208,6 +32413,7 @@ mod tests {
             settled_damage_guards: Vec::new(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![],
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),

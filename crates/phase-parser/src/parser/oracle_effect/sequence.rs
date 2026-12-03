@@ -3961,9 +3961,9 @@ fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
 /// player-scoped half is dropped (Tataru/Mindculling) or mis-bound as a
 /// controller-scoped sub-ability (Brink).
 ///
-/// The predicate axis is the optional modal (`may draw`, pinned by
-/// `subject::parse_player_action_verb` to the corpus-proven may-axis verb) or a
-/// third-person player-action verb. A genuine noun-phrase continuation ("… and
+/// The predicate axis is the optional modal (`may draw`, `may sacrifice`, pinned
+/// by `subject::parse_player_action_verb` to the corpus-proven may-axis verbs) or
+/// a third-person player-action verb. A genuine noun-phrase continuation ("… and
 /// target opponent") has no such predicate and is left un-split. Player-scope
 /// sibling of `starts_target_continuous_clause_lower`.
 fn starts_targeted_opponent_predicate_clause_lower(s: &str) -> OracleResult<'_, ()> {

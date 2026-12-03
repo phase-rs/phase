@@ -4,6 +4,147 @@
         "version": "5.3.0"
     },
     "data": {
+        "Colfenor's Urn": [
+            {
+                "colorIdentity": [],
+                "colors": [],
+                "convertedManaCost": 3.0,
+                "edhrecRank": 6940,
+                "edhrecSaltiness": 0.25,
+                "firstPrinting": "LRW",
+                "foreignData": [
+                    {
+                        "language": "Chinese Simplified",
+                        "name": "柯芬诺的瓮",
+                        "skuIds": {
+                            "foil": "680f767b-8f88-5ee2-a42c-24e802677de8",
+                            "nonfoil": "3779b51c-e0f3-5f72-b2b7-a3a13177bfa8"
+                        },
+                        "text": "每当一个力量大于或等于4的生物从场上置入你的坟墓场时，你可以将它移出对战。\n在回合结束时，如果三张或更多牌已经被柯芬诺的瓮移出对战，则牺牲之。 若你如此作，则将这些牌在其拥有者的操控下移回场上。",
+                        "type": "神器"
+                    },
+                    {
+                        "language": "French",
+                        "name": "Urne de Colfénor",
+                        "skuIds": {
+                            "foil": "d39439f7-d1df-5be8-bb13-33a6ab6644b9",
+                            "nonfoil": "fdde95da-8951-5cb1-a11b-60a3270d80d6"
+                        },
+                        "text": "À chaque fois qu'une créature d'endurance supérieure ou égale à 4 est mise dans votre cimetière depuis le jeu, vous pouvez la retirer de la partie.\nÀ la fin du tour, si au moins trois cartes ont été retirées de la partie par l'Urne de Colfénor, sacrifiez-la. Si vous faites ainsi, renvoyez ces cartes en jeu sous le contrôle de leur propriétaire.",
+                        "type": "Artefact"
+                    },
+                    {
+                        "language": "German",
+                        "name": "Colfenors Urne",
+                        "skuIds": {
+                            "foil": "7c74db15-1717-5a6f-b7d2-f0e2da744674",
+                            "nonfoil": "159f9ecb-559d-55a3-b7ac-20fb95ca78e6"
+                        },
+                        "text": "Immer wenn eine Kreatur mit Widerstandskraft 4 oder mehr aus dem Spiel auf deinen Friedhof gelegt wird, kannst du sie ganz aus dem Spiel entfernen.\nOpfere Colfenors Urne am Ende des Zuges, falls drei oder mehr Karten mit ihr ganz aus dem Spiel entfernt wurden. Falls du dies tust, bringe diese Karten unter der Kontrolle ihrer Besitzer ins Spiel zurück.",
+                        "type": "Artefakt"
+                    },
+                    {
+                        "language": "Italian",
+                        "name": "Urna di Colfenor",
+                        "skuIds": {
+                            "foil": "462f8f33-4cb3-58d8-bd9f-6be9b7d0876c",
+                            "nonfoil": "95fbc7f7-ceff-583e-891e-81fb41cb850e"
+                        },
+                        "text": "Ogniqualvolta una creatura con costituzione pari o superiore a 4 viene messa nel tuo cimitero dal gioco, puoi rimuoverla dal gioco.\nAlla fine del turno, se tre o più carte sono state rimosse dal gioco con l'Urna di Colfenor, sacrificala. Se lo fai, rimetti in gioco quelle carte sotto il controllo dei loro proprietari.",
+                        "type": "Artefatto"
+                    },
+                    {
+                        "language": "Japanese",
+                        "name": "コルフェノールの骨壷",
+                        "skuIds": {
+                            "foil": "2afcee24-05b7-5918-b2d7-c5b6aeeb2333",
+                            "nonfoil": "a26046c9-6abc-5892-a7fb-955afcd9f566"
+                        },
+                        "text": "いずれかのタフネスが４以上のクリーチャーが場からあなたの墓地に置かれるたび、あなたはそれをゲームから取り除いてもよい。\nターン終了時に、コルフェノールの骨壷により３枚以上のカードがゲームから取り除かれている場合、コルフェノールの骨壷を生け贄に捧げる。 そうした場合、それらのカードをオーナーのコントロール下で場に戻す。",
+                        "type": "アーティファクト"
+                    },
+                    {
+                        "language": "Portuguese (Brazil)",
+                        "name": "Urna de Colfenor",
+                        "skuIds": {
+                            "foil": "77ab1925-185b-5526-b689-f88431e88003",
+                            "nonfoil": "01eb2bf8-5925-5e7a-82ca-219554d4935d"
+                        },
+                        "text": "Toda vez que uma criatura com resistência maior ou igual a 4 é colocada no seu cemitério vinda do jogo, você pode removê-la do jogo.\nNo final do turno, se três ou mais cards tiverem sido removidos do jogo com Urna de Colfenor, sacrifique-o. Se fizer isso, devolva esses cards ao jogo sob o controle de seus donos.",
+                        "type": "Artefato"
+                    },
+                    {
+                        "language": "Russian",
+                        "name": "Погребальная Урна Колфенора",
+                        "skuIds": {
+                            "foil": "aaf75175-02a5-5050-b054-a1e8cd91db4e",
+                            "nonfoil": "bd9c2f7e-4960-5574-9c28-fa34f4171476"
+                        },
+                        "text": "Каждый раз, когда существо с выносливостью 4 или более попадает из игры на ваше кладбище, вы можете удалить его из игры.\nВ конце хода, если три или более карт были удалены из игры через способность Погребальной Урны Колфенора, пожертвуйте ее. Если вы это делаете, верните те карты в игру под контролем их владельца.",
+                        "type": "Артефакт"
+                    },
+                    {
+                        "language": "Spanish",
+                        "name": "Urna de Cólfenor",
+                        "skuIds": {
+                            "foil": "e0b477b9-9c15-564b-8f11-4a04b817ae2f",
+                            "nonfoil": "b5e0a628-66c6-5e2c-8b92-4f37996cf295"
+                        },
+                        "text": "Siempre que una criatura con resistencia de 4 o más vaya a un cementerio desde el juego, puedes removerla del juego.\nAl final del turno, si fueron removidas del juego tres o más cartas con la Urna de Cólfenor, sacrifícala. Si lo haces, regresa esas cartas al juego bajo el control de sus propietarios.",
+                        "type": "Artefacto"
+                    }
+                ],
+                "identifiers": {
+                    "scryfallOracleId": "920c4df3-9517-44cd-8304-28b1ef69d60e"
+                },
+                "layout": "normal",
+                "legalities": {
+                    "commander": "Legal",
+                    "duel": "Legal",
+                    "legacy": "Legal",
+                    "modern": "Legal",
+                    "oathbreaker": "Legal",
+                    "penny": "Legal",
+                    "predh": "Legal",
+                    "vintage": "Legal"
+                },
+                "manaCost": "{3}",
+                "manaValue": 3.0,
+                "name": "Colfenor's Urn",
+                "printings": [
+                    "LRW",
+                    "TDC"
+                ],
+                "purchaseUrls": {
+                    "cardKingdom": "https://mtgjson.com/links/7c1d4e1177e08747",
+                    "cardKingdomFoil": "https://mtgjson.com/links/5f4dbdc02768ff78",
+                    "cardmarket": "https://mtgjson.com/links/09c7e3d3f47e13f2",
+                    "cardmarketFoil": "https://mtgjson.com/links/6f03e29a25878167",
+                    "tcgplayer": "https://mtgjson.com/links/e3fe97334bbb65a9"
+                },
+                "rulings": [
+                    {
+                        "date": "2007-10-01",
+                        "text": "The first ability triggers when a token creature with toughness 4 or greater is put into your graveyard. However, that token will cease to exist before Colfenor’s Plans can exile it."
+                    },
+                    {
+                        "date": "2007-10-01",
+                        "text": "The second ability checks how many creatures have been exiled with Colfenor’s Urn over the course of the entire game."
+                    },
+                    {
+                        "date": "2007-10-01",
+                        "text": "The second ability forces you to sacrifice Colfenor’s Urn. If the ability triggers and the Urn isn’t sacrificed (because it left the battlefield or changed controllers, for example), the exiled cards won’t be returned to the battlefield."
+                    }
+                ],
+                "subtypes": [],
+                "supertypes": [],
+                "text": "Whenever a creature with toughness 4 or greater is put into your graveyard from the battlefield, you may exile it.\nAt the beginning of the end step, if three or more cards have been exiled with this artifact, sacrifice it. If you do, return those cards to the battlefield under their owner's control.",
+                "type": "Artifact",
+                "types": [
+                    "Artifact"
+                ]
+            }
+        ],
         "Lightning Bolt": [
             {
                 "name": "Lightning Bolt",

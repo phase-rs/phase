@@ -4045,14 +4045,14 @@ pub(crate) enum SingleChoicePayment<'a> {
 /// The closed classifier of single-choice unless costs. Every other cost kind
 /// is listed explicitly, so a new one fails closed at compile time.
 pub(crate) fn single_choice_payment(cost: &AbilityCost) -> Option<SingleChoicePayment<'_>> {
-    use crate::types::ability::{
-        CardSelectionMode, DiscardSelfScope, SacrificeCost, SacrificeRequirement,
-    };
+    use crate::types::ability::{CardSelectionMode, DiscardSelfScope, SacrificeCost};
     match cost {
         AbilityCost::Sacrifice(SacrificeCost {
             target,
-            requirement: SacrificeRequirement::Count { count: 1 },
-        }) => Some(SingleChoicePayment::SacrificeOne { target }),
+            requirement,
+        }) if requirement.fixed_count() == Some(1) => {
+            Some(SingleChoicePayment::SacrificeOne { target })
+        }
         AbilityCost::Discard {
             count: QuantityExpr::Fixed { value: 1 },
             filter: None,

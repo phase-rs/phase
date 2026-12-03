@@ -5584,6 +5584,7 @@ mod tests {
             let AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost },
                 repeatability,
+                ..
             } = cost
             else {
                 panic!("replicate must offer its mana cost");
