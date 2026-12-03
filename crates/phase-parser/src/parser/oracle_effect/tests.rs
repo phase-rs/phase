@@ -29,7 +29,7 @@ use crate::types::ability::{
     RepeatContinuation, RuntimeHandler, SeatDirection, TurnJournalKind, VoteTally, VoteVisibility,
     VoterScope,
 };
-use crate::types::card_type::CoreType;
+use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
@@ -116695,10 +116695,133 @@ When this creature enters, for each player, choose up to one other target artifa
         .as_deref()
         .expect("modify chosen permanents");
     assert_eq!(rider.reads_chosen_group, Some(group));
-    assert!(
-        matches!(*rider.effect, Effect::GenericEffect { .. }),
-        "{rider:#?}"
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a continuous rider, got {rider:#?}");
+    };
+    assert!(static_abilities[0].modifications.windows(3).any(|mods| {
+        matches!(
+            mods,
+            [
+                ContinuousModification::SetCardTypes { core_types },
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Artifact
+                },
+                ContinuousModification::AddSubtype { subtype },
+            ] if core_types == &[CoreType::Artifact] && subtype == "Treasure"
+        )
+    }));
+}
+
+#[test]
+fn domesticated_watercourse_becomes_equipment_artifact_until_end_of_turn() {
+    let parsed = parse_card(
+        "Domesticated Watercourse enters tapped.\n\
+         {T}: Add {U} or {B}.\n\
+         {U}{B}: Until end of turn, Domesticated Watercourse becomes an Equipment artifact with equip {2}.\n\
+         Whenever equipped creature deals combat damage to a player, draw a card.",
+        "Domesticated Watercourse",
+        &[],
+        &["Land"],
     );
+    assert!(
+        parsed.abilities.iter().any(|ability| {
+            ability.kind == AbilityKind::Activated
+                && matches!(
+                    ability.effect.as_ref(),
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration: Some(Duration::UntilEndOfTurn),
+                        ..
+                    } if static_abilities.iter().any(|definition| {
+                        definition.affected == Some(TargetFilter::SelfRef)
+                            && definition.modifications.windows(3).any(|mods| matches!(
+                                mods,
+                                [
+                                    ContinuousModification::SetCardTypes { core_types },
+                                    ContinuousModification::RemoveAllSubtypes {
+                                        set: SubtypeSet::Artifact
+                                    },
+                                    ContinuousModification::AddSubtype { subtype },
+                                ] if core_types == &[CoreType::Artifact] && subtype == "Equipment"
+                            ))
+                    })
+                )
+        }),
+        "{parsed:#?}"
+    );
+}
+
+#[test]
+fn captain_rex_nebula_replaces_target_card_types_and_preserves_crash_land_gap() {
+    let parsed = parse_card(
+        r#"At the beginning of combat on your turn, choose target nonland permanent you control. Until end of turn, it becomes a Vehicle artifact with base power and toughness each equal to its mana value, and it gains crew 2 and "Crash Land — Whenever this Vehicle deals damage, roll a six-sided die. If the result is equal to this Vehicle's mana value, sacrifice this Vehicle, then it deals that much damage to any target.""#,
+        "Captain Rex Nebula",
+        &[],
+        &["Legendary", "Creature"],
+    );
+    let choose = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("combat trigger");
+    assert!(matches!(choose.effect.as_ref(), Effect::TargetOnly { .. }));
+    let rider = choose.sub_ability.as_deref().expect("Vehicle rider");
+    let Effect::GenericEffect {
+        static_abilities,
+        target: Some(TargetFilter::ParentTarget),
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected targeted Vehicle rider, got {rider:#?}");
+    };
+    let modifications = &static_abilities[0].modifications;
+    assert!(modifications.windows(3).any(|mods| matches!(
+        mods,
+        [
+            ContinuousModification::SetCardTypes { core_types },
+            ContinuousModification::RemoveAllSubtypes {
+                set: SubtypeSet::Artifact
+            },
+            ContinuousModification::AddSubtype { subtype },
+        ] if core_types == &[CoreType::Artifact] && subtype == "Vehicle"
+    )));
+    assert!(modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantAbility { definition }
+                if matches!(
+                    definition.effect.as_ref(),
+                    Effect::Unimplemented { name, description: Some(description) }
+                        if name == "unrecognized_clause_head"
+                            && description == "Crash Land — Whenever ~ deals damage"
+                )
+        )
+    }));
+}
+
+#[test]
+fn argent_mutation_adds_artifact_to_existing_card_types() {
+    let parsed = parse_card(
+        "Target permanent becomes an artifact in addition to its other types until end of turn.\nDraw a card.",
+        "Argent Mutation",
+        &[],
+        &["Instant"],
+    );
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!("expected the type grant, got {parsed:#?}");
+    };
+    assert!(matches!(
+        static_abilities[0].modifications.as_slice(),
+        [ContinuousModification::AddType {
+            core_type: CoreType::Artifact
+        }]
+    ));
 }
 
 /// CR 701.23a + CR 701.23e + CR 701.20a + CR 701.20b: a search that only

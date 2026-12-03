@@ -257,21 +257,32 @@ pub(crate) fn animation_modifications(
 /// `RemoveAllSubtypes` for each affected subtype set before its first
 /// `AddSubtype`.
 ///
-/// Card TYPES stay additive (`AddType`): an animated permanent keeps its other
-/// card types (e.g. an animated land remains a land, a creature stays a
-/// creature) — only the subtype dimension is replaced. This matches the
-/// behavior the combined pump+become path already produces.
+/// CR 205.1a: A nonadditive grant of Artifact as the sole core type together
+/// with an artifact subtype replaces the permanent's card types with Artifact.
+/// Other core-type grants in this wrapper use `AddType`.
 pub(crate) fn animation_modifications_with_replacement(
     spec: &AnimationSpec,
     is_additive: bool,
 ) -> Vec<crate::types::ability::ContinuousModification> {
     use crate::types::ability::ContinuousModification;
-    use crate::types::card_type::{noncreature_subtype_set, SubtypeSet};
+    use crate::types::card_type::SubtypeSet;
 
     let base = animation_modifications(spec);
     if is_additive {
         return base;
     }
+
+    let replaces_card_types = base
+        .iter()
+        .filter_map(|modification| match modification {
+            ContinuousModification::AddType { core_type } => Some(*core_type),
+            _ => None,
+        })
+        .eq([CoreType::Artifact])
+        && base.iter().any(|modification| {
+            matches!(modification, ContinuousModification::AddSubtype { subtype }
+                if noncreature_subtype_set(subtype) == Some(SubtypeSet::Artifact))
+        });
 
     let mut out = Vec::with_capacity(base.len() + 1);
     let mut removed_sets: Vec<SubtypeSet> = Vec::new();
@@ -285,7 +296,14 @@ pub(crate) fn animation_modifications_with_replacement(
                 removed_sets.push(set);
             }
         }
-        out.push(modification);
+        out.push(match modification {
+            ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            } if replaces_card_types => ContinuousModification::SetCardTypes {
+                core_types: vec![CoreType::Artifact],
+            },
+            _ => modification,
+        });
     }
     out
 }
@@ -1079,6 +1097,33 @@ mod test_den_bugbear {
     use crate::types::ability::{
         ContinuousModification, ControllerRef, Duration, Effect, TargetFilter, TypeFilter,
     };
+    use crate::types::card_type::SubtypeSet;
+
+    #[test]
+    fn treasure_artifact_animation_replaces_types_only_in_replacement_mode() {
+        let spec = parse_animation_spec("a Treasure artifact", &mut ParseContext::default())
+            .expect("Treasure artifact animation descriptor");
+
+        assert!(matches!(
+            animation_modifications_with_replacement(&spec, false).as_slice(),
+            [
+                ContinuousModification::SetCardTypes { core_types },
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Artifact
+                },
+                ContinuousModification::AddSubtype { subtype },
+            ] if core_types == &[CoreType::Artifact] && subtype == "Treasure"
+        ));
+        assert!(matches!(
+            animation_modifications_with_replacement(&spec, true).as_slice(),
+            [
+                ContinuousModification::AddType {
+                    core_type: CoreType::Artifact
+                },
+                ContinuousModification::AddSubtype { subtype },
+            ] if subtype == "Treasure"
+        ));
+    }
 
     /// CR 205.3 + CR 301.7: a stated P/T with only a noncreature subtype does
     /// not make the object a creature; a creature subtype still does. New New

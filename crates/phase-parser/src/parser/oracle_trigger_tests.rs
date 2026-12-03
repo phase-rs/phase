@@ -23940,12 +23940,25 @@ fn trigger_may_have_self_become_named_equipment_if_you_do() {
     assert!(execute.optional);
 
     let Effect::GenericEffect {
-        static_abilities, ..
+        static_abilities,
+        duration,
+        ..
     } = execute.effect.as_ref()
     else {
         panic!("expected GenericEffect, got {:?}", execute.effect);
     };
+    assert_eq!(*duration, Some(Duration::Permanent));
     let modifications = &static_abilities[0].modifications;
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::SetCardTypes { core_types } if core_types == &[CoreType::Artifact]
+    )));
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::AddSupertype {
+            supertype: Supertype::Legendary
+        }
+    )));
     assert!(
         modifications.iter().any(|modification| matches!(
             modification,
