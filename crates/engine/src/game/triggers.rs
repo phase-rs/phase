@@ -39814,8 +39814,14 @@ pub mod tests {
                 assert!(reports.is_empty());
             } else {
                 assert!(disposition.paused());
+                let offer = super::super::engine::begin_pending_trigger_target_selection(
+                    &mut state,
+                    &mut events,
+                )
+                .unwrap()
+                .expect("the pushed trigger must offer its legal modes");
                 assert!(
-                    matches!(&state.waiting_for, WaitingFor::AbilityModeChoice { modal, unavailable_modes, .. } if modal.max_choices == 2 && unavailable_modes.is_empty())
+                    matches!(offer, WaitingFor::AbilityModeChoice { modal, unavailable_modes, .. } if modal.max_choices == 2 && unavailable_modes.is_empty())
                 );
                 assert!(reports.is_empty());
             }
