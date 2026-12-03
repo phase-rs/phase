@@ -9,8 +9,8 @@
 use engine::analysis::decision_template::{IterationCount, PinnedDecision};
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::analysis::repetition_delta::{
-    certified_leaf_for_tests, layout_for_tests, predicted_run_for_tests, repetition_state_diff,
-    GrowthLeaf, ObjectLaw, Placement,
+    certified_leaf_for_tests, insert_tally_for_tests, layout_for_tests, predicted_run_for_tests,
+    repetition_state_diff, GrowthLeaf, InsertTally, ObjectLaw, Placement,
 };
 use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
@@ -85,7 +85,7 @@ struct Board {
 }
 
 fn board(scutes: usize, forests: usize, extra: &[&str], mode: LoopDetectionMode) -> Board {
-    built(Setup::G, scutes, forests, extra, mode)
+    built(2, Setup::G, scutes, forests, extra, mode)
 }
 
 /// Which variant of board G is built.
@@ -100,6 +100,7 @@ enum Setup {
 }
 
 fn built(
+    seats: u8,
     setup: Setup,
     scutes: usize,
     forests: usize,
@@ -107,7 +108,7 @@ fn built(
     mode: LoopDetectionMode,
 ) -> Board {
     let db = shared_card_db().expect("the integration card database");
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(seats, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let early_chancery = (setup == Setup::ChanceryFirst)
         .then(|| scenario.add_real_card(P0, "Azorius Chancery", Zone::Hand, db));
@@ -290,7 +291,7 @@ fn setup_frames(
     order: Order,
     count: usize,
 ) -> Vec<GameState> {
-    let mut board = built(setup, scutes, forests, &[], LoopDetectionMode::Off);
+    let mut board = built(2, setup, scutes, forests, &[], LoopDetectionMode::Off);
     (0..count)
         .map(|_| {
             assert_eq!(board.repetition(order), Stop::Priority);
@@ -638,7 +639,7 @@ fn a_self_multiplying_offer_is_counted_under_the_object_ceiling() {
         (Setup::ScuteCast, 6, Order::Printed),
         (Setup::G, 5, Order::ScuteFirst),
     ] {
-        let mut board = built(setup, 1, forests, &[], LoopDetectionMode::Interactive);
+        let mut board = built(2, setup, 1, forests, &[], LoopDetectionMode::Interactive);
         assert_eq!(board.repetition(order), Stop::Offer, "{setup:?} {forests}");
         assert_eq!(named(board.state(), SCUTE), 2);
         assert_eq!(
@@ -759,19 +760,38 @@ fn a_doubling_law_of_a_later_pair_counts_nothing() {
     assert_eq!(taken.players[1].library.len(), 0);
 }
 
+/// Board K's cards beside Kiki-Jiki and Dryad Arbor: Scute Swarm, Retreat to Coralhelm and four
+/// Forests.
+const BOARD_K: [&str; 6] = [
+    SCUTE,
+    "Retreat to Coralhelm",
+    "Forest",
+    "Forest",
+    "Forest",
+    "Forest",
+];
+
+/// V26's cards beside Kiki-Jiki and Dryad Arbor.
+const BOARD_V26: [&str; 7] = [
+    "Retreat to Coralhelm",
+    "Sporemound",
+    "Genemorph Imago",
+    "Syr Konrad, the Grim",
+    "Ruin Crab",
+    "Forest",
+    "Forest",
+];
+
 /// Kiki-Jiki ("{T}: Create a token that's a copy of target nonlegendary creature you control,
-/// except it has haste. …") copying Dryad Arbor beside Scute Swarm, Retreat to Coralhelm and four
-/// Forests: each repetition's copy is a land, so lands rise by one a repetition.
-fn kiki_board() -> (Board, ObjectId) {
+/// except it has haste. …") copying Dryad Arbor beside `cards`: each repetition's copy is a land,
+/// so lands rise by one a repetition.
+fn kiki_board(cards: &[&str]) -> (Board, ObjectId) {
     let db = shared_card_db().expect("the integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
     let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Battlefield, db);
-    for name in [SCUTE, "Retreat to Coralhelm"]
-        .into_iter()
-        .chain(["Forest"; 4])
-    {
+    for name in cards {
         scenario.add_real_card(P0, name, Zone::Battlefield, db);
     }
     let mut runner = scenario.build();
@@ -798,10 +818,57 @@ fn kiki_repetition(board: &mut Board, arbor: ObjectId) -> Stop {
 /// trigger copies (CR 608.2h) while the count its condition reads moves.
 #[test]
 fn a_doubling_period_whose_land_count_moves_is_counted_by_replay() {
-    let (mut board, arbor) = kiki_board();
+    let (mut board, arbor) = kiki_board(&BOARD_K);
     assert_eq!(kiki_repetition(&mut board, arbor), Stop::Offer);
     assert_eq!(named(board.state(), SCUTE), 2);
     assert_counted_by_replay(&board, 7, 1);
+}
+
+/// An ordinary action's budget: on V26's board, with 300 cards in P1's library, after a
+/// delivered take of each count (about 100, 500, 1000 and 2000 permanents), one Kiki-Jiki
+/// activation through its target choice of Dryad Arbor (CR 602.2b + CR 601.2c) takes at most
+/// 1.0 s in `server-release`.
+#[test]
+#[ignore = "a server-release measurement; see the doc comment"]
+fn a_kiki_jiki_target_choice_after_a_large_take_meets_its_budget() {
+    let (mut board, arbor) = kiki_board(&BOARD_V26);
+    stock_library(&mut board, 300);
+    let kiki = board.gardener;
+    let offered = (0..4).any(|_| kiki_repetition(&mut board, arbor) == Stop::Offer);
+    assert!(offered, "{:?}", refusals(board.state()));
+    assert_eq!(
+        offered_count(board.state()),
+        Some(IterationCount::Fixed(1000))
+    );
+    for count in [45, 245, 495, 995] {
+        let mut taken = board.state().clone();
+        reset_take_cost();
+        take_recorded(&mut taken, count);
+        let delivered = take_cost_records().last().map(|record| record.delivered);
+        assert_eq!(delivered, Some(count));
+        assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
+        let started = std::time::Instant::now();
+        let activate = GameAction::ActivateAbility {
+            source_id: kiki,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        apply(&mut taken, P0, activate).expect("Kiki-Jiki activates");
+        let choose = GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(arbor)],
+        };
+        apply(&mut taken, P0, choose).expect("Dryad Arbor is a legal target");
+        let secs = started.elapsed().as_secs_f64();
+        println!(
+            "take={count} permanents={} activation_and_choice_secs={secs:.3}",
+            taken.battlefield.len()
+        );
+        assert_eq!(taken.stack.len(), 1);
+        assert!(
+            secs <= 1.0,
+            "the activation and its choice took {secs:.3} s"
+        );
+    }
 }
 
 /// K1 under Doubling Season: each Scute trigger makes two copies (CR 614.1a), read off the slice,
@@ -947,6 +1014,86 @@ fn a_doubling_take_applies_its_middle_repetitions() {
         2,
         [[2, 2], [2, 64]],
     );
+}
+
+/// S1: at three and four seats every seat passes between two Scute triggers' resolutions
+/// (CR 117.3d + CR 117.4), and board G is still certified by its doubling law: offered at the
+/// ceiling's count, 2(2^k − 1) ≤ 16 000 gives 12, and a take of six applies three repetitions.
+#[test]
+fn a_doubling_period_is_certified_at_every_seat_count() {
+    let boards = [3, 4].map(|seats| {
+        let mut board = built(seats, Setup::G, 1, 6, &[], LoopDetectionMode::Interactive);
+        assert_eq!(board.repetition(Order::Printed), Stop::Offer, "{seats}");
+        board
+    });
+    let offers = boards.each_ref().map(|board| {
+        let state = board.state();
+        (
+            named(state, SCUTE),
+            offered_count(state),
+            offered_axes(state),
+        )
+    });
+    let certified = (
+        2,
+        Some(IterationCount::Fixed(12)),
+        Some(vec![ResourceAxis::TokensCreated]),
+    );
+    assert_eq!(offers, [certified.clone(), certified]);
+    for board in &boards {
+        let taken = take_both_ways(board.state(), 6);
+        assert_taken(board.state(), taken, 6, 2, [[2, 2], [2, 64]]);
+    }
+}
+
+/// E1 (CR 603.3b): a take's tally inserts each member's element where its list's authority puts
+/// it without rescanning the list, so its element walks are at most twice the elements it sized.
+/// The performed leg inserts nothing, so the tally read after `take_both_ways` is the batched
+/// leg's.
+#[test]
+fn a_tally_inserts_each_member_without_rescanning_its_list() {
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let offer = board.state().clone();
+    insert_tally_for_tests();
+    {
+        let _every = PerformEveryRepetition::enter();
+        take_recorded(&mut offer.clone(), 6);
+    }
+    assert_eq!(insert_tally_for_tests(), InsertTally::default());
+    let taken = take_both_ways(&offer, 6);
+    let tally = insert_tally_for_tests();
+    assert!(
+        tally.inserted > 0 && tally.walks <= 2 * tally.sized,
+        "{tally:?}"
+    );
+    assert_taken(&offer, taken, 6, 2, [[2, 2], [2, 64]]);
+}
+
+/// In `server-release`, board G's take of 12 delivers 12 repetitions and 8192 Scutes, from its
+/// declare to its last accept, within 30 s at two seats and 35 s at four.
+#[test]
+#[ignore = "a server-release measurement; see the doc comment"]
+fn a_take_of_twelve_meets_its_budget_at_two_and_four_seats() {
+    for (seats, budget) in [(2, 30.0), (4, 35.0)] {
+        let mut board = built(seats, Setup::G, 1, 6, &[], LoopDetectionMode::Interactive);
+        assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+        assert_eq!(
+            offered_count(board.state()),
+            Some(IterationCount::Fixed(12))
+        );
+        reset_take_cost();
+        let started = std::time::Instant::now();
+        take_recorded(board.runner.state_mut(), 12);
+        let secs = started.elapsed().as_secs_f64();
+        println!("seats={seats} take_of_12_secs={secs:.3}");
+        let delivered = take_cost_records().last().map(|record| record.delivered);
+        assert_eq!((delivered, named(board.state(), SCUTE)), (Some(12), 8192));
+        assert!(
+            secs <= budget,
+            "the take of 12 at {seats} seats took {secs:.3} s"
+        );
+    }
 }
 
 /// A1-DS + A2-DS + K3: Doubling Season makes each Scute trigger create two copies (CR 614.1a), so

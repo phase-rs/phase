@@ -8723,10 +8723,10 @@ struct Laid {
 }
 
 impl Laid {
-    /// Member j ≥ 2 owns its push and its block, from the priority pass before its removal
-    /// through the pass after its token, each command with the journal entry before it; nodes
-    /// go with their first journal entry, settle points with the entry before them. `None` when
-    /// the parts overlap or the measured layout is not the authority's.
+    /// Member j ≥ 2 owns its push and its block, from the first priority pass after member
+    /// j − 1's block through the pass after its token, each command with the journal entry before
+    /// it; nodes go with their first journal entry, settle points with the entry before them.
+    /// `None` when the parts overlap or the measured layout is not the authority's.
     fn of(slice: &RepetitionSlice, members: Vec<RunMember>) -> Option<Self> {
         let n = slice.entries.len();
         let command = |i: usize| {
@@ -8742,7 +8742,10 @@ impl Laid {
         };
         let mut owned: Vec<Option<Place>> = vec![None; n];
         for (j, member) in members.iter().enumerate().skip(1) {
-            let opening = (0..member.removal).rev().find(|&i| pass(i))?;
+            // CR 117.3d + CR 117.4: every seat passes between two resolutions; the round is the
+            // block's.
+            let opening = (block_end(slice, members[j - 1].removal)? + 1..member.removal)
+                .find(|&i| pass(i))?;
             for (part, first, last) in [
                 (Part::Push, lead(member.push), member.push),
                 (
@@ -9214,6 +9217,14 @@ fn write_bound(
 
 /// The objects a list's element names at its own level, outside any list it holds.
 fn own_objects(list: &mut dyn ListEdit, at: usize) -> Vec<ObjectId> {
+    #[cfg(feature = "test-support")]
+    INSERT_TALLY.with(|cell| {
+        let mut tally = cell.get();
+        if tally.counting {
+            tally.counts.walks += 1;
+            cell.set(tally);
+        }
+    });
     let (mut depth, mut ids) = (0usize, Vec::new());
     list.element_operands(at, &mut |operand| match operand {
         Operand::ListOpen => depth += 1,
@@ -9349,6 +9360,65 @@ impl Inserter<'_> {
         }
     }
 
+    /// Each member 2..m's element copied from member 1's and placed where the list's authority
+    /// puts it.
+    fn insert_members(&self, order: ListOrder, list: &mut dyn ListEdit) -> Option<()> {
+        let (first, first_entry) = self.members[0];
+        let names_first = |list: &mut dyn ListEdit, at: usize| {
+            own_objects(list, at)
+                .iter()
+                .any(|id| *id == first.id() || *id == first_entry)
+        };
+        // An insert moves no element's key, so each key is computed once.
+        let mut keys: Vec<Option<ListKey>> = (0..list.element_count())
+            .map(|at| self.key(order, list, at))
+            .collect();
+        let mut found = (0..list.element_count()).find(|&at| names_first(list, at));
+        for (j, &(member, entry)) in self.members.iter().enumerate().skip(1) {
+            let Some(base) = found else { break };
+            let last = list.element_count();
+            list.insert_copy(last, base);
+            let slots = bound_slots(|f| list.element_operands(last, f), first);
+            write_bound(
+                |f| list.element_operands(last, f),
+                &slots,
+                member,
+                &[(first.id(), member.id()), (first_entry, entry)],
+                Some(first.id()),
+            )?;
+            let (at, key) = match mutant_place(list, base, j) {
+                Some(at) => (Some(at), self.key(order, list, last)),
+                None => {
+                    let key = self.key(order, list, last)?;
+                    let at = keys.iter().position(|k| k.is_some_and(|k| k > key));
+                    (at, Some(key))
+                }
+            };
+            let placed = match at.filter(|&at| at < last) {
+                Some(at) => {
+                    list.insert_copy(at, last);
+                    let mut keep = vec![true; last + 2];
+                    keep[last + 1] = false;
+                    list.retain(&keep);
+                    keys.insert(at, key);
+                    at
+                }
+                None => {
+                    keys.push(key);
+                    last
+                }
+            };
+            // Member 1's element is the first element naming member 1.
+            let shifted = if placed <= base { base + 1 } else { base };
+            found = Some(if placed < shifted && names_first(list, placed) {
+                placed
+            } else {
+                shifted
+            });
+        }
+        Some(())
+    }
+
     fn list(&mut self, order: ListOrder, list: &mut dyn ListEdit) -> Option<()> {
         let summaries = |list: &dyn ListEdit| -> Option<Vec<PendingTriggerSummary>> {
             (0..list.element_count())
@@ -9374,42 +9444,15 @@ impl Inserter<'_> {
         let reduced = (order == ListOrder::Prompt)
             .then(|| summaries(list))
             .flatten();
-        let (first, first_entry) = self.members[0];
-        // Re-found per member: an earlier member's insertion can shift member 1's element.
-        let base = |list: &mut dyn ListEdit| {
-            (0..list.element_count()).find(|&at| {
-                own_objects(list, at)
-                    .iter()
-                    .any(|id| *id == first.id() || *id == first_entry)
-            })
-        };
         if order != ListOrder::Unordered {
-            for (j, &(member, entry)) in self.members.iter().enumerate().skip(1) {
-                let Some(base) = base(list) else { break };
-                let last = list.element_count();
-                list.insert_copy(last, base);
-                let slots = bound_slots(|f| list.element_operands(last, f), first);
-                write_bound(
-                    |f| list.element_operands(last, f),
-                    &slots,
-                    member,
-                    &[(first.id(), member.id()), (first_entry, entry)],
-                    Some(first.id()),
-                )?;
-                let at = match mutant_place(list, base, j) {
-                    Some(at) => Some(at),
-                    None => {
-                        let key = self.key(order, list, last)?;
-                        (0..last).find(|&at| self.key(order, list, at).is_some_and(|k| k > key))
-                    }
-                };
-                if let Some(at) = at.filter(|&at| at < last) {
-                    list.insert_copy(at, last);
-                    let mut keep = vec![true; last + 2];
-                    keep[last + 1] = false;
-                    list.retain(&keep);
-                }
-            }
+            #[cfg(feature = "test-support")]
+            let entering = list.element_count();
+            #[cfg(feature = "test-support")]
+            tally_open();
+            let inserted = self.insert_members(order, list);
+            #[cfg(feature = "test-support")]
+            tally_close(entering, list.element_count());
+            inserted?;
         }
         match order {
             ListOrder::Queue => {
@@ -9950,6 +9993,64 @@ thread_local! {
 #[cfg(feature = "test-support")]
 pub fn layout_for_tests(placement: Placement) {
     PLACEMENT.with(|cell| cell.set(placement));
+}
+
+/// What `Inserter::list` did on declared lists since the last read: the element walks it made,
+/// the elements it sized (elements on entry plus members inserted), and the members inserted.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InsertTally {
+    pub walks: u64,
+    pub sized: u64,
+    pub inserted: u64,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Default)]
+struct InsertTallyCell {
+    counting: bool,
+    counts: InsertTally,
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static INSERT_TALLY: std::cell::Cell<InsertTallyCell> = const {
+        std::cell::Cell::new(InsertTallyCell {
+            counting: false,
+            counts: InsertTally {
+                walks: 0,
+                sized: 0,
+                inserted: 0,
+            },
+        })
+    };
+}
+
+#[cfg(feature = "test-support")]
+fn tally_open() {
+    INSERT_TALLY.with(|cell| {
+        let mut tally = cell.get();
+        tally.counting = true;
+        cell.set(tally);
+    });
+}
+
+/// Closes one declared list's tally: `entering` elements sized, plus each one inserted.
+#[cfg(feature = "test-support")]
+fn tally_close(entering: usize, leaving: usize) {
+    INSERT_TALLY.with(|cell| {
+        let mut tally = cell.get();
+        tally.counting = false;
+        tally.counts.sized += leaving as u64;
+        tally.counts.inserted += leaving.saturating_sub(entering) as u64;
+        cell.set(tally);
+    });
+}
+
+/// This thread's [`InsertTally`] since the last read, reset.
+#[cfg(feature = "test-support")]
+pub fn insert_tally_for_tests() -> InsertTally {
+    INSERT_TALLY.with(|cell| cell.replace(InsertTallyCell::default()).counts)
 }
 
 #[cfg(feature = "test-support")]
