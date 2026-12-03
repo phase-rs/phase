@@ -203,7 +203,7 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
         });
         const adapter = seed({ submitAction, getSnapshot });
         if (disposition === "stale-commit") useGameStore.getState().commitEngineSnapshot(newerSnapshot);
-        const commitSnapshot = useGameStore.getState().commitEngineSnapshot;
+        const commitSnapshot = useGameStore.getInitialState().commitEngineSnapshot;
         const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot").mockImplementation((snapshot, options) => {
           const accepted = commitSnapshot(snapshot, options);
           if (snapshot === completedSnapshot) scheduleBoundary();

@@ -179,7 +179,9 @@ describe("state codec recovery notifications", () => {
     expect(useAppNotificationStore.getState().notification).toBeNull();
     expect(raw.send).toHaveBeenCalledTimes(sendsBeforeBlocked);
     expect(raw.close).not.toHaveBeenCalled();
-    expect(isDispatchIdle()).toBe(true);
+    // The outcome is published where the refusal is decided, before the
+    // dispatch unwinds and releases its mutex.
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
   });
 
   it("localizes an action not sent while a reconnect is being confirmed, through real dispatch", async () => {
