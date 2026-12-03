@@ -45,8 +45,12 @@ fn try_parse_inverted_self_restriction(
         .parse(input)
     })?;
     let condition = parse_static_condition(&split.condition_text)?;
-    let (_, continuation) = split_leading_restriction(predicate)?;
-    if parse_continuous_modifications(continuation).is_empty() {
+    // Every restriction the gate recognizes must survive into the emitted
+    // static; only grant-propagated modes do (`parse_continuous_modifications`).
+    let (modes, continuation) = split_leading_restriction(predicate)?;
+    if !modes.iter().all(static_mode_needs_grant_propagation)
+        || parse_continuous_modifications(continuation).is_empty()
+    {
         return None;
     }
 
@@ -4539,6 +4543,18 @@ mod structural_marker_tests {
             .expect("expected an inverted conditional");
         // The old count-based gate could use the unrelated goad modification.
         assert!(try_parse_inverted_self_restriction(&split, &text).is_none());
+    }
+
+    #[test]
+    fn inverted_self_restriction_declines_a_restriction_it_cannot_carry() {
+        // `CantBeSacrificed` is not grant-propagated, so the shared modification
+        // parser would drop it; the branch must decline rather than keep only
+        // the flying grant.
+        let text = "As long as ~ is attached to a creature, ~ can't be sacrificed and has flying.";
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(text, &lower))
+            .expect("expected an inverted conditional");
+        assert!(try_parse_inverted_self_restriction(&split, text).is_none());
     }
 
     #[test]

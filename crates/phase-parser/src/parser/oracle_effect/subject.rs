@@ -8446,15 +8446,18 @@ fn build_restriction_clause(
     let duration = duration.or_else(|| embedded_restriction_duration(&lower));
 
     // CR 508.1b/c: CantBeAttacked is a restriction on a permanent destination.
-    // Player-scoped protection requires its own rule handling.
-    if modes.contains(&StaticMode::CantBeAttacked)
-        && application
-            .target
-            .as_ref()
-            .unwrap_or(&application.affected)
-            .is_player_scope()
-    {
-        return None;
+    // Player-scoped protection ("you", or the bare "Players" subject's
+    // unscoped `Typed(empty)` form) requires its own rule handling.
+    if modes.contains(&StaticMode::CantBeAttacked) {
+        let subject = application.target.as_ref().unwrap_or(&application.affected);
+        let bare_players = matches!(
+            subject,
+            TargetFilter::Typed(t)
+                if t.type_filters.is_empty() && t.controller.is_none() && t.properties.is_empty()
+        );
+        if bare_players || subject.is_player_scope() {
+            return None;
+        }
     }
     let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
