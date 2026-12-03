@@ -458,6 +458,7 @@ mod issue_11470_scute_scaling_yield_loop_shortcut;
 mod issue_11473_scute_swarm_trigger_order_shortcut;
 mod issue_11503_frenetic_sliver;
 mod issue_1156_coin_of_mastery;
+mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
 mod issue_1297_venture_initiative_triggers;

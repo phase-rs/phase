@@ -4,6 +4,7 @@ use std::sync::Arc;
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::object_has_static_other;
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
@@ -15,7 +16,7 @@ use engine::types::ability_visit::visit_ability_def;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{ObjectId, TrackedSetId};
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
@@ -90,16 +91,24 @@ fn sacrifice_parser_distinguishes_plural_token_batches() {
             (TargetFilter::LastCreated, EntireReferent),
         ]
     );
-    assert_eq!(
-        parsed_sacrifices("Depthshaker Titan", DEPTHSHAKER, "Creature"),
-        [(TargetFilter::ParentTarget, one.clone())]
+    let titan = parsed_sacrifices("Depthshaker Titan", DEPTHSHAKER, "Creature");
+    assert!(matches!(
+        titan.as_slice(),
+        [(TargetFilter::ParentTarget, _)]
+    ));
+    let malik = parse_oracle_text(
+        MALIK,
+        "Malik, Grim Manipulator",
+        &[],
+        &["Creature".into()],
+        &[],
     );
-    let malik = parsed_sacrifices("Malik, Grim Manipulator", MALIK, "Creature");
-    assert!(!malik.is_empty());
-    assert!(
-        malik.iter().all(|(_, selection)| *selection == one),
-        "{malik:?}"
-    );
+    let etb = malik.triggers[0].execute.as_deref().unwrap();
+    assert!(!sacrifice_leaves(etb).is_empty());
+    let _ = visit_ability_def(etb, &mut |effect| {
+        assert!(!matches!(effect, Effect::CreateDelayedTrigger { .. }));
+        ControlFlow::Continue(())
+    });
 }
 
 fn assert_priority(runner: &GameRunner) {
@@ -140,15 +149,223 @@ fn cast_cleanup_spell(
     runner.cast(spell).resolve();
     assert_priority(&runner);
     let created = runner.state().last_created_token_ids.clone();
-    let installed = &runner.state().delayed_triggers[0].ability.effect;
-    assert!(
-        matches!(
-            installed,
-            Effect::Sacrifice { target: TargetFilter::TrackedSet { id }, .. } if id.0 != 0
-        ),
-        "cleanup must bind a concrete set at installation: {installed:?}"
-    );
+    assert_installed_cohort(&runner, &created);
     (runner, created, unrelated_spell)
+}
+
+fn assert_installed_cohort(runner: &GameRunner, expected: &[ObjectId]) -> TrackedSetId {
+    let [delayed] = runner.state().delayed_triggers.as_slice() else {
+        panic!("expected exactly one installed cleanup");
+    };
+    let Effect::Sacrifice {
+        target: TargetFilter::TrackedSetFiltered { id, filter, .. },
+        count: SacrificeSelection::EntireReferent,
+        ..
+    } = &delayed.ability.effect
+    else {
+        panic!(
+            "missing bound whole-cohort sacrifice: {:?}",
+            delayed.ability.effect
+        );
+    };
+    assert_ne!(id.0, 0);
+    let published = &runner.state().tracked_object_sets[id];
+    assert_eq!(published.len(), expected.len());
+    assert!(expected.iter().all(|member| published.contains(member)));
+    let filters = match filter.as_ref() {
+        TargetFilter::None => &[][..],
+        TargetFilter::Or { filters } => filters.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    assert_eq!(filters.len(), expected.len());
+    let pins = &delayed.ability.target_incarnations;
+    assert_eq!(pins.len(), expected.len());
+    for member in expected {
+        assert!(filters.contains(&TargetFilter::SpecificObject { id: *member }));
+        assert!(pins.iter().any(|pin| pin.object_id == *member
+            && pin.incarnation == runner.state().objects[member].incarnation));
+    }
+    *id
+}
+
+const TEARS: &str = "Cast this spell only during the declare attackers step.\nAttacking creatures you control get +X/+0 until end of turn, where X is the number of attacking creatures. Sacrifice those creatures at the beginning of the next end step.";
+
+struct TearsCombat {
+    runner: GameRunner,
+    attackers: [ObjectId; 2],
+    bystander: ObjectId,
+    decoy_spell: ObjectId,
+    set: TrackedSetId,
+}
+
+fn cast_tears(mut scenario: GameScenario, active: engine::types::player::PlayerId) -> TearsCombat {
+    scenario.at_phase(Phase::PreCombatMain);
+    let attackers =
+        std::array::from_fn(|_| scenario.add_creature(active, "Goblin Piker", 2, 1).id());
+    let bystander = scenario.add_creature(P0, "Goblin Piker", 2, 1).id();
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let tears = scenario
+        .add_spell_to_hand_from_oracle(P0, "Tears of Rage", true, TEARS)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}{R}"))
+        .id();
+    let decoy_spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Raise the Alarm",
+            true,
+            "Create two 1/1 white Soldier creature tokens.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let defender = if active == P0 { P1 } else { P0 };
+    {
+        let state = runner.state_mut();
+        state.active_player = active;
+        state.priority_player = active;
+        state.waiting_for = WaitingFor::Priority { player: active };
+        let older = TrackedSetId(state.next_tracked_set_id);
+        state.next_tracked_set_id += 1;
+        state.tracked_object_sets.insert(older, vec![bystander]);
+    }
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(defender))))
+        .unwrap();
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    if active != P0 {
+        runner.pass_holding_team().unwrap();
+    }
+    runner.cast(tears).resolve();
+    assert_priority(&runner);
+    assert_eq!(runner.state().objects[&tears].zone, Zone::Graveyard);
+    for id in attackers {
+        assert_eq!(
+            runner.state().objects[&id].power,
+            Some(if active == P0 { 4 } else { 2 })
+        );
+    }
+    assert_eq!(runner.state().objects[&bystander].power, Some(2));
+    let set = assert_installed_cohort(&runner, if active == P0 { &attackers } else { &[] });
+    TearsCombat {
+        runner,
+        attackers,
+        bystander,
+        decoy_spell,
+        set,
+    }
+}
+
+fn resolve_tears_end(runner: &mut GameRunner) {
+    for _ in 0..40 {
+        if runner.state().phase == Phase::End {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            ref other => panic!("unexpected combat decision {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.advance_until_stack_empty();
+    assert_priority(runner);
+}
+
+#[test]
+fn tears_of_rage_sacrifices_both_original_attackers() {
+    let TearsCombat {
+        mut runner,
+        attackers,
+        bystander,
+        decoy_spell,
+        ..
+    } = cast_tears(GameScenario::new(), P0);
+    let decoys = publish_unrelated_tokens(&mut runner, decoy_spell);
+    resolve_tears_end(&mut runner);
+    assert_eq!(runner.life(P1), 12);
+    assert!(attackers
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
+    assert!(on_battlefield(&runner, bystander));
+    assert!(decoys.iter().all(|id| on_battlefield(&runner, *id)));
+}
+
+#[test]
+fn tears_of_rage_keeps_an_empty_cohort_empty() {
+    let TearsCombat {
+        mut runner,
+        attackers,
+        bystander,
+        set,
+        ..
+    } = cast_tears(GameScenario::new(), P1);
+    runner
+        .state_mut()
+        .tracked_object_sets
+        .get_mut(&set)
+        .unwrap()
+        .push(bystander);
+    assert_eq!(runner.state().tracked_object_sets[&set], [bystander]);
+    resolve_tears_end(&mut runner);
+    assert_eq!(runner.life(P0), 16);
+    assert!(on_battlefield(&runner, bystander));
+    assert!(attackers.iter().all(|id| on_battlefield(&runner, *id)));
+}
+
+#[test]
+fn tears_of_rage_rechecks_incarnation_and_controller_of_original_members() {
+    for blink in [true, false] {
+        let mut scenario = GameScenario::new();
+        let db = crate::support::shared_card_db().expect("integration card fixture loads");
+        let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+        // Tears can spend two white mana toward its generic cost.
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::White);
+        }
+        let TearsCombat {
+            mut runner,
+            attackers: [changed, untouched],
+            bystander,
+            set,
+            ..
+        } = cast_tears(scenario, P0);
+        let epoch = runner.state().objects[&changed].incarnation;
+        if blink {
+            runner.cast(cloudshift).target_object(changed).resolve();
+            assert_priority(&runner);
+            assert_eq!(runner.state().objects[&cloudshift].zone, Zone::Graveyard);
+            assert!(on_battlefield(&runner, changed));
+            assert_ne!(runner.state().objects[&changed].incarnation, epoch);
+        } else {
+            runner.state_mut().debug_mode = true;
+            runner
+                .act(GameAction::Debug(DebugAction::SetController {
+                    object_id: changed,
+                    controller: P1,
+                }))
+                .unwrap();
+            assert_eq!(runner.state().objects[&changed].controller, P1);
+            assert_eq!(runner.state().objects[&changed].incarnation, epoch);
+        }
+        runner
+            .state_mut()
+            .tracked_object_sets
+            .get_mut(&set)
+            .unwrap()
+            .push(bystander);
+        assert!(runner.state().tracked_object_sets[&set].contains(&bystander));
+        resolve_tears_end(&mut runner);
+        assert_eq!(runner.state().objects[&untouched].zone, Zone::Graveyard);
+        assert!(on_battlefield(&runner, changed));
+        assert!(on_battlefield(&runner, bystander));
+    }
 }
 
 fn publish_unrelated_tokens(runner: &mut GameRunner, spell: ObjectId) -> Vec<ObjectId> {

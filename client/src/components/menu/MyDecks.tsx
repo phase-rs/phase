@@ -40,7 +40,8 @@ import { FEED_REGISTRY } from "../../data/feedRegistry";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ManaSymbol } from "../mana/ManaSymbol";
 import { useCardImage } from "../../hooks/useCardImage";
-import type { DeckVisualIdentity } from "../../services/deckParser";
+import { useDeckEntryPrinting } from "../deck-builder/deckGrouping";
+import { commanderNames, isCommanderEntryArray, representativeDeckVisual, type DeckVisualIdentity } from "../../services/deckParser";
 import {
   describeUnsupportedGaps,
   evaluateDeckCompatibilityBatch,
@@ -169,7 +170,7 @@ function preconCandidateToDeckEntry(candidate: DeckCatalogCandidate): PreconDeck
     coveragePct: candidate.coveragePct ?? 100,
     mainBoard: candidate.deck.main.map((entry) => ({ name: entry.name, count: entry.count })),
     sideBoard: candidate.deck.sideboard.map((entry) => ({ name: entry.name, count: entry.count })),
-    commander: candidate.deck.commander?.map((name) => ({ name, count: 1 })),
+    commander: candidate.deck.commander && commanderNames(candidate.deck.commander).map((name) => ({ name, count: 1 })),
   };
 }
 
@@ -201,8 +202,11 @@ function savedPreconMatchesSetFilter(deckName: string, setFilter: string): boole
 }
 
 function DeckArtTile({ visual }: { visual: DeckVisualIdentity | null }) {
-  const { src, isLoading, advanceFailedSource } = useCardImage(visual?.name ?? "", {
+  const name = visual?.name ?? "";
+  const { scryfallId } = useDeckEntryPrinting({ name, count: 1, sourcePrinting: visual?.sourcePrinting });
+  const { src, isLoading, advanceFailedSource } = useCardImage(name, {
     size: "art_crop",
+    scryfallId,
     sourcePrinting: visual?.sourcePrinting,
   });
 
@@ -235,7 +239,7 @@ export function StatusBadge({ label, active }: { label: string; active: boolean 
 function EstimatedBracketChipForDeck({ candidate }: { candidate: DeckCatalogCandidate }) {
   const { estimate } = useBracketEstimate({
     deck: candidate.deck,
-    commanders: candidate.deck.commander ?? [],
+    commanders: commanderNames(candidate.deck.commander),
     format: candidate.knownFormat,
     declaredTier: null,
     comboDeclaration: candidate.comboDeclaration,
@@ -295,8 +299,6 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
     : preconDeckOverride
       ? preconDeckOverride.mainBoard.reduce((sum, e) => sum + e.count, 0)
     : getDeckCardCount(deckName);
-  const feedCommander = feedDeckOverride?.commander?.[0];
-  const feedMain = feedDeckOverride?.main.find((entry) => !BASIC_LAND_NAMES.has(entry.name));
   const preconName = preconDeckOverride?.commander?.[0]?.name
     ?? preconDeckOverride?.mainBoard.find((entry) => !BASIC_LAND_NAMES.has(entry.name))?.name;
   const representativeVisual: DeckVisualIdentity | null = preconDeckOverride
@@ -304,11 +306,10 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
       ? { name: preconName }
       : null
     : feedDeckOverride
-      ? feedCommander
-        ? { name: feedCommander }
-        : feedMain
-          ? { name: feedMain.name }
-          : null
+      ? representativeDeckVisual({
+          ...feedDeckOverride,
+          commander: isCommanderEntryArray(feedDeckOverride.commander) ? feedDeckOverride.commander : undefined,
+        })
       : getRepresentativeDeckVisual(deckName);
   const feedOrigin = getDeckFeedOrigin(deckName);
   const feedForBadge = useCachedFeed(feedOrigin ?? "");

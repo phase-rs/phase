@@ -11284,24 +11284,7 @@ fn parse_there_are_conditions_with_quantity(
     parse_quantity: for<'a> fn(&'a str) -> OracleResult<'a, QuantityRef>,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("there are ").parse(input)?;
-    let (rest, prefix) = opt(parse_strict_comparator_prefix).parse(rest)?;
-    // CR 107.1: GE is `"N or more "` / `"at least N "` via `parse_ge_threshold`;
-    // a following space is already consumed there, so do not `tag(" ")` after a
-    // GE hit. Bare N (EQ / strict-prefix remainder) is `parse_number` + space
-    // only when GE fails.
-    let (rest, (n, ge)) = alt((
-        map(parse_ge_threshold, |n| (n, true)),
-        map(terminated(parse_number, tag(" ")), |n| (n, false)),
-    ))
-    .parse(rest)?;
-    let comparator = match (prefix, ge) {
-        // "fewer than N or more" / "fewer than at least N" is not English —
-        // refuse to guess.
-        (Some(_), true) => return Err(oracle_err(input)),
-        (Some(c), false) => c,
-        (None, true) => Comparator::GE,
-        (None, false) => Comparator::EQ,
-    };
+    let (rest, (comparator, n)) = parse_cardinality_threshold(rest)?;
     match parse_filtered_zone_card_count(rest) {
         Ok((rest, qty)) => return Ok((rest, make_quantity_comparison(qty, comparator, n))),
         Err(nom::Err::Error(_)) => {}
@@ -11335,6 +11318,28 @@ fn parse_there_are_conditions_with_quantity(
             n,
         ),
     ))
+}
+
+fn parse_cardinality_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    let (rest, prefix) = opt(parse_strict_comparator_prefix).parse(input)?;
+    // GE is `"N or more "` / `"at least N "` via `parse_ge_threshold`;
+    // a following space is already consumed there, so do not `tag(" ")` after a
+    // GE hit. Bare N (EQ / strict-prefix remainder) is `parse_number` + space
+    // only when GE fails.
+    let (rest, (n, ge)) = alt((
+        map(parse_ge_threshold, |n| (n, true)),
+        map(terminated(parse_number, tag(" ")), |n| (n, false)),
+    ))
+    .parse(rest)?;
+    let comparator = match (prefix, ge) {
+        // "fewer than N or more" / "fewer than at least N" is not English —
+        // refuse to guess.
+        (Some(_), true) => return Err(oracle_err(input)),
+        (Some(c), false) => c,
+        (None, true) => Comparator::GE,
+        (None, false) => Comparator::EQ,
+    };
+    Ok((rest, (comparator, n)))
 }
 
 /// CR 109.2a + CR 400.1: A card description with a named zone counts matching
@@ -11478,6 +11483,7 @@ fn parse_no_cards_in_that_graveyard(input: &str) -> OracleResult<'_, StaticCondi
 /// CR 406.6 + CR 607.2a + CR 603.4: presence/absence gate over the source's
 /// linked-exile pool. Two grammatical surfaces, one axis:
 ///   subject-first  — "a card is exiled with ~" / "one or more cards are exiled with ~"  → count >= 1
+///   counted        — "<threshold> cards have been exiled with ~"
 ///   existential    — "there are cards exiled with ~"                                    → count >= 1
 ///                    "there are no cards exiled with ~"                                 → count == 0
 /// The bare plural existential reads as "one or more" (GE 1); the "no" pole is
@@ -11490,6 +11496,10 @@ fn parse_card_exiled_with_source_condition(input: &str) -> OracleResult<'_, Stat
     let (rest, (comparator, n)) = alt((
         value((Comparator::GE, 1u32), tag("a card is ")),
         value((Comparator::GE, 1u32), tag("one or more cards are ")),
+        terminated(
+            parse_cardinality_threshold,
+            alt((tag("cards have been "), tag("card has been "))),
+        ),
         value((Comparator::EQ, 0u32), tag("there are no cards ")),
         value((Comparator::GE, 1u32), tag("there are cards ")),
     ))
@@ -18332,22 +18342,20 @@ mod tests {
         assert_eq!(c, StaticCondition::EnchantedIsFaceDown);
     }
 
-    // CR 406.6 + CR 607.1: Veteran Survivor — threshold over linked-exile pile.
+    // CR 406.6 + CR 607.2a: Both word orders count the same linked-exile pile.
     #[test]
-    fn test_there_are_three_or_more_cards_exiled_with_source() {
-        let (rest, c) =
-            parse_inner_condition("there are three or more cards exiled with ~").unwrap();
-        assert_eq!(rest, "");
-        match c {
-            StaticCondition::QuantityComparison {
-                lhs:
-                    QuantityExpr::Ref {
-                        qty: QuantityRef::CardsExiledBySource { .. },
-                    },
-                comparator: Comparator::GE,
-                rhs: QuantityExpr::Fixed { value: 3 },
-            } => {}
-            other => panic!("expected CardsExiledBySource GE 3, got {other:?}"),
+    fn test_counted_cards_exiled_with_source() {
+        for text in [
+            "there are three or more cards exiled with this creature",
+            "three or more cards have been exiled with this artifact",
+        ] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                condition,
+                make_quantity_ge(QuantityRef::CardsExiledBySource { card_types: vec![] }, 3),
+                "{text}"
+            );
         }
     }
 

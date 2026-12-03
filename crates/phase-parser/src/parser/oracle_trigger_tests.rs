@@ -24269,7 +24269,10 @@ fn resolution_optional_payment_sacrifice_allowlist_fails_closed() {
         )),
         AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::Any, 1)),
         AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), 0)),
-        AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), u32::MAX)),
+        AbilityCost::Sacrifice(SacrificeCost::new(
+            typed.clone(),
+            SacrificeRequirement::Variable,
+        )),
         AbilityCost::Sacrifice(SacrificeCost::new(
             typed.clone(),
             SacrificeRequirement::Aggregate {
@@ -49886,6 +49889,59 @@ fn source_owner_shuffle_requires_the_proven_trigger_antecedent() {
             }
         ));
     }
+}
+
+#[test]
+fn colfenors_urn_parses_its_linked_end_step_return() {
+    let parsed = parse_oracle_text(
+        "Whenever a creature with toughness 4 or greater is put into your graveyard from the battlefield, you may exile it.\nAt the beginning of the end step, if three or more cards have been exiled with this artifact, sacrifice it. If you do, return those cards to the battlefield under their owner's control.",
+        "Colfenor's Urn",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.triggers.len(), 2);
+    for trigger in &parsed.triggers {
+        let execute = trigger.execute.as_deref().expect("printed trigger body");
+        assert!(!has_unimplemented(execute), "{execute:#?}");
+    }
+    let end = &parsed.triggers[1];
+    assert_eq!(end.mode, TriggerMode::Phase);
+    assert_eq!(end.phase, Some(Phase::End));
+    assert!(matches!(
+        &end.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CardsExiledBySource { card_types },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 3 },
+        }) if card_types.is_empty()
+    ));
+    let sacrifice = end.execute.as_deref().expect("mandatory sacrifice");
+    assert!(!end.optional && !sacrifice.optional);
+    assert!(matches!(
+        sacrifice.effect.as_ref(),
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    let sweep = sacrifice.sub_ability.as_deref().expect("If you do rider");
+    assert!(sweep
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_optional_effect_performed));
+    assert!(matches!(
+        sweep.effect.as_ref(),
+        Effect::ChangeZoneAll {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            target: TargetFilter::ExiledBySource,
+            enters_under: None,
+            ..
+        }
+    ));
 }
 
 /// CR 120.1 + CR 120.2b + CR 608.2k: All 7 trigger-sourced cards in the non-self
