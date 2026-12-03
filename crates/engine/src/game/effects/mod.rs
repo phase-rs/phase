@@ -6585,6 +6585,7 @@ fn bind_one_sided_fight_subject(child: &mut ResolvedAbility, subject: OneSidedFi
 // selection continues to take precedence.
 fn bind_forwarded_result_targets_for_legacy_effect(child: &mut ResolvedAbility) {
     if !matches!(&child.effect, Effect::GenericEffect { .. })
+        && child.reads_chosen_group.is_none()
         && child.targets.is_empty()
         && effect_refs_parent_target(&child.effect)
     {
@@ -35982,7 +35983,10 @@ pub(crate) fn inherited_parent_occurrences(
     TargetRef,
     Option<crate::types::identifiers::ObjectIncarnationRef>,
 )> {
-    if sub.has_authoritative_empty_binding()
+    // CR 608.2c: a chosen-group reader already owns its population,
+    // including an empty selection. Do not refill it from the parent.
+    if sub.reads_chosen_group.is_some()
+        || sub.has_authoritative_empty_binding()
         || (sub.targets.is_empty() && !sub.illegal_local_target_slots.is_empty())
         // CR 608.2c: the grant consumes the mass instruction's published
         // population, not the inherited occurrences used to select it.
