@@ -1115,6 +1115,12 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
         runner.state().waiting_for,
         WaitingFor::UnlessPayment { player: P0, .. }
     ));
+    assert!(
+        !trace.events.iter().any(|event| matches!(event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == ward_entry || *object_id == ability
+        )),
+        "ward and its victim must remain unreported until the player answers"
+    );
     trace.absorb(
         runner
             .act(GameAction::PayUnlessCost { pay: false })

@@ -1829,7 +1829,7 @@ fn assert_counter_population_rejects_crossed_state(state: &GameState) {
     let saved = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
     for field in ["group_id", "victim", "remaining"] {
         let mut corrupt = saved.clone();
-        let counter = corrupt["resolution_frames"]["frames"]
+        let counter = corrupt["state"]["resolution_frames"]["frames"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
@@ -2006,7 +2006,19 @@ fn swift_silence_retains_its_countered_population_across_choices_and_departure()
         assert_eq!(cancellations, expected);
         if departing == Some(P0) {
             assert_eq!(reports(&prefix, first), [Countered]);
-            assert!(!prefix.iter().any(|e| matches!(e,GameEvent::ZoneChanged{object_id, from: Some(Zone::Stack), to: Zone::Graveyard | Zone::Exile, ..} if *object_id == first)));
+            let exits: Vec<_> = prefix
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Stack),
+                        record,
+                        ..
+                    } if *object_id == first => Some(record.departure),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(exits, [engine::types::game_state::ZoneDeparture::LeftGame]);
         } else {
             exit_then_report(&prefix, first, Zone::Exile, Countered);
         }

@@ -6465,8 +6465,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
       }];
       const pending = adapter.submitAction({ type: "PassPriority" }, 1);
+      const requestId = await lastRequestId(conn, "action");
       await conn.simulateData({
-        type: "state_update", state: remoteState("completed"), events,
+        type: "state_update", requestId, state: remoteState("completed"), events,
         logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
       });
       const result = await pending;

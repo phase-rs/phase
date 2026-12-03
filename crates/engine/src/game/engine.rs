@@ -9752,6 +9752,18 @@ fn resolving_stack_entry_can_settle(state: &GameState) -> bool {
 /// rather than gating it.
 pub(crate) fn resolution_instructions_are_done(state: &GameState) -> bool {
     state.resolving_stack_entry.is_some()
+        // CR 118.12a + CR 608.2c: the unless instruction is still resolving
+        // while its payer chooses or supplies a cost. These payment prompts
+        // own the pending effect directly, without an ability-continuation frame.
+        && !matches!(
+            state.waiting_for,
+            WaitingFor::UnlessPayment { .. }
+                | WaitingFor::UnlessPaymentChooseCost { .. }
+                | WaitingFor::WardDiscardChoice { .. }
+                | WaitingFor::WardSacrificeChoice { .. }
+                | WaitingFor::UnlessBounceChoice { .. }
+                | WaitingFor::UnlessBlightChoice { .. }
+        )
         && state.active_ability_continuation().is_none()
         && state.active_spell_resolution().is_none()
         && state.pending_cast.is_none()
