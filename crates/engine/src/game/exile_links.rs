@@ -602,6 +602,9 @@ pub(crate) fn resolving_exile_supplier(
 /// CR 607.2a: A permission supplied by the object's characteristic activated
 /// or triggered exile instructions reads that incarnation and characteristic set.
 /// This identifies the printed set, so all its exile suppliers share the pair.
+/// CR 607.2b: An object with no such instruction (Valgavoth, Terror Eater,
+/// whose pile comes from a replacement effect) returns `None` and keeps the
+/// source-wide pile.
 pub(crate) fn characteristic_exile_permission_reader(
     obj: &crate::game::GameObject,
 ) -> Option<ExileSupplier> {
@@ -626,16 +629,6 @@ pub(crate) fn characteristic_exile_permission_reader(
             }
         })
         .is_break()
-    }
-
-    // CR 607.2b: A printed exile replacement supplies the source-wide reader.
-    if obj
-        .base_replacement_definitions
-        .iter()
-        .filter_map(|replacement| replacement.execute.as_deref())
-        .any(exiles)
-    {
-        return None;
     }
 
     let has_supplier = obj

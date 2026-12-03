@@ -3546,14 +3546,7 @@ pub(crate) fn try_parse_exile_cast_permission(text: &str, lower: &str) -> Option
     // ("spell with mana value less than or equal to the number of Elves and
     // Faeries you control") resolves through one call — no bespoke combinator
     // chain needed here.
-    let (filter, remainder) = if all_consuming(tag::<_, _, OracleError<'_>>("spells"))
-        .parse(cleaned.as_ref())
-        .is_ok()
-    {
-        (TargetFilter::Any, "")
-    } else {
-        parse_type_phrase_folding(&cleaned)
-    };
+    let (filter, remainder) = parse_type_phrase_folding(&cleaned);
     if !remainder.trim().is_empty() {
         // Strict: any unconsumed remainder is a filter shape we don't yet
         // model. Decline so the line either dispatches to the next handler or
