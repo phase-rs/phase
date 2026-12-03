@@ -10018,6 +10018,16 @@ fn target_slot_specs(state: &GameState, ability: &ResolvedAbility) -> Vec<Target
     specs
 }
 
+pub(super) fn target_slots_read_zone_transition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    origin: Zone,
+) -> bool {
+    target_slot_specs(state, ability)
+        .iter()
+        .any(|spec| targeting::target_filter_reads_cast_transition(&spec.filter, origin))
+}
+
 /// CR 608.2c + CR 115.1a: the first player announced for each declared group in the
 /// selected prefix. `prior_specs` lines up one-for-one with `selected_slots`.
 fn announced_group_players(

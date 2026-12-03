@@ -4944,6 +4944,12 @@ fn stack_spell_matches_filter(
     }
 }
 
+pub(super) fn target_filter_reads_cast_transition(filter: &TargetFilter, origin: Zone) -> bool {
+    super::layers::target_filter_reads_zone(filter, origin)
+        || super::layers::target_filter_reads_zone(filter, Zone::Stack)
+        || filter_targets_stack_spells(filter)
+}
+
 fn filter_targets_stack_spells(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::StackSpell => true,

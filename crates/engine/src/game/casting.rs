@@ -16315,6 +16315,70 @@ mod spell_pt_projection_tests {
     }
 
     #[test]
+    fn targeted_castability_projects_only_with_a_zone_dependency() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let tangletrap = scenario.add_real_card(P0, "Tangletrap", Zone::Hand, db);
+        scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let runner = scenario.build();
+        let probe = PriorityCastProbe::new(runner.state(), P0);
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now_with_probe(
+            probe.state(),
+            P0,
+            bolt,
+            Some(&probe)
+        ));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+        assert!(can_cast_object_now_with_probe(
+            probe.state(),
+            P0,
+            tangletrap,
+            Some(&probe)
+        ));
+        assert_eq!(
+            castable_spell_modes_with_probe(probe.state(), tangletrap, P0, Some(&probe)),
+            Some(vec![0])
+        );
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let dralnu = scenario.add_real_card(P0, "Dralnu, Lich Lord", Zone::Battlefield, db);
+        let cut_down = scenario.add_real_card(P0, "Cut Down", Zone::Library, db);
+        let aura = scenario.add_real_card(P1, "Disturbing Conversion", Zone::Hand, db);
+        scenario.add_basic_land(P1, ManaColor::Blue);
+        scenario.add_basic_land(P1, ManaColor::Blue);
+        scenario.add_basic_land(P0, ManaColor::Black);
+        let mut runner = scenario.build();
+        runner.act(GameAction::PassPriority).expect("pass to P1");
+        runner
+            .cast(aura)
+            .target_object(dralnu)
+            .resolve()
+            .assert_power_toughness(dralnu, 2, 3);
+        assert_eq!(runner.state().objects[&cut_down].zone, Zone::Graveyard);
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(!spell_has_legal_targets_with_probe(
+            runner.state(),
+            cut_down,
+            P0,
+            None
+        ));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
     fn priority_cast_probe_reuses_target_and_mode_projections() {
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::mana::ManaColor;
@@ -16325,6 +16389,7 @@ mod spell_pt_projection_tests {
         let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
         let tangletrap = scenario.add_real_card(P0, "Tangletrap", Zone::Hand, db);
         scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Maro", Zone::Battlefield, db);
         scenario.add_basic_land(P0, ManaColor::Red);
         scenario.add_basic_land(P0, ManaColor::Green);
         let runner = scenario.build();
@@ -23653,6 +23718,65 @@ fn spell_ability_may_declare_targets(ability: &ResolvedAbility) -> bool {
         || super::ability_utils::chain_has_potential_target_sink(ability)
 }
 
+// CR 601.2a + CR 601.2b + CR 601.2c: Reuse the flushed view when announcement
+// preserves the answers to the mode and target queries.
+fn cast_offer_needs_target_projection(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+    reads_transition: impl FnOnce() -> bool,
+) -> bool {
+    // Transient effects and targeting statics have their own condition and
+    // lifetime checks outside the continuous static layer dependency scan.
+    spell_target_projection_needed(obj.zone)
+        && (obj.controller != player
+            || obj.zone == Zone::Battlefield
+            || obj.face_down
+            || !state.transient_continuous_effects.is_empty()
+            || static_kind_present(state, StaticModeKind::CantBeTargeted)
+            || static_kind_present(state, StaticModeKind::IgnoreHexproof)
+            || super::layers::static_layer_dependency_for_zone_transition(
+                state,
+                obj.id,
+                obj.zone,
+                Zone::Stack,
+            )
+            || reads_transition())
+}
+
+fn spell_ability_targets_read_transition(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+    definition: &AbilityDefinition,
+) -> bool {
+    // Slot specifications describe the current choice. Keep the projected
+    // path when announcement may change how slots, choosers, or constraints
+    // are constructed.
+    let mut node = Some(definition);
+    while let Some(definition) = node {
+        if definition.condition.is_some()
+            || definition.multi_target.is_some()
+            || definition.repeat_for.is_some()
+            || definition.player_scope.is_some()
+            || definition.target_chooser.is_some()
+            || !definition.target_constraints.is_empty()
+        {
+            return true;
+        }
+        node = definition.sub_ability.as_deref();
+    }
+    let ability = build_resolved_from_def(definition, obj.id, player);
+    super::ability_utils::target_slots_read_zone_transition(state, &ability, obj.zone)
+}
+
+fn spell_enchant_filter(obj: &GameObject) -> Option<&TargetFilter> {
+    obj.keywords.iter().find_map(|keyword| match keyword {
+        Keyword::Enchant(filter) => Some(filter),
+        _ => None,
+    })
+}
+
 fn spell_has_legal_targets_in_flushed_state(
     state: &GameState,
     object_id: ObjectId,
@@ -23690,8 +23814,19 @@ fn spell_has_legal_targets_in_flushed_state(
 
     // CR 601.2a + CR 601.2c: Choose targets after the spell has left its
     // origin zone, so continuous effects see the announced spell.
+    let needs_projection = cast_offer_needs_target_projection(state, obj, player, || {
+        if is_aura {
+            spell_enchant_filter(obj).is_some_and(|filter| {
+                targeting::target_filter_reads_cast_transition(filter, obj.zone)
+            })
+        } else {
+            combined_spell_ability_def(obj).is_some_and(|ability| {
+                spell_ability_targets_read_transition(state, obj, player, &ability)
+            })
+        }
+    });
     let projected;
-    let (state, obj) = if !spell_target_projection_needed(obj.zone) {
+    let (state, obj) = if !needs_projection {
         (state, obj)
     } else {
         let Some((announced, _)) = project_spell_on_stack(state, player, object_id, None) else {
@@ -23703,15 +23838,8 @@ fn spell_has_legal_targets_in_flushed_state(
 
     // Aura spells target via the Enchant keyword rather than the effect's target field.
     if is_aura {
-        let enchant_filter = obj.keywords.iter().find_map(|k| {
-            if let crate::types::keywords::Keyword::Enchant(filter) = k {
-                Some(filter.clone())
-            } else {
-                None
-            }
-        });
-        return enchant_filter.is_some_and(|filter| {
-            !targeting::find_legal_targets(state, &filter, player, obj.id).is_empty()
+        return spell_enchant_filter(obj).is_some_and(|filter| {
+            !targeting::find_legal_targets(state, filter, player, obj.id).is_empty()
         });
     }
 
@@ -23821,6 +23949,14 @@ fn projected_castable_spell_modes(
                 && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
         })
     {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
+    if !cast_offer_needs_target_projection(state, obj, player, || {
+        !modal.constraints.is_empty()
+            || modal.dynamic_max_choices.is_some()
+            || super::ability_utils::modal_spell_mode_ability_refs(obj)
+                .any(|mode| spell_ability_targets_read_transition(state, obj, player, mode))
+    }) {
         return castable_spell_modes_in_flushed_state(state, object_id, player);
     }
     let (projected, _) = project_spell_on_stack(state, player, object_id, None)?;
