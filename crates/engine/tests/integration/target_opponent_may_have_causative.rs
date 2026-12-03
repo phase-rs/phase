@@ -2287,10 +2287,10 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// fixture's face, and coverage must report the matching misparse gap, so a row
 /// deleted or a fixture left stale is caught. The unmarked members of the class
 /// are the paired positive control that the same readers report no misparse gap
-/// for a face that is claimed. Braids's Frightful Return now sits with them:
-/// chapter III binds one announced target opponent, so its `wrong_player` row
-/// and fixture marker were deleted with that change. Chapter III only: chapter
-/// I's positive-only sacrifice picker still stalls on a concession exactly as
+/// for a face that is claimed. Braids's Frightful Return sits with them
+/// because it has no registry row, so its fixture face must carry no marker.
+/// The runtime claim for it is chapter III, which binds one announced target
+/// opponent. Chapter III only: chapter I's positive-only sacrifice picker still stalls on a concession exactly as
 /// on main (it is pinned by
 /// positive_only_braids_sacrifice_pickers_are_outside_departure_decline), so
 /// this row is not a claim about chapter I. Tell Me What You See's

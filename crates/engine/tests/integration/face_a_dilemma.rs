@@ -1454,7 +1454,7 @@ fn a_conceding_target_owner_drops_the_trigger_and_keeps_the_dilemma_and_draw() {
             runner.state().waiting_for,
             WaitingFor::Priority { player: P0 }
         ),
-        "CR 117.3b: the dropped construction still owes priority to the active seat P0: {:?}",
+        "CR 510.3 + CR 117.5: the dropped construction still owes the combat damage step's priority to the active seat P0: {:?}",
         runner.state().waiting_for
     );
     assert!(
