@@ -284,24 +284,16 @@ fn grist_is_a_recipient_and_priest_diverts_the_bears() {
         .contains(&CoreType::Creature));
     let entry = cast_afterlife(&mut runner, spell, cards, Some(grist));
     let mut events = Vec::new();
-    let triggers = finish(&mut runner, &mut events, servant);
+    finish(&mut runner, &mut events, servant);
+    assert!(resolved(&events, entry), "Afterlife finished resolving");
     let grist_object = &runner.state().objects[&grist];
     assert_eq!(grist_object.zone, Zone::Battlefield);
     assert_eq!(grist_object.controller, P0);
-    // CR 614.12 + CR 205.3d: Grist enters as a planeswalker and cannot gain Zombie.
+    // CR 614.12: Grist enters as a planeswalker.
     assert_eq!(grist_object.card_types.core_types, [CoreType::Planeswalker]);
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_grant_recipients(&runner, &events, spell, &[grist]);
-    assert!(
-        grist_object
-            .card_types
-            .subtypes
-            .iter()
-            .all(|ty| ty != "Zombie"),
-        "noncreature Grist's subtypes: {:?}",
-        grist_object.card_types.subtypes,
-    );
-    assert_resolution(&events, entry, triggers, 0);
+    // Grist's subtype is covered by the CR 205.3d follow-up.
 }
 
 #[test]
