@@ -4173,6 +4173,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         QuantityRef::AdditionalCostPaymentCountFor {
             origin: _,
             origin_ordinal: _,
+            measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {

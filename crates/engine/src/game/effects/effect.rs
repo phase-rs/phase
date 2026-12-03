@@ -647,6 +647,90 @@ fn bind_transient_effect(
         }
     }
 
+    // CR 611.2c + CR 509.1b: bare "can't be blocked" over a broadcast
+    // population (overloaded Teleportal: "Each creature you control ... can't
+    // be blocked this turn") modifies the rules of the game rather than any
+    // characteristic, so it can reach creatures that enter after resolution
+    // (the printed ruling: creatures controlled when blockers are chosen
+    // can't be blocked). Keep the affected filter INTACT on one TCE so the
+    // layer pass re-evaluates WHICH OBJECTS it matches every derivation,
+    // instead of letting the broadcast branch below freeze it to a
+    // resolution-time `SpecificObject` set. Mirrors the
+    // `MustAttackAwayFromSource` branch above; like it, this one IS grafted
+    // onto objects (bare `CantBeBlocked` is not in the layer skip list), so
+    // combat keeps reading the grafted statics and no combat change is
+    // needed.
+    //
+    // The admission is POSITIVE (`names_enumerable_population`): only a
+    // genuine broadcast population keeps its filter intact. Targeted
+    // (Distortion Strike, Invisible Woman: `affected: ParentTarget`) and
+    // self (Devourer of Memory, Aetherling, Ghostly Pilferer, Kappa
+    // Cannoneer, Lochmere Serpent, Prismari Apprentice: `affected:
+    // SelfRef`) grants name no enumerable population and fall through to
+    // their existing arms, as do the `CantBeBlockedBy` /
+    // `CantBeBlockedExceptBy` family (whose opponent-relative members keep
+    // their own live read in `combat.rs`). The positive form is
+    // load-bearing for SelfRef in particular: the inherited-targets guard
+    // does NOT list SelfRef, so a negated guard would install the self
+    // grant intact and bypass the dedicated self-reference installer
+    // below — whose `SpecificObject` binding is what zone-exit pruning
+    // removes (CR 400.7: a blinked Devourer is a new object), while the
+    // layer matcher would keep resolving an intact SelfRef by storage id.
+    if modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::AddStaticMode {
+                mode: crate::types::statics::StaticMode::CantBeBlocked,
+            }
+        )
+    }) {
+        if let Some(affected) = static_def.affected.clone() {
+            if affected.names_enumerable_population() {
+                // CR 611.2c: a broadcast definition mixing bare evasion with
+                // characteristic/keyword grants (Glaring Spotlight: "Creatures
+                // you control gain hexproof until end of turn and can't be
+                // blocked this turn"; 2013-01-24 ruling: later creatures "won't
+                // have hexproof but they can't be blocked that turn") determines
+                // the two object sets independently. Only the evasion half keeps
+                // its filter intact for the live layer re-read; the remainder
+                // re-enters `bind_transient_effect` for resolution-time binding.
+                // Mirrors the rule/characteristic partition in the
+                // `is_live_object_rule_effect` branch below. A pure-evasion
+                // definition leaves `rest` empty and behaves as before.
+                let (live, rest): (Vec<_>, Vec<_>) = modifications.into_iter().partition(|m| {
+                    matches!(
+                        m,
+                        ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::CantBeBlocked,
+                        }
+                    )
+                });
+                install_transient(
+                    state,
+                    end_permission,
+                    ability,
+                    duration.clone(),
+                    affected,
+                    live,
+                    static_def.condition.clone(),
+                    bound_actor,
+                );
+                if !rest.is_empty() {
+                    bind_transient_effect(
+                        state,
+                        ability,
+                        static_def,
+                        target_filter,
+                        duration,
+                        end_permission,
+                        rest,
+                    );
+                }
+                return;
+            }
+        }
+    }
+
     // CR 611.2c + CR 613.11: Keep the affected filter intact on one TCE for
     // direct rules such as Veilstone Amulet's targeting prohibition and Hall of
     // Echoes's legend-rule exemption. Their enforcement re-evaluates the filter

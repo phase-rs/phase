@@ -144,7 +144,7 @@ fn drive_bolt_to_ward_prompt(fixture: &mut Fixture) {
             cost,
             AbilityCost::Sacrifice(ref c) if matches!(
                 c.requirement,
-                SacrificeRequirement::Count { count: 2 }
+                SacrificeRequirement::ObjectCount { bounds: engine::types::ability::CostObjectCount::Exactly { count: 2 } }
             )
         ),
         "Ulamog's Ward must be sacrifice-two, got {cost:?}"

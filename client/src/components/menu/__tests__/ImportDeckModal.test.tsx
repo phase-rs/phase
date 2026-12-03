@@ -98,6 +98,27 @@ describe("ImportDeckModal", () => {
     expect(localStorage.getItem(STORAGE_KEY_PREFIX + "URL Deck")).not.toBeNull();
   });
 
+  it("saves and reopens the Archidekt Minstrel printing and finish", async () => {
+    const user = userEvent.setup();
+    const onImported = vi.fn();
+    const name = "YoshiP";
+    mocks.fetchDeckFromUrl.mockResolvedValue(
+      "Name: YoshiP\n[Commander]\n1 The Wandering Minstrel (FIN) 403 *F*\n[Main]\n1 A Realm Reborn (FIN) 196 *F*\n1 Aesi, Tyrant of Gyre Strait (PLST) CMR-365\n",
+    );
+    render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
+    await user.click(screen.getByRole("button", { name: "From URL" }));
+    await user.type(screen.getByPlaceholderText(/moxfield\.com\/decks/i), "https://archidekt.com/decks/123456");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(name, [name], "open"));
+    const raw = localStorage.getItem(STORAGE_KEY_PREFIX + name);
+    expect(raw).not.toBeNull();
+    const expected = [{
+      name: "The Wandering Minstrel", sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil",
+    }];
+    expect(JSON.parse(raw!).commander).toEqual(expected);
+    expect(loadSavedDeck(name)?.commander).toEqual(expected);
+  });
+
   it("saves an unmarked 60-card URL import when commander inference rejects", async () => {
     const user = userEvent.setup();
     const onImported = vi.fn();
@@ -362,6 +383,36 @@ Deck
       signature_spell: ["Scheming Symmetry"],
       format: "Oathbreaker",
     });
+  });
+
+  it.each([true, false])("saves the printed Chandra after Oathbreaker confirmation (declared %s)", async (declared) => {
+    const user = userEvent.setup();
+    const onImported = vi.fn();
+    const chandra = "Chandra, Torch of Defiance";
+    const line = `1 ${chandra} (KLD) 110 *F*`;
+    vi.mocked(isCardCommanderEligibleForFormat).mockImplementation(async (name) => name === chandra);
+    vi.mocked(signatureSpellSelectionPolicy).mockResolvedValue({
+      type: "Required", data: { candidates: ["Lightning Bolt"] },
+    });
+    render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
+    await user.type(screen.getByPlaceholderText("Deck name"), "Chandra's Bolt");
+    await user.type(
+      screen.getByPlaceholderText(/Paste deck list here/i),
+      declared ? `Commander\n${line}\nDeck\n58 Mountain\n1 Lightning Bolt (M11) 149`
+        : `Deck\n29 Mountain\n${line}\n1 Lightning Bolt (M11) 149\n29 Mountain`,
+    );
+    await user.click(screen.getByLabelText("Set up as an Oathbreaker deck"));
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    expect(await screen.findByLabelText("Oathbreaker")).toHaveValue(chandra);
+    await user.selectOptions(screen.getByLabelText("Signature spell"), "Lightning Bolt");
+    await user.click(screen.getByRole("button", { name: "Import Oathbreaker Deck" }));
+    await waitFor(() => expect(onImported).toHaveBeenCalledOnce());
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + "Chandra's Bolt")!);
+    expect(saved.format).toBe("Oathbreaker");
+    expect(JSON.stringify(saved.main)).toBe('[{"count":58,"name":"Mountain"}]');
+    expect(JSON.stringify(saved.sideboard)).toBe('[]');
+    expect(saved.commander).toEqual([{ name: chandra, sourcePrinting: { setCode: "kld", collectorNumber: "110" }, finishIntent: "foil" }]);
+    expect(saved.signature_spell).toEqual(["Lightning Bolt"]);
   });
 
   describe("cross-tab saved-deck transactions", () => {

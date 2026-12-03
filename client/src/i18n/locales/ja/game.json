@@ -1779,6 +1779,7 @@
       "labelConfirm": "確認 ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "{{min}}～{{max}}個のパーマネントを生け贄に捧げる",
       "title": "生け贄に捧げる",
       "subtitle_one": "{{count}}個のパーマネントを生け贄に捧げるものを選択",
       "subtitle_other": "{{count}}個のパーマネントを生け贄に捧げるものを選択"
