@@ -3822,12 +3822,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             reveal,
             enter_with_counters,
             second_keep,
-            // F5 scope note: the 8 still-unprojected fields stay
-            // underscore-bound — a pre-existing omission this phase leaves out
-            // of scope (the charter binds only the two new fields). Fully
-            // destructured (no `..`) per the Mana `#5507` precedent above, so
-            // the NEXT parser-added field is a compile error, not another
-            // silent omission.
+            // The remaining fields are bound with leading underscores rather
+            // than projected; the pattern is fully destructured (no `..`) so a
+            // newly added parser field is a compile error, not a silent
+            // omission.
             player: _player,
             keep_count_expr: _keep_count_expr,
             rest_remainder: _rest_remainder,
@@ -3856,7 +3854,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if *reveal {
                 d.push(("reveal".into(), "true".into()));
             }
-            // F5: the keep clause's "with ... counter(s) on it" tail (Wakanda
+            // The keep clause's "with ... counter(s) on it" tail (Wakanda
             // Forever!'s indestructible / Elspeth Resplendent -3's shield) is
             // parser-alterable and must be signature-visible. The ChangeZone
             // convention verbatim: same key, same `Debug`, same non-empty
@@ -3867,7 +3865,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     format!("{enter_with_counters:?}"),
                 ));
             }
-            // F5: the second from-among selection (Wakanda Forever!'s hand
+            // The second from-among selection (Wakanda Forever!'s hand
             // keep, Choco's land keep) projects one row per active sub-field
             // in struct order, mirroring the first-keep row shapes with a
             // `second_` prefix. Inactive sub-fields emit nothing, so
@@ -20824,7 +20822,7 @@ mod tests {
         );
     }
 
-    /// F5: Elspeth Resplendent's −3 ("... onto the battlefield with a shield
+    /// Elspeth Resplendent's −3 ("... onto the battlefield with a shield
     /// counter on it") / Wakanda Forever!'s first keep ("with an
     /// indestructible counter on it") — a non-empty
     /// `Effect::Dig.enter_with_counters` must project an `enter_with_counters`
@@ -20873,7 +20871,7 @@ mod tests {
             .expect("a set counter vec must project an enter_with_counters row")
             .1
             .clone();
-        // RR2: same type + same format string as the ChangeZone arm — the
+        // Same type + same format string as the ChangeZone arm — the
         // value must read identically to the convention row.
         let twin = effect_details(&Effect::ChangeZone {
             actor: LibraryInstructionActor::Controller,
@@ -20929,7 +20927,7 @@ mod tests {
         );
     }
 
-    /// F5: Wakanda Forever!'s second "You may put a permanent card from among
+    /// Wakanda Forever!'s second "You may put a permanent card from among
     /// them into your hand" — `second_keep: Some` emits one row per active
     /// sub-field; `None` emits zero `second_*` rows.
     #[test]
@@ -21021,7 +21019,7 @@ mod tests {
         );
     }
 
-    /// F5 byte-identity: a single-keep Dig with empty counters + `None`
+    /// Byte-identity: a single-keep Dig with empty counters + `None`
     /// second emits EXACTLY the pre-change rows — the new projection is
     /// purely additive. (Mirrors the `sacrifice_details_report_entire_referent_only`
     /// full-vec precedent.)
@@ -21086,7 +21084,7 @@ mod tests {
         }
     }
 
-    /// F5 sub-field matrix incl. the Choco, Seeker of Paradise shape
+    /// Sub-field matrix incl. the Choco, Seeker of Paradise shape
     /// ("Then put any number of land cards from among them onto the
     /// battlefield tapped"): the MAX count renders `4294967295`,
     /// `second_enter_tapped` emits iff true, and second-keep counters
@@ -21141,7 +21139,7 @@ mod tests {
         assert_eq!(
             count_value,
             u32::MAX.to_string(),
-            "RR1: the unbounded count renders 4294967295"
+            "the unbounded count renders 4294967295"
         );
         assert!(
             rows.iter().any(|(k, _)| k == "second_up_to"),

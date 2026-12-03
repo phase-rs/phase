@@ -1609,6 +1609,22 @@ pub(super) fn and_wrapped_cast_origin(zone: Zone) -> AbilityCondition {
     }
 }
 
+/// The single cast-origin zone alternation — `your hand` / `your graveyard` /
+/// `exile` — shared by every `strip_cast_from_zone_conditional` arm and
+/// `parse_cast_origin_instead_condition_fragment`. `parse_zone_word`'s word
+/// set lacks `your hand`/`your graveyard` and `parse_enters_origin_zone`'s
+/// bundled `from `-prefix does not fit the `cast it from` / `was cast from
+/// [anywhere other than]` lead-ins, so this bespoke alternation stands per
+/// that docstring's rule.
+fn cast_origin_zone(input: &str) -> OracleResult<'_, Zone> {
+    alt((
+        value(Zone::Hand, tag("your hand")),
+        value(Zone::Graveyard, tag("your graveyard")),
+        value(Zone::Exile, tag("exile")),
+    ))
+    .parse(input)
+}
+
 pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCondition>, String) {
     let lower = text.to_lowercase();
     if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
@@ -1646,12 +1662,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             tag("if you didn’t cast it from "),
         ))
         .parse(input)?;
-        alt((
-            value(Zone::Hand, tag("your hand")),
-            value(Zone::Graveyard, tag("your graveyard")),
-            value(Zone::Exile, tag("exile")),
-        ))
-        .parse(input)
+        cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -1663,12 +1674,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     }
     // CR 603.4 + CR 601.2: Positive form — "if you cast it from your hand/exile/graveyard".
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        alt((
-            value(Zone::Hand, tag("if you cast it from your hand")),
-            value(Zone::Exile, tag("if you cast it from exile")),
-            value(Zone::Graveyard, tag("if you cast it from your graveyard")),
-        ))
-        .parse(input)
+        preceded(tag("if you cast it from "), cast_origin_zone).parse(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -1688,13 +1694,6 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
         let (input, _) = opt(tag("then ")).parse(input)?;
         let (input, _) = tag("if this spell was cast from ").parse(input)?;
-        let zone = || {
-            alt((
-                value(Zone::Hand, tag("your hand")),
-                value(Zone::Graveyard, tag("your graveyard")),
-                value(Zone::Exile, tag("exile")),
-            ))
-        };
         alt((
             // CR 601.2a + CR 707.10 (resolved in BB-FU4): "was cast from anywhere
             // other than X" is a positive-cast presupposition — it asserts
@@ -1707,10 +1706,12 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             // producer; the "you didn't cast it from X" arm (:1049) is the opposite
             // presupposition and deliberately stays a bare `Not` (see its comment).
             map(
-                preceded(tag("anywhere other than "), zone()),
+                preceded(tag("anywhere other than "), cast_origin_zone),
                 and_wrapped_cast_origin,
             ),
-            map(zone(), |z| AbilityCondition::WasCast { zone: Some(z) }),
+            map(cast_origin_zone, |z| AbilityCondition::WasCast {
+                zone: Some(z),
+            }),
         ))
         .parse(input)
     }) {
@@ -7684,20 +7685,6 @@ pub(super) fn parse_cast_origin_instead_condition_fragment(text: &str) -> Option
         ))
         .parse(input)
     })
-}
-
-/// The instead-fragment's zone alternation, mirroring the stripper's local
-/// `zone()`: `parse_zone_word`'s word set lacks `your hand`/`your graveyard`
-/// and `parse_enters_origin_zone`'s bundled `from `-prefix does not fit the
-/// `was cast from anywhere other than <zone>` lead-in, so this bespoke
-/// alternation stands per that docstring's rule.
-fn cast_origin_zone(input: &str) -> OracleResult<'_, Zone> {
-    alt((
-        value(Zone::Hand, tag("your hand")),
-        value(Zone::Graveyard, tag("your graveyard")),
-        value(Zone::Exile, tag("exile")),
-    ))
-    .parse(input)
 }
 
 pub(crate) fn parse_additional_cost_instead_condition_fragment(
@@ -18931,6 +18918,73 @@ mod tests {
             ),
             None,
             "subject mismatch: only this spell"
+        );
+    }
+
+    /// `cast_origin_zone` is the single cast-origin zone alternation: every
+    /// `strip_cast_from_zone_conditional` arm and the instead fragment accept
+    /// the same three zone phrases and map each to the same `Zone`, with the
+    /// stripper arms keeping the original-case remainder after ", ".
+    #[test]
+    fn cast_origin_zone_shared_by_stripper_arms_and_instead_fragment() {
+        for (phrase, zone) in [
+            ("your hand", Zone::Hand),
+            ("your graveyard", Zone::Graveyard),
+            ("exile", Zone::Exile),
+        ] {
+            assert_eq!(cast_origin_zone(phrase).ok(), Some(("", zone)), "{phrase}");
+
+            let not_cast_from = AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+            };
+            for prefix in ["if you didn't cast it from ", "if you didn’t cast it from "] {
+                assert_eq!(
+                    strip_cast_from_zone_conditional(&format!("{prefix}{phrase}, Draw a card")),
+                    (Some(not_cast_from.clone()), "Draw a card".to_string()),
+                    "{prefix}{phrase}"
+                );
+            }
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you cast it from {phrase}, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::WasCast { zone: Some(zone) }),
+                    "Draw a card".to_string()
+                ),
+                "cast it from {phrase}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "then if this spell was cast from {phrase}, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::WasCast { zone: Some(zone) }),
+                    "Draw a card".to_string()
+                ),
+                "this spell was cast from {phrase}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if this spell was cast from anywhere other than {phrase}, Draw a card"
+                )),
+                (
+                    Some(and_wrapped_cast_origin(zone)),
+                    "Draw a card".to_string()
+                ),
+                "this spell was cast from anywhere other than {phrase}"
+            );
+            assert_eq!(
+                parse_cast_origin_instead_condition_fragment(&format!(
+                    "this spell was cast from anywhere other than {phrase}"
+                )),
+                Some(and_wrapped_cast_origin(zone)),
+                "instead fragment: {phrase}"
+            );
+        }
+        assert!(
+            cast_origin_zone("a graveyard").is_err(),
+            "only your hand / your graveyard / exile"
         );
     }
 
