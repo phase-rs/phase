@@ -55,6 +55,10 @@ const GRUDGE_KEEPER: &str = "Whenever players finish voting, each opponent who v
 /// Expropriate {7}{U}{U} Sorcery (Scryfall Oracle text).
 const EXPROPRIATE: &str = "Council's dilemma — Starting with you, each player votes for time or money. For each time vote, take an extra turn after this one. For each money vote, choose a permanent owned by the voter and gain control of it. Exile Expropriate.";
 
+/// Rise of the Dark Realms {7}{B}{B} Sorcery (Scryfall Oracle text).
+const RISE_OF_THE_DARK_REALMS: &str =
+    "Put all creature cards from all graveyards onto the battlefield under your control.";
+
 const LIBRARY_SIZE: usize = 10;
 
 fn seat(runner: &GameRunner, player: PlayerId) -> &engine::types::player::Player {
@@ -1251,6 +1255,119 @@ fn expropriate_voter_conceding_at_their_money_prompt_settles_that_ballot_and_con
         control_effects,
         vec![TargetFilter::SpecificObject { id: p2_perm }],
         "the emptied ballot gains control of nothing"
+    );
+    assert_eq!(
+        state.objects[&expropriate].zone,
+        Zone::Exile,
+        "Expropriate exiles itself as it resolves"
+    );
+    assert_no_object_on_stack(&runner);
+    assert_resolved_and_turn_advances(&mut runner, P0);
+}
+
+/// CR 104.3a + CR 800.4a + CR 400.7 + CR 117.2e: P2 controls P1's Grizzly
+/// Bears through Rise of the Dark Realms, and P1 also controls their own Hill
+/// Giant. P0 casts Expropriate and P1 votes money, so P0 chooses between the
+/// Bears and Hill Giant, both owned by P1. P2 conceding at that prompt exiles
+/// the Bears, which P2 still controlled (CR 800.4a), while Hill Giant stays a
+/// legal choice. The prompt is refreshed at once, with no priority in between,
+/// to offer only Hill Giant; the Bears' old ID is rejected, and P0 gains
+/// control of Hill Giant as Expropriate finishes resolving.
+#[test]
+fn expropriate_money_prompt_is_refreshed_when_a_departure_exiles_one_of_its_choices() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let expropriate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Expropriate", false, EXPROPRIATE)
+        .id();
+    let rise = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Rise of the Dark Realms",
+            false,
+            RISE_OF_THE_DARK_REALMS,
+        )
+        .id();
+    let bears = scenario
+        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+        .id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    stock_seats(&mut scenario, &[P0, P1, P2], 0);
+    let mut runner = scenario.build();
+
+    // P2's turn: Rise of the Dark Realms puts P1's Bears onto the battlefield
+    // under P2's control.
+    pass_until(&mut runner, "P2's precombat main", |runner| {
+        let state = runner.state();
+        state.active_player == P2
+            && state.phase == Phase::PreCombatMain
+            && state.waiting_for == WaitingFor::Priority { player: P2 }
+    });
+    let _ = runner.cast(rise).resolve();
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&bears].controller, P2,
+        "P2 controls the Bears"
+    );
+    assert_eq!(state.objects[&bears].owner, P1, "P1 still owns the Bears");
+
+    // P0's next turn: Expropriate, with one money vote (P1's).
+    pass_until(&mut runner, "P0's precombat main", |runner| {
+        let state = runner.state();
+        state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+            && state.waiting_for == WaitingFor::Priority { player: P0 }
+    });
+    let tally_events = cast_and_vote(
+        &mut runner,
+        expropriate,
+        &[(P0, "time"), (P1, "money"), (P2, "time")],
+    );
+    assert_vote_resolved(&tally_events, "time", 2);
+    assert_vote_resolved(&tally_events, "money", 1);
+
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0, "Expropriate's controller chooses");
+            assert_eq!(
+                sorted(cards.clone()),
+                sorted(vec![bears, giant]),
+                "both permanents P1 owns are offered for P1's money vote"
+            );
+        }
+        other => panic!("expected P1's money prompt, got {other:?}"),
+    }
+
+    // P2 concedes at P0's prompt: the Bears P2 controlled are exiled.
+    concede(&mut runner, P2);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Exile,
+        "CR 800.4a: an object the departed player controlled is exiled"
+    );
+
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0, "the same prompt, with no priority in between");
+            assert_eq!(cards, &vec![giant], "only Hill Giant is left to choose");
+        }
+        other => panic!("expected the refreshed money prompt, got {other:?}"),
+    }
+    assert!(
+        runner
+            .act(GameAction::SelectCards { cards: vec![bears] })
+            .is_err(),
+        "CR 400.7: the exiled Bears are a new object the choice can't name"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P0 chooses Hill Giant");
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&giant].controller, P0,
+        "P0 gained control of Hill Giant"
     );
     assert_eq!(
         state.objects[&expropriate].zone,

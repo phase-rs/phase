@@ -52,7 +52,7 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
     use crate::types::ability::{Effect, TargetChoiceTiming};
     !matches!(
         chain.effect,
-        Effect::PutCounter { .. } | Effect::ChooseCounterKind { .. }
+        Effect::PutCounter { .. } | Effect::ChooseCounterKind { .. } | Effect::Bolster { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -919,32 +919,75 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// How a departure brings an open zone choice back in line with the game, by
+/// the continuation that consumes the answer. Only these continuations do as
+/// much as possible with a shorter or empty pick; every other prompt is left
+/// as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoneChoiceDepartureRefresh {
+    /// The stored candidates are the choice: drop the ones the departure moved.
+    /// Expropriate's money ballot ("choose a permanent owned by the voter and
+    /// gain control of it": `GainControl` of the pick) gains control of
+    /// nothing when nothing is chosen (CR 609.3). Plargg and Nassari's cast
+    /// window over "the other cards exiled this way" (`FreeCastFromZones`)
+    /// receives its batch even when it is empty, so it offers nothing rather
+    /// than reading an unrestricted exile scan.
+    StoredCandidates,
+    /// CR 701.39a: Bolster's tie-break. Its candidates are the creatures tied
+    /// for least toughness, a fact of the live battlefield, so they are
+    /// recomputed rather than filtered.
+    BolsterTie,
+}
+
+/// The departure refresh for the open zone choice whose answer `chain`
+/// consumes, or `None` when the prompt is left as it is.
+fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDepartureRefresh> {
+    match &chain.effect {
+        Effect::GainControl {
+            target: crate::types::ability::TargetFilter::ParentTarget,
+        }
+        | Effect::FreeCastFromZones { .. } => Some(ZoneChoiceDepartureRefresh::StoredCandidates),
+        Effect::Bolster { .. } if effects::bolster::awaits_tie_break(chain) => {
+            Some(ZoneChoiceDepartureRefresh::BolsterTie)
+        }
+        _ => None,
+    }
+}
+
 /// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: after a player leaves, bring
 /// an open zone choice (`ChooseFromZoneChoice`) whose chooser is still in the
-/// game back in line with the objects still in the game (Expropriate's "For
-/// each money vote, choose a permanent owned by the voter and gain control of
-/// it", when the voter leaves while their ballot's choice is open). Its
-/// candidates were stored when it was raised; every one this departure moved
-/// out of its zone (an object its departed owner took out of the game, or one
-/// the departed player still controlled and that was exiled) is a new object
-/// and can't be chosen.
+/// game back in line with the objects still in the game. It covers exactly the
+/// continuations in [`ZoneChoiceDepartureRefresh`]:
 ///
-/// - Some candidates are left: the prompt is re-offered with them, asking for
-///   no more than remain (CR 609.3), as when it is first raised.
-/// - None is left: the choice is impossible, so nothing is chosen. The prompt
-///   is answered with no selection through its own handler, so the resolution
-///   goes on exactly as after an answer, such as with the next ballot of a vote.
+/// - Expropriate's money ballot ("For each money vote, choose a permanent
+///   owned by the voter and gain control of it") and Plargg and Nassari's
+///   choice of a nonland card exiled this way. Their candidates were stored
+///   when the prompt was raised; every one this departure moved out of its
+///   zone (an object its departed owner took out of the game, or one the
+///   departed player still controlled and that was exiled) is a new object
+///   and can't be chosen. With some left, the prompt is re-offered with them,
+///   asking for no more than remain (CR 609.3). With none left, the choice is
+///   impossible, so nothing is chosen: the prompt is answered with no
+///   selection through its own handler, and the resolution goes on exactly as
+///   after an answer (the next ballot of the vote; a cast window over an empty
+///   batch that offers nothing).
+/// - Bolster's tie-break (CR 701.39a). The creatures tied for least toughness
+///   are recomputed from the live battlefield. Two or more are re-offered; a
+///   single one gets the counters as with an untied bolster; with none, the
+///   bolster does nothing.
 ///
-/// Other families' prompts are left alone. A per-player iteration and an
-/// untargeted `TargetOnly` object choice have their own departure handling (see
+/// Every other prompt is left alone. A per-player iteration and an untargeted
+/// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
 /// and [`settle_resolution_object_choice_after_departure`]). A per-category
-/// iteration, a reciprocal pair, and a resolution-time choice of a counter
-/// recipient, counter kind or sticker recipient have none. Reports whether it
-/// settled, so a departed controller's spell it continued is not retired as
-/// eliminated. `departure_sweep` is the span of `events` the departure's own
-/// CR 800.4a object sweep produced, so an object an earlier settlement moved
-/// and then offered in a new prompt stays choosable.
+/// iteration, a reciprocal pair, a resolution-time choice of a counter
+/// recipient, counter kind or sticker recipient, and a producer that parks its
+/// own single-pick finalizer (Heist, augment hosts, a chosen player's object
+/// choice) have none. Reports whether it settled, so a departed controller's
+/// spell it continued is not retired as eliminated. `departure_sweep` is the
+/// span of `events` the departure's own CR 800.4a object sweep produced, so an
+/// object an earlier settlement moved and then offered in a new prompt stays
+/// choosable.
 pub(crate) fn settle_zone_choice_candidates_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -960,55 +1003,67 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
-    // A resolution-time object choice ("choose a creature you control") parks
-    // its own head, and an empty answer here would bind nothing to it. An
-    // untargeted `TargetOnly` head is re-run against the live objects by
-    // `settle_resolution_object_choice_after_departure`.
-    if !super::players::is_alive(state, *player)
+    let player = *player;
+    if !super::players::is_alive(state, player)
         || state.active_per_player_zone_choice().is_some()
         || state.active_per_category_zone_choice().is_some()
-        || state
-            .active_ability_continuation()
-            .is_some_and(|continuation| {
-                effects::awaits_resolution_object_choice(&continuation.chain)
-            })
     {
         return Ok(DepartureSettlement::NotSettled);
     }
-    // CR 400.7: an offered object this departure moved is a new object in its
-    // new zone, no longer one the choice can name.
-    let departed: HashSet<ObjectId> = events[departure_sweep]
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-            _ => None,
-        })
-        .collect();
-    let live: Vec<ObjectId> = cards
-        .iter()
-        .copied()
-        .filter(|id| !departed.contains(id))
-        .collect();
-    if live.len() == cards.len() {
+    let Some(refresh) = state
+        .active_ability_continuation()
+        .and_then(|continuation| zone_choice_departure_refresh(&continuation.chain))
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let live: Vec<ObjectId> = match refresh {
+        ZoneChoiceDepartureRefresh::StoredCandidates => {
+            // CR 400.7: an offered object this departure moved is a new object
+            // in its new zone, no longer one the choice can name.
+            let departed: HashSet<ObjectId> = events[departure_sweep]
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+                    _ => None,
+                })
+                .collect();
+            cards
+                .iter()
+                .copied()
+                .filter(|id| !departed.contains(id))
+                .collect()
+        }
+        // CR 701.39a: the bolster's controller is the chooser.
+        ZoneChoiceDepartureRefresh::BolsterTie => {
+            effects::bolster::least_toughness_creatures(state, player)
+        }
+    };
+    if live == *cards {
         return Ok(DepartureSettlement::NotSettled);
     }
-    let none_left = live.is_empty();
+    // A Bolster with one creature left gets it without a prompt, as an untied
+    // bolster does (CR 701.39a); a stored-candidate choice re-offers what is left.
+    let answer = match (refresh, live.as_slice()) {
+        (_, []) => Some(Vec::new()),
+        (ZoneChoiceDepartureRefresh::BolsterTie, [only]) => Some(vec![*only]),
+        _ => None,
+    };
     if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = &mut state.waiting_for {
         // CR 609.3: the choice asks for no more than remains to choose.
         *count = (*count).min(live.len());
         *cards = live;
     }
-    if !none_left {
+    let Some(answer) = answer else {
         return Ok(DepartureSettlement::NotSettled);
-    }
-    // CR 608.2d + CR 609.3: nothing is left to choose, so nothing is chosen;
-    // the empty answer continues the resolution.
+    };
+    // CR 608.2d + CR 609.3: the choice is settled with what is left to choose
+    // (nothing, or Bolster's one creature); the answer continues the resolution.
     let waiting_for = state.waiting_for.clone();
     let event_start = events.len();
     let outcome = handle_resolution_choice(
         state,
         waiting_for,
-        GameAction::SelectCards { cards: Vec::new() },
+        GameAction::SelectCards { cards: answer },
         events,
     )?;
     if departure_triggers == DepartureTriggers::CollectedByDeparture
@@ -7080,6 +7135,13 @@ pub(super) fn handle_resolution_choice(
             let empty_complement_binding = unchosen
                 .is_empty()
                 .then(|| Box::new(ForwardedResultContext::from_object_ids(state, &unchosen)));
+            // CR 608.2c + CR 609.3: the same vocabulary keeps a cast window's
+            // EMPTY batch (every card exiled this way left the game with a
+            // departed player before the choice was made) apart from a window
+            // with no batch restriction, which an empty member pool also reads as.
+            let empty_batch_binding = cards
+                .is_empty()
+                .then(|| Box::new(ForwardedResultContext::from_object_ids(state, &cards)));
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
                 let cont = &mut frame.pending;
                 if let Some((id, pin)) = sticker_recipient {
@@ -7120,6 +7182,9 @@ pub(super) fn handle_resolution_choice(
                     cont.chain.set_unpinned_targets(
                         cards.iter().map(|&id| TargetRef::Object(id)).collect(),
                     );
+                    if let Some(binding) = empty_batch_binding {
+                        cont.chain.context.forwarded_result_context = Some(binding);
+                    }
                 }
                 // CR 700.2 + CR 608.2c: The "unchosen" partition is forwarded
                 // to the sub-ability ONLY for the zone-partition pattern
