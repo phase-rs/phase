@@ -343,10 +343,11 @@ fn tabernacle_reports_only_after_upkeep_decline() {
 #[test]
 fn tabernacle_payment_keeps_its_completion_private_and_bound_to_its_source() {
     let (mut runner, bear, entry, _) = bear_upkeep_offer(false);
-    let mut archive =
+    let archive =
         serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let payment = "/state/waiting_for/data/pending_effect/terminal_report";
     let obligation = archive
-        .pointer_mut("/state/waiting_for/data/pending_effect/terminal_report")
+        .pointer(payment)
         .expect("the genuine pending payment owns this trigger's terminal report");
     assert_eq!(obligation["object_id"], serde_json::json!(entry));
     assert_eq!(obligation["source_id"], serde_json::json!(bear));
@@ -356,14 +357,28 @@ fn tabernacle_payment_keeps_its_completion_private_and_bound_to_its_source() {
             .unwrap()
             .contains("\"terminal_report\""));
     }
-    obligation["source_id"] = serde_json::json!(entry);
-    let corrupt = serde_json::from_value::<PersistedGameState>(archive)
-        .ok()
-        .and_then(|saved| saved.into_game_state().ok());
-    assert!(
-        corrupt.is_none(),
-        "a different source cannot settle the Bear's trigger"
-    );
+    let restore = |value| {
+        serde_json::from_value::<PersistedGameState>(value)
+            .ok()
+            .and_then(|saved| saved.into_game_state().ok())
+    };
+    assert!(restore(archive.clone()).is_some());
+    let forest = runner
+        .state()
+        .objects
+        .values()
+        .find(|card| card.name == "Forest" && card.zone == Zone::Battlefield)
+        .unwrap()
+        .id;
+    assert_ne!(forest, bear);
+    for (field, replacement) in [("source_id", entry), ("object_id", forest)] {
+        let mut corrupt = archive.clone();
+        corrupt.pointer_mut(payment).unwrap()[field] = serde_json::json!(replacement);
+        assert!(
+            restore(corrupt).is_none(),
+            "accepted a different payment {field}"
+        );
+    }
     assert!(runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .is_err());

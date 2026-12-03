@@ -1951,6 +1951,31 @@ fn a_parked_repeated_payment_survives_a_checked_restore() {
     assert_parked_with_owed(&runner, AGE - 1, "the first instruction pauses");
     let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(runner.state().clone())))
         .expect("the parked payment serializes");
+    let canonical =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let owner = "/state/pending_cost_move_resume/CounterAdditionUnlessPayment/pending_effect/terminal_report/object_id";
+    assert_eq!(
+        canonical.pointer(owner),
+        Some(&serde_json::json!(entry)),
+        "the parked draw cost owns the specific retired upkeep trigger"
+    );
+    assert!(
+        serde_json::from_value::<PersistedGameState>(canonical.clone())
+            .unwrap()
+            .into_game_state()
+            .is_ok()
+    );
+    for invalid in [ObjectId(0), vortex] {
+        let mut corrupt = canonical.clone();
+        *corrupt.pointer_mut(owner).unwrap() = serde_json::json!(invalid);
+        let restored = serde_json::from_value::<PersistedGameState>(corrupt)
+            .ok()
+            .and_then(|saved| saved.into_game_state().ok());
+        assert!(
+            restored.is_none(),
+            "accepted invalid nested payment entry {invalid:?}"
+        );
+    }
     *runner.state_mut() = serde_json::from_str::<PersistedGameState>(&saved)
         .expect("the save decodes")
         .into_game_state()

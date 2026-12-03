@@ -15626,18 +15626,6 @@ fn visit_mana_ability_resume_events(
 }
 
 impl WaitingFor {
-    pub(crate) fn pending_unless_effect(&self) -> Option<&PendingUnlessEffect> {
-        match self {
-            Self::UnlessPayment { pending_effect, .. }
-            | Self::UnlessPaymentChooseCost { pending_effect, .. }
-            | Self::WardDiscardChoice { pending_effect, .. }
-            | Self::WardSacrificeChoice { pending_effect, .. }
-            | Self::UnlessBounceChoice { pending_effect, .. }
-            | Self::UnlessBlightChoice { pending_effect, .. } => Some(pending_effect),
-            _ => None,
-        }
-    }
-
     pub(crate) fn pending_unless_effect_mut(&mut self) -> Option<&mut PendingUnlessEffect> {
         match self {
             Self::UnlessPayment { pending_effect, .. }
@@ -21295,14 +21283,18 @@ fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
 ) -> Result<(), String> {
-    let mut reported_entries = HashSet::new();
-    let mut check_payment = |report: &crate::game::stack::DetachedUnlessReport,
-                             source: ObjectId| {
+    fn check_payment(
+        state: &GameState,
+        reported_entries: &mut HashSet<ObjectId>,
+        report: &crate::game::stack::DetachedUnlessReport,
+        source: ObjectId,
+    ) -> Result<(), String> {
         let entry = report.entry_id();
         if report.source_id() != source
             || entry == source
             || entry.0 == 0
             || entry.0 >= state.next_object_id
+            || state.objects.contains_key(&entry)
             || state.stack.iter().any(|live| live.id == entry)
             || state
                 .resolving_stack_entry
@@ -21313,25 +21305,84 @@ fn validate_final_part_at_boundary(
             return Err("detached unless report has no unique retired ability".to_owned());
         }
         Ok(())
-    };
-    if let Some(effect) = state.waiting_for.pending_unless_effect() {
-        if let Some(report) = effect.terminal_report.as_deref() {
-            check_payment(report, effect.source_id)?;
+    }
+    let mut reported_entries = HashSet::new();
+    let mut visit_payment = |instruction: &dyn SuspendedInstruction, _: SuspendedChainEvent<'_>| {
+        if let Some(report) = instruction.unless_report() {
+            check_payment(
+                state,
+                &mut reported_entries,
+                report,
+                instruction.ability().source_id,
+            )?;
         }
+        Ok(())
+    };
+    if let Some(cost) = state.pending_cost_move_resume.as_ref() {
+        visit_cost_move_resume_chains(cost, &mut visit_payment)?;
+    }
+    if let Some(life) = state.pending_deferred_life_cost_resume.as_ref() {
+        visit_deferred_life_cost_resume_chains(life, &mut visit_payment)?;
+    }
+    if let Some(mana) = state.pending_triggered_mana_resume.as_ref() {
+        visit_mana_trigger_fixed_point_resume_chains(&mana.outer_resume, &mut visit_payment)?;
+    }
+    if let Some(prompt) = state
+        .pending_trigger_order
+        .as_ref()
+        .and_then(|order| order.resume_after_ordering.as_deref())
+    {
+        visit_waiting_for_chains(prompt, &mut visit_payment)?;
+    }
+    if let Some(cast) = state.pending_cast.as_deref() {
+        visit_pending_cast_chain(cast, &mut visit_payment)?;
+    }
+    // The repeat-draw continuation prompt mirrors the parked cost owner;
+    // its answer acts only on that owner, which was already checked above.
+    if !crate::game::engine_payment_choices::awaits_payment_continuation(state) {
+        visit_waiting_for_chains(&state.waiting_for, &mut visit_payment)?;
     }
     if let Some(poll) = state.pending_player_scope_unless_punishment.as_ref() {
         if let Some(report) = poll.terminal_report.as_deref() {
-            check_payment(report, poll.ability.source_id)?;
+            check_payment(state, &mut reported_entries, report, poll.ability.source_id)?;
         }
     }
     if let Some(poll) = state.pending_player_scope_unless_payment.as_ref() {
         if let Some(report) = poll.pending_effect.terminal_report.as_deref() {
-            check_payment(report, poll.pending_effect.source_id)?;
+            check_payment(
+                state,
+                &mut reported_entries,
+                report,
+                poll.pending_effect.source_id,
+            )?;
         }
+    }
+    if let Some(PendingCostMoveResume::PlayerScopeUnlessSettlement(settlement)) =
+        &state.pending_cost_move_resume
+    {
+        if let Some(report) = settlement.terminal_report.as_deref() {
+            check_payment(state, &mut reported_entries, report, settlement.source_id)?;
+        }
+    }
+    // A payment transaction restores this prior prompt instead of executing
+    // it alongside current owners. Validate that separate receipt namespace.
+    if let Some(transaction) = state.payment_transaction.as_deref() {
+        let mut prior_entries = HashSet::new();
+        visit_waiting_for_chains(&transaction.base_waiting_for, &mut |instruction, _| {
+            if let Some(report) = instruction.unless_report() {
+                check_payment(
+                    state,
+                    &mut prior_entries,
+                    report,
+                    instruction.ability().source_id,
+                )?;
+            }
+            Ok(())
+        })?;
     }
     for frame in state.resolution_stack.iter() {
         if let ResolutionFrame::UnlessCompletion(report) = frame {
-            check_payment(report, report.source_id())?;
+            check_payment(state, &mut reported_entries, report, report.source_id())?;
         }
     }
     if matches!(
@@ -36556,8 +36607,36 @@ enum SuspendedChainEvent<'a> {
     Unplaced(Option<&'a GameEvent>, &'a [GameEvent]),
 }
 
+/// The instruction and optional receipt carried by a suspended payment.
+trait SuspendedInstruction {
+    fn ability(&self) -> &ResolvedAbility;
+    fn unless_report(&self) -> Option<&crate::game::stack::DetachedUnlessReport> {
+        None
+    }
+}
+impl SuspendedInstruction for ResolvedAbility {
+    fn ability(&self) -> &ResolvedAbility {
+        self
+    }
+}
+impl SuspendedInstruction for PendingUnlessEffect {
+    fn ability(&self) -> &ResolvedAbility {
+        &self.ability
+    }
+    fn unless_report(&self) -> Option<&crate::game::stack::DetachedUnlessReport> {
+        self.terminal_report.as_deref()
+    }
+}
+impl<T: SuspendedInstruction> SuspendedInstruction for Box<T> {
+    fn ability(&self) -> &ResolvedAbility {
+        (**self).ability()
+    }
+    fn unless_report(&self) -> Option<&crate::game::stack::DetachedUnlessReport> {
+        (**self).unless_report()
+    }
+}
 type SuspendedChainVisitor<'v, 'a> =
-    dyn FnMut(&'a ResolvedAbility, SuspendedChainEvent<'a>) -> Result<(), String> + 'v;
+    dyn FnMut(&'a dyn SuspendedInstruction, SuspendedChainEvent<'a>) -> Result<(), String> + 'v;
 
 /// The event context a choose-one-of continuation resumes with, shared by the
 /// `ChooseOneOfBranch` prompt and the `ChooseOneOf` frame. It matches the branch
@@ -37469,15 +37548,18 @@ fn validate_restored_attack_authority(
     let current_events = state.current_trigger_events.as_slice();
     // Chains parked inside payment and batch roots, resumed with the event
     // context their root names.
-    let mut suspended = |node: &ResolvedAbility, event: SuspendedChainEvent<'_>| match event {
-        SuspendedChainEvent::Ambient => check(node, current_event, current_events),
-        SuspendedChainEvent::AmbientEventOnly => check(node, current_event, &[]),
-        SuspendedChainEvent::Bound(event) => check(node, event, &[]),
-        SuspendedChainEvent::Announcement => check(node, None, &[]),
-        SuspendedChainEvent::Captured(event, events)
-        | SuspendedChainEvent::Unplaced(event, events) => check(node, event, events),
-        SuspendedChainEvent::Context(context) => {
-            check(node, context.event.as_ref(), &context.events)
+    let mut suspended = |instruction: &dyn SuspendedInstruction, event: SuspendedChainEvent<'_>| {
+        let node = instruction.ability();
+        match event {
+            SuspendedChainEvent::Ambient => check(node, current_event, current_events),
+            SuspendedChainEvent::AmbientEventOnly => check(node, current_event, &[]),
+            SuspendedChainEvent::Bound(event) => check(node, event, &[]),
+            SuspendedChainEvent::Announcement => check(node, None, &[]),
+            SuspendedChainEvent::Captured(event, events)
+            | SuspendedChainEvent::Unplaced(event, events) => check(node, event, events),
+            SuspendedChainEvent::Context(context) => {
+                check(node, context.event.as_ref(), &context.events)
+            }
         }
     };
     visit_suspended_chains(state, &mut suspended)
@@ -37720,15 +37802,18 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
             check(ability, event)?;
         }
     }
-    visit_suspended_chains(state, &mut |ability, event| match event {
-        SuspendedChainEvent::Announcement | SuspendedChainEvent::Unplaced(_, _) => Ok(()),
-        SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => {
-            check(ability, state.current_trigger_event.as_ref())
+    visit_suspended_chains(state, &mut |instruction, event| {
+        let ability = instruction.ability();
+        match event {
+            SuspendedChainEvent::Announcement | SuspendedChainEvent::Unplaced(_, _) => Ok(()),
+            SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => {
+                check(ability, state.current_trigger_event.as_ref())
+            }
+            SuspendedChainEvent::Bound(event) | SuspendedChainEvent::Captured(event, _) => {
+                check(ability, event)
+            }
+            SuspendedChainEvent::Context(context) => check(ability, context.event.as_ref()),
         }
-        SuspendedChainEvent::Bound(event) | SuspendedChainEvent::Captured(event, _) => {
-            check(ability, event)
-        }
-        SuspendedChainEvent::Context(context) => check(ability, context.event.as_ref()),
     })
 }
 
