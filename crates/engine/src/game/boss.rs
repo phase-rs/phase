@@ -27,7 +27,7 @@ use crate::game::game_object::{DisplaySource, GameObject};
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{
     GameState, HeroEventAnswer, HeroEventApplyStep, HeroEventDepartureCarry, HeroEventKind,
-    PendingHeroEvent, WaitingFor,
+    PendingContinuation, PendingHeroEvent, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -1961,6 +1961,25 @@ fn apply_one_hero_event_step(
     None
 }
 
+/// The generic frame drain can settle this batch's children; the Hero Event
+/// driver resumes the batch itself and advances the rest of the Event.
+pub(crate) fn hero_event_owns_damage_batch(
+    state: &GameState,
+    continuation: &PendingContinuation,
+) -> bool {
+    state
+        .pending_hero_event
+        .as_ref()
+        .and_then(|pending| pending.damage_owner)
+        .is_some_and(|owner| {
+            continuation.chain.context.damage_delivery_owner == Some(owner)
+                && matches!(
+                    continuation.chain.effect,
+                    crate::types::ability::Effect::ResumeDamageBatch { .. }
+                )
+        })
+}
+
 /// Resume a hero-event batch parked by a nested replacement prompt, through
 /// the post-replacement funnel — the `drain_pending_discard_batch` shape:
 /// re-pauses re-park through the same hook, completion drains like any batch.
@@ -1968,45 +1987,59 @@ pub(crate) fn drain_pending_hero_event(
     state: &mut GameState,
     events: &mut Vec<crate::types::events::GameEvent>,
 ) -> HeroEventDrainOutcome {
-    let Some(mut pending) = state.pending_hero_event.take() else {
+    let Some(pending) = state.pending_hero_event.as_ref() else {
         return HeroEventDrainOutcome::Idle;
     };
+    if pending.damage_owner.is_some() {
+        use crate::game::effects::resume_resolution_frames;
+        use crate::types::resolution::ResolutionFrame;
+
+        let rider_subtree = {
+            let mut frames = state.resolution_stack.iter();
+            frames.by_ref().any(|frame| {
+                matches!(frame, ResolutionFrame::AbilityContinuation(frame)
+                    if hero_event_owns_damage_batch(state, &frame.pending))
+            }) && frames.all(|frame| {
+                matches!(
+                    frame,
+                    ResolutionFrame::PostReplacement(_)
+                        | ResolutionFrame::RepeatFor(_)
+                        | ResolutionFrame::CounterAdditions(_)
+                )
+            })
+        };
+        if !rider_subtree {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        // CR 615.5 + CR 608.2c: Test of Faith's paused dispatch can own
+        // further counter work or another iteration. Settle this subtree
+        // through its usual typed authorities while the Hero Event still
+        // holds its exact damage batch on the stack.
+        while !state
+            .active_ability_continuation()
+            .is_some_and(|frame| hero_event_owns_damage_batch(state, frame))
+        {
+            let before = state.resolution_stack.position();
+            resume_resolution_frames(state, events);
+            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                return HeroEventDrainOutcome::PausedForReplacement;
+            }
+            if !state
+                .resolution_stack
+                .position()
+                .is_strictly_inside(&before)
+            {
+                return HeroEventDrainOutcome::InvalidDamageContinuation;
+            }
+        }
+    }
+
+    let mut pending = state.pending_hero_event.take().unwrap();
     if let Some(owner) = pending.damage_owner {
         use crate::game::effects::{
             deal_damage::resolve_resume_damage_batch, resume_damage_delivery,
-            retire_answered_post_replacement_dispatch,
         };
-        use crate::types::game_state::{DrainStatus, PendingContinuation};
-        use crate::types::resolution::ResolutionFrame;
-        let owns_batch = |continuation: &PendingContinuation| {
-            continuation.chain.context.damage_delivery_owner == Some(owner)
-                && matches!(
-                    continuation.chain.effect,
-                    crate::types::ability::Effect::ResumeDamageBatch { .. }
-                )
-        };
-        // CR 615.5 + CR 608.2c: an answered rider (Test of Faith's counters)
-        // can still be resident above this exact damage batch. Retire its
-        // dispatch without running the generic drain of the exposed parent:
-        // the Hero Event owns that batch and the remaining event steps.
-        if matches!(
-            state.resolution_stack.last(),
-            Some(ResolutionFrame::PostReplacement(drains))
-                if matches!(drains.resident().map(|drain| &drain.status), Some(DrainStatus::Paused))
-        ) && matches!(
-            state.resolution_stack.active_predecessor(),
-            Some(ResolutionFrame::AbilityContinuation(frame)) if owns_batch(&frame.pending)
-        ) {
-            retire_answered_post_replacement_dispatch(state, events);
-            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                state.pending_hero_event = Some(pending);
-                return HeroEventDrainOutcome::PausedForReplacement;
-            }
-        }
-        if !state.active_ability_continuation().is_some_and(owns_batch) {
-            state.pending_hero_event = Some(pending);
-            return HeroEventDrainOutcome::InvalidDamageContinuation;
-        }
+
         let Ok(Some(frame)) = state.take_active_ability_continuation() else {
             state.pending_hero_event = Some(pending);
             return HeroEventDrainOutcome::InvalidDamageContinuation;

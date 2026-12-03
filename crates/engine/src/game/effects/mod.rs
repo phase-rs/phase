@@ -1906,8 +1906,14 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // The continuation — the completed ChangeZone's chained downstream, or any
     // other parked chain — runs only once the inner iteration finished without
     // re-pausing on a further per-target replacement choice.
+    // CR 608.2c: a Hero Event's parked damage is the boundary of this child
+    // drain. The Hero Event owns its resume and the remaining Event steps.
     if !waits_for_resolution_choice(&state.waiting_for)
-        && state.active_ability_continuation().is_some()
+        && state
+            .active_ability_continuation()
+            .is_some_and(|continuation| {
+                !crate::game::boss::hero_event_owns_damage_batch(state, continuation)
+            })
     {
         // Each sidecar channel is extended only when it is live: the linked
         // batch when the detached tail holds a linked-exile consumer, the
@@ -2516,23 +2522,6 @@ fn dispatch_resident_post_replacement_work(state: &mut GameState, events: &mut V
     }
 }
 
-/// CR 614.6 + CR 615.5 + CR 608.2c: retire the answered resident on the
-/// active post-replacement frame, then dispatch the work queued behind it.
-/// The caller still owns whatever instruction this frame exposes.
-pub(super) fn retire_answered_post_replacement_dispatch(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-) {
-    let queued_behind = matches!(
-        state.resolution_stack.last(),
-        Some(ResolutionFrame::PostReplacement(drains)) if drains.has_ready_behind_resident()
-    );
-    state.finish_active_paused_post_replacement_dispatch();
-    if queued_behind {
-        dispatch_resident_post_replacement_work(state, events);
-    }
-}
-
 /// CR 504.1 + CR 805.4b: a draw-step draw whose replacement asked a player to
 /// choose ("each player returns a permanent they control … instead") stays
 /// parked at the front of `pending_team_draw_step` while that choice is open.
@@ -2776,12 +2765,14 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
             // (`PostReplacementDrainStack::install_behind_paused_resident`: Dralnu, Lich
             // Lord's sacrifice behind Test of Faith's counters) becomes the resident when
             // that dispatch retires, and runs in the same pass.
+            let queued_behind = retired_paused_dispatch && drains.has_ready_behind_resident();
             if retired_paused_dispatch {
                 // CR 614.6 + CR 615.5: the direct child has answered the
                 // continuation's prompt, so retire precisely the resident
                 // paused dispatch before considering later ready work.
-                retire_answered_post_replacement_dispatch(state, events);
-            } else {
+                state.finish_active_paused_post_replacement_dispatch();
+            }
+            if !retired_paused_dispatch || queued_behind {
                 dispatch_resident_post_replacement_work(state, events);
             }
             // CR 608.2c + CR 117.2e: retiring the paused dispatch can expose the
