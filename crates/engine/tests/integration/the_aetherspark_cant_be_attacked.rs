@@ -117,6 +117,65 @@ fn assert_attacking(runner: &GameRunner, attacker: ObjectId, target: AttackTarge
     assert_eq!(attack.attack_target, target);
 }
 
+#[test]
+fn loyalty_attachment_excludes_the_aetherspark_from_the_next_attack_prompt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_card_to_library_top(P0, "Forest");
+    let spark = add_aetherspark(&mut scenario, P1);
+    let host = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    // CR 606.4 + CR 701.3a: pay the +1 loyalty cost and resolve the attachment.
+    assert_eq!(counters(&runner, spark, CounterType::Loyalty), 4);
+    runner.activate(spark, 0).target_object(host).resolve();
+    assert_priority_on_empty_stack(&runner);
+    assert_eq!(
+        runner.state().objects[&spark].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+    assert_eq!(counters(&runner, host, CounterType::Plus1Plus1), 1);
+    assert_eq!(counters(&runner, spark, CounterType::Loyalty), 5);
+
+    for _ in 0..32 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { player: P0, .. } => break,
+            WaitingFor::DeclareAttackers { player: P1, .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("unexpected prompt before P0's attack declaration: {other:?}"),
+        }
+    }
+
+    // CR 508.1b + CR 508.1c: publish and enforce legal attack destinations.
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    let WaitingFor::DeclareAttackers {
+        player: P0,
+        valid_attacker_ids,
+        valid_attack_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P0's declare-attackers prompt");
+    };
+    let spark_target = AttackTarget::Planeswalker(spark);
+    assert!(valid_attacker_ids.contains(&attacker));
+    assert!(valid_attack_targets.contains(&AttackTarget::Player(P1)));
+    assert!(!valid_attack_targets.contains(&spark_target));
+    assert!(runner
+        .declare_attackers(&[(attacker, spark_target)])
+        .is_err());
+}
+
 // CR 506.3 + CR 508.1c: attachment changes the legality of this destination.
 #[test]
 fn attachment_changes_declaration_legality_until_the_host_leaves() {
