@@ -11,6 +11,7 @@ use super::{
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
 use crate::types::ability::Designation;
 use crate::types::statics::ProhibitionScope;
+use nom::combinator::peek;
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
 /// `normalize_card_name_refs` for "text that refers to the object it's on by
@@ -27,6 +28,38 @@ fn parse_self_reference_subject(input: &str) -> OracleResult<'_, ()> {
         }
     }
     Err(oracle_err(input))
+}
+
+/// CR 611.3a: Keep a self-referential restriction and its accompanying
+/// continuous modifications under the same leading condition.
+fn try_parse_inverted_self_restriction(
+    split: &InvertedSplit,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let lower = split.effect_text.to_lowercase();
+    let ((), predicate) = nom_on_lower(&split.effect_text, &lower, |input| {
+        terminated(
+            parse_self_reference_subject,
+            (space1, peek(alt((tag("can't "), tag("cannot "))))),
+        )
+        .parse(input)
+    })?;
+    let condition = parse_static_condition(&split.condition_text)?;
+    // Every restriction the gate recognizes must survive into the emitted
+    // static; only grant-propagated modes do (`parse_continuous_modifications`).
+    let (modes, continuation) = split_leading_restriction(predicate)?;
+    if !modes.iter().all(static_mode_needs_grant_propagation)
+        || parse_continuous_modifications(continuation).is_empty()
+    {
+        return None;
+    }
+
+    let mut def = StaticDefinition::continuous()
+        .affected(TargetFilter::SelfRef)
+        .modifications(parse_continuous_modifications(predicate))
+        .description(description.to_string());
+    attach_leading_condition(&mut def, condition);
+    Some(def)
 }
 
 /// CR 613.1f + CR 611.3a: a self-referential keyword grant with a trailing
@@ -1201,6 +1234,9 @@ pub(crate) fn parse_static_line_inner(
     // impossible: the rewrite target cannot begin with "as long as ".
     if matches!(inverted, InvertedAsLongAs::Allow) {
         if let Some(split) = try_split_inverted_as_long_as(&tp) {
+            if let Some(def) = try_parse_inverted_self_restriction(&split, &text) {
+                return Some(def);
+            }
             if let Some(def) = try_parse_inverted_attached_subject_grant(&split, &text) {
                 return Some(def);
             }
@@ -4488,6 +4524,48 @@ fn parse_counters_cant_be_removed_static(
 #[cfg(test)]
 mod structural_marker_tests {
     use super::*;
+
+    /// Synthetic line: no printed permanent joins a targeting restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Karplusan Strider ("This creature can't be the
+    /// target of blue or black spells."). It pins that an unparsed restriction
+    /// declines the whole line instead of keeping only the grants after it.
+    #[test]
+    fn inverted_self_restriction_declines_unsupported_prefix_before_quoted_grant() {
+        let continuation = r#"has "{T}: Draw a card." and is goaded."#;
+        let prefix = "can't be the target of blue spells";
+        assert!(parse_restriction_modes(prefix).is_none());
+        assert!(parse_continuous_modifications(continuation)
+            .iter()
+            .any(|modification| matches!(
+                modification,
+                ContinuousModification::GrantAbility { .. }
+            )));
+
+        let text = format!("As long as ~ is attached to a creature, ~ {prefix} and {continuation}");
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(&text, &lower))
+            .expect("expected an inverted conditional");
+        // The old count-based gate could use the unrelated goad modification.
+        assert!(try_parse_inverted_self_restriction(&split, &text).is_none());
+    }
+
+    /// Synthetic line: no printed permanent joins a sacrifice restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Assault Suit ("Equipped creature gets +2/+2,
+    /// has haste, can't attack you or planeswalkers you control, and can't be
+    /// sacrificed.").
+    #[test]
+    fn inverted_self_restriction_declines_a_restriction_it_cannot_carry() {
+        // `CantBeSacrificed` is not grant-propagated, so the shared modification
+        // parser would drop it; the branch must decline rather than keep only
+        // the flying grant.
+        let text = "As long as ~ is attached to a creature, ~ can't be sacrificed and has flying.";
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(text, &lower))
+            .expect("expected an inverted conditional");
+        assert!(try_parse_inverted_self_restriction(&split, text).is_none());
+    }
 
     #[test]
     fn attacking_defender_scope_marker() {
