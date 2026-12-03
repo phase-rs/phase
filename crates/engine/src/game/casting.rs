@@ -6396,11 +6396,14 @@ fn exile_permission_pools_cannot_offer(state: &GameState, candidate: ObjectId) -
 
 /// CR 607.2a: Strict characteristic-pair membership for an ability-linked
 /// permission. CR 607.2b replacement-linked permissions retain the source pile.
+/// A link with no recorded supplier (written before suppliers were recorded,
+/// e.g. a restored older save) keeps the source-wide reading; only a recorded
+/// foreign or granted supplier is excluded.
 fn permission_link_matches_supplier(
     reader: Option<crate::game::game_object::ExileSupplier>,
     supplier: Option<crate::game::game_object::ExileSupplier>,
 ) -> bool {
-    reader.is_none_or(|reader| supplier.is_some_and(|supplier| supplier.pairs_with(reader)))
+    reader.is_none_or(|reader| supplier.is_none_or(|supplier| supplier.pairs_with(reader)))
 }
 
 /// CR 607.2a: The turn ledger tracks when an exile happened. The live links
