@@ -1952,8 +1952,14 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // The continuation — the completed ChangeZone's chained downstream, or any
     // other parked chain — runs only once the inner iteration finished without
     // re-pausing on a further per-target replacement choice.
+    // CR 608.2c: a Hero Event's parked damage is the boundary of this child
+    // drain. The Hero Event owns its resume and the remaining Event steps.
     if !waits_for_resolution_choice(&state.waiting_for)
-        && state.active_ability_continuation().is_some()
+        && state
+            .active_ability_continuation()
+            .is_some_and(|continuation| {
+                !crate::game::boss::hero_event_owns_damage_batch(state, continuation)
+            })
     {
         // Each sidecar channel is extended only when it is live: the linked
         // batch when the detached tail holds a linked-exile consumer, the
@@ -5068,7 +5074,8 @@ pub(super) fn resume_damage_delivery<T>(
     let scope = DamageDeliveryScope::enter(owner);
     let result = resume(state);
     if let Some(owner) = owner {
-        fold_snapshots_into_stack_awaiting_delivery(state, owner, &scope.take_records());
+        let records = scope.take_records();
+        fold_snapshots_into_stack_awaiting_delivery(state, owner, &records);
     }
     result
 }
