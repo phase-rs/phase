@@ -1610,7 +1610,7 @@ pub(super) fn and_wrapped_cast_origin(zone: Zone) -> AbilityCondition {
 }
 
 /// The single cast-origin zone alternation — `your hand` / `your graveyard` /
-/// `exile` — shared by every `strip_cast_from_zone_conditional` arm and
+/// `exile` — shared by the zone-literal `strip_cast_from_zone_conditional` arms (didn't-cast, cast-it-from, this-spell-was-cast-from) and
 /// `parse_cast_origin_instead_condition_fragment`. `parse_zone_word`'s word
 /// set lacks `your hand`/`your graveyard` and `parse_enters_origin_zone`'s
 /// bundled `from `-prefix does not fit the `cast it from` / `was cast from
@@ -18921,8 +18921,8 @@ mod tests {
         );
     }
 
-    /// `cast_origin_zone` is the single cast-origin zone alternation: every
-    /// `strip_cast_from_zone_conditional` arm and the instead fragment accept
+    /// `cast_origin_zone` is the single cast-origin zone alternation: the zone-literal
+    /// `strip_cast_from_zone_conditional` arms and the instead fragment accept
     /// the same three zone phrases and map each to the same `Zone`, with the
     /// stripper arms keeping the original-case remainder after ", ".
     #[test]
