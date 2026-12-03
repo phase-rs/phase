@@ -12400,15 +12400,19 @@ fn effect_fields_read_filter_population(
     // CR 608.2c + CR 611.2a: the cast-this-way gains rider — its modifications
     // apply to the spell cast under the permission, and its printed
     // spell-quality predicate is matched against that spell at cast
-    // finalization (CR 601.2a), so both positions are read later.
+    // finalization (CR 601.2a), so both positions are read later; its stated
+    // duration (CR 611.2a) is read when the grant is installed and expires.
     // Destructured without `..`: a new rider field is a compile error here
     // until it is classified.
     let has_pending_enters = |rider: &crate::types::ability::PendingEntersModifications| {
         let crate::types::ability::PendingEntersModifications {
             modifications,
             cast_filter,
+            duration,
         } = rider;
-        modifications.iter().any(has_modification) || cast_filter.as_ref().is_some_and(has_filter)
+        modifications.iter().any(has_modification)
+            || cast_filter.as_ref().is_some_and(has_filter)
+            || duration.as_deref().is_some_and(has_duration)
     };
     // CR 202.3 + CR 601.2e: the mana-value bound a later cast is checked against.
     let has_cast_constraint =
@@ -66433,6 +66437,7 @@ mod tests {
                             crate::types::ability::PendingEntersModifications {
                                 modifications: vec![],
                                 cast_filter: Some(filter),
+                                duration: None,
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
@@ -66450,6 +66455,7 @@ mod tests {
                         rider: crate::types::ability::PendingEntersModifications {
                             modifications: vec![],
                             cast_filter: Some(filter),
+                            duration: None,
                         },
                     }
                 })),

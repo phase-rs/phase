@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Thundermane Dragon: StaticMode::TopOfLibraryCastPermission and TopOfLibraryCastLatch gain enters_modifications, and PendingEntersModifications gains duration (the stated duration of an 'if you cast a <quality> spell this way, it gains …' rider, CR 611.3d). An older peer drops these keys and the cast creature never gains (or permanently keeps) haste."
+}

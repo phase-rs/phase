@@ -14130,6 +14130,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
                 member_pool: vec![hand_candidate],
             },
@@ -16570,6 +16571,7 @@ mod tests {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         });
         def.affected = Some(TargetFilter::Any);
         def

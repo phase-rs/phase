@@ -6343,6 +6343,7 @@ mod resolution_cast_face_policy_serde_tests {
                 keyword: Keyword::Haste,
             }],
             cast_filter: None,
+            duration: None,
         };
 
         // Legacy permission: a populated bare array under the field name.
@@ -6380,7 +6381,27 @@ mod resolution_cast_face_policy_serde_tests {
             "a populated legacy effect array must restore as the unconditional rider"
         );
 
-        // The current object shapes still round-trip.
+        // CR 611.2a: an object-shape rider written before `duration` existed
+        // (no `duration` key) restores with no stated duration.
+        let pre_duration_object: PendingEntersModifications =
+            serde_json::from_value(serde_json::json!({
+                "modifications": [ { "type": "AddKeyword", "keyword": "Haste" } ]
+            }))
+            .unwrap();
+        assert_eq!(
+            pre_duration_object, legacy_rider,
+            "an object rider without a duration key must restore with `duration: None`"
+        );
+        assert!(
+            serde_json::to_value(&legacy_rider)
+                .unwrap()
+                .get("duration")
+                .is_none(),
+            "a rider with no stated duration omits the key, keeping the pre-duration wire shape"
+        );
+
+        // The current object shapes still round-trip, including a stated
+        // duration (CR 611.2a: a resolution rider's "until end of turn").
         let current_effect = Effect::AddPendingEntersModifications {
             rider: PendingEntersModifications {
                 modifications: vec![ContinuousModification::AddKeyword {
@@ -6389,6 +6410,7 @@ mod resolution_cast_face_policy_serde_tests {
                 cast_filter: Some(TargetFilter::Typed(
                     TypedFilter::default().with_type(TypeFilter::Creature),
                 )),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
             },
         };
         let encoded = serde_json::to_value(&current_effect).unwrap();
@@ -24531,8 +24553,10 @@ impl ChooseOneOfKind {
 /// apart across routes — the permission is the single application authority.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingEntersModifications {
-    /// The typed continuous modifications applied as a `Duration::Permanent`
-    /// transient continuous effect scoped to the cast object.
+    /// The typed continuous modifications applied as a transient continuous
+    /// effect scoped to the cast object, for the rider's stated duration
+    /// (`Duration::Permanent` when none is stated, CR 611.2a; CR 611.3d for
+    /// static permissions).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifications: Vec<ContinuousModification>,
     /// The printed spell-quality predicate ("a creature spell", "an instant or
@@ -24541,6 +24565,11 @@ pub struct PendingEntersModifications {
     /// phrase, never source-relative).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_filter: Option<TargetFilter>,
+    /// CR 611.2a + CR 611.3d: the rider's stated duration. `None` = no stated
+    /// duration → the grant lasts until the end of the game (installed as
+    /// `Duration::Permanent`). `Some(d)` = "… until end of turn" (Thundermane Dragon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Box<Duration>>,
 }
 
 impl PendingEntersModifications {
@@ -24577,6 +24606,7 @@ where
         RiderCompat::Legacy(modifications) => PendingEntersModifications {
             modifications,
             cast_filter: None,
+            duration: None,
         },
         RiderCompat::Current(rider) => rider,
     })

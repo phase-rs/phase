@@ -7980,6 +7980,9 @@ pub(crate) struct TopOfLibraryGrant<'a> {
     pub(crate) frequency: CastFrequency,
     pub(crate) alt_cost: Option<&'a crate::types::ability::AbilityCost>,
     pub(crate) mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    /// CR 611.3d: the permission's "this way" gains rider (Thundermane Dragon),
+    /// part of the elected terms the latch keeps.
+    pub(crate) enters_modifications: &'a crate::types::ability::PendingEntersModifications,
 }
 
 impl TopOfLibraryGrant<'_> {
@@ -8007,6 +8010,7 @@ impl TopOfLibraryGrant<'_> {
             frequency: self.frequency,
             alt_cost: self.alt_cost.cloned(),
             mana_spend_permission: self.mana_spend_permission,
+            enters_modifications: self.enters_modifications.clone(),
         }
     }
 }
@@ -8052,6 +8056,7 @@ fn top_of_library_grants(
                 frequency,
                 alt_cost,
                 mana_spend_permission,
+                enters_modifications,
             } = mode
             else {
                 return None;
@@ -8078,6 +8083,7 @@ fn top_of_library_grants(
                 frequency: *frequency,
                 alt_cost: alt_cost.as_ref(),
                 mana_spend_permission: *mana_spend_permission,
+                enters_modifications,
             })
         })
 }
@@ -20176,8 +20182,9 @@ pub(super) struct ResolutionCastRequest {
     /// CR 608.2c + CR 611.2a + CR 611.2c: the cast-permission
     /// gains-modifications rider ("If you cast a [quality] spell this way, it
     /// gains …", Strago and Relm) rides the elected resolution permission into
-    /// the cast finalization, which applies it as a `Duration::Permanent`
-    /// continuous effect scoped to the cast object. Empty for every other
+    /// the cast finalization, which applies it for its stated duration
+    /// (`Duration::Permanent` when none is stated) as a continuous effect
+    /// scoped to the cast object. Empty for every other
     /// during-resolution route.
     pub(super) enters_with_modifications: crate::types::ability::PendingEntersModifications,
     /// CR 608.2g + CR 609.4b + CR 118.9: whether the during-resolution cast
@@ -40540,6 +40547,7 @@ mod castable_zone_authority_tests {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         });
         def.affected = Some(crate::types::ability::TargetFilter::Any);
         def

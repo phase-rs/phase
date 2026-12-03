@@ -1145,6 +1145,7 @@ mod tests {
                 keyword: Keyword::Haste,
             }],
             cast_filter: None,
+            duration: None,
         };
         let mut events = Vec::new();
         resolve_with_face_policy(

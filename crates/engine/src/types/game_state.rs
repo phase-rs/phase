@@ -17556,6 +17556,13 @@ pub struct TopOfLibraryCastLatch {
     pub alt_cost: Option<AbilityCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    /// CR 611.3d + CR 601.2a: the elected permission's gains rider, kept from
+    /// announcement (Thundermane Dragon).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::ability::PendingEntersModifications::is_empty"
+    )]
+    pub enters_modifications: crate::types::ability::PendingEntersModifications,
 }
 
 /// CR 601.2f + CR 601.2h + CR 614.1c: a graveyard permission's terms as they
@@ -54284,6 +54291,7 @@ mod tests {
                 crate::types::ability::TypedFilter::default()
                     .with_type(crate::types::ability::TypeFilter::Creature),
             )),
+            duration: None,
         };
         let policy =
             ResolutionCastFacePolicy::new(TargetFilter::Any, ObjectId(7), PlayerId(0), None);
@@ -54418,6 +54426,7 @@ mod tests {
                     keyword: Keyword::Haste,
                 }],
                 cast_filter: None,
+                duration: None,
             },
             "a populated legacy offer array must restore as the unconditional rider"
         );
