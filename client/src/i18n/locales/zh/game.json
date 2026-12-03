@@ -891,6 +891,7 @@
       "title": "将其余的按顺序置于牌库底"
     },
     "sacrifice": {
+      "subtitleRange": "选择{{min}}至{{max}}个要牺牲的永久物",
       "subtitle_one": "选择{{count}}个要牺牲的永久物",
       "subtitle_other": "选择{{count}}个要牺牲的永久物",
       "title": "牺牲"

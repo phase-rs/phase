@@ -232,6 +232,103 @@ fn start(state: &mut GameState) {
 }
 
 #[test]
+fn finished_and_unmarked_copies_of_one_printing_survive_setup_and_projection() {
+    use engine::game::derived_views::ClientGameStateRef;
+    use engine::game::scenario::GameRunner;
+    use engine::types::actions::{GameAction, MulliganChoice};
+    use engine::types::game_state::{MulliganDecisionPhase, WaitingFor};
+
+    let db = crate::support::shared_card_db().expect("committed card database");
+    assert!(db.get_face_by_name("Forest").is_some());
+    let mut marked = art_row(DeckSection::MainDeck, "Forest", 3, "m21", "272");
+    marked.printing.finish = Some(json!({"foil":"standard"}));
+    let unmarked = art_row(DeckSection::MainDeck, "Forest", 4, "m21", "272");
+    let list = DeckList {
+        player: PlayerDeckList {
+            main_deck: names(&[("Forest", 7)]),
+            printings: vec![marked, unmarked],
+            ..Default::default()
+        },
+        opponent: PlayerDeckList {
+            main_deck: names(&[("Plains", 12)]),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let payload = resolve_deck_list(db, &engine::database::ComboTable::default(), &list);
+    let mut state = GameState::new(FormatConfig::freeform(), 2, 42);
+    load_and_hydrate_decks(&mut state, &payload, Some(db));
+    start(&mut state);
+    let mut runner = GameRunner::from_state(state);
+    // CR 103.5: take a mulligan and finish the subsequent Keep and bottom choice.
+    runner
+        .act(GameAction::MulliganDecision {
+            choice: MulliganChoice::Mulligan,
+        })
+        .unwrap();
+    let mut bottomed = false;
+    let mut owner_kept = false;
+    for _ in 0..4 {
+        let WaitingFor::MulliganDecision { pending, .. } = &runner.state().waiting_for else {
+            break;
+        };
+        let entry = &pending[0];
+        let action = match entry.phase {
+            MulliganDecisionPhase::Declare => {
+                owner_kept |= entry.player == PlayerId(0);
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                }
+            }
+            MulliganDecisionPhase::BottomCards { count, .. } => {
+                assert_eq!(entry.player, PlayerId(0));
+                assert_eq!(count, 1);
+                let state = runner.state();
+                let plain = state.players[0]
+                    .hand
+                    .iter()
+                    .copied()
+                    .find(|id| {
+                        state.objects[id]
+                            .printing
+                            .get()
+                            .as_ref()
+                            .is_some_and(|printing| printing.finish.is_none())
+                    })
+                    .expect("unmarked physical copy in the redrawn hand");
+                bottomed = true;
+                GameAction::SelectCards { cards: vec![plain] }
+            }
+        };
+        runner.act(action).unwrap();
+    }
+    assert!(owner_kept && bottomed);
+    let state = runner.state();
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let full_state = serde_json::to_value(state).unwrap();
+    let projected =
+        serde_json::to_value(ClientGameStateRef::wrap(state, Some(PlayerId(0)))).unwrap();
+    let hand = &state.players[0].hand;
+    assert_eq!(
+        hand.iter().collect::<std::collections::HashSet<_>>().len(),
+        6
+    );
+    let mut finished = 0;
+    for id in hand {
+        let key = id.0.to_string();
+        let full = &full_state["objects"][&key]["printing"];
+        assert_eq!(full["set_code"], "m21");
+        assert_eq!(full["collector_number"], "272");
+        assert_eq!(projected["state"]["objects"][&key]["printing"], *full);
+        if full.get("finish").is_some() {
+            assert_eq!(full["finish"], json!({"foil":"standard"}));
+            finished += 1;
+        }
+    }
+    assert_eq!(finished, 3);
+}
+
+#[test]
 fn normalization_is_lenient_section_bound_ordered_and_capped() {
     let db = database();
     let mut list = reference_list();
@@ -3073,6 +3170,40 @@ mod post_load_creators {
         assert!(pool.registered_main.is_empty());
         assert!(pool.registered_sideboard.is_empty());
         assert!(pool.printings.get().is_none());
+    }
+
+    #[test]
+    fn finished_sideboard_copy_remains_private_and_binds_when_swapped_into_game_two() {
+        let mut finished = art_row(DeckSection::Sideboard, "Island", 1, "m21", "263");
+        finished.printing.finish = Some(json!({"foil":"standard"}));
+        let mut runner = printing_match(PlayerDeckList {
+            main_deck: names(&[("Forest", 40)]),
+            sideboard: names(&[("Island", 1)]),
+            printings: vec![finished.clone()],
+            ..Default::default()
+        });
+
+        concede(&mut runner, P1);
+        let owner = filter_state_for_viewer(runner.state(), P0);
+        assert_eq!(
+            record_of(&owner, P0).rows(),
+            std::slice::from_ref(&finished)
+        );
+        assert_eq!(owner.deck_pools[0].current_sideboard.len(), 1);
+        assert_private_pool(&filter_state_for_viewer(runner.state(), P1));
+        assert_private_pool(&filter_state_for_unseated_viewer(runner.state()));
+
+        game_two(
+            &mut runner,
+            &[("Forest", 39), ("Island", 1)],
+            &[("Forest", 1)],
+        );
+        assert_deck_art(
+            runner.state(),
+            P0,
+            "Island",
+            &[(Some(finished.printing), 1)],
+        );
     }
 
     #[test]

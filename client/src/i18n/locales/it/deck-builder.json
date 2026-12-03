@@ -74,6 +74,9 @@
     "saveMine": "Salva la mia versione"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Foil inciso",
+    "finishSurge": "Ondata foil",
     "moveToSideboard": "Sposta una {{name}} nella sideboard",
     "moveToMain": "Sposta una {{name}} nel mazzo principale",
     "removeOne": "Rimuovi una {{name}}",
@@ -260,6 +263,10 @@
     "banned": "Bandita",
     "restricted": "Ristretta",
     "notLegal": "Non legale"
+  },
+  "finish": {
+    "label": "Finitura",
+    "normal": "Normale"
   },
   "contextMenu": {
     "chooseArt": "Scegli illustrazione…",

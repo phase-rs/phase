@@ -38,6 +38,8 @@ export class StateCodecHandle {
     with_revision(revision: bigint): StateCodecHandle;
 }
 
+export function admitDeckPrintings(printings: any): any;
+
 /**
  * Apply a seat mutation to a seat state, using the TLS card database for deck
  * resolution. Both arguments are JSON strings; returns `{ state, delta }` as
@@ -488,6 +490,11 @@ export function get_viewer_transition_snapshot_js(player_id: number, events: any
 export function has_replay_recording(): boolean;
 
 /**
+ * Restore user-provided saved state after checking retained printing finishes.
+ */
+export function import_game_state(json_str: string): void;
+
+/**
  * Infers a commander from counted main-deck rows.
  */
 export function inferCommander(main: any, selected_format?: string | null): any;
@@ -555,8 +562,11 @@ export function initialize_game(deck_data: any, seed: number | null | undefined,
  *    stray `restore_game_state` (undo) would be accepted, and no window where
  *    a failed init leaves the flag set on an engine it never took. Mirrors
  *    `resume_multiplayer_host_state`, the resume-side sibling of this call.
+ *
+ * The last argument remains positional for older clients. All ordinary host
+ * starts admit fresh deck printings regardless of its value.
  */
-export function initialize_multiplayer_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count?: number | null, first_player?: number | null): any;
+export function initialize_multiplayer_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count?: number | null, first_player?: number | null, _retained_deck_printings?: boolean | null): any;
 
 /**
  * Whether the named card can serve as this format's command-zone leader.
@@ -729,6 +739,8 @@ export function replay_seek_js(target: number): any;
  * `NOT_INITIALIZED` when no game is installed.
  */
 export function request_takeback_js(actor: number, ai_players: Uint8Array): any;
+
+export function resolveDeckPrintingFinishes(inputs: any): any;
 
 /**
  * `actor` approves or declines the open takeback vote.
@@ -934,6 +946,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_statecodechandle_free: (a: number, b: number) => void;
+    readonly admitDeckPrintings: (a: any) => [number, number, number];
     readonly apply_seat_mutation: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly bestOfThreeCeilingForFormat: (a: any) => any;
     readonly buildLlmDecisionRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
@@ -983,12 +996,13 @@ export interface InitOutput {
     readonly get_viewer_snapshot_js: (a: number) => any;
     readonly get_viewer_transition_snapshot_js: (a: number, b: any) => any;
     readonly has_replay_recording: () => number;
+    readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
     readonly init_panic_hook: () => void;
     readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly initialize_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
-    readonly initialize_multiplayer_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
+    readonly initialize_multiplayer_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly isCardCommanderEligibleForFormat: (a: number, b: number, c: any) => number;
     readonly isCardCompanion: (a: number, b: number) => number;
     readonly is_card_commander_eligible: (a: number, b: number) => number;
@@ -1011,6 +1025,7 @@ export interface InitOutput {
     readonly replay_length_js: () => number;
     readonly replay_seek_js: (a: number) => [number, number, number];
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
+    readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
     readonly respond_takeback_js: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly restore_game_state: (a: number, b: number) => [number, number];
     readonly resume_multiplayer_host_state: (a: number, b: number) => [number, number, number];

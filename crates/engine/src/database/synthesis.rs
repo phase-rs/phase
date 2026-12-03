@@ -11,17 +11,17 @@ use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, Bracke
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
-    ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentSource,
-    AggregateFunction, AttachCardinality, AttachSelection, AttackSubject, CardPlayMode,
-    CastFromZoneDriver, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, ChoiceType,
-    ChooseOneOfKind, CombatHistoryScope, Comparator, ContinuousModification, ControllerRef,
-    CopyRetargetPermission, CounterTriggerFilter, DamageChannel, DamageKindFilter,
-    DamageModification, DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp,
-    KickerVariant, ManaContribution, ManaProduction, ModalSelectionCondition,
-    ModalSelectionConstraint, NinjutsuVariant, ObjectScope, ParsedCondition, PlayerFilter,
-    PlayerScope, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef, RenownSubject,
-    ReplacementCondition, ReplacementDefinition, RuntimeHandler, SacrificeCost,
-    SearchSelectionConstraint, StaticCondition, StaticDefinition, TapStateChange,
+    ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentMeasure,
+    AdditionalCostPaymentSource, AggregateFunction, AttachCardinality, AttachSelection,
+    AttackSubject, CardPlayMode, CastFromZoneDriver, CastManaObjectScope, CastManaSpentMetric,
+    CastVariantPaid, ChoiceType, ChooseOneOfKind, CombatHistoryScope, Comparator,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CounterTriggerFilter,
+    DamageChannel, DamageKindFilter, DamageModification, DelayedTriggerCondition, Duration, Effect,
+    EffectScope, FilterProp, KickerVariant, ManaContribution, ManaProduction,
+    ModalSelectionCondition, ModalSelectionConstraint, NinjutsuVariant, ObjectScope,
+    ParsedCondition, PlayerFilter, PlayerScope, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, RenownSubject, ReplacementCondition, ReplacementDefinition, RuntimeHandler,
+    SacrificeCost, SearchSelectionConstraint, StaticCondition, StaticDefinition, TapStateChange,
     TargetChoiceTiming, TargetFilter, TokenAttackDestination, TriggerCondition, TriggerDefinition,
     TypeFilter, TypedFilter, UnlessPayModifier,
 };
@@ -896,18 +896,18 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
 
     let sacrifice_at_end_step = AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
-            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            effect: Box::new(AbilityDefinition::new(
+        Effect::create_delayed_trigger(
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Sacrifice {
                     target: TargetFilter::LastCreated,
                     count: crate::types::ability::SacrificeSelection::EntireReferent,
                     min_count: 0,
                 },
-            )),
-            uses_tracked_set: false,
-        },
+            ),
+            None,
+        ),
     );
 
     TriggerDefinition::new(TriggerMode::Attacks)
@@ -1518,6 +1518,7 @@ pub fn synthesize_buyback(face: &mut CardFace) {
     };
     face.additional_cost = Some(AdditionalCost::Optional {
         cost,
+        printed_additional_cost_ordinal: None,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     });
 }
@@ -1547,6 +1548,7 @@ pub(crate) fn bargain_additional_cost() -> AdditionalCost {
             },
             1,
         )),
+        printed_additional_cost_ordinal: None,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     }
 }
@@ -1558,6 +1560,7 @@ pub(crate) fn gift_additional_cost() -> AdditionalCost {
         cost: AbilityCost::Mana {
             cost: ManaCost::zero(),
         },
+        printed_additional_cost_ordinal: None,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     }
 }
@@ -2987,6 +2990,7 @@ pub fn synthesize_casualty(face: &mut CardFace) {
         ]));
         face.additional_cost = Some(AdditionalCost::Optional {
             cost: AbilityCost::Sacrifice(SacrificeCost::count(sacrifice_filter, 1)),
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
     }
@@ -3083,6 +3087,7 @@ pub(crate) fn replicate_copy_ability_definition_for_ordinal(
     // (`SpellContext::additional_cost_payment_count`).
     def.repeat_for = Some(QuantityExpr::Ref {
         qty: QuantityRef::AdditionalCostPaymentCountFor {
+            measure: AdditionalCostPaymentMeasure::Elections,
             origin: AdditionalCostOrigin::Replicate,
             origin_ordinal,
         },
@@ -3194,6 +3199,7 @@ pub(crate) fn replicate_cost_instance(
         ordinal,
         AdditionalCost::Optional {
             cost,
+            printed_additional_cost_ordinal: None,
             repeatability: AdditionalCostRepeatability::Repeatable,
         },
     )
@@ -3346,6 +3352,7 @@ pub fn synthesize_conspire(face: &mut CardFace) {
                 requirement: crate::types::ability::TapCreaturesRequirement::count(2),
                 filter: conspire_tap_filter(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
     }
@@ -3462,6 +3469,7 @@ pub fn synthesize_teamwork(face: &mut CardFace) {
                 ),
                 filter: teamwork_tap_filter(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
     }
@@ -4179,6 +4187,7 @@ pub fn synthesize_offspring(face: &mut CardFace) {
                 cost: AbilityCost::Mana {
                     cost: offspring_cost,
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             },
             payment_source: AdditionalCostPaymentSource::Any,
@@ -4216,6 +4225,7 @@ pub fn synthesize_squad(face: &mut CardFace) {
         install_etb_copy_on_additional_cost(face, EtbCopyOnAdditionalCost {
             additional_cost: AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost: squad_cost },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Repeatable,
             },
             payment_source: AdditionalCostPaymentSource::NonKicker,
@@ -4224,6 +4234,7 @@ pub fn synthesize_squad(face: &mut CardFace) {
             min_count: 1,
             count: QuantityExpr::Ref {
                 qty: QuantityRef::AdditionalCostPaymentCountFor {
+                    measure: AdditionalCostPaymentMeasure::Elections,
                     origin: AdditionalCostOrigin::Squad,
                     origin_ordinal: Some(squad_ordinal),
                 },
@@ -11490,6 +11501,7 @@ mod buyback_synthesis_tests {
         match face.additional_cost.expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => {
                 assert!(matches!(
@@ -11519,6 +11531,7 @@ mod buyback_synthesis_tests {
         match face.additional_cost.expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost,
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => assert_eq!(cost, sac_cost),
             other => panic!("expected Optional(Sacrifice), got {other:?}"),
@@ -11649,6 +11662,7 @@ mod bargain_synthesis_tests {
         match face.additional_cost.expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost: AbilityCost::Sacrifice(cost),
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => {
                 assert_eq!(
@@ -20453,6 +20467,7 @@ mod offspring_synthesis_tests {
         match face.additional_cost.as_ref().expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => {
                 assert_eq!(*cost, offspring_cost);
@@ -21093,6 +21108,7 @@ mod squad_synthesis_tests {
         match face.additional_cost.as_ref().expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Repeatable,
             } => {
                 assert_eq!(cost, &squad_cost);
@@ -21120,6 +21136,7 @@ mod squad_synthesis_tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::AdditionalCostPaymentCountFor {
+                            measure: AdditionalCostPaymentMeasure::Elections,
                             origin: AdditionalCostOrigin::Squad,
                             origin_ordinal: Some(0),
                         },
@@ -21185,6 +21202,7 @@ mod squad_synthesis_tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::AdditionalCostPaymentCountFor {
+                            measure: AdditionalCostPaymentMeasure::Elections,
                             origin: AdditionalCostOrigin::Squad,
                             origin_ordinal: Some(found_ordinal),
                         },
@@ -21223,6 +21241,7 @@ mod replicate_synthesis_tests {
         match face.additional_cost.as_ref().expect("additional_cost set") {
             AdditionalCost::Optional {
                 cost: AbilityCost::Mana { cost },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Repeatable,
             } => {
                 assert_eq!(cost, &replicate_cost);
@@ -21260,6 +21279,7 @@ mod replicate_synthesis_tests {
             execute.repeat_for,
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::AdditionalCostPaymentCountFor {
+                    measure: AdditionalCostPaymentMeasure::Elections,
                     origin: AdditionalCostOrigin::Replicate,
                     origin_ordinal: Some(0),
                 },
@@ -21325,6 +21345,7 @@ mod replicate_synthesis_tests {
                 execute.repeat_for,
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::AdditionalCostPaymentCountFor {
+                        measure: AdditionalCostPaymentMeasure::Elections,
                         origin: AdditionalCostOrigin::Replicate,
                         origin_ordinal: Some(found_ordinal),
                     },
@@ -21354,6 +21375,7 @@ mod conspire_synthesis_tests {
                         requirement,
                         filter,
                     },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             } => {
                 assert_eq!(requirement.fixed_count(), Some(2));

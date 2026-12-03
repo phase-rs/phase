@@ -1846,7 +1846,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private resumedAutomation: RestoredGameStateResult | null = null;
 
   constructor(
-    private readonly hostDeckData: unknown,
+    private hostDeckData: unknown,
     private readonly hostPeer: TransportPeer,
     /**
      * Subscribe to inbound guest `DataConnection`s via `hostRoom()`'s
@@ -3052,7 +3052,8 @@ export class P2PHostAdapter implements EngineAdapter {
       // authority, so native attachment cannot fall back to an unchecked admission.
       let refusal: string | null = null;
       try {
-        await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
+        const printings = await this.wasm.admitDeckPrintings(guestDeck.printings);
+        guestDeck = { ...guestDeck, printings };
         if (guestDeck.sleeve !== undefined) {
           const { sleeve, ...deck } = guestDeck;
           const bounded = boundedSleeveInput(sleeve);

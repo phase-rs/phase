@@ -18,7 +18,10 @@ interface ImportCard {
   name: string;
   set?: string;
   collectorNumber?: string;
+  finish?: ImportFinish;
 }
+
+type ImportFinish = "foil" | "etched";
 
 interface DeckSections {
   commander: ImportCard[];
@@ -116,10 +119,11 @@ function parseDeckUrl(raw: string): ParsedDeckUrl | null {
 function cardLine(card: ImportCard): string {
   const set = card.set?.trim();
   const cn = card.collectorNumber?.trim();
+  const finish = card.finish === "etched" ? " *E*" : card.finish === "foil" ? " *F*" : "";
   if (set && cn && /^[A-Za-z0-9]+$/.test(set) && !/\s/.test(cn)) {
-    return `${card.count} ${card.name} (${set.toUpperCase()}) ${cn}`;
+    return `${card.count} ${card.name} (${set.toUpperCase()}) ${cn}${finish}`;
   }
-  return `${card.count} ${card.name}`;
+  return `${card.count} ${card.name}${finish}`;
 }
 
 function pushSection(lines: string[], header: string, cards: ImportCard[]): void {
@@ -162,6 +166,7 @@ interface MoxfieldCard {
 
 interface MoxfieldEntry {
   quantity?: unknown;
+  finish?: unknown;
   card?: MoxfieldCard;
 }
 
@@ -197,12 +202,16 @@ function moxfieldBoardToCards(board: Record<string, MoxfieldEntry> | undefined):
     const name = asString(entry?.card?.name)?.trim();
     const count = typeof entry?.quantity === "number" ? entry.quantity : 0;
     if (!name || count <= 0) continue;
-    cards.push({
+    const card: ImportCard = {
       count,
       name,
       set: asString(entry?.card?.set),
       collectorNumber: asString(entry?.card?.cn),
-    });
+    };
+    if (entry.finish === "foil") {
+      card.finish = "foil";
+    }
+    cards.push(card);
   }
   return cards;
 }
@@ -243,6 +252,7 @@ function projectMoxfield(deck: MoxfieldDeck): { text: string; empty: boolean } {
 interface ArchidektCardEntry {
   quantity?: unknown;
   categories?: unknown;
+  modifier?: unknown;
   card?: {
     oracleCard?: { name?: unknown };
     edition?: { editioncode?: unknown };
@@ -290,6 +300,14 @@ function classifyArchidektCard(categories: string[], inclusion: Map<string, bool
   return "main";
 }
 
+// Archidekt's per-card `modifier` names the copy's finish; "Normal" and
+// anything unrecognized carry no marker.
+function archidektFinish(modifier: unknown): ImportFinish | undefined {
+  if (modifier === "Foil") return "foil";
+  if (modifier === "Etched") return "etched";
+  return undefined;
+}
+
 function projectArchidekt(deck: ArchidektDeck): { text: string; empty: boolean } {
   const entries = Array.isArray(deck.cards) ? (deck.cards as ArchidektCardEntry[]) : [];
   const inclusion = archidektCategoryInclusion(deck.categories);
@@ -312,6 +330,10 @@ function projectArchidekt(deck: ArchidektDeck): { text: string; empty: boolean }
       : [];
     const bucket = classifyArchidektCard(categories, inclusion);
     if (bucket === "skip") continue;
+    const finish = archidektFinish(entry.modifier);
+    if (bucket !== "companion" && finish) {
+      card.finish = finish;
+    }
     sections[bucket].push(card);
   }
 

@@ -2245,7 +2245,9 @@ fn finalize_standard_search_selection(
     // CR 608.2c + CR 701.23a: A search choice produces the selected set for
     // any continuation that consumes "the chosen cards" or excludes them from
     // a searched-zone remainder. Publish it before the continuation resolves
-    // so a typed `Not(InTrackedSet)` excludes every selected card.
+    // so a typed `Not(InTrackedSet)` excludes every selected card. CR 706.3b:
+    // a later die roll's results-table rows are part of the same ability, so
+    // their "those cards" reads the selection too.
     let continuation_consumes_tracked_set = state
         .active_ability_continuation()
         .or_else(|| {
@@ -2253,7 +2255,9 @@ fn finalize_standard_search_selection(
                 .outer_ability_continuation_of_active_post_replacement_draw()
                 .map(|continuation| &continuation.pending)
         })
-        .is_some_and(|continuation| effects::chain_references_tracked_set(&continuation.chain));
+        .is_some_and(|continuation| {
+            effects::search_continuation_reads_found_set(&continuation.chain)
+        });
     if continuation_consumes_tracked_set {
         effects::publish_fresh_tracked_set(state, chosen.to_vec());
     }
@@ -8271,6 +8275,13 @@ pub(super) fn handle_resolution_choice(
                             "EffectZoneChoice missing destination for zone move".to_string(),
                         )
                     })?;
+                    // CR 303.4i + CR 608.2c: the attach host the paused
+                    // untargeted pick parked on its own continuation frame
+                    // (taken once, so the tail's drain cannot reinstall it).
+                    // Every chosen card's entry below carries it, on the
+                    // staged batch and on the member loop alike.
+                    let enter_attached_to =
+                        effects::change_zone::take_paused_pick_attach_host(state, source_id);
                     let chosen_ids: Vec<_> = chosen.to_vec();
                     if dest_zone == Zone::Battlefield {
                         let selected = chosen_ids
@@ -8386,7 +8397,7 @@ pub(super) fn handle_resolution_choice(
                             face_down_profile: face_down_profile.clone(),
                             library_placement: library_position.clone(),
                             library_shuffle,
-                            enter_attached_to: None,
+                            enter_attached_to,
                             with_entry_effect: with_entry_effect.clone(),
                         };
                         let requests =
@@ -8497,7 +8508,7 @@ pub(super) fn handle_resolution_choice(
                             // CR 701.24a + CR 730.3: the parked choice carries
                             // whether its position is a terminal shuffle's.
                             library_shuffle,
-                            enter_attached_to: None,
+                            enter_attached_to,
                         };
                         let anticipated_pause =
                             effects::change_zone::anticipated_zone_change_delivery(
@@ -8596,7 +8607,7 @@ pub(super) fn handle_resolution_choice(
                                         with_entry_effect: ctx.with_entry_effect.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
-                                        enter_attached_to: None,
+                                        enter_attached_to: ctx.enter_attached_to,
                                         effect_kind,
                                     },
                                     member_child_boundary,
@@ -8674,7 +8685,7 @@ pub(super) fn handle_resolution_choice(
                                         with_entry_effect: ctx.with_entry_effect.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
-                                        enter_attached_to: None,
+                                        enter_attached_to: ctx.enter_attached_to,
                                         effect_kind,
                                     },
                                     member_child_boundary,
@@ -9036,6 +9047,9 @@ pub(super) fn handle_resolution_choice(
                         with_entry_effect: with_entry_effect.clone(),
                         library_placement: None,
                         library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+                        // CR 118.1: a cost-payment exile is paid, not a forwarded Aura put;
+                        // no cost carries a host, so this ctx and the member iterations
+                        // below it never attach.
                         enter_attached_to: None,
                     };
                     let events_before_effect = events.len();

@@ -1646,7 +1646,23 @@ pub struct AdditionalCostInstance {
     pub grant_source: Option<ObjectId>,
 }
 
+/// Identity of one additional cost within a cast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdditionalCostInstanceKey {
+    pub origin: AdditionalCostOrigin,
+    pub origin_ordinal: u32,
+    pub grant_source: Option<ObjectId>,
+}
+
 impl AdditionalCostInstance {
+    pub fn key(&self) -> AdditionalCostInstanceKey {
+        AdditionalCostInstanceKey {
+            origin: self.origin,
+            origin_ordinal: self.origin_ordinal,
+            grant_source: self.grant_source,
+        }
+    }
+
     pub fn new(origin: AdditionalCostOrigin, cost: AdditionalCost) -> Self {
         Self {
             origin,
@@ -1686,6 +1702,8 @@ pub struct AdditionalCostInstancePayment {
     pub origin_ordinal: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub objects_paid: u32,
     /// CR 702.153b: the `grant_source` of the instance this payment was made
     /// for, so a trigger reads the payment of its own instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1698,6 +1716,7 @@ impl AdditionalCostInstancePayment {
             origin,
             origin_ordinal: 0,
             count,
+            objects_paid: 0,
             grant_source: None,
         }
     }
@@ -1707,20 +1726,41 @@ impl AdditionalCostInstancePayment {
             origin,
             origin_ordinal,
             count,
+            objects_paid: 0,
             grant_source: None,
         }
     }
+}
+
+pub(crate) fn measure_additional_cost_payments(
+    payments: &[AdditionalCostInstancePayment],
+    origin: AdditionalCostOrigin,
+    ordinal: Option<u32>,
+    measure: AdditionalCostPaymentMeasure,
+) -> u32 {
+    payments
+        .iter()
+        .filter(|payment| {
+            payment.origin == origin
+                && ordinal.is_none_or(|ordinal| payment.origin_ordinal == ordinal)
+        })
+        .map(|payment| match measure {
+            AdditionalCostPaymentMeasure::Elections => payment.count,
+            AdditionalCostPaymentMeasure::ObjectsPaid => payment.objects_paid,
+        })
+        .sum()
 }
 
 pub(crate) fn additional_cost_instance_payment_count(
     payments: &[AdditionalCostInstancePayment],
     origin: AdditionalCostOrigin,
 ) -> u32 {
-    payments
-        .iter()
-        .filter(|payment| payment.origin == origin)
-        .map(|payment| payment.count)
-        .sum()
+    measure_additional_cost_payments(
+        payments,
+        origin,
+        None,
+        AdditionalCostPaymentMeasure::Elections,
+    )
 }
 
 pub(crate) fn additional_cost_instance_payment_count_for_ordinal(
@@ -1728,11 +1768,12 @@ pub(crate) fn additional_cost_instance_payment_count_for_ordinal(
     origin: AdditionalCostOrigin,
     origin_ordinal: u32,
 ) -> u32 {
-    payments
-        .iter()
-        .filter(|payment| payment.origin == origin && payment.origin_ordinal == origin_ordinal)
-        .map(|payment| payment.count)
-        .sum()
+    measure_additional_cost_payments(
+        payments,
+        origin,
+        Some(origin_ordinal),
+        AdditionalCostPaymentMeasure::Elections,
+    )
 }
 
 /// Boxed variant of `deserialize_ability_cost_compat` for use on fields
@@ -2599,6 +2640,25 @@ impl SpellContext {
                 count,
             )
         });
+    }
+
+    pub(crate) fn record_objects_paid_for_instance(
+        &mut self,
+        instance: AdditionalCostInstanceKey,
+        count: u32,
+    ) {
+        if let Some(payment) = self
+            .additional_cost_payments
+            .iter_mut()
+            .rev()
+            .find(|payment| {
+                payment.origin == instance.origin
+                    && payment.origin_ordinal == instance.origin_ordinal
+                    && payment.grant_source == instance.grant_source
+            })
+        {
+            payment.objects_paid = payment.objects_paid.saturating_add(count);
+        }
     }
 
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {

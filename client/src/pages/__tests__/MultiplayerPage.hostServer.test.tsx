@@ -131,12 +131,13 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../constants/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof Storage>();
   const realLoadSavedDeck = actual.loadSavedDeck;
+  const readTestDeck = () => realLoadSavedDeck("Test Deck") ?? ({ ...detectAndParseDeck(harness.deckText), ...harness.deckExtras });
   return {
     ...actual,
     ACTIVE_DECK_KEY: "active-deck",
-    loadActiveDeck: () => ({ ...detectAndParseDeck(harness.deckText), ...harness.deckExtras }),
+    loadActiveDeck: readTestDeck,
     loadSavedDeck: (name: string) => name === "Test Deck" || name === "New Deck"
-      ? { ...detectAndParseDeck(harness.deckText), ...harness.deckExtras }
+      ? readTestDeck()
       : realLoadSavedDeck(name),
     loadSavedDeckBracket: () => null,
     loadSavedDeckComboDeclaration: () => ({ kind: "none_intended" }),
@@ -144,14 +145,15 @@ vi.mock("../../constants/storage", async (importOriginal) => {
   };
 });
 
-const art = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.fn() }));
+const art = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), finishes: vi.fn() }));
 vi.mock("../../adapter/wasm-adapter", async (importOriginal) => ({
   ...await importOriginal<typeof WasmAdapter>(),
-  getSharedAdapter: () => ({ getCardFaceData: art.face, checkDeckPrintingsBounds: art.bounds }),
+  getSharedAdapter: () => ({ getCardFaceData: art.face, checkDeckPrintingsBounds: art.bounds, resolveDeckPrintingFinishes: art.finishes }),
 }));
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: art.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 const transport = vi.hoisted(() => ({ send: vi.fn(), apply: vi.fn(), register: vi.fn() }));
@@ -944,6 +946,37 @@ describe("MultiplayerPage host server", () => {
     expect(startHosting).not.toHaveBeenCalled();
     expect(startP2PHostingSession).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalledWith("Couldn't connect to the dedicated multiplayer server.");
+  });
+
+  it.each([true, false])("preflights and hosts an active saved commander (imported printing %s)", async (imported) => {
+    const name = "The Wandering Minstrel";
+    const original = detectAndParseDeck(`Commander\n1 ${name}${imported ? " (FIN) 403 *F*" : ""}\nDeck\n50 Forest\n49 Island`);
+    const { STORAGE_KEY_PREFIX } = await import("../../constants/storage");
+    const key = STORAGE_KEY_PREFIX + "Test Deck";
+    localStorage.setItem(key, JSON.stringify({ ...original, format: "Commander" }));
+    art.face.mockImplementation(async (card: string) => card === name
+      ? { name, round_trip_name: name, scryfall_oracle_id: "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc" }
+      : null);
+    art.printings.mockResolvedValue([{
+      id: "f39b9892-9b82-4dea-bae0-e1735618341e", set: "fin", collector_number: "403", games: ["paper"], finishes: ["nonfoil", "foil"],
+    }]);
+    art.finishes.mockResolvedValue([{ foil: "standard" }]);
+    try {
+      renderPage("/multiplayer?view=host-setup");
+      await submitHostSetup(URL_B);
+      await waitFor(() => expect(startHosting).toHaveBeenCalledOnce());
+      const payload = startHosting.mock.calls[0][1];
+      expect(payload.commander).toEqual([name]);
+      expect(payload.main_deck).toHaveLength(99);
+      expect(payload.printings).toEqual(imported ? [{
+        section: "commander", name, count: 1,
+        printing: { set_code: "fin", collector_number: "403", finish: { foil: "standard" } },
+      }] : undefined);
+    } finally {
+      localStorage.removeItem(key);
+      art.face.mockReset();
+      art.finishes.mockReset();
+    }
   });
 
   describe("owner submission handovers (V6)", () => {

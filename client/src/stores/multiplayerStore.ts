@@ -3081,7 +3081,7 @@ async function openServerHostSocket(
   const handoffs = hostHandoffs;
   let socket;
   try {
-    socket = await openPhaseSocket(url);
+    socket = await openPhaseSocket(url, { requireFull: true });
   } catch (err) {
     if (attempt !== serverHostAttempt) return;
     if (

@@ -3299,7 +3299,7 @@ fn turn_face_up_restricted_mana_funds_special_action() {
     assert!(
         result.events.iter().any(|e| matches!(
             e,
-            GameEvent::TurnedFaceUp { object_id } if *object_id == morph
+            GameEvent::TurnedFaceUp { object_id, .. } if *object_id == morph
         )),
         "a TurnedFaceUp event must fire"
     );
@@ -9386,6 +9386,8 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
         additional_cost_queue: Vec::new(),
+        additional_cost_prompt: None,
+        paying_additional_cost: None,
         additional_cost_source: crate::types::game_state::SpellCostSource::Other,
         additional_cost_payment_mode: None,
         deferred_modal_choice: None,
@@ -9842,6 +9844,8 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
         additional_cost_queue: Vec::new(),
+        additional_cost_prompt: None,
+        paying_additional_cost: None,
         additional_cost_source: crate::types::game_state::SpellCostSource::Other,
         additional_cost_payment_mode: None,
         deferred_modal_choice: None,

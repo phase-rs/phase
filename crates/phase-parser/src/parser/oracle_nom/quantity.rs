@@ -2322,13 +2322,17 @@ pub(crate) enum PopulationAnaphor {
     /// "of those <noun>" / "of these <noun>" — a type word restating the
     /// population ("permanents", "cards", "creatures", a subtype).
     Restated(TypeFilter),
+    /// "of those tokens" / "of these tokens" — the object-status noun for a
+    /// population of tokens (CR 111.1). "Token" is not a card type, so it is
+    /// not a [`TypeFilter`] restatement.
+    Tokens,
 }
 
 /// CR 608.2c: parse the demonstrative population of a leading for-each
 /// clause — "of them", "of those permanents", "of these creatures". Callers
 /// require it to consume the whole isolated clause, so a qualified population
-/// ("of those cards that …", "of those opponents who …") or a noun that is not
-/// a type word ("of those colors", "of those tokens") declines.
+/// ("of those cards that …", "of those opponents who …") or a noun that is
+/// neither a type word nor "tokens" ("of those colors") declines.
 pub(crate) fn parse_population_anaphor(input: &str) -> OracleResult<'_, PopulationAnaphor> {
     preceded(tag("of "), parse_population_referent).parse(input)
 }
@@ -2338,9 +2342,14 @@ pub(crate) fn parse_population_anaphor(input: &str) -> OracleResult<'_, Populati
 fn parse_population_referent(input: &str) -> OracleResult<'_, PopulationAnaphor> {
     alt((
         value(PopulationAnaphor::Pronoun, tag("them")),
-        map(
-            preceded(alt((tag("those "), tag("these "))), parse_type_filter_word),
-            PopulationAnaphor::Restated,
+        preceded(
+            alt((tag("those "), tag("these "))),
+            alt((
+                // CR 111.1: "tokens" names the objects' token status, tried
+                // before the type-word reading.
+                value(PopulationAnaphor::Tokens, tag("tokens")),
+                map(parse_type_filter_word, PopulationAnaphor::Restated),
+            )),
         ),
     ))
     .parse(input)
@@ -2361,6 +2370,9 @@ pub(crate) fn parse_restated_population_aggregate_ref<'a>(
     let restates = match &anaphor {
         PopulationAnaphor::Pronoun => true,
         PopulationAnaphor::Restated(type_filter) => type_filter == population,
+        // CR 111.1 + CR 205.2a: "those tokens" identifies tokens, so it cannot
+        // restate a `TypeFilter` population.
+        PopulationAnaphor::Tokens => false,
     };
     if !restates {
         return Err(oracle_err(input));
@@ -9365,13 +9377,21 @@ mod tests {
                 PopulationAnaphor::Restated(TypeFilter::Subtype("Goblin".to_string()))
             ))
         );
+        // CR 111.1: the object-status noun "tokens" under either determiner.
+        assert_eq!(
+            whole("of those tokens"),
+            Ok(("", PopulationAnaphor::Tokens))
+        );
+        assert_eq!(
+            whole("of these tokens"),
+            Ok(("", PopulationAnaphor::Tokens))
+        );
     }
 
     #[test]
     fn population_anaphor_declines_non_type_nouns_and_qualified_populations() {
         for input in [
             "of those colors",
-            "of those tokens",
             "of those opponents",
             "of those players",
             "creature you control",
@@ -9386,6 +9406,7 @@ mod tests {
         for input in [
             "of those cards that have the same name",
             "of those creature cards",
+            "of those tokens you control",
             "of them that share a type",
         ] {
             assert!(

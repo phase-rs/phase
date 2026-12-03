@@ -6,6 +6,7 @@ import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory";
 import { buildPendingCast, gameStateFactory } from "../../../test/factories/gameStateFactory";
+import * as gameStateView from "../../../viewmodel/gameStateView";
 import { CardChoiceModal } from "../CardChoiceModal";
 
 const dispatchMock = vi.fn();
@@ -19,6 +20,8 @@ function setPrompt(options: {
   printing?: string;
   choices?: number[];
   count?: number;
+  minCount?: number;
+  kind?: "Discard" | "Sacrifice";
   player?: number;
 } = {}) {
   const choices = options.choices ?? [10, 11, 12];
@@ -32,17 +35,20 @@ function setPrompt(options: {
     type: "PayCost",
     data: {
       player,
-      kind: { type: "Discard" },
+      kind: { type: options.kind ?? "Discard" },
       choices,
       count,
-      min_count: count,
+      min_count: options.minCount ?? count,
       resume: { type: "Spell", Spell: buildPendingCast({ ability }) },
     },
   };
   const objects = choices.map((id) => gameObjectFactory.withId(id).build({
-    name: `Hand card ${id}`, owner: player, controller: player, zone: "Hand",
+    name: `Hand card ${id}`, owner: player, controller: player,
+    zone: options.kind === "Sacrifice" ? "Battlefield" : "Hand",
+    ...(options.kind === "Sacrifice" ? { card_types: { core_types: ["Creature"], supertypes: [], subtypes: [] } } : {}),
   }));
-  const state = gameStateFactory.withPlayers({ id: 0, hand: player === 0 ? choices : [] }, { id: 1, hand: player === 1 ? choices : [] })
+  const hand = options.kind === "Sacrifice" ? [] : choices;
+  const state = gameStateFactory.withPlayers({ id: 0, hand: player === 0 ? hand : [] }, { id: 1, hand: player === 1 ? hand : [] })
     .withObjects(...objects).build({
       waiting_for: waitingFor,
       has_pending_cast: true,
@@ -62,6 +68,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useGameStore.setState({ gameState: null, waitingFor: null, viewerInteraction: null });
 });
 
@@ -145,5 +152,30 @@ describe("PayCost engine identity", () => {
     select(11);
     fireEvent.click(screen.getByRole("button", { name: "Discard (2/2)" }));
     expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "SelectCards", data: { cards: [10, 11] } });
+  });
+});
+
+
+describe("Sacrifice cost bounds", () => {
+  it("accepts either one or two creatures and submits only the selected creature", () => {
+    setPrompt({ kind: "Sacrifice", choices: [10, 11], minCount: 1 });
+    const { waitingFor, gameState } = useGameStore.getState();
+    expect(gameStateView.getBoardChoiceView(waitingFor, gameState?.objects)?.selection)
+      .toEqual({ type: "rangeCount", min: 1, max: 2 });
+    // Battlefield prompts normally render on the board. Exercise the modal fallback.
+    vi.spyOn(gameStateView, "getBoardChoiceView").mockReturnValue(null);
+    render(<CardChoiceModal />);
+    expect(screen.getByText("Choose 1 to 2 permanents to sacrifice")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sacrifice (0/2)" })).toBeDisabled();
+    select(10);
+    expect(screen.getByRole("button", { name: "Sacrifice (1/2)" })).toBeEnabled();
+    select(11);
+    expect(screen.getByRole("button", { name: "Sacrifice (2/2)" })).toBeEnabled();
+    select(11);
+    fireEvent.click(screen.getByRole("button", { name: "Sacrifice (1/2)" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "SelectCards",
+      data: { cards: [10] },
+    });
   });
 });
