@@ -2555,7 +2555,7 @@ fn survivor_player_rank(state: &GameState, leg: &PendingCombatLeg) -> Option<usi
 /// Stable-sort the ranked items among their own slots: unranked items keep
 /// their slots and equal ranks keep their relative order. Shared by the
 /// Phase C legs and the lifelink gain queue.
-fn reorder_ranked_slots<T: Clone>(items: &mut [T], rank: impl Fn(&T) -> Option<usize>) {
+pub(crate) fn reorder_ranked_slots<T: Clone>(items: &mut [T], rank: impl Fn(&T) -> Option<usize>) {
     let slots: Vec<(usize, usize)> = items
         .iter()
         .enumerate()
@@ -2580,7 +2580,11 @@ fn reorder_ranked_slots<T: Clone>(items: &mut [T], rank: impl Fn(&T) -> Option<u
 /// A substitute can address another player when the gain itself has no prompt.
 /// A gain with no rank keeps its slot and is staged ahead of a leg only when
 /// its owner is the player that leg damages.
-fn lifelink_gain_rank(state: &GameState, controller: PlayerId, amount: u32) -> Option<usize> {
+pub(crate) fn lifelink_gain_rank(
+    state: &GameState,
+    controller: PlayerId,
+    amount: u32,
+) -> Option<usize> {
     use crate::game::effects::life;
     use crate::game::topology::apnap_team_rank;
     let event = life::proposed_life_gain(state, controller, amount)?;
@@ -2635,7 +2639,7 @@ fn combat_leg_may_prompt(state: &GameState, leg: &PendingCombatLeg) -> bool {
 
 /// Outcome of staging one source's combat lifelink gain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GainStageOutcome {
+pub(crate) enum GainStageOutcome {
     /// The gain's replacement choices are made: its final post-replacement
     /// amount is owed, to be settled with the batch's other gains.
     Staged(PendingLifelinkGain),
@@ -2647,7 +2651,7 @@ enum GainStageOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GainStagePause {
+pub(crate) enum GainStagePause {
     ReplacementChoice,
     SubstitutionContinuation,
 }
@@ -2661,7 +2665,7 @@ enum GainStagePause {
 /// left populated ON PURPOSE: it is the resume's authority (the answered final
 /// event is recorded by `take_staged_answer`), and the caller never re-queues
 /// this source (that would gain the life twice).
-fn stage_combat_lifelink_gain(
+pub(crate) fn stage_damage_lifelink_gain(
     state: &mut GameState,
     gain: PendingLifelinkGain,
     batch_events: &mut Vec<GameEvent>,
@@ -2777,7 +2781,7 @@ fn stage_earlier_apnap_lifelink(
                 leg.lifelink_controller = None;
             }
         }
-        match stage_combat_lifelink_gain(state, PendingLifelinkGain { controller, amount }, events)
+        match stage_damage_lifelink_gain(state, PendingLifelinkGain { controller, amount }, events)
         {
             GainStageOutcome::Staged(staged) => accums.staged_gains.push(staged),
             GainStageOutcome::Done => {}
@@ -3210,8 +3214,9 @@ pub(crate) fn apply_combat_damage(
         phase_c_remnant: None,
     };
     // CR 608.2f + CR 700.1: the pass reads the printed guards once, as the batch opens.
-    let pass = replacement::CombatDamageReplacementPass::new(state, proposed_events);
-    run_combat_damage_replacements(state, record, entries, pass, None)
+    let mut pass = replacement::CombatDamageReplacementPass::new(state, proposed_events);
+    pass.entries = entries;
+    run_combat_damage_replacements(state, record, pass, None)
 }
 
 /// CR 510.2 + CR 615.7 + CR 616.1: Phase B of one simultaneous combat-damage
@@ -3227,7 +3232,6 @@ pub(crate) fn apply_combat_damage(
 fn run_combat_damage_replacements(
     state: &mut GameState,
     mut record: PendingCombatLifelink,
-    entries: Vec<PendingCombatDamageEntry>,
     mut pass: replacement::CombatDamageReplacementPass,
     resume: Option<replacement::CombatDamageReplacementResume>,
 ) -> CombatDamageBatch {
@@ -3243,6 +3247,7 @@ fn run_combat_damage_replacements(
             if state.game_end.is_some() {
                 return CombatDamageBatch::Complete(record.batch_events);
             }
+            let entries = std::mem::take(&mut pass.entries);
             apply_combat_damage_survivors(state, record, entries, pass)
         }
         replacement::CombatDamageReplacementOutcome::Paused { waiting_for } => {
@@ -3257,7 +3262,7 @@ fn run_combat_damage_replacements(
             // serializes identically however the map iterated.
             record.prevention_tally = sorted_prevention_entries(pass.tally);
             record.replacement = Some(PendingCombatDamageReplacement {
-                entries,
+                entries: pass.entries,
                 resolved: pass.resolved,
                 one_shot_applications: pass.one_shot_applications,
                 settled_guards: pass.settled_guards,
@@ -3287,12 +3292,13 @@ fn resume_combat_damage_replacements(
     };
     let resume = replacement::CombatDamageReplacementResume { choice };
     let pass = replacement::CombatDamageReplacementPass {
+        entries: parked.entries,
         resolved: parked.resolved,
         tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
-    run_combat_damage_replacements(state, record, parked.entries, pass, Some(resume))
+    run_combat_damage_replacements(state, record, pass, Some(resume))
 }
 
 /// True when the parked combat-damage batch is waiting on the CR 616.1 ordering
@@ -3455,7 +3461,7 @@ fn drain_combat_lifelink(
         let Some(gain) = record.remaining.pop_front() else {
             break;
         };
-        match stage_combat_lifelink_gain(state, gain, &mut record.batch_events) {
+        match stage_damage_lifelink_gain(state, gain, &mut record.batch_events) {
             GainStageOutcome::Staged(staged) => record.staged_gains.push(staged),
             GainStageOutcome::Done => {}
             GainStageOutcome::Paused(pause) => {
@@ -3548,7 +3554,7 @@ fn drain_combat_lifelink(
         // whose `replacement` is `None` here, re-enters this drain with nothing
         // else owed).
         if let BatchRiderDrainOutcome::Paused { published_entries } =
-            fire_batch_prevention_riders(state, &prevention_tally, &mut record.batch_events)
+            fire_batch_prevention_riders(state, &prevention_tally, false, &mut record.batch_events)
         {
             if state.game_end.is_none() {
                 record.prevention_tally = prevention_tally
@@ -3583,10 +3589,11 @@ pub(crate) fn sorted_prevention_entries(
 ) -> Vec<PreventedDamageEntry> {
     let mut entries: Vec<PreventedDamageEntry> = prevention_tally
         .into_iter()
-        .map(|((key, recipient), amount)| PreventedDamageEntry {
+        .map(|((key, recipient), prevented)| PreventedDamageEntry {
             key,
             recipient,
-            amount,
+            amount: prevented.amount,
+            damage_source: prevented.damage_source,
         })
         .collect();
     entries.sort_by_key(|entry| {
@@ -3668,6 +3675,7 @@ fn aggregate_prevention_definition(
 pub(crate) fn fire_batch_prevention_riders(
     state: &mut GameState,
     prevention_tally: &[PreventedDamageEntry],
+    attribute_to_dealer: bool,
     events: &mut Vec<GameEvent>,
 ) -> BatchRiderDrainOutcome {
     // CR 615.13 + CR 120.3: the tally arrives sorted with each shield's entries
@@ -3699,14 +3707,14 @@ pub(crate) fn fire_batch_prevention_riders(
         // `ReplacementId`. Publish the aggregate application and resolve the
         // group without dispatch. Sourceless like any floating prevention.
         if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-            push_prevented_events(group, ObjectId(0), events);
+            push_prevented_events(group, ObjectId(0), attribute_to_dealer, events);
             continue;
         }
         let rid = group[0].key.as_replacement_id();
 
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
-            push_prevented_events(group, rid.source, events);
+            push_prevented_events(group, rid.source, attribute_to_dealer, events);
             continue;
         }
 
@@ -3745,7 +3753,7 @@ pub(crate) fn fire_batch_prevention_riders(
         // publish here like every other shield (the applier suppresses its
         // per-portion emit inside a batch), so one application covering
         // several simultaneous portions is one trigger, not one per portion.
-        push_prevented_events(group, rid.source, events);
+        push_prevented_events(group, rid.source, attribute_to_dealer, events);
 
         // CR 615.5: Resolve the prevention's additional effect ("for each 1
         // damage prevented this way, create a token"). Stamp the aggregate
@@ -3803,16 +3811,14 @@ pub(crate) fn fire_batch_prevention_riders(
 /// prevented damage for in the batch. Shared by the shield-counter branch and the
 /// ordinary prevention branch so the two cannot drift.
 ///
-/// `source_id` is the SHIELD's host object (the sentinel `ObjectId(0)` for a
-/// floating shield), a pinned convention rather than a threaded value: CR 615.13
-/// makes one prevention application span "one or more simultaneous damage
-/// events", and under CR 510.2 those events routinely have DIFFERENT sources, so
-/// no single damage source exists for the aggregate to name. Every per-event
-/// emitter puts the damage source there instead; that divergence is deliberate
-/// and unresolved, not an endorsement.
+/// CR 120.7: keep the dealer in prevention events for damage moved from
+/// the per-event resolver, when one source dealt all the prevented damage
+/// to this recipient. The existing batch paths and ambiguous aggregates
+/// use the shield's host (the sentinel `ObjectId(0)` for a floating shield).
 fn push_prevented_events(
     group: &[PreventedDamageEntry],
-    source_id: ObjectId,
+    shield_host: ObjectId,
+    attribute_to_dealer: bool,
     events: &mut Vec<GameEvent>,
 ) {
     for entry in group {
@@ -3823,6 +3829,10 @@ fn push_prevented_events(
         if entry.amount <= 0 {
             continue;
         }
+        let source_id = match entry.damage_source {
+            Some(source) if attribute_to_dealer => source,
+            _ => shield_host,
+        };
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),

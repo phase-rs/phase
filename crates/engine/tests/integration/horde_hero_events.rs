@@ -2247,3 +2247,131 @@ fn turtle_revealed_ninja_cannot_attack_turn_revealed() {
         "only the veteran's 1 combat damage reaches the heroes"
     );
 }
+/// CR 608.2c + CR 616.1: Rampage finishes the redirected portion's choice
+/// before moving to the next creature in the Hero Event instruction.
+#[test]
+fn partial_redirect_rampage_resumes_before_running_later_steps() {
+    use engine::types::game_state::PersistedGameState;
+    use engine::types::proposed_event::ProposedEvent;
+
+    let mut state = hero_event_game();
+    let nomads = add_hero_creature(&mut state, HERO1, "Nomads en-Kor", 1);
+    let wall = add_hero_creature(&mut state, HERO1, "Wall", 0);
+    let later = add_hero_creature(&mut state, HERO2, "Later creature", 2);
+    let passage = [
+        add_hand_card(&mut state, HERO1, "Shielded Passage"),
+        add_hand_card(&mut state, HERO1, "Shielded Passage"),
+    ];
+    let mut oracle = GameScenario::new();
+    let parsed_nomads = oracle.add_creature(HERO1, "Nomads en-Kor", 1, 1)
+        .from_oracle_text("{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.").id();
+    let parsed_passage = oracle
+        .add_spell_to_hand_from_oracle(
+            HERO1,
+            "Shielded Passage",
+            true,
+            "Prevent all damage that would be dealt to target creature this turn.",
+        )
+        .id();
+    let fixture = oracle.build();
+    for (object, parsed) in [
+        (nomads, parsed_nomads),
+        (passage[0], parsed_passage),
+        (passage[1], parsed_passage),
+    ] {
+        let printed = &fixture.state().objects[&parsed];
+        let actual = state.objects.get_mut(&object).unwrap();
+        actual.abilities = printed.abilities.clone();
+        actual.base_abilities = printed.base_abilities.clone();
+        actual.card_types = printed.card_types.clone();
+        actual.base_card_types = printed.base_card_types.clone();
+        actual.toughness = printed.toughness;
+        actual.base_toughness = printed.base_toughness;
+    }
+    let rampage = add_library_event(&mut state, "Event: Bebop's Rampage");
+    let mut runner = GameRunner::from_state(state);
+    let give_hero_priority = |runner: &mut GameRunner| {
+        runner.state_mut().priority_player = HERO1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: HERO1 };
+    };
+    give_hero_priority(&mut runner);
+    runner.activate(nomads, 0).target_object(wall).resolve();
+    for spell in passage {
+        give_hero_priority(&mut runner);
+        runner.cast(spell).target_object(wall).resolve();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    }
+    let mut events = begin_wave_with_budget(&mut runner, 1);
+    for _ in 0..24 {
+        match runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => break,
+            WaitingFor::Priority { .. } => {
+                events.extend(runner.act(GameAction::PassPriority).unwrap().events)
+            }
+            ref other => panic!("expected Rampage's replacement prompt, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: HERO1, .. }
+    ));
+    let event_target = |runner: &GameRunner| match &runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .unwrap()
+        .proposed
+    {
+        ProposedEvent::Damage {
+            source_id,
+            target: TargetRef::Object(object),
+            amount,
+            ..
+        } => {
+            assert_eq!((*source_id, *object), (rampage, wall));
+            *amount
+        }
+        other => panic!("expected Rampage damage, got {other:?}"),
+    };
+    assert_eq!(event_target(&runner), 1);
+    assert_eq!(runner.state().objects[&nomads].damage_marked, 0);
+    assert_eq!(runner.state().objects[&later].zone, Zone::Battlefield);
+    let state: PersistedGameState = serde_json::from_str(
+        &serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap(),
+    )
+    .unwrap();
+    let mut runner = GameRunner::from_state(state.into_game_state().unwrap());
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events,
+    );
+    assert_eq!(event_target(&runner), 2);
+    events.extend(
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events,
+    );
+    let mut answers = vec![];
+    events.extend(drive_wave_with_answers_collecting(
+        &mut runner,
+        &mut answers,
+        |runner| panic!("unexpected later prompt: {:?}", runner.state().waiting_for),
+    ));
+    assert_wave_settled(&runner);
+    let damage: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                ..
+            } if *source_id == rampage => Some((*object, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(damage, [(nomads, 1), (later, 2)]);
+}

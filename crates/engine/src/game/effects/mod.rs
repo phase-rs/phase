@@ -4930,6 +4930,9 @@ fn referentless_chain_damage_result(
 /// A positive delivery recorded at the same boundary as damage history.
 #[derive(Clone)]
 pub(crate) struct RecordedDamageDealt {
+    pub(super) source: ObjectId,
+    pub(super) source_incarnation: Option<u64>,
+    pub(super) lifelink_claimed: bool,
     pub(super) target: TargetRef,
     pub(super) amount: u32,
     pub(super) excess: u32,
@@ -5010,6 +5013,23 @@ pub(super) fn damage_deliveries_since(mark: usize) -> Vec<RecordedDamageDealt> {
     })
 }
 
+/// Get a positive receipt from the original owner once, independently of
+/// the records that a later effect reads for “damage dealt this way”.
+pub(super) fn claim_lifelink_receipts_since(mark: usize) -> Vec<RecordedDamageDealt> {
+    DAMAGE_DELIVERY_CAPTURE.with(|live| {
+        let mut live = live.borrow_mut();
+        let Some(capture) = live.as_mut() else {
+            return Vec::new();
+        };
+        capture.records[mark..]
+            .iter_mut()
+            .filter_map(|record| {
+                (!std::mem::replace(&mut record.lifelink_claimed, true)).then(|| record.clone())
+            })
+            .collect()
+    })
+}
+
 pub(super) fn resume_damage_delivery<T>(
     state: &mut GameState,
     owner: Option<DamageDeliveryOwnerId>,
@@ -5018,7 +5038,9 @@ pub(super) fn resume_damage_delivery<T>(
     let scope = DamageDeliveryScope::enter(owner);
     let result = resume(state);
     if let Some(owner) = owner {
-        fold_snapshots_into_stack_awaiting_delivery(state, owner, &scope.take_records());
+        let records = scope.take_records();
+        deal_damage::receive_delayed_split_lifelink(state, owner, &records);
+        fold_snapshots_into_stack_awaiting_delivery(state, owner, &records);
     }
     result
 }

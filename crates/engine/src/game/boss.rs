@@ -1147,6 +1147,7 @@ pub(crate) enum HeroEventProgress {
 /// `PendingDiscardBatchOutcome`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeroEventDrainOutcome {
+    InvalidDamageContinuation,
     Idle,
     PausedForReplacement,
     Completed,
@@ -1681,8 +1682,8 @@ fn apply_hero_event_steps(
         // (regeneration, Library of Leng) moves the variant; an untouched
         // state continues regardless of which variant it holds.
         let before = std::mem::discriminant(&state.waiting_for);
-        apply_one_hero_event_step(state, horde, event_id, step, events);
-        if std::mem::discriminant(&state.waiting_for) != before
+        let damage_owner = apply_one_hero_event_step(state, horde, event_id, step, events);
+        if (damage_owner.is_some() || std::mem::discriminant(&state.waiting_for) != before)
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
             // The parking step's own departure (if any) completes through the
@@ -1706,6 +1707,7 @@ fn apply_hero_event_steps(
                 horde,
                 steps: steps[index + 1..].to_vec(),
                 copies_pending,
+                damage_owner,
                 departure_carry: HeroEventDepartureCarry {
                     ids,
                     record_indices,
@@ -1744,7 +1746,7 @@ fn apply_one_hero_event_step(
     event_id: ObjectId,
     step: &HeroEventApplyStep,
     events: &mut Vec<crate::types::events::GameEvent>,
-) {
+) -> Option<crate::types::identifiers::DamageDeliveryOwnerId> {
     match step {
         HeroEventApplyStep::Sacrifice { hero, card } => {
             let _ = crate::game::sacrifice::sacrifice_permanent(state, *card, *hero, events);
@@ -1793,17 +1795,17 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::life::resolve_gain(state, &ability, events);
         }
         HeroEventApplyStep::Damage { card, amount } => {
-            use crate::game::effects::deal_damage::{apply_damage_to_target, DamageContext};
+            use crate::game::effects::deal_damage::{resolve_internal_damage_step, DamageContext};
             use crate::types::ability::TargetRef;
             if let Some(ctx) = DamageContext::from_source(state, event_id) {
-                let _ = apply_damage_to_target(
+                return resolve_internal_damage_step(
                     state,
-                    &ctx,
+                    ctx,
                     TargetRef::Object(*card),
                     *amount,
-                    false,
                     events,
-                );
+                )
+                .expect("a Hero Event damage step has a valid owned continuation");
             }
         }
         HeroEventApplyStep::ZoneMove { card, dest } => {
@@ -1816,12 +1818,12 @@ fn apply_one_hero_event_step(
             let Some(from) = state.objects.get(card).map(|o| o.zone) else {
                 // Built from live objects; a missing card means an earlier
                 // step consumed it — nothing to move.
-                return;
+                return None;
             };
             if from == *dest {
                 // Already there: a same-zone "move" is a non-event — no
                 // prompt, no delivery.
-                return;
+                return None;
             }
             match execute_zone_move(
                 state,
@@ -1956,6 +1958,7 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::bounce::resolve(state, &ability, events);
         }
     }
+    None
 }
 
 /// Resume a hero-event batch parked by a nested replacement prompt, through
@@ -1965,9 +1968,43 @@ pub(crate) fn drain_pending_hero_event(
     state: &mut GameState,
     events: &mut Vec<crate::types::events::GameEvent>,
 ) -> HeroEventDrainOutcome {
-    let Some(pending) = state.pending_hero_event.take() else {
+    let Some(mut pending) = state.pending_hero_event.take() else {
         return HeroEventDrainOutcome::Idle;
     };
+    if let Some(owner) = pending.damage_owner {
+        use crate::game::effects::{
+            deal_damage::resolve_resume_damage_batch, resume_damage_delivery,
+        };
+        let owned = state
+            .active_ability_continuation()
+            .is_some_and(|continuation| {
+                continuation.chain.context.damage_delivery_owner == Some(owner)
+                    && matches!(
+                        continuation.chain.effect,
+                        crate::types::ability::Effect::ResumeDamageBatch { .. }
+                    )
+            });
+        if !owned {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        let Ok(Some(frame)) = state.take_active_ability_continuation() else {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        };
+        if resume_damage_delivery(state, Some(owner), |state| {
+            resolve_resume_damage_batch(state, &frame.pending.chain, events)
+        })
+        .is_err()
+        {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::PausedForReplacement;
+        }
+        pending.damage_owner = None;
+    }
     match apply_hero_event_steps(
         state,
         pending.horde,

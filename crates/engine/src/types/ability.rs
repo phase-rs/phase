@@ -1994,6 +1994,14 @@ pub enum DamageGuardReading {
     Fails,
 }
 
+/// CR 400.7 + CR 608.2h: the named source of a damage portion, read at proposal time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedDamageSource {
+    pub snapshot: DamageContextSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// CR 616.1 + CR 101.4: a damage portion's replacement choice that a redirect handed to a player
 /// later in APNAP order than another outstanding choice of the same batch. The batch asks it once
 /// every earlier player's outstanding choice is answered. The event keeps the replacements
@@ -2016,6 +2024,32 @@ pub struct DeferredDamageChoice {
     /// portion from spending a shield the choice could still pick.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ReplacementId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<NamedDamageSource>,
+    #[serde(default)]
+    pub depth: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_choice_tail: Option<crate::types::game_state::ReplacementAutoChoiceTail>,
+}
+
+/// CR 120.3f + CR 702.15e: one simultaneous life gain for one source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitLifelinkSource {
+    pub source: ObjectId,
+    pub incarnation: Option<u64>,
+    pub controller: PlayerId,
+    pub delivered: u32,
+}
+
+/// CR 101.4 + CR 616.1: lifelink results already offered or still owed by a
+/// noncombat damage batch whose replacements produced multiple portions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitLifelinkResults {
+    pub remaining: Vec<SplitLifelinkSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting: Option<SplitLifelinkSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged: Vec<crate::types::game_state::PendingLifelinkGain>,
 }
 
 /// CR 616.1 + CR 615.5: a parked two-phase damage batch's outstanding work besides its
@@ -2045,6 +2079,26 @@ pub struct ParkedDamageBatch {
     /// many pauses it spans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prevention_tally: Vec<crate::types::game_state::PreventedDamageEntry>,
+    /// Damage moved from the per-event resolver keeps its prevention attribution.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prevention_uses_dealer: bool,
+    /// CR 616.1: context of the exact portion whose answer this batch awaits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaited_context: Option<NamedDamageSource>,
+    /// CR 120.4b: the owner had live capped redirection when it opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped_owner: bool,
+    /// CR 702.15e: whether the damage event gained another portion during replacement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_occurred: bool,
+    /// CR 120.4a: the owner already partitioned its intrinsic excess, if any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub excess_prepared: bool,
+    /// An internal damage step has no original ability instruction to complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal_step: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifelink: Option<SplitLifelinkResults>,
 }
 
 /// CR 104.3e + CR 104.3f + CR 104.4a: the effect-stated wins and losses of one simultaneous
@@ -2071,6 +2125,14 @@ pub struct SplitDamagePortion {
     pub is_combat: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<AppliedReplacementKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<NamedDamageSource>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_gated: bool,
 }
 
 fn is_zero_i32(value: &i32) -> bool {

@@ -19808,13 +19808,28 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
     }
     if let Some(pending) = &state.pending_replacement {
         if let Some(owner) = pending.damage_delivery_owner {
-            if !matches!(
-                pending.proposed,
+            let owned = match pending.proposed {
                 ProposedEvent::Damage {
-                    is_combat: false,
-                    ..
-                }
-            ) {
+                    is_combat: false, ..
+                } => true,
+                ProposedEvent::LifeGain { player_id, .. } => state
+                    .resolution_stack
+                    .ability_continuations()
+                    .map(|pending| pending.chain.as_ref())
+                    .any(|chain| {
+                        chain.context.damage_delivery_owner == Some(owner)
+                            && matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+                            && chain
+                                .context
+                                .parked_damage_batch
+                                .as_ref()
+                                .and_then(|parked| parked.lifelink.as_ref())
+                                .and_then(|lifelink| lifelink.awaiting)
+                                .is_some_and(|gain| gain.controller == player_id)
+                    }),
+                _ => false,
+            };
+            if !owned {
                 return Err("unrelated replacement carries a damage-delivery owner".into());
             }
             owners.active(owner)?;
@@ -24627,6 +24642,9 @@ pub struct PendingHeroEvent {
     /// as a single simultaneous batch (CR 101.4 / CR 603.10a).
     #[serde(default)]
     pub departure_carry: HeroEventDepartureCarry,
+    /// CR 608.2c: a damage step must finish its owned split before the next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_owner: Option<DamageDeliveryOwnerId>,
 }
 
 /// Battlefield-departure cohort carried across one hero-Event instruction's
@@ -27833,7 +27851,22 @@ pub struct PendingLifelinkGain {
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
 /// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
 /// same data takes once the batch is parked or drained.
-pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), i32>;
+pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreventedDamage {
+    pub amount: i32,
+    pub damage_source: Option<ObjectId>,
+}
+
+impl PreventedDamage {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.amount += other.amount;
+        if self.damage_source != other.damage_source {
+            self.damage_source = None;
+        }
+    }
+}
 
 /// CR 510.2 + CR 615.13 + CR 120.3: one simultaneous combat-damage batch's
 /// prevented amount, per shield AND per RECIPIENT.
@@ -27857,6 +27890,10 @@ pub struct PreventedDamageEntry {
     /// filter.
     pub recipient: TargetRef,
     pub amount: i32,
+    /// The common dealer of the prevented damage, if known. Older saves
+    /// and applications covering different sources use the shield's host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_source: Option<ObjectId>,
 }
 
 /// CR 510.2 + CR 616.1: one combat-damage assignment still owed after a
@@ -35074,7 +35111,7 @@ declare_game_state! {
     /// test fails with "missing expected owner". The alias exists only where
     /// clippy's `type_complexity` lint demands one — `replace_combat_damage_batch`'s
     /// return type.
-    pub combat_prevention_tally: Option<HashMap<(AppliedReplacementKey, TargetRef), i32>>,
+    pub combat_prevention_tally: Option<HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>>,
     /// CR 510.2 + CR 700.1 + CR 615.8 + CR 611.3a: what one simultaneous damage batch has
     /// settled. Only this ledger is suspended during independent follow-ups, then restored
     /// before the next portion; the prevention tally remains active. Restored to its prior
@@ -39214,7 +39251,7 @@ pub(crate) struct DamageBatchLedger {
     /// CR 614.9 + CR 120.4b: portions a capped redirect split off while the batch settles its
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
-    pub(crate) split_portions: Vec<crate::types::ability::SplitDamagePortion>,
+    pub(crate) split_portions: Option<Vec<crate::types::ability::SplitDamagePortion>>,
 }
 
 /// Who owns a player-counter or energy change (on its own or nested under a
@@ -56935,6 +56972,7 @@ mod tests {
                 // silently replaced it would still deserialize.
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
+                damage_source: None,
             }],
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
@@ -57008,6 +57046,7 @@ mod tests {
                 },
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
+                damage_source: None,
             }],
             "the prevention tally round-trips as a Vec — an enum key is not a JSON map key — \
              and CR 120.3's recipient round-trips WITH it, so a parked batch resumes naming \

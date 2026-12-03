@@ -18,7 +18,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -27,6 +27,9 @@ use engine::types::zones::Zone;
 
 const HARMS_WAY: &str = "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.";
 const LIGHTNING_STRIKE: &str = "Lightning Strike deals 3 damage to any target.";
+const JADE_MONOLITH: &str = "{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead.";
+const SHIELDED_PASSAGE: &str =
+    "Prevent all damage that would be dealt to target creature this turn.";
 const ZHALFIRIN_CRUSADER: &str = "Flanking (Whenever a creature without flanking blocks this creature, the blocking creature gets -1/-1 until end of turn.)\n{1}{W}: The next 1 damage that would be dealt to this creature this turn is dealt to any target instead.";
 const NOMADS_EN_KOR: &str = "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.";
 
@@ -437,6 +440,629 @@ fn install_harms_way(
     choose_source(runner, &wait, source);
 }
 
+fn partial_redirect_fixture() -> (GameScenario, ObjectId, ObjectId, [ObjectId; 2]) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    scenario.with_library_top(P0, &["P0 draw"]);
+    scenario.with_library_top(P1, &["P1 draw"]);
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 5).id();
+    let passages = std::array::from_fn(|_| {
+        scenario
+            .add_spell_to_hand_from_oracle(P1, "Shielded Passage", true, SHIELDED_PASSAGE)
+            .id()
+    });
+    (scenario, harms_way, wall, passages)
+}
+
+fn shield_redirect_recipient(runner: &mut GameRunner, wall: ObjectId, passages: [ObjectId; 2]) {
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    for passage in passages {
+        let outcome = runner.cast(passage).target_objects(&[wall]).resolve();
+        assert_eq!(outcome.zone_of(passage), Zone::Graveyard);
+    }
+}
+
+fn answer_partial_redirect(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    wall: ObjectId,
+    life_before: i32,
+    is_combat: bool,
+) {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the redirected damage must ask P1 to order the two shields, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    // Shielded Passage is hosted on its protected creature.
+    let prevention_host = candidates[1].source_id;
+    assert_eq!(prevention_host, wall);
+    assert_eq!(
+        runner.life(P0),
+        life_before,
+        "the remainder is still pending"
+    );
+    assert_eq!(damage_marked(runner, wall), 0);
+
+    let result = runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("P1 chooses the second Shielded Passage");
+    assert_eq!(runner.life(P0), life_before - 1);
+    assert_eq!(damage_marked(runner, wall), 0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+    let prevention_source = if is_combat { prevention_host } else { source };
+    assert!(result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::DamagePrevented {
+            source_id,
+            target: TargetRef::Object(id),
+            amount: 2,
+        } if *source_id == prevention_source && *id == wall
+    )));
+    assert!(result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Player(P0),
+            amount: 1,
+            is_combat: combat,
+            ..
+        } if *source_id == source && *combat == is_combat
+    )));
+}
+
+/// CR 614.9 + CR 616.1f: the redirected part has a new affected player,
+/// who chooses a shield before either portion is dealt (#10426).
+#[test]
+fn partial_redirect_preserves_the_spell_recipients_replacement_choice() {
+    let (mut scenario, harms_way, wall, passages) = partial_redirect_fixture();
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Strike", true, LIGHTNING_STRIKE)
+        .id();
+    let mut runner = scenario.build();
+    shield_redirect_recipient(&mut runner, wall, passages);
+    let life_before = runner.life(P0);
+
+    let mut strike_commit = runner.cast(strike).target_player(P0).commit();
+    strike_commit.act(GameAction::PassPriority).unwrap();
+    let response = strike_commit
+        .cast(harms_way)
+        .target_objects(&[wall])
+        .resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = response.final_waiting_for()
+    else {
+        panic!("Harm's Way must offer the stacked Lightning Strike");
+    };
+    assert_eq!(*player, P0);
+    assert!(options.contains(&strike));
+    strike_commit
+        .act(GameAction::ChooseDamageSource { source: strike })
+        .unwrap();
+    strike_commit.resolve();
+
+    answer_partial_redirect(&mut runner, strike, wall, life_before, false);
+    assert_eq!(runner.state().objects[&strike].zone, Zone::Graveyard);
+}
+
+/// CR 510.2 + CR 616.1f: the combat split and P1's ordering choice survive
+/// save and load during the combat damage step (#10426).
+#[test]
+fn partial_redirect_preserves_the_combat_recipients_replacement_choice_after_load() {
+    let (mut scenario, harms_way, wall, passages) = partial_redirect_fixture();
+    let attacker = scenario.add_creature(P1, "Attacker", 3, 3).id();
+    let mut runner = scenario.build();
+    shield_redirect_recipient(&mut runner, wall, passages);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .unwrap();
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.pass_both_players();
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ) {
+        runner.declare_blockers(&[]).unwrap();
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    install_harms_way(&mut runner, harms_way, TargetRef::Object(wall), attacker);
+    let life_before = runner.life(P0);
+    runner.combat_damage();
+
+    let saved =
+        serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
+    let mut runner = GameRunner::from_state(restored.into_game_state().unwrap());
+    answer_partial_redirect(&mut runner, attacker, wall, life_before, true);
+}
+
+const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
+const LEYLINE_OF_HOPE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf you would gain life, you gain that much life plus 1 instead.\nAs long as you have at least 7 life more than your starting life total, creatures you control get +2/+2.";
+const RHOX_FAITHMENDER: &str = "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nIf you would gain life, you gain twice that much life instead.";
+
+fn choose_real_gain(runner: &mut GameRunner, player: PlayerId, first: ObjectId) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice {
+        player: chooser,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a lifelink result choice for {player:?}, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*chooser, player);
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        matches!(runner.state().pending_replacement.as_ref().map(|pending| &pending.proposed),
+        Some(engine::types::proposed_event::ProposedEvent::LifeGain { player_id, .. }) if *player_id == player)
+    );
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == first)
+        .expect("the requested printed gain replacement is offered");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .unwrap()
+        .events
+}
+
+/// CR 101.4 + CR 616.1 + CR 702.15e: both fighters' gains consult in
+/// player order, even though only the first fighter's hit was split.
+#[test]
+fn partial_redirect_fight_stages_all_lifelink_gains_in_player_order() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nighthawk = scenario
+        .add_creature(P0, "Vampire Nighthawk", 2, 3)
+        .from_oracle_text_with_keywords(
+            &["Flying", "Deathtouch", "Lifelink"],
+            "Flying\nDeathtouch\nLifelink",
+        )
+        .id();
+    let chaplain = scenario
+        .add_creature(P1, "Daybreak Chaplain", 1, 3)
+        .from_oracle_text_with_keywords(&["Lifelink"], "Lifelink")
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 7).id();
+    let prey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let doublers = [P0, P1].map(|player| {
+        scenario.add_enchantment_from_oracle(player, "Leyline of Hope", LEYLINE_OF_HOPE);
+        scenario
+            .add_creature(player, "Rhox Faithmender", 1, 5)
+            .from_oracle_text_with_keywords(&["Lifelink"], RHOX_FAITHMENDER)
+            .id()
+    });
+    let mut runner = scenario.build();
+    runner.cast(growth).target_object(nighthawk).resolve();
+    let mut pending = runner
+        .cast(prey)
+        .target_objects(&[nighthawk, chaplain])
+        .commit();
+    pending.act(GameAction::PassPriority).unwrap();
+    let answer = pending.cast(harms_way).target_object(wall).resolve();
+    assert!(
+        matches!(answer.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == P1 && options.contains(&nighthawk))
+    );
+    pending
+        .act(GameAction::ChooseDamageSource { source: nighthawk })
+        .unwrap();
+    pending.resolve();
+
+    let mut events = choose_real_gain(&mut runner, P0, doublers[0]);
+    assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
+    let saved =
+        serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
+    let mut runner = GameRunner::from_state(restored.into_game_state().unwrap());
+    events.extend(choose_real_gain(&mut runner, P1, doublers[1]));
+    assert_eq!((runner.life(P0), runner.life(P1)), (31, 23));
+    let gains: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id, amount, ..
+            } if *amount > 0 => Some((*player_id, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gains, [(P0, 11), (P1, 3)]);
+    assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
+    let from_fighter: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|record| record.source_id == nighthawk)
+        .map(|record| record.amount)
+        .collect();
+    assert_eq!(from_fighter.iter().sum::<u32>(), 5);
+    assert_eq!(from_fighter.len(), 2);
+}
+
+const RAM_THROUGH: &str = "Target creature you control deals damage equal to its power to target creature you don't control. If the creature you control has trample, excess damage is dealt to that creature's controller instead.";
+const WARHAMMER: &str = "Equipped creature gets +3/+0 and has trample and lifelink.\nEquip {3}";
+const PARIAH: &str = "Enchant creature\nAll damage that would be dealt to you is dealt to enchanted creature instead.";
+const PHIAL: &str = "If you would draw a card while you have no cards in hand, draw two cards instead.\nIf you would gain life while you have 5 or less life, you gain twice that much life instead.\n{T}: Add one mana of any color.";
+const CONSTRICTOR: &str = "If one or more counters would be put on an artifact or creature you control, that many plus one of each of those kinds of counters are put on that permanent instead.\nIf you would get one or more counters, you get that many plus one of each of those kinds of counters instead.";
+const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
+
+fn reload_redirect(runner: &GameRunner) -> GameRunner {
+    let encoded =
+        serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let decoded: PersistedGameState = serde_json::from_str(&encoded).unwrap();
+    GameRunner::from_state(decoded.into_game_state().unwrap())
+}
+
+/// CR 120.4b–d + CR 616.1: replacement of the excess finishes before any
+/// results are consulted. One life gain reads the amount surviving both splits.
+#[test]
+fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
+    use engine::game::effects::attach::attach_to;
+    use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 5);
+    let elf = scenario.add_creature(P0, "Glistener Elf", 1, 1)
+        .from_oracle_text_with_keywords(&["Infect"], "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)").id();
+    let hammer = scenario
+        .add_artifact_from_oracle(P0, "Loxodon Warhammer", WARHAMMER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let phial = scenario
+        .add_artifact_from_oracle(P0, "Phial of Galadriel", PHIAL)
+        .id();
+    scenario.add_enchantment_from_oracle(P0, "Leyline of Hope", LEYLINE_OF_HOPE);
+    let sturdy = scenario.add_creature(P0, "Sturdy", 0, 8).id();
+    let primary = scenario.add_creature(P1, "Primary", 1, 1).id();
+    let nomads = scenario
+        .add_creature(P1, "Nomads en-Kor", 1, 1)
+        .from_oracle_text(NOMADS_EN_KOR)
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 7).id();
+    let pariah = scenario
+        .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let doubler = scenario
+        .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+        .id();
+    scenario
+        .add_creature(P1, "Winding Constrictor", 2, 3)
+        .from_oracle_text(CONSTRICTOR);
+    let jade = scenario
+        .add_artifact_from_oracle(P0, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let pass = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shielded Passage", true, SHIELDED_PASSAGE)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let ram = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ram Through", true, RAM_THROUGH)
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Giant Growth",
+            true,
+            "Target creature gets +3/+3 until end of turn.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), hammer, elf);
+    attach_to(runner.state_mut(), pariah, nomads);
+    assert!(runner.state().objects[&elf].attachments.contains(&hammer));
+    assert!(runner.state().objects[&nomads]
+        .attachments
+        .contains(&pariah));
+    runner.cast(growth).target_object(elf).resolve();
+    assert_eq!(runner.state().objects[&elf].power, Some(7));
+    assert!(runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])
+        )
+        .is_some());
+    let jade_cast = runner.activate(jade, 0).target_object(wall).resolve();
+    choose_source(&mut runner, jade_cast.final_waiting_for(), elf);
+
+    let give_defender_priority = |runner: &mut GameRunner| {
+        assert!(runner.state().stack.is_empty());
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    };
+    give_defender_priority(&mut runner);
+    runner.cast(pass).target_object(wall).resolve();
+    give_defender_priority(&mut runner);
+    runner.activate(nomads, 0).target_object(wall).resolve();
+    give_defender_priority(&mut runner);
+    let response = runner.cast(harms_way).target_object(sturdy).resolve();
+    assert!(
+        matches!(response.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == P1 && options.contains(&elf))
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: elf })
+        .unwrap();
+    runner.cast(ram).target_objects(&[elf, primary]).resolve();
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a choice at the redirected excess, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        matches!(runner.state().pending_replacement.as_ref().map(|pending| &pending.proposed),
+        Some(ProposedEvent::Damage { source_id, target: TargetRef::Object(object), amount: 1, .. })
+            if *source_id == elf && *object == wall)
+    );
+    assert_eq!(runner.life(P0), 5);
+    assert!(runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .all(|record| record.source_id != elf));
+    let jade_index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "One-shot damage replacement")
+        .unwrap();
+    let passage_index = 1 - jade_index;
+    let incarnation = runner.state().objects[&elf].incarnation;
+    for (index, extra, gain) in [(jade_index, true, 15), (passage_index, false, 13)] {
+        let mut branch = reload_redirect(&runner);
+        branch.act(GameAction::ChooseReplacement { index }).unwrap();
+        assert_eq!(branch.life(P0), 5);
+        assert!(branch
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .all(|record| record.source_id != elf || record.target == TargetRef::Object(sturdy)));
+        let mut branch = reload_redirect(&branch);
+        let mut events = choose_real_gain(&mut branch, P0, phial);
+        let mut counters = Vec::new();
+        for _ in 0..2 {
+            let WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } = &branch.state().waiting_for
+            else {
+                panic!(
+                    "expected a P1 damage-result choice, got {:?}",
+                    branch.state().waiting_for
+                );
+            };
+            assert_eq!(*player, P1);
+            let pending = branch.state().pending_replacement.as_ref().unwrap();
+            let ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object { object_id, .. },
+                ..
+            } = &pending.proposed
+            else {
+                panic!(
+                    "expected a creature damage result, got {:?}",
+                    pending.proposed
+                );
+            };
+            counters.push(*object_id);
+            let index = candidates
+                .iter()
+                .position(|candidate| candidate.source_id == doubler)
+                .unwrap();
+            events.extend(
+                branch
+                    .act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            );
+        }
+        assert_eq!(counters, [primary, nomads]);
+        assert_eq!(branch.life(P0), 5 + gain);
+        let gains: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id, amount, ..
+                } if *player_id == P0 && *amount > 0 => Some(*amount),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gains, [gain]);
+        let prevented_damage: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    source_id,
+                    target: TargetRef::Object(object),
+                    amount,
+                } if *object == wall => Some((*source_id, *amount)),
+                _ => None,
+            })
+            .collect();
+        if extra {
+            assert!(prevented_damage.is_empty());
+        } else {
+            assert_eq!(prevented_damage, [(elf, 1)]);
+        }
+        assert_eq!(branch.state().objects[&ram].zone, Zone::Graveyard);
+        assert!(matches!(
+            branch.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let mut records: Vec<_> = branch
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|record| record.source_id == elf)
+            .collect();
+        assert!(records
+            .iter()
+            .all(|record| record.source_incarnation == Some(incarnation)));
+        let expected = [
+            (TargetRef::Object(sturdy), 2),
+            (TargetRef::Object(primary), 1),
+            (TargetRef::Object(nomads), 3),
+        ];
+        for (target, amount) in expected {
+            let index = records
+                .iter()
+                .position(|record| record.target == target && record.amount == amount)
+                .unwrap();
+            if target == TargetRef::Object(primary) {
+                assert_eq!(records[index].excess, 0);
+            }
+            records.remove(index);
+        }
+        if extra {
+            assert_eq!(records.len(), 1);
+            assert_eq!(
+                (records[0].target.clone(), records[0].amount),
+                (TargetRef::Player(P0), 1)
+            );
+        } else {
+            assert!(records.is_empty());
+        }
+    }
+}
+
+/// CR 120.4a + CR 614.9: a capped part returning to its own target counts
+/// toward lethal once. Returning the detached overflow does not partition it again.
+#[test]
+fn partial_redirect_counts_same_target_sibling_toward_intrinsic_excess() {
+    use engine::game::effects::attach::attach_to;
+
+    for return_overflow in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let baloth = scenario.add_creature(P0, "Rumbling Baloth", 4, 4).id();
+        let hammer = scenario
+            .add_artifact_from_oracle(P0, "Loxodon Warhammer", WARHAMMER)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let target = scenario.add_creature(P1, "Five toughness", 0, 5).id();
+        let pariah = return_overflow.then(|| {
+            scenario
+                .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
+                .with_subtypes(vec!["Aura"])
+                .id()
+        });
+        let ram = scenario
+            .add_spell_to_hand_from_oracle(P0, "Ram Through", true, RAM_THROUGH)
+            .id();
+        let mark = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Gut Shot",
+                true,
+                "Gut Shot deals 1 damage to any target.",
+            )
+            .id();
+        let harms_way = scenario
+            .add_spell_to_hand_from_oracle(P1, "Harm's Way", true, HARMS_WAY)
+            .id();
+        let mut runner = scenario.build();
+        attach_to(runner.state_mut(), hammer, baloth);
+        assert!(runner.state().objects[&baloth]
+            .attachments
+            .contains(&hammer));
+        if let Some(pariah) = pariah {
+            attach_to(runner.state_mut(), pariah, target);
+            assert!(runner.state().objects[&target]
+                .attachments
+                .contains(&pariah));
+        }
+        runner.cast(mark).target_object(target).resolve();
+        assert_eq!(damage_marked(&runner, target), 1);
+        let mut ram_cast = runner.cast(ram).target_objects(&[baloth, target]).commit();
+        ram_cast.act(GameAction::PassPriority).unwrap();
+        let shield = ram_cast.cast(harms_way).target_object(target).resolve();
+        assert!(
+            matches!(shield.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+            if *player == P1 && options.contains(&baloth))
+        );
+        ram_cast
+            .act(GameAction::ChooseDamageSource { source: baloth })
+            .unwrap();
+        let outcome = ram_cast.resolve();
+        let records = outcome
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .filter(|record| record.source_id == baloth)
+            .map(|record| (record.target.clone(), record.amount, record.excess))
+            .collect::<Vec<_>>();
+        let overflow_target = if return_overflow {
+            TargetRef::Object(target)
+        } else {
+            TargetRef::Player(P1)
+        };
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records
+                .iter()
+                .filter(
+                    |(recipient, amount, excess)| *recipient == TargetRef::Object(target)
+                        && *amount == 2
+                        && *excess == 0
+                )
+                .count(),
+            2
+        );
+        assert!(records
+            .iter()
+            .any(|(recipient, amount, _)| *recipient == overflow_target && *amount == 3));
+        let gains = outcome
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id, amount, ..
+                } if *player_id == P0 && *amount > 0 => Some(*amount),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(gains, [7]);
+        assert_eq!(outcome.life_delta(P1), if return_overflow { 0 } else { -3 });
+    }
+}
+
 /// T4 — the "next 2 damage" budget depletes across events: 1 of 1, then 1 of 3,
 /// then the shield is spent.
 #[test]
@@ -603,6 +1229,94 @@ fn crusader_fixture() -> (GameRunner, ObjectId, [ObjectId; 4]) {
     (runner, crusader, [land, artifact, bear, walker])
 }
 
+/// CR 614.9 + CR 616.1f: a finite shield hosted by an activated ability also
+/// leaves the new recipient's controller a choice. Jade Monolith sends the
+/// redirected point to its controller while two points remain on the Crusader.
+#[test]
+fn partial_redirect_preserves_the_activated_shields_replacement_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let crusader = {
+        let mut builder = scenario.add_creature(P0, "Zhalfirin Crusader", 2, 2);
+        builder.from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER);
+        builder.id()
+    };
+    let jade = scenario
+        .add_artifact_from_oracle(P0, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 5).id();
+    let passage = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shielded Passage", true, SHIELDED_PASSAGE)
+        .id();
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Strike", true, LIGHTNING_STRIKE)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(passage).target_object(wall).resolve();
+    add_white_mana(&mut runner);
+    runner.activate(crusader, 0).target_object(wall).resolve();
+    assert!(runner.state().objects[&crusader]
+        .replacement_definitions
+        .iter_all()
+        .any(|definition| {
+            matches!(
+                definition.shield_kind,
+                engine::types::ability::ShieldKind::Redirection {
+                    amount: engine::types::ability::PreventionAmount::Next(1),
+                    ..
+                }
+            )
+        }));
+    assert!(runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])
+        )
+        .is_some());
+
+    let life_before = runner.life(P0);
+    let _ = runner.cast(strike).target_object(crusader).commit();
+    let response = runner.activate(jade, 0).target_object(wall).resolve();
+    choose_source(&mut runner, response.final_waiting_for(), strike);
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("the Crusader's redirected damage must ask P1 to order Jade and Passage");
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(damage_marked(&runner, crusader), 0);
+    assert_eq!(runner.life(P0), life_before);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "One-shot damage replacement")
+        .expect("P1 is offered Jade Monolith's replacement");
+    let result = runner.act(GameAction::ChooseReplacement { index }).unwrap();
+
+    assert_eq!(runner.life(P0), life_before - 1);
+    assert_eq!(damage_marked(&runner, wall), 0);
+    assert_eq!(runner.state().objects[&crusader].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&strike].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Object(id),
+            amount: 2,
+            ..
+        } if *source_id == strike && *id == crusader
+    )));
+}
+
 /// T8 — Zhalfirin Crusader (U4) through activation: its "any target" recipient
 /// slot offers the CR 115.4 domain only, and choosing a player moves 1 of the
 /// next damage dealt to the Crusader to that player.
@@ -720,4 +1434,308 @@ fn harms_way_routes_to_a_spell_redirection_not_a_static_stub() {
         "no static replacement stub claims the line: {:?}",
         parsed.replacements
     );
+}
+
+const MENDING_HANDS: &str =
+    "Prevent the next 4 damage that would be dealt to any target this turn.";
+const SAFE_PASSAGE: &str =
+    "Prevent all damage that would be dealt to you and creatures you control this turn.";
+
+fn assert_redirect_damage_choice(
+    runner: &GameRunner,
+    chooser: PlayerId,
+    dealer: ObjectId,
+    incarnation: u64,
+    recipient: TargetRef,
+    amount: u32,
+) {
+    use engine::types::proposed_event::ProposedEvent;
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player, candidate_count: 2, .. } if player == chooser
+        ),
+        "expected {chooser:?} to order damage replacements, got {:?}",
+        runner.state().waiting_for
+    );
+    let proposed = &runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .expect("the prompt owns a damage proposal")
+        .proposed;
+    assert!(
+        matches!(proposed, ProposedEvent::Damage {
+        source_id, source_incarnation: Some(pin), target, amount: proposed_amount, ..
+    } if *source_id == dealer && *pin == incarnation && *target == recipient && *proposed_amount == amount),
+        "unexpected parked damage at {recipient:?}: {proposed:?}"
+    );
+}
+
+/// CR 101.4 + CR 510.2 + CR 616.1: while P2's choice is parked, probing the
+/// unstarted P3 leg must discover that its capped share actually asks P1.
+#[test]
+fn partial_redirect_combat_finds_earlier_chooser_while_later_choice_is_parked() {
+    use engine::types::game_state::PendingCombatLegProgress;
+    use engine::types::proposed_event::ProposedEvent;
+
+    const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
+    let mut scenario = GameScenario::new_n_player(4, 0);
+    scenario.at_phase(Phase::PreCombatMain);
+    let hits_p2 = scenario.add_creature(P0, "First attacker", 3, 3).id();
+    let hits_p3 = scenario.add_creature(P0, "Second attacker", 3, 3).id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 5).id();
+    let passages = [0, 1].map(|_| {
+        scenario
+            .add_spell_to_hand_from_oracle(P1, "Shielded Passage", true, SHIELDED_PASSAGE)
+            .id()
+    });
+    let hands = scenario
+        .add_spell_to_hand_from_oracle(P2, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let safe = scenario
+        .add_spell_to_hand_from_oracle(P2, "Safe Passage", true, SAFE_PASSAGE)
+        .id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P3, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let mut runner = scenario.build();
+    // Set up the pre-combat priority windows. Every shield is installed by
+    // casting and resolving its real spell, without injecting a replacement.
+    let give_priority = |runner: &mut GameRunner, player| {
+        assert!(runner.state().stack.is_empty());
+        runner.state_mut().priority_player = player;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    };
+    for passage in passages {
+        give_priority(&mut runner, P1);
+        assert_eq!(
+            runner
+                .cast(passage)
+                .target_object(wall)
+                .resolve()
+                .zone_of(passage),
+            Zone::Graveyard
+        );
+    }
+    give_priority(&mut runner, P2);
+    assert_eq!(
+        runner
+            .cast(hands)
+            .target_player(P2)
+            .resolve()
+            .zone_of(hands),
+        Zone::Graveyard
+    );
+    give_priority(&mut runner, P2);
+    assert_eq!(runner.cast(safe).resolve().zone_of(safe), Zone::Graveyard);
+    give_priority(&mut runner, P3);
+    let cast = runner.cast(harms_way).target_object(wall).resolve();
+    assert!(
+        matches!(cast.final_waiting_for(), WaitingFor::DamageSourceChoice { player, options, .. }
+        if *player == P3 && options.contains(&hits_p3))
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: hits_p3 })
+        .unwrap();
+
+    let pins = [hits_p2, hits_p3].map(|attacker| runner.state().objects[&attacker].incarnation);
+    let lives = [P2, P3].map(|player| runner.life(player));
+    let mut declared = false;
+    for _ in 0..96 {
+        match runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => break,
+            WaitingFor::DeclareAttackers { player: P0, .. } => {
+                assert!(!declared);
+                declared = true;
+                runner
+                    .declare_attackers(&[
+                        (hits_p2, AttackTarget::Player(P2)),
+                        (hits_p3, AttackTarget::Player(P3)),
+                    ])
+                    .unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            ref other => panic!("unexpected combat prompt before the split: {other:?}"),
+        }
+    }
+    assert!(declared);
+    assert_redirect_damage_choice(&runner, P1, hits_p3, pins[1], TargetRef::Object(wall), 2);
+    let parked = runner
+        .state()
+        .pending_combat_lifelink
+        .as_ref()
+        .and_then(|batch| batch.replacement.as_ref())
+        .expect("combat is parked in replacement");
+    assert!(
+        parked.resolved.iter().any(|leg| matches!(
+            leg,
+            PendingCombatLegProgress::AwaitingChoice { chooser: P2, parked: Some(choice) }
+                if matches!(choice.pending.proposed, ProposedEvent::Damage {
+                    source_id, target: TargetRef::Player(P2), amount: 3, ..
+                } if source_id == hits_p2)
+        )),
+        "P2's real outstanding choice must already be parked behind P1"
+    );
+    assert_eq!([P2, P3].map(|player| runner.life(player)), lives);
+    assert_eq!(damage_marked(&runner, wall), 0);
+
+    let mut runner = reload_redirect(&runner);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_redirect_damage_choice(&runner, P2, hits_p2, pins[0], TargetRef::Player(P2), 3);
+    assert_eq!([P2, P3].map(|player| runner.life(player)), lives);
+    let outcome = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_eq!([runner.life(P2), runner.life(P3)], [lives[0], lives[1] - 1]);
+    assert_eq!(damage_marked(&runner, wall), 0);
+    let dealt: Vec<_> = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                source_incarnation,
+                target,
+                amount,
+                is_combat: true,
+                ..
+            } => Some((*source_id, *source_incarnation, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dealt, [(hits_p3, Some(pins[1]), TargetRef::Player(P3), 1)]);
+}
+
+/// CR 614.9 + CR 616.1f: the redirected share asks its new affected player
+/// again, keeping the original source and the owed remainder through both saves.
+#[test]
+fn partial_redirect_reopens_order_at_changed_recipient_after_load() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let crusader = scenario
+        .add_creature(P0, "Zhalfirin Crusader", 2, 2)
+        .from_oracle_text_with_keywords(&["Flanking"], ZHALFIRIN_CRUSADER)
+        .id();
+    let jade = scenario
+        .add_artifact_from_oracle(P0, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let wall = scenario.add_creature(P1, "Wall", 0, 5).id();
+    let passage = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shielded Passage", true, SHIELDED_PASSAGE)
+        .id();
+    let player_shields = [0, 1].map(|_| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+            .id()
+    });
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Strike", true, LIGHTNING_STRIKE)
+        .id();
+    let mut runner = scenario.build();
+    for hands in player_shields {
+        assert_eq!(
+            runner
+                .cast(hands)
+                .target_player(P0)
+                .resolve()
+                .zone_of(hands),
+            Zone::Graveyard
+        );
+    }
+    assert_eq!(
+        runner
+            .cast(passage)
+            .target_object(wall)
+            .resolve()
+            .zone_of(passage),
+        Zone::Graveyard
+    );
+    add_white_mana(&mut runner);
+    runner.activate(crusader, 0).target_object(wall).resolve();
+    assert!(runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        )
+        .is_some());
+    let life_before = runner.life(P0);
+    let _ = runner.cast(strike).target_object(crusader).commit();
+    let pin = runner.state().objects[&strike].incarnation;
+    let response = runner.activate(jade, 0).target_object(wall).resolve();
+    choose_source(&mut runner, response.final_waiting_for(), strike);
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_redirect_damage_choice(&runner, P1, strike, pin, TargetRef::Object(wall), 1);
+
+    let mut runner = reload_redirect(&runner);
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("loading must restore P1's first replacement choice");
+    };
+    let jade_index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "One-shot damage replacement")
+        .expect("Jade Monolith competes with the creature's Shielded Passage");
+    let first = runner
+        .act(GameAction::ChooseReplacement { index: jade_index })
+        .unwrap();
+    assert_redirect_damage_choice(&runner, P0, strike, pin, TargetRef::Player(P0), 1);
+    assert!(first
+        .events
+        .iter()
+        .all(|event| !matches!(event, GameEvent::DamageDealt { .. })));
+    assert_eq!(runner.life(P0), life_before);
+    assert_eq!(damage_marked(&runner, crusader), 0);
+    assert_eq!(damage_marked(&runner, wall), 0);
+
+    let mut runner = reload_redirect(&runner);
+    assert_redirect_damage_choice(&runner, P0, strike, pin, TargetRef::Player(P0), 1);
+    let result = runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .unwrap();
+    assert_eq!(runner.life(P0), life_before);
+    assert_eq!(damage_marked(&runner, wall), 0);
+    assert_eq!(runner.state().objects[&crusader].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&strike].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let strikes: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                source_incarnation,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } => Some((*source_id, *source_incarnation, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strikes,
+        [(strike, Some(pin), TargetRef::Object(crusader), 2)]
+    );
+    let prevented: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { target, amount, .. } => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prevented, [(TargetRef::Player(P0), 1)]);
 }

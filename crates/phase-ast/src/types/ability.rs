@@ -23169,6 +23169,11 @@ pub struct ReplacedDamagePortion {
     pub amount: u32,
     #[serde(default)]
     pub is_combat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    /// CR 120.4a: a primary whose intrinsic excess was assigned to its own leg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_excess: Option<u32>,
 }
 
 /// CR 120.1 + CR 120.4b: a portion of a paused two-phase damage batch still to go through
