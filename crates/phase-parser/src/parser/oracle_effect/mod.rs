@@ -11875,16 +11875,6 @@ pub(crate) fn is_for_each_opponent_choose_controlled(lower: &str) -> bool {
     imperative::is_for_each_opponent_choose_controlled(lower)
 }
 
-#[tracing::instrument(level = "debug")]
-/// CR 102.2 + CR 608.2c: Is this clause a per-opponent targeted imperative
-/// ("for each opponent, <imperative> … that player controls")? The two `for
-/// each` repeat peels (the chunk loop and `clause_shell::peel_clause`) consult
-/// it alongside `is_for_each_opponent_choose_controlled` so the opponent
-/// population is not reduced to a bare repeat count.
-pub(crate) fn is_for_each_opponent_target_controlled(text: &str) -> bool {
-    imperative::is_for_each_opponent_target_controlled(text)
-}
-
 /// CR 608.2c: only a proven fresh damage head can authorize its population.
 /// `InheritedTargets` also represents unknown provenance: recursive defaults
 /// withhold parent-target binding. Refusal leaves the pre-existing broad,
@@ -33172,6 +33162,14 @@ fn chain_prior_mass_tap_selection(clauses: &[ClauseIr]) -> Option<TargetFilter> 
         return None;
     };
     Some(target.clone())
+}
+
+/// CR 608.2c: the nearest ungated clause's mass or continuous-grant population,
+/// the antecedent of a following distributive "each of them". A pronoun takes
+/// its nearest antecedent, so an intervening clause blocks the read.
+fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
+    let prev = nearest_ungated_clause(clauses)?;
+    clause_ir_mass_population(prev).or_else(|| clause_ir_continuous_grant_population(prev))
 }
 
 /// CR 611.2a + CR 400.7: An `Otherwise, return it ... and it's a <animation>` else
@@ -56030,11 +56028,6 @@ fn parse_effect_chain_ir_body(
             // controls" is a per-opponent choice, not a repeat count; peeling
             // the prefix would lose the population "that player" refers to.
             || is_for_each_opponent_choose_controlled(&text.to_lowercase())
-            // CR 102.2 + CR 608.2c: "for each opponent, <imperative> … that
-            // player controls" is a per-opponent targeted imperative, not a
-            // repeat count; peeling the prefix would lose the population "that
-            // player" refers to.
-            || is_for_each_opponent_target_controlled(&text.to_lowercase())
             // CR 608.2c: "for each card exiled this way, the player who
             // exiled it may play it" is one per-card grant.
             || is_object_exiler_play_grant(&text.to_lowercase())
@@ -56954,6 +56947,9 @@ fn parse_effect_chain_ir_body(
             chain_prior_mass_population: builder.clauses().iter().rev().find_map(|d| {
                 clause_ir_mass_population(d).or_else(|| clause_ir_continuous_grant_population(d))
             }),
+            // CR 608.2c: the nearest ungated clause's population only, the
+            // antecedent of a distributive "each of them" counter recipient.
+            chain_nearest_mass_population: chain_nearest_mass_population(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore
@@ -64513,8 +64509,9 @@ mod change_targets_stack_object_tests {
 #[cfg(test)]
 mod chain_declared_object_target_tests {
     use super::{
-        chain_declared_object_target, chain_plural_target_antecedent,
-        chain_prior_mass_tap_selection, chain_prior_object_set,
+        chain_declared_object_target, chain_nearest_mass_population,
+        chain_plural_target_antecedent, chain_prior_mass_tap_selection, chain_prior_object_set,
+        clause_ir_mass_population,
     };
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIrBuilder};
@@ -65246,6 +65243,105 @@ mod chain_declared_object_target_tests {
             )
             .push();
         assert_eq!(chain_prior_mass_tap_selection(builder.clauses()), None);
+    }
+
+    /// CR 608.2c: `chain_nearest_mass_population` reads only the NEAREST
+    /// ungated clause, and only a mass or continuous-grant population. (a)/(b)
+    /// are the paired positives; (c) pairs the nearest-only `None` with the
+    /// far-reaching `.rev().find_map` scan that still finds the population.
+    #[test]
+    fn chain_nearest_mass_population_reads_only_the_nearest_clause() {
+        use crate::types::ability::{ContinuousModification, Duration, StaticDefinition};
+        use crate::types::keywords::Keyword;
+
+        let population = creature_filter();
+
+        // (a) [creatures get +2/+2] → the PumpAll population.
+        let mut builder = ClauseIrBuilder::new("creatures get +2/+2 until end of turn");
+        builder
+            .clause(
+                "creatures get +2/+2 until end of turn",
+                parsed_clause(Effect::PumpAll {
+                    power: PtValue::Fixed(2),
+                    toughness: PtValue::Fixed(2),
+                    target: creature_filter(),
+                }),
+                None,
+                emit(),
+            )
+            .push();
+        assert_eq!(
+            chain_nearest_mass_population(builder.clauses()),
+            Some(population.clone()),
+        );
+
+        // (b) [creatures gain deathtouch] → the continuous grant's affected
+        // population.
+        let mut builder = ClauseIrBuilder::new("creatures gain deathtouch until end of turn");
+        builder
+            .clause(
+                "creatures gain deathtouch until end of turn",
+                parsed_clause(Effect::GenericEffect {
+                    static_abilities: vec![StaticDefinition::continuous()
+                        .affected(creature_filter())
+                        .modifications(vec![ContinuousModification::AddKeyword {
+                            keyword: Keyword::Deathtouch,
+                        }])],
+                    duration: Some(Duration::UntilEndOfTurn),
+                    target: None,
+                    end_cost: None,
+                }),
+                None,
+                emit(),
+            )
+            .push();
+        assert_eq!(
+            chain_nearest_mass_population(builder.clauses()),
+            Some(population.clone()),
+        );
+
+        // (c) [tap each creature, draw a card] → None: a nearer clause, while
+        // the far-reaching scan still finds the tap's population.
+        let mut builder = ClauseIrBuilder::new("tap each creature. draw a card");
+        builder
+            .clause(
+                "tap each creature",
+                parsed_clause(mass_tap_state(TapStateChange::Tap)),
+                None,
+                emit(),
+            )
+            .push();
+        builder
+            .clause("draw a card", parsed_clause(draw_a_card()), None, emit())
+            .push();
+        assert_eq!(builder.clauses().len(), 2);
+        assert_eq!(
+            builder
+                .clauses()
+                .iter()
+                .rev()
+                .find_map(clause_ir_mass_population),
+            Some(population.clone()),
+            "reach: the far mass tap is in the chain",
+        );
+        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+
+        // (d) a non-reflexive state gate on the nearest clause → None.
+        let mut builder = ClauseIrBuilder::new("tap each creature");
+        builder
+            .clause(
+                "tap each creature",
+                parsed_clause(mass_tap_state(TapStateChange::Tap)),
+                None,
+                emit(),
+            )
+            .condition(Some(AbilityCondition::IsMonarch))
+            .push();
+        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+
+        // (e) no clause yet → None.
+        let builder = ClauseIrBuilder::new("tap each creature");
+        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
     }
 }
 

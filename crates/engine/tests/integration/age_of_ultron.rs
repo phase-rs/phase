@@ -1,18 +1,23 @@
-//! Age of Ultron chapters I and III through the production Saga pipeline.
+//! Age of Ultron chapters I and III, and Summon: Knights of Round chapter V,
+//! through the production Saga pipeline.
 //!
 //! Chapter I ("For each opponent, destroy up to one target nonartifact
-//! creature that player controls.") is a per-opponent targeted imperative:
-//! each opponent's creature is chosen without targeting any player
-//! (CR 115.10a: an affected opponent is not a target). Before the fix the
-//! chapter parsed as a per-opponent target fanout announcing a companion
-//! player slot per opponent, so a hexproof opponent could not be served at
-//! all. Chapter III ("Artifact creatures you control gain deathtouch until
-//! end of turn. Put a +1/+1 counter on each of them.") binds "each of them"
-//! to the pump's population (CR 608.2c + CR 611.2c).
+//! creature that player controls.") is the per-opponent target fanout: one
+//! optional creature target per opponent, each drawn from that opponent's
+//! creatures. The opponents are affected, not targeted (CR 115.10a), so no
+//! player is offered or becomes a target and player hexproof is irrelevant
+//! (CR 702.11c). These tests pin that behavior.
 //!
-//! All four tests drive the lore-counter chapter triggers (CR 714.2b,
-//! CR 714.3c) on a three-seat table and assert completion boundaries
-//! (`Priority` with an empty stack).
+//! Chapter III ("Artifact creatures you control gain deathtouch until end of
+//! turn. Put a +1/+1 counter on each of them.") binds "each of them" to the
+//! grant's population (CR 608.2c + CR 611.2c). This file also holds the
+//! second member of the "<mass clause>. Put N counters on each of them."
+//! class, Summon: Knights of Round chapter V ("Other creatures you control get
+//! +2/+2 until end of turn. Put an indestructible counter on each of them.").
+//!
+//! Every test drives the lore-counter chapter triggers (CR 714.2b,
+//! CR 714.3c) and asserts the completion boundary (`Priority` with an empty
+//! stack).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::targeting::player_is_legal_target;
@@ -20,9 +25,10 @@ use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -32,6 +38,8 @@ const P2: PlayerId = PlayerId(2);
 // Verbatim Oracle text (MTGJSON). The `\u{2014}` escapes are the printed
 // em-dashes.
 const AGE_OF_ULTRON: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} For each opponent, destroy up to one target nonartifact creature that player controls.\nII \u{2014} For each opponent, you create a 2/2 colorless Robot Villain artifact creature token.\nIII \u{2014} Artifact creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on each of them.";
+
+const KNIGHTS_OF_ROUND: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after V.)\nI, II, III, IV \u{2014} Create three 2/2 white Knight creature tokens.\nV \u{2014} Ultimate End \u{2014} Other creatures you control get +2/+2 until end of turn. Put an indestructible counter on each of them.\nIndestructible";
 
 const LEYLINE_OF_SANCTITY: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou have hexproof. (You can't be the target of spells or abilities your opponents control.)";
 
@@ -56,6 +64,23 @@ struct TargetVisit {
 struct ChapterOutcome {
     visits: Vec<TargetVisit>,
     player_ever_offered: bool,
+    /// Every event from the phase advance that fired the chapter and from each
+    /// action that answered or resolved it.
+    events: Vec<GameEvent>,
+}
+
+impl ChapterOutcome {
+    /// The targets announced while firing the chapter (CR 115.1 +
+    /// CR 601.2c / CR 603.3d), in event order.
+    fn became_targets(&self) -> Vec<TargetRef> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::BecomesTarget { target, .. } => Some(target.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// Seed `lore_before` lore counters on the saga, park in P0's upkeep, advance
@@ -86,7 +111,7 @@ fn fire_chapter(
         state.priority_player = P0;
         state.waiting_for = WaitingFor::Priority { player: P0 };
     }
-    runner.advance_to_phase(Phase::PreCombatMain);
+    let events = runner.advance_to_phase_collecting_events(Phase::PreCombatMain);
     assert_eq!(
         lore_count(runner, saga),
         lore_before + 1,
@@ -96,6 +121,7 @@ fn fire_chapter(
     let mut outcome = ChapterOutcome {
         visits: Vec::new(),
         player_ever_offered: false,
+        events,
     };
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
@@ -117,15 +143,17 @@ fn fire_chapter(
                     legal: current_legal_targets,
                     picked: picked.clone(),
                 });
-                runner
+                let result = runner
                     .act(GameAction::ChooseTarget { target: picked })
                     .expect("answer the target prompt");
+                outcome.events.extend(result.events);
             }
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() {
                     break;
                 }
-                runner.act(GameAction::PassPriority).expect("pass priority");
+                let result = runner.act(GameAction::PassPriority).expect("pass priority");
+                outcome.events.extend(result.events);
             }
             other => panic!("unexpected prompt while resolving the chapter: {other:?}"),
         }
@@ -209,10 +237,9 @@ fn top_libraries(scenario: &mut GameScenario) {
     }
 }
 
-/// CR 115.1 + CR 115.10a: chapter I destroys one creature per opponent and
-/// never offers a player as a target. Each prompt offers exactly its own
-/// opponent's creatures. Under the old fanout shape a companion player slot
-/// was announced instead.
+/// CR 115.1 + CR 115.10a + CR 603.3d: chapter I destroys one creature per
+/// opponent. Each prompt offers exactly its own opponent's creatures, no
+/// player is ever offered, and only the chosen creatures become targets.
 #[test]
 fn chapter_one_destroys_one_creature_per_opponent_without_targeting_a_player() {
     let mut scenario = three_seat_table();
@@ -251,6 +278,25 @@ fn chapter_one_destroys_one_creature_per_opponent_without_targeting_a_player() {
         sorted_pair(bear2a, bear2b),
         "the second prompt offers exactly P2's creatures"
     );
+    let became_targets = outcome.became_targets();
+    for id in [bear1a, bear2a] {
+        assert!(
+            became_targets.contains(&TargetRef::Object(id)),
+            "reach: each chosen creature becomes a target; got {became_targets:?}"
+        );
+    }
+    for id in [bear1b, bear2b] {
+        assert!(
+            !became_targets.contains(&TargetRef::Object(id)),
+            "an unchosen creature never becomes a target; got {became_targets:?}"
+        );
+    }
+    assert!(
+        !became_targets
+            .iter()
+            .any(|t| matches!(t, TargetRef::Player(_))),
+        "CR 115.10a: no player becomes a target; got {became_targets:?}"
+    );
 
     let state = runner.state();
     for (label, id) in [("P1-A", bear1a), ("P2-A", bear2a)] {
@@ -270,10 +316,9 @@ fn chapter_one_destroys_one_creature_per_opponent_without_targeting_a_player() {
 }
 
 /// CR 115.1 + CR 702.11c + CR 115.10a: hexproof stops spells and abilities
-/// from targeting the player — but chapter I targets only creatures, so the
-/// hexproof opponent's creature is still destroyed. Under the old shape the
-/// companion player slot could not legally choose the hexproof opponent, and
-/// their creature survived.
+/// from targeting the player, but chapter I targets only creatures, so the
+/// hexproof opponent's creature is still destroyed and the hexproof player
+/// never becomes a target.
 #[test]
 fn chapter_one_destroys_the_hexproof_opponents_creature() {
     let mut scenario = three_seat_table();
@@ -310,6 +355,17 @@ fn chapter_one_destroys_the_hexproof_opponents_creature() {
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
+    let became_targets = outcome.became_targets();
+    assert!(
+        became_targets.contains(&TargetRef::Object(bear1a)),
+        "reach: the hexproof opponent's creature becomes a target; got {became_targets:?}"
+    );
+    assert!(
+        !became_targets
+            .iter()
+            .any(|t| matches!(t, TargetRef::Player(_))),
+        "CR 115.10a: no player, the hexproof P1 included, becomes a target; got {became_targets:?}"
+    );
     let state = runner.state();
     assert_eq!(
         state.objects[&bear1a].zone,
@@ -330,10 +386,10 @@ fn chapter_one_destroys_the_hexproof_opponents_creature() {
     }
 }
 
-/// CR 115.6: each opponent's "up to one" slot may choose zero targets (The
-/// Dead Shall Serve R30; Mass Mutiny R117/R94: "You simply won't choose a
-/// target for that opponent."). Declining P2's slot destroys only P1's
-/// creature and still completes cleanly.
+/// CR 115.6: each opponent's "up to one" slot may choose zero targets (Mass
+/// Mutiny ruling: "You simply won't choose a target for that opponent.").
+/// Declining P2's slot destroys only P1's creature and still completes
+/// cleanly.
 #[test]
 fn chapter_one_decline_leaves_that_opponents_creatures_alive() {
     let mut scenario = three_seat_table();
@@ -353,6 +409,18 @@ fn chapter_one_decline_leaves_that_opponents_creatures_alive() {
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
+    assert_eq!(
+        outcome.visits.len(),
+        2,
+        "reach: P2's slot was offered before it was declined; visits: {:?}",
+        outcome.visits
+    );
+    assert_eq!(
+        object_ids(&outcome.visits[1].legal),
+        sorted_pair(bear2a, bear2b),
+        "reach: the declined prompt is P2's"
+    );
+    assert_eq!(outcome.visits[1].picked, None, "P2's slot was declined");
     let state = runner.state();
     assert_eq!(
         state.objects[&bear1a].zone,
@@ -369,8 +437,9 @@ fn chapter_one_decline_leaves_that_opponents_creatures_alive() {
 }
 
 /// CR 115.6: an opponent with no creatures simply offers no target for their
-/// slot (Mass Mutiny R117) — the chapter still destroys the other opponent's
-/// creature and completes cleanly.
+/// slot (Mass Mutiny ruling: "You can cast Mass Mutiny even if an opponent
+/// doesn't control any creatures.") and the chapter still destroys the other
+/// opponent's creature and completes cleanly.
 #[test]
 fn chapter_one_skips_an_opponent_with_no_creatures() {
     let mut scenario = three_seat_table();
@@ -480,4 +549,80 @@ fn chapter_three_with_no_artifacts_is_a_clean_noop() {
     assert_eq!(plus_one_counters(&runner, bear), 0);
     assert!(!has_deathtouch(&runner, bear));
     assert_eq!(plus_one_counters(&runner, saga), 0);
+}
+
+fn indestructible_counters(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner
+        .state()
+        .objects
+        .get(&id)
+        .and_then(|obj| {
+            obj.counters
+                .get(&CounterType::Keyword(KeywordKind::Indestructible))
+                .copied()
+        })
+        .unwrap_or(0)
+}
+
+/// CR 608.2c + CR 611.2c + CR 122.1b: Summon: Knights of Round chapter V puts
+/// an indestructible counter on each of the pumped creatures: the other
+/// creatures you control. The Saga itself ("Other") and the opponent's
+/// creature are excluded, and the placement is untargeted (CR 115.10a), so no
+/// prompt is raised.
+#[test]
+fn knights_of_round_chapter_five_counters_land_on_other_creatures_you_control() {
+    let mut scenario = three_seat_table();
+    let saga = scenario
+        .add_creature(P0, "Summon: Knights of Round", 3, 3)
+        .as_enchantment()
+        .as_creature()
+        .with_subtypes(vec!["Saga", "Knight"])
+        .from_oracle_text_with_keywords(&["Indestructible"], KNIGHTS_OF_ROUND)
+        .id();
+    let bear_a = scenario.add_creature(P0, "P0 Bear A", 2, 2).id();
+    let bear_b = scenario.add_creature(P0, "P0 Bear B", 2, 2).id();
+    let enemy_bear = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    let outcome = fire_chapter(&mut runner, saga, 4, |_, _| None);
+
+    assert!(
+        outcome.visits.is_empty(),
+        "chapter V is untargeted and must raise no target prompt; visits: {:?}",
+        outcome.visits
+    );
+    for (label, id) in [("bear A", bear_a), ("bear B", bear_b)] {
+        assert_eq!(
+            runner.state().objects[&id].power,
+            Some(4),
+            "reach: {label} is in the pump set and gets +2/+2"
+        );
+        assert_eq!(
+            indestructible_counters(&runner, id),
+            1,
+            "{label} is in the pump set and must hold one indestructible counter"
+        );
+    }
+    assert_eq!(
+        indestructible_counters(&runner, enemy_bear),
+        0,
+        "the opponent's creature is outside the pump set"
+    );
+    let saga_counter_events = outcome
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CounterAdded { object_id, counter_type, .. }
+                    if *object_id == saga
+                        && *counter_type == CounterType::Keyword(KeywordKind::Indestructible)
+            )
+        })
+        .count();
+    assert_eq!(
+        saga_counter_events, 0,
+        "the Saga is not an \"other\" creature and must receive no indestructible counter"
+    );
 }

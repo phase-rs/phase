@@ -1293,6 +1293,16 @@ pub struct ParseContext {
     /// `ParentTarget` — it must inherit the population FILTER itself. `None` when
     /// no such producer exists in this chain, or during standalone clause parsing.
     pub chain_prior_mass_population: Option<TargetFilter>,
+    /// CR 608.2c: the population of the NEAREST ungated earlier clause of this
+    /// chain when that clause is a mass ("each …") effect or a continuous grant
+    /// over a broadcast population: the antecedent of a distributive "each of
+    /// them" (Age of Ultron III: "Artifact creatures you control gain deathtouch
+    /// until end of turn. Put a +1/+1 counter on each of them."). Unlike
+    /// [`Self::chain_prior_mass_population`], which reaches back past
+    /// intervening clauses, an intervening clause (Suppression Ray's choice of
+    /// "creatures tapped this way") clears it. Seeded per chunk from the chain;
+    /// `None` on every standalone parse.
+    pub chain_nearest_mass_population: Option<TargetFilter>,
     /// CR 608.2c: the object set the NEAREST earlier clause of this chain acts on,
     /// when that clause's direct operand is the chain's tracked set ("Untap those
     /// creatures" → `TrackedSet`). A following bare "they" that a continuous

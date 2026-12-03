@@ -21,17 +21,15 @@ use super::counter::{
 };
 use super::lower::{
     parse_multi_target_count_expr, parse_where_x_quantity_expression_with_owner,
-    rebind_pt_scope_to_target, strip_each_player_subject, strip_leading_quantifier,
-    strip_terminal_where_x, strip_trailing_where_x, target_filter_is_single_object_target,
-    WhereXBinding,
+    rebind_pt_scope_to_target, strip_leading_quantifier, strip_terminal_where_x,
+    strip_trailing_where_x, WhereXBinding,
 };
 use super::mana::{try_parse_activate_only_condition, try_parse_add_mana_effect_with_context};
 use super::subject::parse_chosen_controller_target;
 use super::token::try_parse_token;
 use super::{
     attach_controller_if_absent, hand_reveal_target_to_controller_ref, is_bare_object_pronoun,
-    is_bare_plural_object_pronoun, parse_effect_clause, resolve_it_pronoun,
-    target_filter_controller_ref, ParseContext, PriorZoneChoicePartition,
+    is_bare_plural_object_pronoun, resolve_it_pronoun, ParseContext, PriorZoneChoicePartition,
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
@@ -7967,51 +7965,6 @@ pub(super) fn parse_for_each_opponent_choose_controlled(
 pub(super) fn is_for_each_opponent_choose_controlled(lower: &str) -> bool {
     let mut probe = ParseContext::default();
     parse_for_each_opponent_choose_controlled(lower, &mut probe).is_some()
-}
-
-/// CR 102.2 + CR 608.2c: Recognizer for the comma-prefixed per-opponent
-/// targeted imperative ("for each opponent, <imperative> ... that player
-/// controls" — Age of Ultron I). The two `for each` repeat peels (the chunk
-/// loop and `clause_shell::peel_clause`) consult it alongside
-/// `is_for_each_opponent_choose_controlled` so the opponent population is not
-/// reduced to a bare repeat count and "that player" survives to the scope
-/// peel, which binds it to `ScopedPlayer`.
-///
-/// Strip-first, predicate-gated: the prefix strips via the real
-/// `strip_each_player_subject` (strip success alone never fires — ch.II's
-/// untargeted body strips yet declines), and the stripped body parses on a
-/// default throwaway `ParseContext` seeded with `ScopedPlayer` (the
-/// `accepting_player_bindings` seeding idiom), so guard and strip cannot
-/// drift. The head-only predicate then requires a present single-object
-/// target filter controlled by `ScopedPlayer`, excluding
-/// `Choose`/`ChooseCard`/`TargetOnly` heads. Count-forms, choose-forms (the
-/// strip's residual bail), and graveyard-zone anaphors (the single-object
-/// conjunct) all decline structurally. Termination: every probe operates on
-/// strictly shorter text (the prefix is removed before the body parse), and a
-/// re-entrant call on prefix-free text takes the no-strip fast path.
-pub(super) fn is_for_each_opponent_target_controlled(text: &str) -> bool {
-    // The `false` anchor flag is outcome-irrelevant here: the gated `each of
-    // your other opponent/foe` arms are prefix-disjoint from
-    // `for each opponent, `.
-    let (scope, rest) = strip_each_player_subject(text, false);
-    if scope != Some(PlayerFilter::Opponent) {
-        return false;
-    }
-    let mut probe = ParseContext::default();
-    let clause = probe.with_player_scope(ControllerRef::ScopedPlayer, |ctx| {
-        parse_effect_clause(&rest, ctx)
-    });
-    if matches!(
-        clause.effect,
-        Effect::Choose { .. } | Effect::ChooseCard { .. } | Effect::TargetOnly { .. }
-    ) {
-        return false;
-    }
-    let Some(filter) = clause.effect.target_filter() else {
-        return false;
-    };
-    target_filter_controller_ref(filter) == Some(ControllerRef::ScopedPlayer)
-        && target_filter_is_single_object_target(filter)
 }
 
 /// Append a `FilterProp` (deduplicated) to a `Typed` filter. Non-`Typed` filters
