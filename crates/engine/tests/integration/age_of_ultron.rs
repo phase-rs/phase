@@ -63,13 +63,22 @@ struct TargetVisit {
 #[derive(Debug)]
 struct ChapterOutcome {
     visits: Vec<TargetVisit>,
-    player_ever_offered: bool,
     /// Every event from the phase advance that fired the chapter and from each
     /// action that answered or resolved it.
     events: Vec<GameEvent>,
 }
 
 impl ChapterOutcome {
+    /// Every player offered as a legal target by any recorded prompt.
+    fn offered_players(&self) -> Vec<TargetRef> {
+        self.visits
+            .iter()
+            .flat_map(|visit| visit.legal.iter())
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .cloned()
+            .collect()
+    }
+
     /// The targets announced while firing the chapter (CR 115.1 +
     /// CR 601.2c / CR 603.3d), in event order.
     fn became_targets(&self) -> Vec<TargetRef> {
@@ -120,7 +129,6 @@ fn fire_chapter(
 
     let mut outcome = ChapterOutcome {
         visits: Vec::new(),
-        player_ever_offered: false,
         events,
     };
     for _ in 0..64 {
@@ -131,12 +139,6 @@ fn fire_chapter(
             WaitingFor::TargetSelection { selection, .. }
             | WaitingFor::TriggerTargetSelection { selection, .. } => {
                 let current_legal_targets = selection.current_legal_targets.clone();
-                if current_legal_targets
-                    .iter()
-                    .any(|t| matches!(t, TargetRef::Player(_)))
-                {
-                    outcome.player_ever_offered = true;
-                }
                 let visit = outcome.visits.len();
                 let picked = pick(visit, &current_legal_targets);
                 outcome.visits.push(TargetVisit {
@@ -258,7 +260,7 @@ fn chapter_one_destroys_one_creature_per_opponent_without_targeting_a_player() {
     });
 
     assert!(
-        !outcome.player_ever_offered,
+        outcome.offered_players().is_empty(),
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
@@ -351,7 +353,7 @@ fn chapter_one_destroys_the_hexproof_opponents_creature() {
     });
 
     assert!(
-        !outcome.player_ever_offered,
+        outcome.offered_players().is_empty(),
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
@@ -405,7 +407,7 @@ fn chapter_one_decline_leaves_that_opponents_creatures_alive() {
     });
 
     assert!(
-        !outcome.player_ever_offered,
+        outcome.offered_players().is_empty(),
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
@@ -455,7 +457,7 @@ fn chapter_one_skips_an_opponent_with_no_creatures() {
     });
 
     assert!(
-        !outcome.player_ever_offered,
+        outcome.offered_players().is_empty(),
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
