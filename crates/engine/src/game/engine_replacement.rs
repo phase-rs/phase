@@ -6328,7 +6328,7 @@ fn owner_held_delivery_events(state: &mut GameState) -> Vec<GameEvent> {
 /// choice (`ReplacementResult::NeedsChoice`) or delivery-tail counter-order
 /// choice (`ZoneDeliveryResult::NeedsChoice`) paused its entry parked its
 /// `LandPlayed` occurrence in `state.deferred_entry_events`
-/// (`park_land_played_for_deferred_entry`). Once the entry completes, that resume
+/// (`park_pending_entry`). Once the entry completes, that resume
 /// settles to `Priority`, so move the parked events into the action's `events`
 /// for the ordinary priority-time trigger scan (`run_post_action_pipeline`) to
 /// fire "play a land" observers (City of Traitors) against the realized object
@@ -8637,7 +8637,7 @@ pub(crate) fn is_enters_counter_choice(branches: &[AbilityDefinition]) -> bool {
 /// Soul Warden, …) sees the entry against the fully realized post-choice object.
 ///
 /// For a played land, the sibling `GameEvent::LandPlayed` (emitted by
-/// `finalize_committed_land_play` in the land-play path) is captured alongside
+/// `commit_land_play` before it dispatches the continuation) is captured alongside
 /// the entry `ZoneChanged`, so "play a land" observers (City of Traitors'
 /// "When you play another land, sacrifice this land", CR 305.1 + CR 603.2) also
 /// fire against the realized post-choice object rather than being dropped when
