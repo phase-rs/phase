@@ -315,20 +315,24 @@ fn unmoored_ego_caster_concession_at_named_choice_keeps_spell_on_stack() {
     sc.at_phase(Phase::PreCombatMain);
     let ego = sc
         .add_spell_to_hand_from_oracle(P0, "Unmoored Ego", false, UNMOORED_EGO)
-        .with_mana_cost(ManaCost::generic(3))
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                engine::types::mana::ManaCostShard::Blue,
+                engine::types::mana::ManaCostShard::Black,
+            ],
+            generic: 1,
+        })
         .id();
     sc.with_mana_pool(
         P0,
-        (0..3)
-            .map(|_| {
-                engine::types::mana::ManaUnit::new(
-                    engine::types::mana::ManaType::Colorless,
-                    ObjectId(0),
-                    false,
-                    vec![],
-                )
-            })
-            .collect(),
+        [
+            engine::types::mana::ManaType::Blue,
+            engine::types::mana::ManaType::Black,
+            engine::types::mana::ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
     );
     let mut r = sc.build();
     r.state_mut().all_card_names = std::sync::Arc::from(["Filler".to_string()]);

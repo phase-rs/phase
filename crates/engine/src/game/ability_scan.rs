@@ -94,8 +94,6 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
-#[cfg(test)]
-use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
@@ -113,6 +111,8 @@ use crate::types::ability::{
     UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
     ZoneOwner,
 };
+#[cfg(test)]
+use crate::types::ability::{AttackRelationReading, CoAttackerScope};
 use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
@@ -1303,6 +1303,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             source: _,
             keep_count_expr,
             rest_split_top_count,
+            enter_with_counters,
+            second_keep,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1319,6 +1321,18 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            // Entry counters read what their counts read (mirrors ChangeZone).
+            for (_counter_type, qty) in enter_with_counters {
+                acc = acc.or(scan_quantity_expr(qty, mode));
+            }
+            // A second keep reads its filter and its counter counts, as the
+            // first keep does.
+            if let Some(second) = second_keep {
+                acc = acc.or(scan_target_filter(&second.filter, target_ctx, mode));
+                for (_counter_type, qty) in &second.enter_with_counters {
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+            }
             acc
         }
         Effect::GainControl { target } => {
@@ -5676,7 +5690,11 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::EchoDue => Axes::NONE,
-        TriggerCondition::MinCoAttackers { filter, minimum: _ } => {
+        TriggerCondition::MinCoAttackers {
+            filter,
+            minimum: _,
+            scope: _,
+        } => {
             let mut acc = Axes::NONE;
             if let Some(x) = filter {
                 acc = acc.or(scan_target_filter(
@@ -9228,6 +9246,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -12737,7 +12756,8 @@ mod tests {
         assert!(scan_trigger_condition(
             &TriggerCondition::MinCoAttackers {
                 minimum: 1,
-                filter: Some(ct())
+                filter: Some(ct()),
+                scope: CoAttackerScope::Any,
             },
             LoopFirewall
         )

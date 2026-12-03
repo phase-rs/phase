@@ -699,6 +699,7 @@ describe("section and engine identity preservation (V2)", () => {
   it("does not annotate sticker sheets, even when they name a resolvable pinned card", async () => {
     usePreferencesStore.setState({ artOverrides: { Forest: pin(A) } });
     expect(await submitDeckList({ main_deck: [], sideboard: [], sticker_sheets: ["Forest"] })).toEqual({ main_deck: [], sideboard: [], sticker_sheets: ["Forest"] });
+    expect((await submitParsedDeck({ main: [], sideboard: [], sticker_sheets: ["Forest"] })).sticker_sheets).toEqual(["Forest"]);
     expect(io.face).not.toHaveBeenCalled();
     expect((await submitDeckList({ main_deck: ["Forest"], sideboard: [], sticker_sheets: ["Forest"] })).printings).toEqual([row("main_deck", "Forest", 1, A)]);
   });
@@ -770,23 +771,28 @@ describe("frozen inputs and bounded preparation (V3)", () => {
     usePreferencesStore.setState({ artOverrides: { Forest: pin(A), Island: pin(B) } });
     const commander = ["Forest"];
     const stickers = ["old sheet"];
-    const parsed: ParsedDeck = { main: [], sideboard: [], commander, sticker_sheets: stickers };
-    const list = { main_deck: [], sideboard: [], commander, sticker_sheets: stickers, bracket_tier: "core" };
+    const sections = { commander, sticker_sheets: stickers, attraction_deck: ["Forest", "Forest"], contraption_deck: ["Island"] };
+    const parsed: ParsedDeck = { main: [], sideboard: [], ...sections };
+    const list = { main_deck: [], sideboard: [], ...sections, bracket_tier: "core" };
     const metadata = held<PrintingEntry[]>();
     io.printings.mockReturnValue(metadata.promise);
     const submission = kind === "parsed" ? submitParsedDeck(parsed) : submitDeckList(list);
     await vi.waitFor(() => expect(io.printings).toHaveBeenCalled());
     commander[0] = "Island";
     stickers[0] = "new sheet";
+    sections.attraction_deck.pop();
+    sections.contraption_deck[0] = "Forest";
     metadata.resolve(CATALOG);
     const result = await submission;
     expect(result.commander).toEqual(["Forest"]);
     expect(result.sticker_sheets).toEqual(["old sheet"]);
-    expect(result.printings).toEqual([row("commander", "Forest", 1, A)]);
+    expect(result.attraction_deck).toEqual(["Forest", "Forest"]);
+    expect(result.contraption_deck).toEqual(["Island"]);
+    expect(result.printings).toEqual([row("commander", "Forest", 1, A), row("attraction_deck", "Forest", 2, A), row("contraption_deck", "Island", 1, B)]);
     const later = kind === "parsed" ? await submitParsedDeck(parsed) : await submitDeckList(list);
     expect(later.commander).toEqual(["Island"]);
     expect(later.sticker_sheets).toEqual(["new sheet"]);
-    expect(later.printings).toEqual([row("commander", "Island", 1, B)]);
+    expect(later.printings).toEqual([row("commander", "Island", 1, B), row("attraction_deck", "Forest", 1, A), row("contraption_deck", "Forest", 1, A)]);
   });
 
   it.each(["identity", "catalog", "bounds"])("returns by 5000 ms while %s is held and never patches a returned deck", async (stage) => {

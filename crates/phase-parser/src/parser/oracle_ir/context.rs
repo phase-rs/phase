@@ -840,16 +840,11 @@ pub struct ParseContext {
     /// again before every chunk, so a value left by the last chunk is never read;
     /// never serialized.
     pub clause_subject_chooser: Option<ClauseChooser>,
-    /// CR 608.2c + CR 701.16a: Transient per-chunk `repeat_for` lifted from a
-    /// fieldless-effect subject-predicate that carries a "for each <filter> …
-    /// this way" SUFFIX count (Declaration in Stone's "investigate for each
-    /// nontoken creature exiled this way"). `Effect::Investigate` has no count
-    /// slot and the suffix `for each` handler is CopySpell-only, so the count is
-    /// otherwise dropped. `lower_subject_predicate_ast` records it here; the
-    /// effect-chain loop folds it into the chunk's `repeat_for` (→
-    /// `AbilityDefinition.repeat_for`), composing with `player_scope` via the
-    /// resolver's outermost-repeat driver. Set and consumed within a single
-    /// chunk parse; never serialized.
+    /// CR 608.2c + CR 608.2h: Transient repeat count for an instruction whose
+    /// effect has no count field. Includes Investigate's "for each ... this
+    /// way" suffix and CopySpell's "copy all" stack population. The effect-chain
+    /// loop consumes this value into `AbilityDefinition.repeat_for` for the
+    /// current chunk. Never serialized.
     pub pending_repeat_for: Option<QuantityExpr>,
     /// CR 701.38a + CR 608.2c: A count a re-parsing caller already bound for a
     /// count head whose binder it stripped before re-parsing (the vote tally's
@@ -1111,6 +1106,9 @@ pub struct ParseContext {
     pub source_becomes_attachment_in_chain: bool,
     /// CR 400.7j + CR 608.2c: the chain's most recent emitted instruction put a card onto the battlefield, so a following "it" can name that moved card.
     pub prior_clause_moves_to_battlefield: bool,
+    /// CR 608.2c + CR 611.2e: the preceding instruction's battlefield arrivals, which a plural
+    /// "they're … in addition to their other types" rider names as it applies with their entry.
+    pub prior_battlefield_arrivals: Option<TargetFilter>,
     /// CR 608.2c: Full lowercased effect-chain text for cross-clause features
     /// like cultivate/Final-Parting split-destination detection on a search
     /// clause that does not include the put-destination phrase in its chunk.

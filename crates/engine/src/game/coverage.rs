@@ -29,20 +29,21 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
     ActivationRestriction, AdditionalCost, AggregateFunction, AttachmentReferent, AttackSubject,
     AttackedYouScope, AttackerBlockStatus, AttackersDeclaredCountSubject, CardTypeSetSource,
-    ChoiceAssignmentSide, ChoiceType, CoinFlipResult, CoinFlipRun, CombatHistoryScope,
-    CommanderOwnership, Comparator, ContinuousEffectOnset, ContinuousModification, ControllerRef,
-    CountScope, CounterKindChooser, CounterKindDomain, CounterSourceRider, DamageSource,
-    DelayedTriggerCondition, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
-    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
-    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, SeatDirection, SharedQuality, SharedQualityRelation, SourceExclusion,
-    SpeedDelta, SpellCastingOption, SpellCastingOptionKind, SpellStackToGraveyardReplacement,
-    StackAbilityKind, StaticCondition, StaticDefinition, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+    ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
+    CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
+    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneRef,
 };
 use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
@@ -89,6 +90,7 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             // carrying this static. The `affected` filter scopes the protected
             // permanents. Not registry-keyed (mirrors the marker cluster).
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::ReduceAbilityCost { .. }
             // CR 118.9 + CR 602.2b: runtime enforcement is
             // `casting::activation_cost_with_alternative_keyword_costs`, which
@@ -3826,7 +3828,20 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             filter,
             rest_destination,
             reveal,
-            ..
+            enter_with_counters,
+            second_keep,
+            // The remaining fields are bound with leading underscores rather
+            // than projected; the pattern is fully destructured (no `..`) so a
+            // newly added parser field is a compile error, not a silent
+            // omission.
+            player: _player,
+            keep_count_expr: _keep_count_expr,
+            rest_remainder: _rest_remainder,
+            rest_split_top_count: _rest_split_top_count,
+            rest_order: _rest_order,
+            source: _source,
+            enter_tapped: _enter_tapped,
+            enters_attacking: _enters_attacking,
         } => {
             d.push(("count".into(), fmt_qty(count)));
             if let Some(dest) = destination {
@@ -3846,6 +3861,48 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             }
             if *reveal {
                 d.push(("reveal".into(), "true".into()));
+            }
+            // The keep clause's "with ... counter(s) on it" tail (Wakanda
+            // Forever!'s indestructible / Elspeth Resplendent -3's shield) is
+            // parser-alterable and must be signature-visible. The ChangeZone
+            // convention verbatim: same key, same `Debug`, same non-empty
+            // guard.
+            if !enter_with_counters.is_empty() {
+                d.push((
+                    "enter_with_counters".into(),
+                    format!("{enter_with_counters:?}"),
+                ));
+            }
+            // The second from-among selection (Wakanda Forever!'s hand
+            // keep, Choco's land keep) projects one row per active sub-field
+            // in struct order, mirroring the first-keep row shapes with a
+            // `second_` prefix. Inactive sub-fields emit nothing, so
+            // single-keep signatures stay byte-identical.
+            if let Some(second) = second_keep {
+                if let Some(dest) = second.destination {
+                    d.push(("second_to".into(), fmt_zone(&dest)));
+                }
+                if let Some(kc) = second.keep_count {
+                    d.push(("second_keep_count".into(), kc.to_string()));
+                }
+                if second.up_to {
+                    d.push(("second_up_to".into(), "true".into()));
+                }
+                if !matches!(second.filter, TargetFilter::Any) {
+                    d.push(("second_filter".into(), fmt_target(&second.filter)));
+                }
+                if second.enter_tapped {
+                    d.push(("second_enter_tapped".into(), "true".into()));
+                }
+                if second.enters_attacking {
+                    d.push(("second_enters_attacking".into(), "true".into()));
+                }
+                if !second.enter_with_counters.is_empty() {
+                    d.push((
+                        "second_enter_with_counters".into(),
+                        format!("{:?}", second.enter_with_counters),
+                    ));
+                }
             }
         }
         Effect::Bounce {
@@ -5446,7 +5503,12 @@ fn fmt_trigger_condition(
         }
         TC::SourceEnteredThisTurn => "source entered this turn".into(),
         TC::EchoDue => "echo due".into(),
-        TC::MinCoAttackers { minimum, .. } => format!("with {minimum}+ other attackers"),
+        TC::MinCoAttackers { minimum, scope, .. } => match scope {
+            CoAttackerScope::Any => format!("with {minimum}+ other attackers"),
+            CoAttackerScope::SameAttackTarget => {
+                format!("with {minimum}+ other attackers attacking the same target")
+            }
+        },
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
@@ -14674,6 +14736,7 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
             }
             // CR 701.60a + CR 701.60d: Airtight Alibi's "can't become suspected".
             StaticMode::CantBecomeSuspected => effective_lower.contains("can't become suspected"),
+            StaticMode::CantBeAttacked => effective_lower.contains("can't be attacked"),
             StaticMode::CantCrew => {
                 effective_lower.contains("can't crew") || effective_lower.contains("cannot crew")
             }
@@ -20770,6 +20833,400 @@ mod tests {
         assert!(
             !signature_keys(vec![]).iter().any(|k| k == "grants"),
             "an empty grants list must not appear (unqualified mana signature unchanged)",
+        );
+    }
+
+    /// Elspeth Resplendent's −3 ("... onto the battlefield with a shield
+    /// counter on it") / Wakanda Forever!'s first keep ("with an
+    /// indestructible counter on it") — a non-empty
+    /// `Effect::Dig.enter_with_counters` must project an `enter_with_counters`
+    /// row rendering byte-identically to the `ChangeZone` convention; an
+    /// empty vec emits nothing. (Mirrors `mana_signature_exposes_grants`.)
+    #[test]
+    fn dig_signature_exposes_first_keep_counters() {
+        use crate::types::ability::{
+            DigRestOrder, DigRestRemainder, DigSource, LibraryInstructionActor,
+        };
+
+        let shield = || vec![(CounterType::Shield, QuantityExpr::Fixed { value: 1 })];
+        let signature = |counters: Vec<(CounterType, QuantityExpr)>| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 7 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Typed(TypedFilter::permanent()),
+                rest_destination: Some(Zone::Library),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Random,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: counters,
+                second_keep: None,
+            })
+        };
+        let rows = signature(shield());
+        // Reach-guard: the first-keep rows fire on this Dig, so a presence
+        // failure below names the counter row, not a gutted arm.
+        for key in ["keep_count", "to", "filter"] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "first-keep row {key} must be present, got {rows:?}"
+            );
+        }
+        let counter_value = rows
+            .iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("a set counter vec must project an enter_with_counters row")
+            .1
+            .clone();
+        // Same type + same format string as the ChangeZone arm — the
+        // value must read identically to the convention row.
+        let twin = effect_details(&Effect::ChangeZone {
+            actor: LibraryInstructionActor::Controller,
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::Any,
+            owner_library: false,
+            library_shuffle: LibraryShuffleMode::PerObject,
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: shield(),
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        });
+        let twin_value = twin
+            .iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("the convention arm emits the row for the same vec")
+            .1
+            .clone();
+        assert_eq!(
+            counter_value, twin_value,
+            "the Dig counter row must render byte-identically to ChangeZone"
+        );
+        // Hostile: an empty vec emits nothing.
+        assert!(
+            !signature(vec![])
+                .iter()
+                .any(|(k, _)| k == "enter_with_counters"),
+            "an empty counter vec must not project a row"
+        );
+        // Hostile: a two-entry vec renders the WHOLE vec, not a first-only
+        // slip.
+        let two = vec![
+            (CounterType::Shield, QuantityExpr::Fixed { value: 1 }),
+            (
+                CounterType::Keyword(KeywordKind::Indestructible),
+                QuantityExpr::Fixed { value: 1 },
+            ),
+        ];
+        let two_value = signature(two)
+            .into_iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("two counters project a row")
+            .1;
+        assert!(
+            two_value.contains("Shield") && two_value.contains("Indestructible"),
+            "both entries must render, got {two_value:?}"
+        );
+    }
+
+    /// Wakanda Forever!'s second "You may put a permanent card from among
+    /// them into your hand" — `second_keep: Some` emits one row per active
+    /// sub-field; `None` emits zero `second_*` rows.
+    #[test]
+    fn dig_signature_exposes_second_keep() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource};
+
+        // Wakanda-shaped second keep: hand / 1 / up-to / permanent.
+        let wakanda_second = || DigSecondKeep {
+            destination: Some(Zone::Hand),
+            keep_count: Some(1),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::permanent()),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let signature = |second: Option<DigSecondKeep>| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 6 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Typed(TypedFilter::permanent()),
+                rest_destination: Some(Zone::Graveyard),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Preserve,
+                reveal: true,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: vec![(
+                    CounterType::Keyword(KeywordKind::Indestructible),
+                    QuantityExpr::Fixed { value: 1 },
+                )],
+                second_keep: second,
+            })
+        };
+        let rows = signature(Some(wakanda_second()));
+        // Reach-guard: the first-keep family fires on this Dig.
+        for key in ["keep_count", "to", "filter", "enter_with_counters"] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "first-keep row {key} must be present, got {rows:?}"
+            );
+        }
+        // The 4 active sub-fields emit; the 3 inactive stay silent.
+        for key in [
+            "second_to",
+            "second_keep_count",
+            "second_up_to",
+            "second_filter",
+        ] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "active sub-field row {key} must be present, got {rows:?}"
+            );
+        }
+        for key in [
+            "second_enter_tapped",
+            "second_enters_attacking",
+            "second_enter_with_counters",
+        ] {
+            assert!(
+                !rows.iter().any(|(k, _)| k == key),
+                "inactive sub-field row {key} must be absent, got {rows:?}"
+            );
+        }
+        // Hostile: `None` emits zero `second_*` rows (reaches the gate).
+        let none_rows = signature(None);
+        assert!(
+            !none_rows.iter().any(|(k, _)| k.starts_with("second_")),
+            "no second_* row without a second keep, got {none_rows:?}"
+        );
+        // Hostile: `destination: None` omits `second_to` (the reveal-only
+        // meaning) while its siblings still emit.
+        let mut reveal_only = wakanda_second();
+        reveal_only.destination = None;
+        let reveal_rows = signature(Some(reveal_only));
+        assert!(
+            !reveal_rows.iter().any(|(k, _)| k == "second_to"),
+            "no second_to without a destination, got {reveal_rows:?}"
+        );
+        assert!(
+            reveal_rows.iter().any(|(k, _)| k == "second_keep_count"),
+            "siblings still emit, got {reveal_rows:?}"
+        );
+    }
+
+    /// Byte-identity: a single-keep Dig with empty counters + `None`
+    /// second emits EXACTLY the pre-change rows — the new projection is
+    /// purely additive. (Mirrors the `sacrifice_details_report_entire_referent_only`
+    /// full-vec precedent.)
+    #[test]
+    fn dig_signature_single_keep_byte_identical() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSource};
+
+        // Hostile: every pre-existing `..`-swallowed field is SET, pinning the
+        // recorded non-goal that they still emit nothing.
+        let rows = effect_details(&Effect::Dig {
+            player: TargetFilter::Player,
+            count: QuantityExpr::Fixed { value: 3 },
+            destination: Some(Zone::Hand),
+            keep_count: Some(1),
+            keep_count_expr: Some(QuantityExpr::Fixed { value: 2 }),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::permanent()),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: DigRestRemainder::StayInLibrary,
+            rest_split_top_count: Some(QuantityExpr::Fixed { value: 1 }),
+            rest_order: DigRestOrder::Random,
+            reveal: true,
+            enter_tapped: true,
+            enters_attacking: true,
+            source: DigSource::PriorLook,
+            enter_with_counters: vec![],
+            second_keep: None,
+        });
+        // Reach-guard: the arm fired (a gutted arm fails here, not
+        // vacuously).
+        assert!(
+            !rows.is_empty() && rows.iter().any(|(k, _)| k == "keep_count"),
+            "the arm must fire, got {rows:?}"
+        );
+        assert_eq!(
+            rows,
+            vec![
+                ("count".to_string(), "3".to_string()),
+                ("to".to_string(), "hand".to_string()),
+                ("keep_count".to_string(), "1".to_string()),
+                ("up_to".to_string(), "true".to_string()),
+                ("filter".to_string(), "permanent".to_string()),
+                ("rest_to".to_string(), "graveyard".to_string()),
+                ("reveal".to_string(), "true".to_string()),
+            ],
+            "an inactive-shape Dig must emit exactly the pre-change rows"
+        );
+        for key in [
+            "enter_with_counters",
+            "second_to",
+            "second_keep_count",
+            "second_up_to",
+            "second_filter",
+            "second_enter_tapped",
+            "second_enters_attacking",
+            "second_enter_with_counters",
+        ] {
+            assert!(
+                !rows.iter().any(|(k, _)| k == key),
+                "new key {key} must be absent on an inactive shape, got {rows:?}"
+            );
+        }
+    }
+
+    /// Sub-field matrix incl. the Choco, Seeker of Paradise shape
+    /// ("Then put any number of land cards from among them onto the
+    /// battlefield tapped"): the MAX count renders `4294967295`,
+    /// `second_enter_tapped` emits iff true, and second-keep counters
+    /// render.
+    #[test]
+    fn dig_signature_second_keep_subfields() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource};
+
+        let signature = |second: DigSecondKeep| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 4 },
+                destination: Some(Zone::Hand),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Any,
+                rest_destination: Some(Zone::Graveyard),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Preserve,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: Some(second),
+            })
+        };
+        // Choco-shaped second: battlefield / MAX / up-to / land / tapped.
+        let choco = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: Some(u32::MAX),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::land()),
+            enter_tapped: true,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let rows = signature(choco);
+        // Reach-guard: `second_to` proves the block fired.
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "the block must fire, got {rows:?}"
+        );
+        let count_value = rows
+            .iter()
+            .find(|(k, _)| k == "second_keep_count")
+            .expect("MAX keep count projects")
+            .1
+            .clone();
+        assert_eq!(
+            count_value,
+            u32::MAX.to_string(),
+            "the unbounded count renders 4294967295"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_up_to"),
+            "up_to projects, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_filter"),
+            "the land filter projects, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enter_tapped"),
+            "enter_tapped projects, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_enters_attacking"),
+            "inactive enters_attacking stays silent, got {rows:?}"
+        );
+        // Attacker-shaped second with counters.
+        let attacker = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: Some(2),
+            up_to: false,
+            filter: TargetFilter::Any,
+            enter_tapped: false,
+            enters_attacking: true,
+            enter_with_counters: vec![(CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 1 })],
+        };
+        let rows = signature(attacker);
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "the block must fire, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enter_with_counters"),
+            "second-keep counters project, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enters_attacking"),
+            "enters_attacking projects, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_up_to"),
+            "inactive up_to stays silent, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_enter_tapped"),
+            "inactive enter_tapped stays silent, got {rows:?}"
+        );
+        // Hostile: `filter: Any` omits `second_filter` (the `matches!`
+        // gate) while its siblings emit.
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_filter"),
+            "an Any filter omits second_filter, got {rows:?}"
+        );
+        // Hostile: `keep_count: None` omits `second_keep_count` (the
+        // `Option` gate) while its siblings emit.
+        let uncounted = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: None,
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::land()),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let rows = signature(uncounted);
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_keep_count"),
+            "a None keep count omits second_keep_count, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "siblings still emit, got {rows:?}"
         );
     }
 

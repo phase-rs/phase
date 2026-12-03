@@ -7479,6 +7479,7 @@ mod tests {
             },
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: ObjectId(7),
                 index: 0,
@@ -8730,6 +8731,8 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source,
+                enter_with_counters: vec![],
+                second_keep: None,
             }
         }
         fn change_zone(origin: Option<Zone>, destination: Zone, target: TargetFilter) -> Effect {

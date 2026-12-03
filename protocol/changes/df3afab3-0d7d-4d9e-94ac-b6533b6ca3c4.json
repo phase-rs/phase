@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Staged destruction retains armor-created members and inherited replacement history until population delivery; older readers can drop pending admissions and misread a Battlefield-to-Graveyard replacement pause. Saves declared versions 1-18 and undeclared raw saves with that pause are refused."
+}
