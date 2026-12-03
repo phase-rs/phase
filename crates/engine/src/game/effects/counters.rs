@@ -2186,7 +2186,10 @@ pub(super) fn resolution_recipient_candidates(
     else {
         return Vec::new();
     };
-    if !ability.optional && ability.optional_for.is_none() && !ability.accepted_optional {
+    if !ability.optional
+        && ability.optional_for.is_none()
+        && ability.accepted_counter_placement.is_none()
+    {
         return super::resolution_choice_candidates(state, ability, target, |_| true);
     }
     let counter_count = counter_addition_quantity(state, ability, count);

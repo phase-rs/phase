@@ -9377,7 +9377,8 @@ pub(super) fn resolve_optional_effect_decision(
 /// CR 608.2d: accepting an optional counter placement retains its feasibility
 /// requirement through the subsequent recipient choice.
 pub(super) fn lower_accepted_optional_effect(ability: &mut ResolvedAbility) {
-    ability.accepted_optional = counters::awaits_resolution_recipient_choice(ability);
+    ability.accepted_counter_placement = counters::awaits_resolution_recipient_choice(ability)
+        .then_some(crate::types::ability::AcceptedCounterPlacement {});
     ability.optional = false;
 }
 
@@ -11315,7 +11316,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
-        accepted_optional: _, // resolution-only acceptance
+        accepted_counter_placement: _, // resolution-only acceptance
         unless_pay,
         modal,
         mode_abilities,
@@ -16276,7 +16277,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
-        accepted_optional: _,            // resolution-only acceptance
+        accepted_counter_placement: _,   // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
         instruction_join: _, // CR 608.2c instruction-identity marker, read only by the instruction scope

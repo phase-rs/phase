@@ -3724,6 +3724,14 @@ impl ResolvedCoinBranches {
     }
 }
 
+/// CR 608.2d + CR 614.17b: the requirement an accepted optional counter
+/// placement carries into its resolution-time recipient choice — "a player
+/// can't choose an option that's impossible", so only an object that can
+/// receive the counters is offered. A braced marker so its presence survives
+/// serialization (`{}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCounterPlacement {}
+
 /// Runtime ability data passed to effect handlers at resolution time.
 ///
 /// Serde goes through the derived implementation (`remote = "Self"`) plus the
@@ -3937,10 +3945,11 @@ pub struct ResolvedAbility {
     /// CR 608.2d: Optional effect — controller prompted before execution.
     #[serde(default)]
     pub optional: bool,
-    /// CR 608.2d: This instruction's optional counter placement was accepted.
-    /// Kept on the node so later instructions do not inherit it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub accepted_optional: bool,
+    /// CR 608.2d + CR 614.17b: set when this instruction's optional counter
+    /// placement was accepted; its recipient must be able to receive the
+    /// counters. Kept on the node so later instructions do not inherit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_counter_placement: Option<AcceptedCounterPlacement>,
     /// CR 608.2d: Event-relative player explicitly named by an optional subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional_player: Option<TargetFilter>,
@@ -4391,7 +4400,7 @@ impl PartialEq for ResolvedAbility {
             context: a_context,
             optional_targeting: a_optional_targeting,
             optional: a_optional,
-            accepted_optional: a_accepted_optional,
+            accepted_counter_placement: a_accepted_counter_placement,
             optional_player: a_optional_player,
             optional_for: a_optional_for,
             multi_target: a_multi_target,
@@ -4477,7 +4486,7 @@ impl PartialEq for ResolvedAbility {
             context: b_context,
             optional_targeting: b_optional_targeting,
             optional: b_optional,
-            accepted_optional: b_accepted_optional,
+            accepted_counter_placement: b_accepted_counter_placement,
             optional_player: b_optional_player,
             optional_for: b_optional_for,
             multi_target: b_multi_target,
@@ -4562,7 +4571,7 @@ impl PartialEq for ResolvedAbility {
             && a_context == b_context
             && a_optional_targeting == b_optional_targeting
             && a_optional == b_optional
-            && a_accepted_optional == b_accepted_optional
+            && a_accepted_counter_placement == b_accepted_counter_placement
             && a_optional_player == b_optional_player
             && a_optional_for == b_optional_for
             && a_multi_target == b_multi_target
@@ -5143,7 +5152,7 @@ impl ResolvedAbility {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
-            accepted_optional: false,
+            accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
             multi_target: None,
