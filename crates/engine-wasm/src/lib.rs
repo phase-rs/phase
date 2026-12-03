@@ -49,7 +49,10 @@ use engine::game::{
     PlayerDeckList, ReplayPlayer,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
-use engine::types::card_printing::{deserialize_deck_printings, validate_deck_printings_bounds};
+use engine::types::card_printing::{
+    admit_validated_deck_printings, deserialize_deck_printings, validate_deck_printings_bounds,
+    validate_saved_state_finish_bounds, FinishResolutionInput,
+};
 use engine::types::custom_format::{CustomFormatDef, CustomFormatRules};
 use engine::types::events::GameEvent;
 use engine::types::format::{
@@ -1465,8 +1468,18 @@ pub fn get_card_face_data(name: &str) -> JsValue {
         let Some(db) = db.as_ref() else {
             return JsValue::NULL;
         };
+        #[derive(Serialize)]
+        struct FaceData<'a> {
+            #[serde(flatten)]
+            face: &'a engine::types::CardFace,
+            round_trip_name: String,
+        }
+
         match db.get_face_by_name(name) {
-            Some(face) => to_js(face),
+            Some(face) => to_js(&FaceData {
+                face,
+                round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+            }),
             None => JsValue::NULL,
         }
     })
@@ -1883,6 +1896,16 @@ pub fn evaluate_deck_format_gate_js(request: JsValue) -> Result<JsValue, JsValue
     })
 }
 
+/// Decode a guest seat's pattern and color using the shared deck codec.
+/// Unsupported or malformed cosmetic payloads decode to null.
+#[wasm_bindgen(js_name = decodeDeckSleeve)]
+pub fn decode_deck_sleeve_js(sleeve: JsValue) -> Result<JsValue, JsValue> {
+    let sleeve = engine::types::sleeve::deserialize_optional(
+        serde_wasm_bindgen::Deserializer::from(sleeve),
+    )?;
+    Ok(to_js(&sleeve))
+}
+
 /// Resource bounds on one deck list's printings sidecar, for the P2P host's guest
 /// admission (`handleNewGuest` in `client/src/adapter/p2p-adapter.ts`). Takes the
 /// guest deck's `printings` value as received. Decodes it with the one sidecar decoder
@@ -1896,6 +1919,26 @@ pub fn check_deck_printings_bounds_js(printings: JsValue) -> Result<(), JsValue>
         PrintingsRefusal::Decode(e) => JsValue::from(e),
         PrintingsRefusal::Bounds(reason) => JsValue::from_str(&reason),
     })
+}
+
+#[wasm_bindgen(js_name = resolveDeckPrintingFinishes)]
+pub fn resolve_deck_printing_finishes_js(inputs: JsValue) -> Result<JsValue, JsValue> {
+    let inputs: Vec<FinishResolutionInput> = serde_wasm_bindgen::from_value(inputs)?;
+    Ok(to_js(
+        &inputs
+            .iter()
+            .map(FinishResolutionInput::resolve)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[wasm_bindgen(js_name = admitDeckPrintings)]
+pub fn admit_deck_printings_js(printings: JsValue) -> Result<JsValue, JsValue> {
+    let mut rows = deserialize_deck_printings(serde_wasm_bindgen::Deserializer::from(printings))?;
+    validate_deck_printings_bounds("printings", &rows)
+        .map_err(|reason| JsValue::from_str(&reason))?;
+    admit_validated_deck_printings(&mut rows);
+    Ok(to_js(&rows))
 }
 
 /// Why `check_printings_bounds` refused a guest deck's `printings` value.
@@ -2323,6 +2366,12 @@ enum InitSessionKind {
     MultiplayerHost,
 }
 
+impl InitSessionKind {
+    fn is_host(self) -> bool {
+        matches!(self, Self::MultiplayerHost)
+    }
+}
+
 /// Is a game installed in this engine right now?
 ///
 /// `GAME_STATE` is a `Cell<Option<GameState>>` for panic-resilience (see the
@@ -2352,9 +2401,7 @@ fn init_guard(kind: InitSessionKind) -> Result<(), &'static str> {
         }
         // The other direction: refuse rather than overwrite a resident local
         // game.
-        InitSessionKind::MultiplayerHost if game_state_present() => {
-            Err("engine already holds a game")
-        }
+        kind if kind.is_host() && game_state_present() => Err("engine already holds a game"),
         // A local game may always replace another local game — that is how a
         // rematch starts, and nothing clears `GAME_STATE` in between.
         _ => Ok(()),
@@ -2364,7 +2411,7 @@ fn init_guard(kind: InitSessionKind) -> Result<(), &'static str> {
 /// Claim the engine for `kind`. Called immediately after the state install so
 /// the flag and the game it describes are set in one uninterruptible step.
 fn claim_engine_for(kind: InitSessionKind) {
-    if kind == InitSessionKind::MultiplayerHost {
+    if kind.is_host() {
         MULTIPLAYER_MODE.with(|cell| cell.set(true));
     }
 }
@@ -2464,6 +2511,9 @@ pub fn initialize_draft_match_game(
 ///    stray `restore_game_state` (undo) would be accepted, and no window where
 ///    a failed init leaves the flag set on an engine it never took. Mirrors
 ///    `resume_multiplayer_host_state`, the resume-side sibling of this call.
+///
+/// The last argument remains positional for older clients. All ordinary host
+/// starts admit fresh deck printings regardless of its value.
 #[wasm_bindgen]
 pub fn initialize_multiplayer_host_game(
     deck_data: JsValue,
@@ -2472,6 +2522,7 @@ pub fn initialize_multiplayer_host_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
+    _retained_deck_printings: Option<bool>,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::MultiplayerHost) {
         return occupied_refusal(reason);
@@ -2688,7 +2739,7 @@ fn initialize_game_inner(
     // is claimed *after* this install (see `claim_engine_for`), so the
     // thread-local is still clear here and a host game would otherwise be given
     // local debug permissions.
-    initialize_debug_permissions(&mut state, kind == InitSessionKind::MultiplayerHost);
+    initialize_debug_permissions(&mut state, kind.is_host());
     // CR 732.2a: project the immutable match config (incl. the combo-detector opt-in)
     // onto the runtime `loop_detection` gate via the single engine authority shared
     // with the server path. The detector is player-count-agnostic, so it carries
@@ -2712,7 +2763,7 @@ fn initialize_game_inner(
     // returning that envelope here gives the user a real failure message
     // instead of a silently-broken match.
     if let Some(deck_data) = deck_data {
-        let deck_list = match deck_data {
+        let mut deck_list = match deck_data {
             Ok(d) => d,
             Err(e) => {
                 return Err(serde_json::json!({
@@ -2728,6 +2779,14 @@ fn initialize_game_inner(
                 "error": true,
                 "reasons": reasons,
             }));
+        }
+        if draft_session_min_deck_size.is_none() {
+            for deck in std::iter::once(&mut deck_list.player)
+                .chain(std::iter::once(&mut deck_list.opponent))
+                .chain(deck_list.ai_decks.iter_mut())
+            {
+                admit_validated_deck_printings(&mut deck.printings);
+            }
         }
         recorded_deck_list = Some(deck_list.clone());
 
@@ -4784,6 +4843,13 @@ pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
     restore_game_state_inner(json_str).map_err(|error| JsValue::from_str(&error))
 }
 
+/// Restore user-provided saved state after checking retained printing finishes.
+#[wasm_bindgen]
+pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
+    restore_local_game_state(json_str, validate_saved_state_finish_bounds)
+        .map_err(|error| JsValue::from_str(&error))
+}
+
 /// The natively-callable body of [`restore_game_state`].
 ///
 /// Split for the same reason — and in the same shape — as `scored_candidates_inner`:
@@ -4794,6 +4860,13 @@ pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
 /// therefore only safe while restore succeeds; the moment it errors, the failure
 /// is unreadable. Tests call this function.
 fn restore_game_state_inner(json_str: &str) -> Result<(), String> {
+    restore_local_game_state(json_str, |_| Ok(()))
+}
+
+fn restore_local_game_state(
+    json_str: &str,
+    validate: impl FnOnce(&GameState) -> Result<(), String>,
+) -> Result<(), String> {
     if MULTIPLAYER_MODE.with(|cell| cell.get()) {
         return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
     }
@@ -4802,6 +4875,7 @@ fn restore_game_state_inner(json_str: &str) -> Result<(), String> {
         Ok(())
     })?;
     let mut state = restored.state;
+    validate(&state)?;
     state.debug_mode = true;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, false);
     bind_interaction_session(&mut state);
@@ -6009,6 +6083,111 @@ mod restored_card_db_requirements_tests {
             opponent: seat(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn multiplayer_host_sleeve_projection_keeps_human_and_explicit_ai_sleeves() {
+        use serde_json::json;
+
+        for (sleeve, expected) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"})),
+                Some("Slash"),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": 7, "color": "#171e2a"})),
+                None,
+            ),
+        ] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            install_forest_database();
+            let mut decks = serde_json::to_value(forest_decks()).unwrap();
+            if let Some(sleeve) = sleeve {
+                decks["opponent"]["sleeve"] = sleeve;
+            }
+            let mut bot = decks["player"].clone();
+            bot["sleeve"] = json!({"type": "Pattern", "pattern": "Panel", "color": "#171e2a"});
+            decks["ai_decks"] = json!([bot]);
+            decks["ai_difficulties"] = json!(["", "Easy"]);
+            let started = initialize_game_inner(
+                Some(serde_json::from_value(decks).map_err(|error| error.to_string())),
+                42,
+                Some(Ok(
+                    serde_json::to_value(FormatConfig::free_for_all()).unwrap()
+                )),
+                MatchConfig::default(),
+                3,
+                Some(0),
+                None,
+                InitSessionKind::MultiplayerHost,
+            );
+            started.expect("multiplayer host admits the deck");
+
+            for viewer in [PlayerId(0), PlayerId(1)] {
+                with_installed_state(|state| {
+                    let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
+                    let wire =
+                        serde_json::to_value(viewer_snapshot(state, &filtered, viewer)).unwrap();
+                    let state = &wire["state"]["state"];
+                    assert_eq!(state["players"][1]["sleeve"]["pattern"].as_str(), expected);
+                    assert_eq!(
+                        state["players"][2]["sleeve"]["pattern"].as_str(),
+                        Some("Panel")
+                    );
+                    let card = filtered.players[1].hand.front().expect("opening hand");
+                    assert_eq!(
+                        state["card_back_seats"][card.0.to_string()].as_u64(),
+                        expected.map(|_| 1)
+                    );
+                })
+                .expect("the game is installed");
+            }
+        }
+        clear_game_state();
+    }
+
+    #[test]
+    fn local_ai_sleeve_projection_keeps_only_the_submitted_sleeves() {
+        use serde_json::json;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        install_forest_database();
+        let mut decks = serde_json::to_value(forest_decks()).unwrap();
+        decks["ai_decks"] = json!([decks["opponent"].clone()]);
+        decks["opponent"]["sleeve"] =
+            json!({"type": "Pattern", "pattern": "Slash", "color": "#763137"});
+        decks["ai_difficulties"] = json!(["Easy", "Easy"]);
+        initialize_game_inner(
+            Some(serde_json::from_value(decks).map_err(|error| error.to_string())),
+            42,
+            Some(Ok(
+                serde_json::to_value(FormatConfig::free_for_all()).unwrap()
+            )),
+            MatchConfig::default(),
+            3,
+            Some(0),
+            None,
+            InitSessionKind::Local,
+        )
+        .expect("local setup admits the AI decks");
+
+        let wire = with_installed_state(|state| {
+            serde_json::to_value(local_seat_client_state(state)).unwrap()
+        })
+        .unwrap();
+        assert_eq!(
+            wire["state"]["players"][1]["sleeve"]["pattern"].as_str(),
+            Some("Slash")
+        );
+        assert!(wire["state"]["players"][2]["sleeve"].is_null());
+        clear_game_state();
     }
 
     /// Start game 1 of a legal two-player best-of-three through the public
@@ -7223,6 +7402,84 @@ mod production_restore_owner_regression_tests {
     }
 
     #[test]
+    fn import_game_state_bounds_retained_zone_change_source_printing() {
+        use engine::types::card_printing::{CardPrinting, SharedPrinting};
+        use engine::types::display_only::DisplayOnly;
+        use engine::types::zones::Zone;
+        use serde_json::{json, Value};
+
+        start_basic_art_restore_fixture(None);
+        let id = ObjectId(1);
+        let mut candidate = with_installed_state(Clone::clone).unwrap();
+        let object = &candidate.objects[&id];
+        let mut record = object.snapshot_for_zone_change(id, Some(object.zone), Zone::Battlefield);
+        let source = record.trigger_source_context.as_mut().unwrap();
+        source.printing =
+            DisplayOnly::new(Some(SharedPrinting::new(CardPrinting::owner("m21", "272"))));
+        let index = candidate.zone_changes_this_turn.len();
+        candidate.zone_changes_this_turn.push_back(record);
+        let mut saved = serde_json::to_value(TrustedGameStateEnvelope::capture(candidate)).unwrap();
+        let path =
+            format!("/state/zone_changes_this_turn/{index}/trigger_source_context/printing/finish");
+        let finish = json!({"future": ["opaque", null]});
+        let printing = &mut saved["state"]["zone_changes_this_turn"][index]
+            ["trigger_source_context"]["printing"];
+        assert_eq!(printing["set_code"], "m21");
+        printing["finish"] = finish.clone();
+        let valid = saved.to_string();
+        *saved.pointer_mut(&path).unwrap() = json!("a".repeat(255));
+        let invalid = saved.to_string();
+        let before = export_game_state_json().unwrap();
+        let reason = restore_local_game_state(&invalid, validate_saved_state_finish_bounds)
+            .expect_err("the retained zone change exceeds the finish budget");
+        assert!(reason.contains(&format!(
+            "zone_changes_this_turn[{index}].trigger_source_context.printing.finish"
+        )));
+        assert_eq!(export_game_state_json().unwrap(), before);
+
+        restore_local_game_state(&valid, validate_saved_state_finish_bounds).unwrap();
+        let after: Value = serde_json::from_str(&export_game_state_json().unwrap()).unwrap();
+        assert_eq!(after.pointer(&path), Some(&finish));
+        restore_game_state_inner(&invalid).expect("trusted restore keeps retained finishes");
+        let after: Value = serde_json::from_str(&export_game_state_json().unwrap()).unwrap();
+        assert_eq!(after.pointer(&path), saved.pointer(&path));
+        clear_game_state();
+    }
+
+    #[test]
+    fn replay_playback_checks_finish_bounds_before_reconstruction() {
+        use serde_json::json;
+
+        start_basic_art_restore_fixture(None);
+        let mut log: serde_json::Value =
+            serde_json::from_str(&export_replay_log().unwrap()).unwrap();
+        let finish = json!({"foil": 7});
+        let rows = &mut log["header"]["deck_data"]["opponent"]["printings"];
+        *rows = json!([{
+            "name": "Forest", "section": "main_deck", "count": 1,
+            "printing": {"set_code": "m21", "collector_number": "272", "finish": finish},
+        }]);
+        assert_eq!(load_replay_for_playback_inner(&log.to_string()), Ok(0));
+        log["header"]["deck_data"]["opponent"]["printings"][0]["printing"]["finish"] =
+            json!("a".repeat(255));
+        let reason = load_replay_for_playback_inner(&log.to_string()).unwrap_err();
+        assert!(reason.contains("AI opponent deck: printings[0].printing.finish"));
+        REPLAY_PLAYER.with(|cell| {
+            let player = cell.take().expect("accepted replay remains installed");
+            let printing = &player
+                .header()
+                .deck_data
+                .as_ref()
+                .unwrap()
+                .opponent
+                .printings[0]
+                .printing;
+            assert_eq!(printing.finish.as_ref(), Some(&finish));
+        });
+        clear_game_state();
+    }
+
+    #[test]
     fn owner_printing_trusted_restore_preserves_saved_appearance() {
         use serde_json::{json, Value};
 
@@ -7269,6 +7526,36 @@ mod production_restore_owner_regression_tests {
             }
         }
         clear_game_state();
+    }
+
+    #[test]
+    fn local_deck_sleeve_reaches_the_projected_seat() {
+        use serde_json::json;
+
+        for (design, expected) in [
+            (Some("Panel"), Some("Panel")),
+            (None, None),
+            (Some("Future"), None),
+        ] {
+            let mut submitted = json!({
+                "main_deck": vec!["Forest"; 12]
+            });
+            if let Some(design) = design {
+                submitted["sleeve"] =
+                    json!({"type": "Pattern", "pattern": design, "color": "#171e2a"});
+            }
+            start_basic_art_restore_fixture(Some(serde_json::from_value(submitted).unwrap()));
+            let wire = with_installed_state(|state| {
+                serde_json::to_value(local_seat_client_state(state)).unwrap()
+            })
+            .unwrap();
+            assert_eq!(
+                wire["state"]["players"][0]["sleeve"]["pattern"].as_str(),
+                expected
+            );
+            assert!(wire["state"]["players"][1]["sleeve"].is_null());
+            clear_game_state();
+        }
     }
 
     #[test]
@@ -9454,14 +9741,26 @@ pub fn export_replay_log() -> Result<String, JsValue> {
 /// of recorded actions; valid `replay_seek_js` targets are `0..=length`.
 #[wasm_bindgen]
 pub fn load_replay_for_playback(json_str: &str) -> Result<u32, JsValue> {
-    let log: ReplayLog = serde_json::from_str(json_str)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse replay log: {e}")))?;
+    load_replay_for_playback_inner(json_str).map_err(|error| JsValue::from_str(&error))
+}
+
+fn load_replay_for_playback_inner(json_str: &str) -> Result<u32, String> {
+    let log: ReplayLog =
+        serde_json::from_str(json_str).map_err(|e| format!("Failed to parse replay log: {e}"))?;
+    if let Some(reasons) = log
+        .header
+        .deck_data
+        .as_ref()
+        .and_then(deck_list_printings_violations)
+    {
+        return Err(reasons.join("\n"));
+    }
     let player = CARD_DB
         .with(|cell| {
             let db = cell.borrow();
             with_combo_table(|combos| ReplayPlayer::load(log, db.as_ref(), combos))
         })
-        .map_err(|e| JsValue::from_str(&format!("Engine error: {e}")))?;
+        .map_err(|e| format!("Engine error: {e}"))?;
     let len = player.len();
     REPLAY_PLAYER.with(|cell| cell.set(Some(player)));
     Ok(len)
@@ -10440,8 +10739,21 @@ pub fn apply_seat_mutation(state_json: &str, mutation_json: &str) -> Result<JsVa
 
     let mut state = decode_persisted_seat_state(state_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid SeatState: {e}")))?;
-    let mutation: SeatMutation = serde_json::from_str(mutation_json)
+    let mut mutation: SeatMutation = serde_json::from_str(mutation_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid SeatMutation: {e}")))?;
+    if let SeatMutation::SetKind {
+        kind:
+            seat_reducer::types::SeatKind::Ai {
+                deck: DeckChoice::DeckList(deck),
+                ..
+            },
+        ..
+    } = &mut mutation
+    {
+        validate_deck_printings_bounds("mutation.kind.ai.deck.printings", &deck.printings)
+            .map_err(|reason| JsValue::from_str(&reason))?;
+        admit_validated_deck_printings(&mut deck.printings);
+    }
 
     let ctx = ReducerCtx {
         platform: Platform::Wasm,

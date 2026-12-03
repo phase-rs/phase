@@ -47,6 +47,7 @@
     "disconnected": "Getrennt"
   },
   "connectionToast": {
+    "lobbyOnly": "Dieser Server unterstützt nur Lobby-Verbindungen.",
     "opponentDisconnected": "Gegner getrennt",
     "forfeitCountdown": "— {{seconds}}s bis zur Aufgabe",
     "retry": "Erneut versuchen",

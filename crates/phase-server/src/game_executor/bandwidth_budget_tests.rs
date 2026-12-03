@@ -525,6 +525,10 @@ fn build_game() -> ScriptedGame {
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
+        state.players[0].set_setup_sleeve(Some(engine::types::sleeve::SleeveRef::Pattern {
+            pattern: engine::types::sleeve::SleevePattern::Lattice,
+            color: engine::types::sleeve::SleeveColor::from_rgb(0x362637),
+        }));
         state.log_player_names = (0..SEATS).map(|index| format!("Seat {index}")).collect();
         // Without a bound authority `derive_viewer_interaction` short-circuits
         // to `AuthorityUnbound` and the frames are unrealistically small

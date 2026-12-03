@@ -11,7 +11,7 @@ import {
   evaluateDeckCompatibility,
   type DeckCompatibilityResult,
 } from "../../../services/deckCompatibility";
-import { STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat } from "../../../constants/storage";
+import { getDeckMeta, STORAGE_KEY_PREFIX, loadSavedDeck, loadSavedDeckFormat, loadDeckOrigins, saveDeckOrigins } from "../../../constants/storage";
 
 import {
   installFifoWebLocks,
@@ -50,7 +50,7 @@ vi.mock("../../../services/engineRuntime", () => ({
     (partnerCandidates as unknown as (...a: unknown[]) => Promise<string[]>)(...args),
   companionCandidates: () => companionQuery(),
   inferCommander: (...args: Parameters<typeof inference>) => inference(...args),
-  maxDeckCopies: vi.fn(async (name: string) => name === "Forest"
+  maxDeckCopies: vi.fn(async (name: string) => ["Forest", "Gandalf the Grey"].includes(name)
     ? { type: "Unlimited" }
     : { type: "Limited", data: 1 }),
   signatureSpellSelectionPolicy: () => signatureQuery(),
@@ -197,7 +197,7 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     await act(async () => result.current.handleSetCommander(second));
     expect(partnerCandidates).toHaveBeenCalled();
     expect(result.current.commanders).toEqual([name]);
-    expect(result.current.deck.main).toEqual([other, { count: 1, name }]);
+    expect(result.current.deck.main).toEqual([other, first]);
   });
 
   it("publishes only the current candidate answer across A to B to A", async () => {
@@ -345,6 +345,115 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     });
     expect(result.current.deck.main).toEqual([{ ...first, count: 2 }]);
     expect(result.current.deck.sideboard).toEqual([second]);
+  });
+
+  const ardennEtched = {
+    name: "Ardenn, Intrepid Archaeologist", sourcePrinting: { setCode: "cmr", collectorNumber: "549" },
+    finishIntent: "etched" as const,
+  };
+  const rograkhEtched = {
+    name: "Rograkh, Son of Rohgahh", sourcePrinting: { setCode: "cmr", collectorNumber: "575" },
+    finishIntent: "etched" as const,
+  };
+  const gandalf207 = { count: 1, name: "Gandalf the Grey", sourcePrinting: { setCode: "ltr", collectorNumber: "207" } };
+  const gandalf322 = { ...gandalf207, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } };
+  const gandalfFoil = { ...gandalf322, finishIntent: "foil" as const };
+  const gandalfAfterEdit = { name: gandalf322.name, count: 1, sourcePrinting: gandalf322.sourcePrinting };
+  const forest = { count: 48, name: "Forest" };
+  const island = { count: 48, name: "Island" };
+  const orderedMain = [forest, gandalf207, gandalfFoil, island];
+  const sideboard = [{ count: 1, name: "Lightning Bolt", sourcePrinting: { setCode: "m11", collectorNumber: "149" } }];
+
+  it.each(["printing sibling", "name", "two displacements"])("preserves ordered allocation bytes for %s", async (mode) => {
+    const { result } = setup();
+    eligible.add(gandalfFoil.name);
+    const displaced = mode === "two displacements" ? [ardennEtched, rograkhEtched] : [rograkhEtched];
+    act(() => result.current.handleImport({ main: orderedMain, sideboard, commander: displaced }));
+    await waitFor(() => expect(result.current.isCommanderEligible(gandalfFoil.name)).toBe(true));
+
+    const answer = deferred<string[]>();
+    partnerCandidates.mockReturnValueOnce(answer.promise);
+    act(() => result.current.handleSetCommander(gandalfFoil));
+    if (mode !== "two displacements") {
+      expect(partnerCandidates).toHaveBeenCalledWith(rograkhEtched.name, [gandalfFoil.name], []);
+      act(() => {
+        if (mode === "printing sibling") {
+          result.current.handleChangePrinting({ section: "main", entry: gandalfFoil }, undefined);
+        } else result.current.handleRemoveCard(gandalfFoil, "main");
+      });
+      if (mode === "printing sibling") {
+        act(() => result.current.handleIncrementCard(gandalf322, "main"));
+        expect(JSON.stringify(result.current.deck.main)).toBe(JSON.stringify([forest, gandalf207, { ...gandalfAfterEdit, count: 2 }, island]));
+      }
+      await act(async () => answer.resolve([]));
+    }
+
+    const returned = displaced.map(({ name, sourcePrinting, finishIntent }) =>
+      ({ name, count: 1, sourcePrinting, finishIntent }));
+    const expectedMain = mode === "printing sibling"
+      ? [forest, gandalf207, gandalfAfterEdit, island, ...returned]
+      : mode === "name" ? [forest, island, ...returned] : [forest, gandalf207, island, ...returned];
+    expect(JSON.stringify(result.current.deck.main)).toBe(JSON.stringify(expectedMain));
+    expect(JSON.stringify(result.current.deck.sideboard)).toBe(JSON.stringify(sideboard));
+    const selected = mode === "printing sibling" ? gandalf322
+      : mode === "name" ? gandalf207 : gandalfFoil;
+    expect(result.current.currentDeck.commander).toEqual([{
+      name: selected.name, sourcePrinting: selected.sourcePrinting,
+      ...(mode === "two displacements" && { finishIntent: "foil" }),
+    }]);
+  });
+
+  it("removes the first current occurrence through the name-only summary", () => {
+    const { result } = setup();
+    const normal = { name: rograkhEtched.name, sourcePrinting: { setCode: "cmr", collectorNumber: "197" } };
+    const foil = { ...normal, finishIntent: "foil" as const };
+    act(() => result.current.handleImport({ main: [forest], sideboard, commander: [normal, foil] }));
+    const [, second] = result.current.commanderTargets;
+    act(() => result.current.handleRemoveCommander(normal.name));
+    expect(result.current.currentDeck.commander).toEqual([foil]);
+    expect(result.current.commanderTargets[0]).toMatchObject({ id: second.id, index: 0 });
+    expect(result.current.deck.main).toEqual([forest, { count: 1, ...normal }]);
+  });
+
+  it("keeps the last Rograkh removed when its pending pairing check succeeds", async () => {
+    const { result } = setup();
+    const rograkh = { count: 1, ...rograkhEtched };
+    eligible.add(rograkh.name);
+    act(() => result.current.handleImport({ main: [rograkh, forest], sideboard, commander: [ardennEtched] }));
+    await waitFor(() => expect(result.current.isCommanderEligible(rograkh.name)).toBe(true));
+    const answer = deferred<string[]>();
+    partnerCandidates.mockReturnValueOnce(answer.promise);
+
+    act(() => result.current.handleSetCommander(rograkh));
+    expect(partnerCandidates).toHaveBeenCalledWith(ardennEtched.name, [rograkh.name], []);
+    act(() => result.current.handleRemoveCard(rograkh, "main"));
+    expect(result.current.deck.main).toEqual([forest]);
+    await act(async () => answer.resolve([rograkh.name]));
+
+    expect(result.current.currentDeck.commander).toEqual([ardennEtched]);
+    expect(result.current.deck.main).toEqual([forest]);
+  });
+
+  it("rejects an affirmative pairing delivered after an in-editor demotion", async () => {
+    const { result } = setup();
+    const rograkh = { count: 1, name: rograkhEtched.name, sourcePrinting: { setCode: "cmr", collectorNumber: "197" } };
+    eligible.add(rograkh.name);
+    act(() => result.current.handleImport({ main: [rograkh, forest], sideboard, commander: [ardennEtched] }));
+    await waitFor(() => expect(result.current.isCommanderEligible(rograkh.name)).toBe(true));
+    const answer = deferred<string[]>();
+    const delivered = vi.fn();
+    partnerCandidates.mockReturnValueOnce(answer.promise.then((names) => { delivered(names); return names; }));
+    act(() => result.current.handleSetCommander(rograkh));
+    expect(partnerCandidates).toHaveBeenCalledWith(ardennEtched.name, [rograkh.name], []);
+    act(() => result.current.handleRemoveCommander(result.current.commanderTargets[0]));
+    const before = {
+      deck: result.current.currentDeck, targets: result.current.commanderTargets, dirty: result.current.dirty,
+    };
+    await act(async () => answer.resolve([rograkh.name]));
+    expect(delivered).toHaveBeenCalledWith([rograkh.name]);
+    expect({
+      deck: result.current.currentDeck, targets: result.current.commanderTargets, dirty: result.current.dirty,
+    }).toEqual(before);
   });
 
   it("discards a pending partner answer after loading another deck", async () => {
@@ -675,6 +784,90 @@ describe("useDeckBuilder — counted Commander inference", () => {
     }));
   }
 
+  it("keeps the first consumed printing through the second repair, Save, and keepMine", async () => {
+    const title = "YoshiP";
+    const key = STORAGE_KEY_PREFIX + title;
+    const name = "The Wandering Minstrel";
+    const selected = { name, sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil" };
+    const forest = { count: 48, name: "Forest" };
+    const island = { count: 48, name: "Island" };
+    const competing = { count: 1, name, sourcePrinting: { setCode: "fin", collectorNumber: "249" } };
+    const bare = { count: 1, name };
+    const sideboard = [{ count: 1, name: "Lightning Bolt", sourcePrinting: { setCode: "m11", collectorNumber: "149" } }];
+    const raw = JSON.stringify({
+      format: "Commander", commander: [name],
+      main: [forest, { count: 1, ...selected }, island, competing, bare], sideboard,
+    });
+    localStorage.setItem(key, raw);
+    saveDeckOrigins({ [title]: "minstrel-feed" });
+    expect(JSON.stringify(loadSavedDeck(title)?.main)).toBe(JSON.stringify([forest, island, competing, bare]));
+    const { result } = openBuilder();
+    await act(async () => expect(await result.current.handleLoad(title)).toBe(true));
+    expect(JSON.stringify(result.current.currentDeck.main)).toBe(JSON.stringify([forest, island, bare]));
+    expect(result.current.currentDeck.commander).toEqual([selected]);
+    const assertWrite = () => {
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      expect(JSON.stringify(saved.main)).toBe(JSON.stringify([forest, island]));
+      expect(JSON.stringify(saved.sideboard)).toBe(JSON.stringify(sideboard));
+      expect(saved.commander).toEqual([selected]);
+      expect(loadDeckOrigins()[title]).toBe("minstrel-feed");
+    };
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    assertWrite();
+    const intervening = JSON.stringify({ format: "Commander", commander: [name], main: [forest], sideboard: [] });
+    localStorage.setItem(key, intervening);
+    await act(async () => expect(await result.current.handleSave()).toBe("refused"));
+    expect(localStorage.getItem(key)).toBe(intervening);
+    expect(result.current.saveConflict?.snapshot.raw).toBe(intervening);
+    await act(async () => expect(await result.current.resolveSaveConflict("keepMine")).toBe("saved"));
+    assertWrite();
+  });
+
+  it("leaves the clean cloned deck unchanged when an old Commander action is replayed", async () => {
+    const name = "Partner clone";
+    const commander = [{
+      name: "Rograkh, Son of Rohgahh",
+      sourcePrinting: { setCode: "cmr", collectorNumber: "197" },
+    }];
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({
+      main: [{ count: 99, name: "Mountain" }], sideboard: [], format: "Commander", commander,
+    }));
+    const { result } = openBuilder();
+    await act(async () => expect(await result.current.handleLoad(name)).toBe(true));
+    const target = result.current.commanderTargets[0];
+    await act(async () => { await result.current.handleClone(); });
+    expect(result.current.deckName).toBe(`${name} copy`);
+    expect(loadSavedDeck(`${name} copy`)?.commander).toEqual(commander);
+    expect(result.current.dirty).toBe(false);
+    const cloned = result.current.currentDeck;
+    act(() => result.current.handleChangePrinting(target, "foil"));
+    expect(result.current.currentDeck).toBe(cloned);
+    expect(result.current.dirty).toBe(false);
+    act(() => result.current.handleChangePrinting(result.current.commanderTargets[0], "foil"));
+    expect(result.current.currentDeck.commander).toEqual([{ ...commander[0], finishIntent: "foil" }]);
+    expect(result.current.dirty).toBe(true);
+  });
+
+  it("clones saved commander printing and finish under a new key", async () => {
+    const name = "YoshiP";
+    const commander = [{
+      name: "The Wandering Minstrel",
+      sourcePrinting: { setCode: "fin", collectorNumber: "403" },
+      finishIntent: "foil",
+    }];
+    const raw = JSON.stringify({ main: plains, sideboard: [], format: "Commander", commander });
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, raw);
+    const { result } = openBuilder();
+    await act(async () => expect(await result.current.handleLoad(name)).toBe(true));
+    await act(async () => { await result.current.handleClone(); });
+    const clone = result.current.deckName;
+    expect(clone).not.toBe(name);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).toBe(raw);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + clone)).not.toBeNull();
+    await act(async () => expect(await result.current.handleLoad(clone)).toBe(true));
+    expect(result.current.currentDeck.commander).toEqual(commander);
+  });
+
   it("saves an unmarked 60-card deck when inference rejects", async () => {
     const name = "Saved Plains";
     const { result } = openBuilder();
@@ -781,5 +974,60 @@ describe("useDeckBuilder — counted Commander inference", () => {
     await act(async () => expect(await result.current.handleSave()).toBe("saved"));
     expect(inference).not.toHaveBeenCalled();
     expect(loadSavedDeck(name)).toMatchObject({ main: rows, commander: pair });
+  });
+});
+
+describe("useDeckBuilder sleeves", () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await resetSavedDeckLibraryForTests();
+    installFifoWebLocks();
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await resetSavedDeckLibraryForTests();
+    uninstallWebLocks();
+  });
+
+  it("persists saved-deck sleeve picks and resets without saving pending deck edits", async () => {
+    const name = "Immediate sleeve";
+    const raw = JSON.stringify({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    localStorage.setItem(STORAGE_KEY_PREFIX + name, raw);
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    await act(async () => expect(await result.current.handleLoad(name)).toBe(true));
+    expect(result.current.dirty).toBe(false);
+    await act(async () => result.current.handleSleeveChange({ pattern: "Panel", color: "#213626" }));
+    const picked = getDeckMeta(name)?.sleeve;
+    expect(picked).toEqual({ choice: { pattern: "Panel", color: "#213626" }, updatedAt: expect.any(Number) });
+    expect(result.current.dirty).toBe(false);
+
+    act(() => {
+      result.current.handleImport({ main: [{ name: "Mountain", count: 8 }], sideboard: [] });
+      result.current.handleDeckNameChange("Unsaved rename");
+    });
+    await act(async () => result.current.handleSleeveChange(null));
+    const reset = getDeckMeta(name)?.sleeve;
+    expect(reset).toEqual({ choice: "profileDefault", updatedAt: expect.any(Number) });
+    expect(reset!.updatedAt).toBeGreaterThan(picked!.updatedAt);
+    expect(result.current.dirty).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).toBe(raw);
+    expect(getDeckMeta("Unsaved rename")).toBeNull();
+  });
+
+  it("stages the sleeve of a new deck until the first save", async () => {
+    const { result } = renderHook(() => useDeckBuilder({
+      format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
+    }));
+    act(() => {
+      result.current.handleDeckNameChange("First sleeve");
+      result.current.handleImport({ main: [{ name: "Forest", count: 24 }], sideboard: [] });
+    });
+    await act(async () => result.current.handleSleeveChange({ pattern: "Orbit", color: "#1b183e" }));
+    expect(getDeckMeta("First sleeve")).toBeNull();
+    await act(async () => expect(await result.current.handleSave()).toBe("saved"));
+    expect(getDeckMeta("First sleeve")?.sleeve?.choice).toEqual({ pattern: "Orbit", color: "#1b183e" });
   });
 });

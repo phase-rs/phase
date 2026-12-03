@@ -10,7 +10,7 @@ import {
 } from "./deckCatalog";
 import type { DeckArchetype } from "./engineRuntime";
 import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "./deckParser";
-import { submitParsedDeck, type SubmissionArtSnapshot, type SubmittedDeck } from "./deckSubmission";
+import { captureAiDeckSleeve, submitParsedDeck, type SubmissionArtSnapshot, type SubmittedDeck } from "./deckSubmission";
 import type { ComboDeclaration, CommanderBracket } from "../types/bracket";
 import { effectiveBracket, isCommanderFamilyFormat, sameComboDeclaration } from "../types/bracket";
 import { bracketToEngineTier, type CommanderBracketTier } from "../types/bracketEstimate";
@@ -245,8 +245,15 @@ export function candidateSeatDeck<T extends object>(
 export async function submitCandidateSeatDeck(
   candidate: AiDeckCandidate,
   snapshot?: SubmissionArtSnapshot,
+  requestedDeckId?: string | null,
+  captureLocalSleeve?: (hashes: string[]) => void,
 ): Promise<SubmittedDeck<ExpandedDeck> & SeatDeclarations> {
-  return candidateSeatDeck(candidate, await submitParsedDeck(candidate.deck, snapshot));
+  const { presentation, localSleeve } = candidate.id === requestedDeckId
+    && candidate.source.type === "saved" && candidate.source.feedId === undefined
+    ? captureAiDeckSleeve(candidate.name)
+    : { presentation: {} };
+  if (localSleeve) captureLocalSleeve?.(localSleeve);
+  return candidateSeatDeck(candidate, await submitParsedDeck(candidate.deck, snapshot, presentation));
 }
 
 export function legacyAiDeckNameToId(name: string): string {

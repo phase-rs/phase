@@ -226,6 +226,7 @@ fn inherited_battlefield_search_declines_a_finalized_put_shell() {
         &mut ParseContext::default(),
         0,
         None,
+        None,
         |chunks, ctx| {
             let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);
             let [_, _, put, _] = chunks.as_mut_slice() else {
@@ -768,6 +769,7 @@ fn plural_hand_delivery_declines_duration_on_reveal_or_put() {
             AbilityKind::Spell,
             &mut ParseContext::default(),
             0,
+            None,
             None,
             |chunks, ctx| {
                 let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);

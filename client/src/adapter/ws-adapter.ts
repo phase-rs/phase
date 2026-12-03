@@ -1,3 +1,4 @@
+import type { SleeveRef } from "../services/sleeves";
 import { PROTOCOL_VERSION, LOBBY_PROTOCOL_VERSION, MIN_SUPPORTED_LOBBY_PROTOCOL as MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL } from "../generated/protocol-versions";
 import { initializeLanCapabilities, isLanEndpoint } from "../services/lan";
 import { observeSocketDiagnostics, type SocketDiagnosticObserver } from "../services/socketDiagnostics";
@@ -84,6 +85,7 @@ export interface DeckData {
   combo_declaration?: ComboDeclaration;
   /** The owner's explicit printing choices; display-only. Omitted when empty. */
   printings?: DeckPrinting[];
+  sleeve?: SleeveRef;
   main_deck: string[];
   sideboard: string[];
   commander?: string[];
@@ -2473,6 +2475,7 @@ export class WebSocketAdapter implements EngineAdapter {
         return;
       }
       socket = await openPhaseSocket(this.serverUrl, {
+        requireFull: true,
         socketFactory: this.nativeSocketOptions()?.socketFactory,
         signal: this.disposeAbort.signal,
         // A lease that arrives after this adapter degraded is closed and not offered.

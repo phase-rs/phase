@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -924,6 +924,93 @@ describe("CardPreview attack target flag", () => {
     expect(screen.getByText("Card name: Lightning Bolt")).toBeInTheDocument();
     expect(screen.queryByText(/Attacking/)).toBeNull();
   });
+});
+
+it("retires the exact NEO 34 front before independently loading the back", () => {
+  const oracleId = "9d9b52b2-2edc-4f7f-a8d9-e024b1398847";
+  const printingId = "a11a33ae-e7fa-4bd4-8cd8-3a3239a29bcc";
+  const printing = { set_code: "neo", collector_number: "34", resolved_finish: { foil: "standard" } } as const;
+  const frontName = "The Restoration of Eiganjo";
+  const backName = "Architect of Restoration";
+  const url = (side: string) => `https://cards.scryfall.io/normal/${side}/a/1/${printingId}.jpg?1783923920`;
+  const front = battlefieldObject({ name: frontName, printing, printed_ref: { oracle_id: oracleId, face_name: frontName } });
+  const back = battlefieldObject({ name: backName, printed_ref: { oracle_id: oracleId, face_name: backName } });
+  const object = { ...front, back_face: back };
+  useGameStore.setState({ gameState: gameStateWithObject(object) });
+  const advance = vi.fn();
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((name, options) => {
+    if (!options?.ownerPrinting) return previous(name, options);
+    const faceIndex = options.faceIndex ?? 0;
+    const src = url(faceIndex === 1 ? "back" : "front");
+    return {
+      src, isLoading: false, isRotated: false, isFlip: false, advanceFailedSource: advance,
+      ownerFace: { oracleId, printingId, faceIndex, generation: name, printing: options.ownerPrinting, source: { kind: "remote", src } },
+    };
+  });
+  const load = (node: HTMLElement, src: string) => {
+    Object.defineProperties(node, {
+      decode: { value: undefined },
+      currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+    });
+    fireEvent.load(node);
+  };
+  try {
+    const { container } = render(<CardPreview cardName={frontName} objectId={object.id} backFaceName={backName} position={{ x: 20, y: 20 }} />);
+    const frontImage = screen.getByAltText(frontName);
+    expect(frontImage).toHaveAttribute("src", url("front"));
+    load(frontImage, url("front"));
+    expect(frontImage.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    fireEvent.keyDown(window, { key: "Control" });
+    const backImage = screen.getByAltText(backName);
+    expect(backImage).toHaveAttribute("src", url("back"));
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    fireEvent.load(frontImage);
+    fireEvent.error(frontImage);
+    expect(advance).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    load(backImage, url("back"));
+    fireEvent.error(frontImage);
+    expect(backImage.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+  } finally {
+    mock.mockImplementation(previous);
+  }
+});
+
+it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %s preview", (mobileLayout) => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+  const name = "Eternal Witness";
+  const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const printingId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const src = `https://cards.scryfall.io/normal/front/3/9/${printingId}.jpg?1783915632`;
+  const printing = { set_code: "cmm", collector_number: "286", resolved_finish: { foil: "standard" } } as const;
+  const object = battlefieldObject({ name, printing, printed_ref: { oracle_id: oracleId, face_name: name } });
+  useGameStore.setState({ gameState: gameStateWithObject(object) });
+  const mock = vi.mocked(useCardImage);
+  const previous = mock.getMockImplementation()!;
+  mock.mockImplementation((cardName, options) => options?.ownerPrinting ? {
+    src, isLoading: false, isRotated: false, isFlip: false,
+    ownerFace: { printing: options.ownerPrinting, oracleId, printingId, faceIndex: 0, generation: printingId, source: { kind: "remote", src } },
+  } : previous(cardName, options));
+  try {
+    const { container, unmount } = render(<CardPreview cardName={name} objectId={object.id} mobileLayout={mobileLayout} />);
+    const image = screen.getByAltText(name);
+    expect(image).toHaveAttribute("src", src);
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+    Object.defineProperties(image, {
+      decode: { value: undefined }, currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+    });
+    fireEvent.load(image);
+    expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    unmount();
+    expect(image).not.toBeInTheDocument();
+    expect(container.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    mock.mockImplementation(previous);
+  }
 });
 
 describe("responsive preview ceiling", () => {
