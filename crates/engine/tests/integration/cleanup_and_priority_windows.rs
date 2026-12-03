@@ -1052,6 +1052,337 @@ fn waylay_repeated_cleanup_drains_mana_before_the_second_exile_trigger() {
 }
 
 #[test]
+fn yurlok_mana_loss_triggers_exquisite_blood_in_the_repeated_cleanup() {
+    // Yurlok of Scorch Thrash: "A player losing unspent mana causes that player to lose that
+    // much life.\n{1}, {T}: Each player adds {B}{R}{G}." Exquisite Blood: "Whenever an
+    // opponent loses life, you gain that much life."
+    // CR 106.4 + CR 500.5: pools empty when the cleanup step ends; CR 514.3a: the next
+    // cleanup step then checks for waiting triggers, so Exquisite Blood must be placed.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    let waylay = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let blood = sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+    let mut runner = full_control(sc.build());
+    for _ in 0..3 {
+        tap_plains(&mut runner);
+    }
+    runner.cast(waylay).resolve();
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    runner.advance_until_stack_empty();
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    let state = runner.state();
+    assert_eq!(
+        state.players[1].mana_pool.total(),
+        3,
+        "P1 holds the unspent B R G"
+    );
+    let turn = state.turn_number;
+    let (p0_life, p1_life) = (state.players[0].life, state.players[1].life);
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    let state = runner.state();
+    assert_eq!(state.players[1].life, p1_life - 3);
+    assert_eq!((state.phase, state.turn_number), (Phase::Cleanup, turn));
+    assert_eq!(state.stack.back().map(|entry| entry.source_id), Some(blood));
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, p0_life - 3 + 3);
+}
+
+#[test]
+fn yurlok_cleanup_observers_survive_a_paused_mana_drain_and_checked_restore() {
+    // Horizon Stone: "If you would lose unspent mana, that mana becomes colorless instead."
+    // Omnath, Locus of All: "If you would lose unspent mana, that mana becomes black instead."
+    // Waylay opens the initial cleanup window. Its exile trigger is already resolved:
+    // another waiting Waylay trigger would mask the lost Blood observer on the old code.
+    // CR 106.4 + CR 514.3a + CR 603.3b: losses on both sides of the pause wait for
+    // cleanup's single settlement; the checked restore must retain the earlier observers.
+    let db = crate::support::shared_card_db().unwrap();
+    for retaining_player in [P0, P2] {
+        for restore in [false, true] {
+            let mut sc = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 42);
+            sc.at_phase(Phase::End);
+            let first = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
+            for _ in 0..4 {
+                sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+            }
+            let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+            let blood = sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+            sc.add_real_card(retaining_player, "Horizon Stone", Zone::Battlefield, db);
+            sc.add_real_card(
+                retaining_player,
+                "Omnath, Locus of All",
+                Zone::Battlefield,
+                db,
+            );
+            let mut runner = full_control(sc.build());
+            for _ in 0..3 {
+                tap_plains(&mut runner);
+            }
+            runner.cast(first).resolve();
+            pass_cycle(runner.state_mut(), &SEATS);
+            assert_eq!(runner.state().phase, Phase::Cleanup);
+            runner.advance_until_stack_empty();
+            tap_plains(&mut runner);
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: yurlok,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .unwrap();
+            for player in &runner.state().players {
+                assert_eq!(player.mana_pool.total(), 3);
+            }
+            let turn = runner.state().turn_number;
+            let cleanup_count = runner.state().steps_started_this_turn.count(Phase::Cleanup);
+            let lives: Vec<_> = runner
+                .state()
+                .players
+                .iter()
+                .map(|player| player.life)
+                .collect();
+            pass_cycle(runner.state_mut(), &SEATS);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player, .. } if player == retaining_player
+            ));
+            assert!(runner.state().pending_phase_transition_progress.is_some());
+            if retaining_player == P2 {
+                assert_eq!(runner.state().players[1].life, lives[1] - 3);
+                assert_eq!(runner.state().players[3].life, lives[3]);
+                assert!(runner.state().stack.is_empty());
+            }
+            if restore {
+                *runner.state_mut() = checked(runner.state());
+            }
+            for _ in 0..8 {
+                let WaitingFor::ReplacementChoice { player, .. } = runner.state().waiting_for
+                else {
+                    break;
+                };
+                assert_eq!(player, retaining_player);
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .unwrap();
+            }
+            assert!(runner.state().pending_phase_transition_progress.is_none());
+            assert_eq!(
+                (runner.state().phase, runner.state().turn_number),
+                (Phase::Cleanup, turn)
+            );
+            assert_eq!(
+                runner.state().steps_started_this_turn.count(Phase::Cleanup),
+                cleanup_count + 1
+            );
+            if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+                assert_eq!(*player, P0);
+                let order = (0..triggers.len()).rev().collect();
+                runner.act(GameAction::OrderTriggers { order }).unwrap();
+            }
+            let blood_count = if retaining_player == P0 { 3 } else { 2 };
+            assert_eq!(
+                runner
+                    .state()
+                    .stack
+                    .iter()
+                    .filter(|entry| entry.source_id == blood)
+                    .count(),
+                blood_count
+            );
+            assert_eq!(runner.state().stack.len(), blood_count);
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+            for (index, player) in runner.state().players.iter().enumerate() {
+                let retained = player.id == retaining_player;
+                assert_eq!(player.mana_pool.total(), if retained { 3 } else { 0 });
+                assert_eq!(player.life, lives[index] - if retained { 0 } else { 3 });
+            }
+            let p0_after_loss = runner.state().players[0].life;
+            runner.advance_until_stack_empty();
+            assert_eq!(
+                runner.state().players[0].life,
+                p0_after_loss + 3 * blood_count as i32
+            );
+            assert_eq!(
+                (runner.state().phase, runner.state().turn_number),
+                (Phase::Cleanup, turn)
+            );
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+        }
+    }
+}
+
+#[test]
+fn yurlok_mana_loss_triggers_exquisite_blood_in_the_first_cleanup() {
+    // Yurlok: "{1}, {T}: Each player adds {B}{R}{G}."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 500.5 + CR 514.3a: End-step mana loss is waiting at the first
+    // cleanup's check, not only at a repeated cleanup.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let blood = sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+    let mut runner = full_control(sc.build());
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 3);
+    assert_eq!(runner.state().players[1].mana_pool.total(), 3);
+    let turn = runner.state().turn_number;
+    let p0_life = runner.state().players[0].life;
+    let p1_life = runner.state().players[1].life;
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    assert_eq!(runner.state().players[0].life, p0_life - 3);
+    assert_eq!(runner.state().players[1].life, p1_life - 3);
+    assert_eq!(
+        (runner.state().phase, runner.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    assert_eq!(
+        runner.state().steps_started_this_turn.count(Phase::Cleanup),
+        1
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, blood);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, p0_life);
+    assert_eq!(runner.state().players[1].life, p1_life - 3);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+}
+
+#[test]
+fn yurlok_without_a_life_loss_observer_does_not_open_cleanup_priority() {
+    // Yurlok: "A player losing unspent mana causes that player to lose that much life."
+    // CR 106.4 + CR 514.3: life loss alone, without an SBA or waiting trigger, does not
+    // grant cleanup priority.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let mut runner = full_control(sc.build());
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 3);
+    assert_eq!(runner.state().players[1].mana_pool.total(), 3);
+    let turn = runner.state().turn_number;
+    let p0_life = runner.state().players[0].life;
+    let p1_life = runner.state().players[1].life;
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    assert_eq!(runner.state().players[0].life, p0_life - 3);
+    assert_eq!(runner.state().players[1].life, p1_life - 3);
+    assert_eq!(runner.state().turn_number, turn + 1);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+}
+
+#[test]
+fn yurlok_three_player_cleanup_places_one_blood_trigger_per_opponent_loss() {
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 514.3a + CR 603.3b: two opponent loss events produce two
+    // waiting abilities in the first cleanup; the controller's own loss produces none.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
+    sc.at_phase(Phase::End);
+    sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let blood = sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+    let mut runner = full_control(sc.build());
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    let turn = runner.state().turn_number;
+    let lives: Vec<_> = runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.life)
+        .collect();
+    for player in &runner.state().players {
+        assert_eq!(player.mana_pool.total(), 3);
+    }
+    pass_cycle(runner.state_mut(), &[P0, P1, P2]);
+    assert_eq!(
+        (runner.state().phase, runner.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    for (index, player) in runner.state().players.iter().enumerate() {
+        assert_eq!(player.life, lives[index] - 3);
+        assert_eq!(player.mana_pool.total(), 0);
+    }
+    if let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for {
+        assert_eq!(*player, P0);
+        let order = (0..triggers.len()).rev().collect();
+        runner.act(GameAction::OrderTriggers { order }).unwrap();
+    }
+    assert_eq!(runner.state().stack.len(), 2);
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .all(|entry| entry.source_id == blood));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, lives[0] - 3 + 6);
+    assert_eq!(runner.state().players[1].life, lives[1] - 3);
+    assert_eq!(runner.state().players[2].life, lives[2] - 3);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+}
+
+#[test]
 fn damage_removal_and_expiry_are_atomic_and_ordinary_cleanup_has_no_priority() {
     let db = crate::support::shared_card_db().unwrap();
     let mut sc = GameScenario::new();

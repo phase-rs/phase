@@ -812,6 +812,7 @@ fn enter_phase(
     apnap_anchor: Option<PlayerId>,
 ) -> PhaseEntryOutcome {
     use std::collections::VecDeque;
+    let transition_start = events.len();
 
     // CR 500.4 + CR 510.2: a combat-damage batch parked on a CR 616.1 life-gain
     // ordering choice belongs to the combat-damage step's turn-based action. The
@@ -908,6 +909,13 @@ fn enter_phase(
             scheduled_begin: None,
         });
     drain_pending_phase_transition_progress(state, events);
+    // CR 106.4 + CR 514.3a: mana-loss observers belong to cleanup's waiting batch,
+    // even though their events precede PhaseChanged. Park this segment before a
+    // replacement pause returns; deferred_triggers, not an action-local index,
+    // preserves it across the next action and checked save/restore.
+    if entering_cleanup {
+        defer_cleanup_observers(state, events, transition_start);
+    }
     match state.pending_phase_transition_progress.clone() {
         Some(progress) => PhaseEntryOutcome::Paused {
             successor: next,
@@ -1477,6 +1485,14 @@ pub(crate) fn resume_deferred_step_triggers(
     }
     let owed = state.deferred_step_trigger_resume.take().is_some();
     (owed && matches!(state.waiting_for, WaitingFor::Priority { .. })).then(|| {
+        // CR 514.3a + CR 603.3b: the final resumed segment joins the observers
+        // retained before the pause, before cleanup's actions and SBA settlement.
+        // Earlier answers were collected by the ordinary post-action pipeline;
+        // this answer still owns its complete step-entry buffer.
+        if state.phase == Phase::Cleanup {
+            let (_, entry_events) = step_entry_events(state, events);
+            defer_cleanup_observers(state, &entry_events, 0);
+        }
         // CR 502.3 + CR 500.8: the entered step can be an added untap step whose leave ends
         // the turn while a resolution is live, so the interpreter stops with the untap done
         // and the window from before the run standing. CR 502.4: that is no window to hand
@@ -4396,6 +4412,160 @@ fn clear_saddled_designations(state: &mut GameState) {
     );
 }
 
+#[derive(Clone, Copy)]
+enum HandSizeSetter<'a> {
+    Unlimited,
+    SetTo(u32),
+    EqualTo(&'a crate::types::ability::QuantityExpr),
+}
+
+#[derive(Clone, Copy)]
+enum HandSizeEffect<'a> {
+    Setter(HandSizeSetter<'a>),
+    Adjustment(i32),
+}
+
+// CR 402.2: classify each hand-size definition once, before composition.
+fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
+    match mode {
+        StaticMode::NoMaximumHandSize => Some(HandSizeEffect::Setter(HandSizeSetter::Unlimited)),
+        StaticMode::MaximumHandSize { modification } => Some(match modification {
+            HandSizeModification::SetTo(n) => HandSizeEffect::Setter(HandSizeSetter::SetTo(*n)),
+            HandSizeModification::EqualTo(expr) => {
+                HandSizeEffect::Setter(HandSizeSetter::EqualTo(expr))
+            }
+            HandSizeModification::AdjustedBy(n) => HandSizeEffect::Adjustment(*n),
+        }),
+        StaticMode::Continuous
+        | StaticMode::DamageNotRemovedDuringCleanup
+        | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::CantAttack
+        | StaticMode::CantBlock
+        | StaticMode::CantAttackOrBlock
+        | StaticMode::AttackOnlyNeighbor
+        | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
+        | StaticMode::MaxAttackersEachCombat { .. }
+        | StaticMode::MaxBlockersEachCombat { .. }
+        | StaticMode::CantBeTargeted { .. }
+        | StaticMode::CantBeCast { .. }
+        | StaticMode::CantBeActivated { .. }
+        | StaticMode::CantSearchLibrary { .. }
+        | StaticMode::RestrictLibrarySearchToTop { .. }
+        | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
+        | StaticMode::CantCauseSacrificeOrExile { .. }
+        | StaticMode::CantCauseForcedAction { .. }
+        | StaticMode::CastWithFlash
+        | StaticMode::GrantsExtraVote
+        | StaticMode::GrantsExtraVillainousChoice
+        | StaticMode::CastWithKeyword { .. }
+        | StaticMode::CastWithAlternativeCost { .. }
+        | StaticMode::AlternativeKeywordCost { .. }
+        | StaticMode::ModifyCost { .. }
+        | StaticMode::ImposeAdditionalCost { .. }
+        | StaticMode::ReduceAbilityCost { .. }
+        | StaticMode::ReduceActionCost { .. }
+        | StaticMode::ModifyActivationLimit { .. }
+        | StaticMode::ActivateAsInstant { .. }
+        | StaticMode::CantPayCost { .. }
+        | StaticMode::CantSacrifice { .. }
+        | StaticMode::CantGainLife
+        | StaticMode::CantLoseLife
+        | StaticMode::PlayerProtection(_)
+        | StaticMode::MustAttack
+        | StaticMode::MustAttackDefender { .. }
+        | StaticMode::MustBlock
+        | StaticMode::MustBlockAttacker { .. }
+        | StaticMode::CantDraw { .. }
+        | StaticMode::DrawFromBottom { .. }
+        | StaticMode::DoubleTriggers { .. }
+        | StaticMode::IgnoreHexproof
+        | StaticMode::ExtraBlockers { .. }
+        | StaticMode::RevealTopOfLibrary { .. }
+        | StaticMode::RevealHand { .. }
+        | StaticMode::GraveyardCastPermission { .. }
+        | StaticMode::TopOfLibraryCastPermission { .. }
+        | StaticMode::TopOfLibraryHasPlot
+        | StaticMode::TopOfLibraryPlotPermission
+        | StaticMode::CastFromHandFree { .. }
+        | StaticMode::ExileCastPermission { .. }
+        | StaticMode::LinkedCollectionCounterPlayPermission
+        | StaticMode::CountersPersistAcrossZones { .. }
+        | StaticMode::CantBeCountered
+        | StaticMode::CantBeCopied
+        | StaticMode::CantEnterBattlefieldFrom
+        | StaticMode::CantCastFrom { .. }
+        | StaticMode::CantCastDuring { .. }
+        | StaticMode::CantActivateDuring { .. }
+        | StaticMode::PerTurnCastLimit { .. }
+        | StaticMode::PerTurnDrawLimit { .. }
+        | StaticMode::SuppressTriggers { .. }
+        | StaticMode::CantBeBlocked
+        | StaticMode::CantBeBlockedExceptBy { .. }
+        | StaticMode::CantBeBlockedBy { .. }
+        | StaticMode::CantBeBlockedByMoreThan { .. }
+        | StaticMode::CantBeBlockedUnlessAllBlock
+        | StaticMode::AttachmentRestriction { .. }
+        | StaticMode::Protection
+        | StaticMode::Indestructible
+        | StaticMode::CantBeDestroyed
+        | StaticMode::CantBeRegenerated
+        | StaticMode::CantSetSchemeInMotion
+        | StaticMode::FlashBack
+        | StaticMode::Shroud
+        | StaticMode::Hexproof
+        | StaticMode::Vigilance
+        | StaticMode::Menace
+        | StaticMode::Reach
+        | StaticMode::Flying
+        | StaticMode::Trample
+        | StaticMode::Deathtouch
+        | StaticMode::Lifelink
+        | StaticMode::CantTap
+        | StaticMode::CantUntap
+        | StaticMode::MustBeBlocked { .. }
+        | StaticMode::MustBeBlockedByAll { .. }
+        | StaticMode::Goaded
+        | StaticMode::MustAttackAwayFromSource
+        | StaticMode::CombatAlone { .. }
+        | StaticMode::CantCrew
+        | StaticMode::CantPhaseIn
+        | StaticMode::CrewContribution { .. }
+        | StaticMode::MayLookAtTopOfLibrary { .. }
+        | StaticMode::MayLookAtFaceDown
+        | StaticMode::CantBeTurnedFaceUp
+        | StaticMode::MayChooseNotToUntap
+        | StaticMode::AdditionalLandDrop { .. }
+        | StaticMode::EmblemStatic
+        | StaticMode::BlockRestriction { .. }
+        | StaticMode::MayPlayAdditionalLand
+        | StaticMode::CantHaveKeyword { .. }
+        | StaticMode::CantWinTheGame
+        | StaticMode::CantLoseTheGame
+        | StaticMode::LegendRuleDoesntApply
+        | StaticMode::SpeedCanIncreaseBeyondFour
+        | StaticMode::DefilerCostReduction { .. }
+        | StaticMode::SkipStep { .. }
+        | StaticMode::SpendManaAsAnyColor { .. }
+        | StaticMode::PayLifeAsColoredMana { .. }
+        | StaticMode::StepEndUnspentMana { .. }
+        | StaticMode::UnspentManaLossCausesLifeLoss
+        | StaticMode::WinFirstCoinFlipSetEachTurn
+        | StaticMode::CanAttackWithDefender
+        | StaticMode::IgnoreLandwalkForBlocking { .. }
+        | StaticMode::CanActivateAbilitiesAsThoughHaste
+        | StaticMode::CanBlockShadow
+        | StaticMode::AssignNoCombatDamage
+        | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        | StaticMode::MaxUntapPerType { .. }
+        | StaticMode::EntersWithAdditionalCounters { .. }
+        | StaticMode::CountersCantBeRemoved { .. }
+        | StaticMode::CountsAsNamed { .. }
+        | StaticMode::Other(_) => None,
+    }
+}
+
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
 /// timestamp, then source identity and written definition order for ties.
 pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
@@ -4403,68 +4573,47 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
         player_id: Some(player),
         ..Default::default()
     };
-    let context = &context;
-    let definitions = || {
-        state
-            .battlefield
-            .iter()
-            .chain(state.command_zone.iter())
-            .filter_map(|id| state.objects.get(id))
-            .flat_map(move |obj| {
-                super::functioning_abilities::active_static_definitions_indexed(state, obj, None)
-                    .filter(|(_, def)| {
-                        matches!(
-                            def.mode,
-                            StaticMode::NoMaximumHandSize | StaticMode::MaximumHandSize { .. }
-                        )
-                    })
-                    .filter(move |(_, def)| {
-                        super::static_abilities::static_ability_match_applies(
-                            state, &def.mode, context, obj, def,
-                        )
-                    })
-                    .map(move |(index, def)| ((obj.timestamp, obj.id.0, index), obj, def))
-            })
-    };
-    let setter = definitions()
-        .filter(|(_, _, def)| {
-            !matches!(
-                def.mode,
-                StaticMode::MaximumHandSize {
-                    modification: HandSizeModification::AdjustedBy(_)
-                }
-            )
+    let definitions = state
+        .battlefield
+        .iter()
+        .chain(state.command_zone.iter())
+        .filter_map(|id| state.objects.get(id))
+        .flat_map(|obj| {
+            let context = &context;
+            super::functioning_abilities::active_static_definitions_indexed(state, obj, None)
+                .filter_map(move |(index, def)| {
+                    let effect = hand_size_effect(&def.mode)?;
+                    super::static_abilities::static_ability_match_applies(
+                        state, &def.mode, context, obj, def,
+                    )
+                    .then_some(((obj.timestamp, obj.id.0, index), obj, effect))
+                })
+        })
+        .collect::<smallvec::SmallVec<[_; 4]>>();
+    let setter = definitions
+        .iter()
+        .filter_map(|(key, obj, effect)| match effect {
+            HandSizeEffect::Setter(setter) => Some((*key, *obj, *setter)),
+            HandSizeEffect::Adjustment(_) => None,
         })
         .max_by_key(|(key, _, _)| *key);
     let mut value = match setter {
-        Some((_, _, def)) if def.mode == StaticMode::NoMaximumHandSize => return None,
-        Some((_, obj, def)) => match &def.mode {
-            StaticMode::MaximumHandSize {
-                modification: HandSizeModification::SetTo(n),
-            } => *n as i64,
-            StaticMode::MaximumHandSize {
-                modification: HandSizeModification::EqualTo(expr),
-            } => i64::from(super::quantity::resolve_quantity(
-                state,
-                expr,
-                obj.controller,
-                obj.id,
-            )),
-            _ => unreachable!("filtered hand-size setter"),
-        },
+        Some((_, _, HandSizeSetter::Unlimited)) => return None,
+        Some((_, _, HandSizeSetter::SetTo(n))) => i64::from(n),
+        Some((_, obj, HandSizeSetter::EqualTo(expr))) => i64::from(
+            super::quantity::resolve_quantity(state, expr, obj.controller, obj.id),
+        ),
         None => 7,
     };
-    for (key, _, def) in definitions() {
+    for (key, _, effect) in definitions {
         if setter.is_none_or(|(setter_key, _, _)| key > setter_key) {
-            if let StaticMode::MaximumHandSize {
-                modification: HandSizeModification::AdjustedBy(n),
-            } = &def.mode
-            {
-                value += i64::from(*n);
+            match effect {
+                HandSizeEffect::Adjustment(n) => value += i64::from(n),
+                HandSizeEffect::Setter(_) => {}
             }
         }
     }
-    Some(value.max(0) as usize)
+    Some(usize::try_from(value.max(0)).unwrap_or(usize::MAX))
 }
 
 /// CR 805.6: accept every choice before moving any selected occurrence.
@@ -4811,7 +4960,10 @@ fn step_entry_end(state: &GameState, events: &[GameEvent]) -> usize {
 /// CR 500.6: this step's entry events — the `PhaseChanged` this entry emitted for `state.phase`, or one
 /// fabricated for it when `events` holds none (an entry an earlier action finished) — and the input of the
 /// step's delayed-trigger scan (the whole buffer when the entry event is present, else the fabricated entry).
-fn step_entry_events(state: &GameState, events: &[GameEvent]) -> (Vec<GameEvent>, Vec<GameEvent>) {
+fn step_entry_events<'a>(
+    state: &GameState,
+    events: &'a [GameEvent],
+) -> (Vec<GameEvent>, std::borrow::Cow<'a, [GameEvent]>) {
     let phase_events: Vec<GameEvent> = events
         .iter()
         .filter(|event| matches!(event, GameEvent::PhaseChanged { phase } if *phase == state.phase))
@@ -4819,9 +4971,9 @@ fn step_entry_events(state: &GameState, events: &[GameEvent]) -> (Vec<GameEvent>
         .collect();
     if phase_events.is_empty() {
         let fallback = vec![GameEvent::PhaseChanged { phase: state.phase }];
-        (fallback.clone(), fallback)
+        (fallback.clone(), std::borrow::Cow::Owned(fallback))
     } else {
-        (phase_events, events.to_vec())
+        (phase_events, std::borrow::Cow::Borrowed(events))
     }
 }
 
@@ -4845,7 +4997,7 @@ fn step_entry_trigger_batch(
     } else {
         Vec::new()
     };
-    (contexts, delayed_events)
+    (contexts, delayed_events.into_owned())
 }
 
 /// CR 500.6 + CR 603.2 + CR 603.4: the abilities that trigger "at the beginning of" this step trigger as it
