@@ -5767,6 +5767,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.settlementEchoes.delete(pid);
 
     this.guestSessions.delete(pid);
+    this.publishSleeveImage(pid, null);
     this.publishPlayerLatencies();
 
     if (!this.gameStarted) {
@@ -6670,7 +6671,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       if (sharing) this.uploadOwnSleeve();
       else withdraw();
     });
-    // A reconnect can inherit an image the host cached during the disconnect.
+    // Clear any image retained by an older host across the disconnect.
     if (this.reconnectedForSleeveSharing && !gameSleeveSharing.sharing()) withdraw();
     this.stopSleevePreferenceWatch = this.sleeveReceiver.onReceivingChange((wanted) => {
       if (!wanted) this.sleeveReceiver.clear();

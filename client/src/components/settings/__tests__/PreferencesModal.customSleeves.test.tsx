@@ -180,7 +180,7 @@ it("explains who sees shared copies and flags a legacy image when mount backfill
   render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
   const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
   expect(section.getByText(
-    "Custom sleeve images are shared only when the owner enables sharing and the other player enables receiving. This applies to private P2P games from the multiplayer lobby, excluding draft matches.",
+    "When you share, the game host receives and relays your sleeve images. Other players see them only if they enable receiving. This applies to private P2P games started from the multiplayer lobby, excluding draft matches.",
   )).toBeInTheDocument();
   const note = "This image can't be shared with other players from this browser. They'll see your pattern and color.";
   const legacy = (await section.findByRole("textbox", { name: "Rename Legacy sleeve" })).closest("li")!;
@@ -212,8 +212,9 @@ it("offers and persists owner consent beside the custom sleeve upload", async ()
   const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
   expect(section.getByLabelText(uploadLabel)).toBeInTheDocument();
   const sharing = section.getByRole("checkbox", {
-    name: "Share my custom sleeves with players who opt in, in private P2P games from the multiplayer lobby",
+    name: "Share my custom sleeve images in private P2P games",
   });
+  expect(section.getByText("When you share, the game host receives and relays your sleeve images. Other players see them only if they enable receiving. This applies to private P2P games started from the multiplayer lobby, excluding draft matches.")).toBeInTheDocument();
   expect(sharing).not.toBeChecked();
   await user.click(sharing);
   expect(sharing).toBeChecked();

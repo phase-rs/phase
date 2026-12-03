@@ -496,8 +496,8 @@
     "default": "Dorso predefinito",
     "showOpponents": "Mostra le bustine degli avversari",
     "receiveShared": "Mostra le bustine personalizzate degli altri giocatori nelle partite P2P private della lobby multigiocatore",
-    "shareOwn": "Condividi le mie bustine protettive personalizzate con chi ha attivato la ricezione nelle partite P2P private avviate dalla lobby multigiocatore",
-    "sharingHelp": "Le immagini delle bustine personalizzate vengono condivise solo se il proprietario attiva la condivisione e l’altro giocatore attiva la ricezione. Vale per le partite P2P private avviate dalla lobby multigiocatore, escluse le partite di draft.",
+    "shareOwn": "Condividi le immagini delle mie bustine protettive personalizzate nelle partite P2P private",
+    "sharingHelp": "Se attivi la condivisione, chi ospita la partita riceve e inoltra le immagini delle tue bustine. Gli altri giocatori le vedono solo se hanno attivato la ricezione. Vale per le partite P2P private avviate dalla lobby multigiocatore, escluse le partite di draft.",
     "unshareable": "Questo browser non può condividere l’immagine con gli altri giocatori. Vedranno il tuo motivo e il tuo colore.",
     "patterns": {
       "Panel": "Panel",

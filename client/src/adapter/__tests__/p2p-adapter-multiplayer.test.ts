@@ -1290,7 +1290,7 @@ describe("P2P guest sleeve sharing", () => {
     }
   });
 
-  it("waits for readiness after reconnect acknowledgement and advertises on automatic redial", async () => {
+  it("advertises on automatic redial and uploads again after reconnect readiness", async () => {
     vi.useFakeTimers();
     const { peer } = createFakePeer();
     const conn = new FakeDataConnection();
@@ -1333,8 +1333,14 @@ describe("P2P guest sleeve sharing", () => {
       expect(await sleeveFrames(replacement)).toEqual([]);
       expect(shared()).toEqual({});
 
-      // The replacement host's snapshot omits a seat kicked while disconnected.
       await replacement.simulateData(ready);
+      await vi.waitFor(async () => expect(await sleeveFrames(replacement)).toEqual([
+        { type: "sleeve_images_subscription", wanted: true },
+        { type: "sleeve_image_upload", image },
+      ]));
+      expect(read).toHaveBeenCalledTimes(2);
+
+      // The replacement host's snapshot omits a seat kicked while disconnected.
       await replacement.simulateData({ type: "sleeve_images_snapshot", images: [{ seat: 0, image }] });
       await vi.waitFor(() => expect(shared()).toEqual({ 0: "blob:shared-2" }));
     } finally {
@@ -1706,7 +1712,7 @@ describe("P2P host sleeve sharing", () => {
     }
   });
 
-  it("replaces a queued snapshot when the uploader withdraws its image", async () => {
+  it.each(["withdraws its image", "disconnects"])("replaces a snapshot still encoding when the uploader %s", async (event) => {
     const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
       gameId: "sleeve-withdraw-queued", roomCode: "ABCDE", listing: "unlisted",
     });
@@ -1730,7 +1736,8 @@ describe("P2P host sleeve sharing", () => {
       await upload(uploader);
       await subscribe(receiver);
       await vi.waitFor(() => expect(encoding).toHaveBeenCalledOnce());
-      await upload(uploader, null);
+      if (event === "disconnects") uploader.simulateClose();
+      else await upload(uploader, null);
       release.resolve(undefined);
       await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
       expect((await frames(receiver)).at(-1)).toMatchObject({ type: "sleeve_images_snapshot", images: [] });
@@ -2145,7 +2152,7 @@ describe("P2P host sleeve sharing", () => {
     }
   });
 
-  it("keeps cached art during grace but renegotiates subscriptions and uploads on redial", async () => {
+  it("omits a disconnected guest's sleeve from new subscriptions and accepts a fresh upload on redial", async () => {
     const { adapter, emitConnection } = makeHost(3, 5_000, undefined, {
       gameId: "sleeve-redial", roomCode: "ABCDE", listing: "unlisted",
     });
@@ -2165,7 +2172,7 @@ describe("P2P host sleeve sharing", () => {
       await subscribe(receiver);
       await vi.waitFor(async () => expect(await frames(receiver)).toHaveLength(2));
       expect((await frames(receiver)).at(-1)).toMatchObject({
-        type: "sleeve_images_snapshot", images: [{ seat: 1, image }],
+        type: "sleeve_images_snapshot", images: [],
       });
 
       const replacement = await joinGuest(emitConnection, {
@@ -2182,6 +2189,11 @@ describe("P2P host sleeve sharing", () => {
       expect((await frames(replacement)).at(-1)).toMatchObject({
         type: "sleeve_images_snapshot", images: [{ seat: 2, image }],
       });
+
+      replacement.simulateClose();
+      await vi.waitFor(async () => expect((await frames(receiver)).at(-1)).toMatchObject({
+        type: "sleeve_image", seat: 1, image: null,
+      }));
     } finally {
       adapter.dispose();
     }
