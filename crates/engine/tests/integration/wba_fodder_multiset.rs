@@ -85,9 +85,8 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
         .count()
 }
 
-/// The `CopiableValues` of P0's fodder class, read off a real board Saproling — the profile the
-/// boundary mint copies. Used by the CONTENT assertion: the mint must reproduce the class, not
-/// merely raise the object count.
+/// The `CopiableValues` of P0's fodder class, read off a real board Saproling. Used by the CONTENT
+/// assertion: the take must reproduce the class, not merely raise the object count.
 fn fodder_profile(state: &GameState) -> CopiableValues {
     let saproling = state
         .battlefield

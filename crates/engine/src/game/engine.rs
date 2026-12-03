@@ -6913,7 +6913,7 @@ pub fn certify_object_growth_frames_for_tests(
 /// not a mint either, since the board holds the same permanents after it as before.
 ///
 /// ONE test, THREE readers: the class derivation, the sign check's token-axis feed and
-/// `ResourceVector::period`, which must publish the count the boundary mint will reproduce.
+/// `ResourceVector::period`.
 pub(crate) fn minted_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
     let remade = remade_tokens(before, after);
     new_battlefield_ids(before, after)
@@ -28167,9 +28167,8 @@ mod cost_move_drain_priority_boundary_tests {
 
 /// CR 111.1 vs CR 400.7: the mint / arrival split that `derived_fodder_classes` publishes classes
 /// from. `zones::move_to_zone` carries the existing `ObjectId`, so an ARRIVED object is keyed in
-/// BOTH frames' `objects` while a MINTED one is keyed only in `after`'s — the single fact the
-/// boundary mint's promise rests on, and the one an `after.battlefield − before.battlefield`
-/// difference alone cannot see.
+/// BOTH frames' `objects` while a MINTED one is keyed only in `after`'s — the fact an
+/// `after.battlefield − before.battlefield` difference alone cannot see.
 #[cfg(test)]
 mod minted_battlefield_set_tests {
     use super::{derived_fodder_classes, minted_battlefield_ids};

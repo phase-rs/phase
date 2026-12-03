@@ -349,10 +349,10 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
 /// ::is_monotone_loop_resource()` is `true`, so `project_out_resources` strips it and the frames
 /// read EQUAL under `loop_states_equal_modulo_resources`. (A charge loop cannot do that —
 /// `Generic` is preserved, which is exactly why `loop_states_cover_modulo_counter_growth` exists.)
-/// So this loop arrives through the base equality disjunct, is offered, and its `+1/+1` growth is
-/// materialized at the boundary by `counter_is_beneficial_materializable` — while the DISPLAY
-/// registration, when it was partitioned by the `Generic`-only ω-cover rule, saw nothing. That
-/// gap is the defect: a real loop whose collapse lands and whose pills never render `∞`.
+/// So this loop arrives through the base equality disjunct, is offered, and its take grows `+1/+1`
+/// counters — while the DISPLAY registration, when it was partitioned by the `Generic`-only ω-cover
+/// rule, saw nothing. That gap is the defect: a real loop whose collapse lands and whose pills
+/// never render `∞`.
 ///
 /// THE REVERT-PROBE (the evidence, run and recorded): restore the display registration to the
 /// `Generic`-only derivation — i.e. re-point it at a `grown_generic_counter_targets`-shaped
@@ -663,11 +663,6 @@ fn two_seats_collapse_the_shared_pair_and_keep_the_distinct_one() {
 /// so the question this fixture answers is the OTHER half: an ordinary bearer's counters cease to
 /// exist when it changes zones (CR 122.2) and it stops being a permanent (CR 110.1), so NEITHER
 /// magnitude may publish a row — even though the `∞` store still names the pair.
-///
-/// THE SPECIFIC REGRESSION THIS PINS. The counter pass must NOT gain an
-/// `!accepted_axes.contains_key(..)` KEEP conjunct copied from the axis-row loop: that would make
-/// the accepted-collapse SCHEDULE decide a row's EXISTENCE, which the mirror invariant in
-/// `derive_views` forbids. Arm 3 reds if it does.
 ///
 /// Arm ORDER matters. Arm 1 asserts a POPULATED row in the same run, so arm 3's emptiness is a
 /// measured transition rather than a fixture that never had rows. Arm 2 separates "the projection

@@ -1038,14 +1038,14 @@ fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_
     );
 }
 
-/// CR 732.2a/c: a live recorded-period declaration must take the Replay route through the public
-/// Declare/Respond actions. The control commits every recorded attendant gain. With P0's life one
-/// cycle's gains short of `i32::MAX`, the first replayed cycle lands the total on the cap and every
-/// later cycle's gains are held there, yet each cycle comes round and every Accept is accepted: the
-/// total ends at `i32::MAX` and the gained counter moves by every recorded gain (CR 119.3). With the
-/// per-turn gain counter one cycle's gains short of `u32::MAX`, every cycle commits its gains and the
-/// counter saturates. The life seed is applied after the offer is built, so the offer's capacity was
-/// computed at ordinary life.
+/// CR 732.2a/c: a live recorded-period declaration is taken through the public Declare/Respond
+/// actions. The control commits every recorded attendant gain. With P0's life one cycle's gains
+/// short of `i32::MAX`, the first replayed cycle lands the total on the cap and every later cycle's
+/// gains are held there, yet each cycle comes round and every Accept is accepted: the total ends at
+/// `i32::MAX` and the gained counter moves by every recorded gain (CR 119.3). With the per-turn
+/// gain counter one cycle's gains short of `u32::MAX`, every cycle commits its gains and the
+/// counter saturates. The life seed is applied after the offer is built, so the offer's capacity
+/// was computed at ordinary life.
 #[test]
 fn public_recorded_period_replay_holds_life_at_the_cap() {
     const COUNT: u32 = 3;

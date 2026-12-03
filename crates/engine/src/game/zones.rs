@@ -1276,8 +1276,8 @@ pub fn resolve_and_apply_zone_change(
     )
 }
 
-/// [`resolve_and_apply_zone_change`] with `library_index`, the slot from the top
-/// a move into a library takes (`None`: the bottom).
+/// `resolve_and_apply_zone_change` with `library_index`, the slot from the top a move into a
+/// library takes (`None`: the bottom).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_and_apply_positioned_zone_change(
     state: &mut GameState,

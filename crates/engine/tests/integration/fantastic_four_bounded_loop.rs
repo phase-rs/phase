@@ -4123,10 +4123,6 @@ fn t3_the_published_token_rate_is_delivered_by_the_accepted_drive() {
 /// break (a bounded offer publishes nothing to the unbounded-resource channel), and (c) is the
 /// reducer property that containment argument quantifies over.
 ///
-/// The take routes on the offer's confirmed period, so (b) asserts the bounded offer carries one
-/// with a published per-period signature: its accepted cycles perform the period rather than
-/// reach the mark route.
-///
 /// # Discrimination
 ///
 /// (a) reds if the token term is dropped from `ResourceVector::period`. (b) reds if the bounded

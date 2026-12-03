@@ -1,20 +1,16 @@
-//! CR 732.2c: an accepted object-growth take on a board carrying a FUNCTIONING cast-mode trigger
-//! performs its period. Every row runs on the REAL 4-player `sprout_witherbloom_realistic_lands_4p`
-//! dump through the production restore chokepoint and the public `apply()` boundary.
+//! CR 732.2c: an accepted object-growth take performs its period. Every row runs on the REAL
+//! 4-player `sprout_witherbloom_realistic_lands_4p` dump through the production restore chokepoint
+//! and the public `apply()` boundary.
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::game::engine::apply;
 use engine::game::perf_counters::cast_undo_record_snapshot;
 use engine::game::scenario::GameRunner;
-use engine::game::zones::create_object;
-use engine::types::ability::TriggerDefinition;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
-use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
-use engine::types::triggers::TriggerMode;
-use engine::types::zones::Zone;
 
 use super::sprout_inalla_realistic_offer::{drive_sprout_cast, load_realistic_dump};
 
@@ -45,61 +41,13 @@ fn assert_performed(state: &GameState, offered: usize, n: u32) {
     );
 }
 
-/// Graft a bare functioning cast-mode trigger onto a NEW P0 battlefield object — the one-object
-/// difference between the grafted and ungrafted arms.
-///
-/// `TriggerMode::SpellCast` with no `valid_card` and no `execute`: the predicate under test keys on
-/// `TriggerEventKey::SpellCast(_)` with the payload DISCARDED, so the bare mode is exactly what it
-/// must see. Battlefield-resident with empty `trigger_zones`, so CR 113.6's default branch makes it
-/// FUNCTION — which is the property the dump's own six library-resident cast triggers lack.
-fn graft_cast_trigger(state: &mut GameState, name: &str) -> ObjectId {
-    let card_id = CardId(state.next_object_id);
-    let host = create_object(state, card_id, P0, name.to_string(), Zone::Battlefield);
-    state
-        .objects
-        .get_mut(&host)
-        .expect("the just-created graft host is in `objects`")
-        .push_printed_trigger(TriggerDefinition::new(TriggerMode::SpellCast));
-    // Positional read-back (`Definitions<T>` exposes no `iter()`): prove the graft actually landed,
-    // so a row that later reads `Batched` is a route failure rather than a fixture failure.
-    let entries = &state
-        .objects
-        .get(&host)
-        .expect("graft host present")
-        .trigger_definitions;
-    assert_eq!(
-        entries.len(),
-        1,
-        "the graft host carries exactly one trigger"
-    );
-    assert_eq!(
-        entries
-            .get(0)
-            .expect("positional read-back of the grafted entry")
-            .definition
-            .mode,
-        TriggerMode::SpellCast,
-        "the grafted trigger is cast-mode"
-    );
-    host
-}
-
 /// The realistic board driven to its CR 732.2a offer by one real buyback+convoke recast.
-fn offer_state(graft: bool) -> GameState {
-    let mut state = load_realistic_dump();
-    if graft {
-        graft_cast_trigger(&mut state, "Cast Route Probe");
-    }
-    let outcome = drive_sprout_cast(state);
+fn offer_state() -> GameState {
+    let outcome = drive_sprout_cast(load_realistic_dump());
     let state = outcome.state().clone();
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the live recast must surface P0's CR 732.2a offer{}, got {:?}",
-        if graft {
-            " EVEN WITH the cast trigger grafted"
-        } else {
-            ""
-        },
+        "reach-guard: the live recast must surface P0's CR 732.2a offer, got {:?}",
         state.waiting_for
     );
     state
@@ -133,7 +81,7 @@ fn declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32) {
 #[test]
 fn confirmed_take_cast_undo_work_is_flat_in_n() {
     let before_offer = cast_undo_record_snapshot();
-    let state = offer_state(true);
+    let state = offer_state();
     assert!(
         cast_undo_record_snapshot().since(before_offer).values > 0,
         "reach-guard: the live convoke recast records cast-undo values on this board"

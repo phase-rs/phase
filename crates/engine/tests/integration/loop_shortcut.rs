@@ -407,13 +407,12 @@ fn robots(state: &GameState) -> usize {
 /// production recorded road. Its first activation is enough for the confirmer to name, CONFIRM
 /// and OFFER the period (reach control: the recurrence/offer boundary really is reached), and the
 /// offer is the counting replay's SPEND bound — the reserve left at the offer divided by three —
-/// not an unbounded ∞ certificate, because every repetition consumes counters. A
-/// bounded period is PERFORMED, so an accepted take replays the printed payment each time
-/// instead of marking the period and omitting the journal change (CR 732.2c).
+/// not an unbounded ∞ certificate, because every repetition consumes counters. An accepted take
+/// replays the printed payment each time (CR 732.2c).
 ///
 /// The real Blaster Hulk in hand is the ONLY variable between the two runs (CR 601.2f): its
 /// projection-priced reduction must neither suppress the confirmed period nor change what the
-/// take performs, and the journal assertions are exactly what a mark route would omit.
+/// take performs.
 #[test]
 fn printed_energy_activation_period_reaches_the_recorded_offer_and_replays_each_payment() {
     let (mut control, line) = setup_energy_activation_loop(false, 0);
@@ -9138,7 +9137,7 @@ fn an_accepted_bounded_grant_drains_even_with_a_foreign_period_in_state() {
          this row silently tests the rejection arm; bound = {bound}"
     );
 
-    // ── THE PROPERTY: the DRAIN materializer ran, not the object-growth one ──
+    // ── THE PROPERTY: the take committed `n` published periods ──
     for (seat, delta) in &committed {
         assert_eq!(
             *delta,

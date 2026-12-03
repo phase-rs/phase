@@ -1138,8 +1138,8 @@ fn a_milled_cards_own_window_and_permanent_type_reach_the_drive_through_neither_
 // ─────────────────────────────────────────────────────────────────────────────────────────
 // THE ACCEPT PATH
 //
-// Every row above stops at the OFFER. These go past it: the route the mill period takes once
-// accepted, what the collapse at the CR 500.5 boundary delivers, and how much of it.
+// Every row above stops at the OFFER. These go past it: what the take of the mill period delivers
+// once accepted, and how much of it.
 //
 // Magnitude is pinned on `pinned_mill_base()`, whose non-caster libraries carry no definition
 // that could interpose, so a decline shorter than the accepted count has exactly one cause.
@@ -1197,9 +1197,8 @@ fn library_sizes(state: &GameState) -> Vec<(PlayerId, usize)> {
 }
 
 /// **An accepted mill take MOVES cards and shows the mill badge.** The first row in this module that
-/// goes past the offer, and the one the offer rows cannot substitute for: a Replay arm that failed
-/// to deliver the `LibraryDelta` would move zero cards, and every assertion above would still
-/// pass.
+/// goes past the offer, and the one the offer rows cannot substitute for: a take that failed to
+/// deliver the `LibraryDelta` would move zero cards, and every assertion above would still pass.
 ///
 /// Direction only — a NONZERO decline per victim and the victims' `LibraryDelta` badges (CR 732.2a).
 /// This row stays direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep
@@ -1256,14 +1255,13 @@ fn an_accepted_mill_take_moves_cards_and_shows_the_mill_badge() {
 }
 
 /// **An interposer-free mill collapse declines IN PROPORTION to the accepted count.** The
-/// magnitude row the direction-only row above cannot substitute for: a drive that truncated at
-/// a fixed prefix, or one that silently fell back to the O(1) batched mint, moves cards and
-/// retires marks exactly as that row asserts.
+/// magnitude row the direction-only row above cannot substitute for: a drive that truncated at a
+/// fixed prefix moves cards and retires marks exactly as that row asserts.
 ///
 /// No magic constant: the same board is run at two counts and the declines are compared to each
-/// other. A fixed-prefix truncation makes the two declines EQUAL; a batched fallback makes both
-/// ZERO; only a drive that replays the accepted number of periods makes the larger run decline
-/// strictly more, in the ratio of the counts.
+/// other. A fixed-prefix truncation makes the two declines EQUAL; only a drive that replays the
+/// accepted number of periods makes the larger run decline strictly more, in the ratio of the
+/// counts.
 ///
 /// `pinned_mill_base()` is the right base and `mill_base()` is not — the pin rewrites every
 /// non-caster library card to a definition-free Instant, so the only thing that could shorten a

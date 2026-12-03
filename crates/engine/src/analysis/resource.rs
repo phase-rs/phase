@@ -8661,14 +8661,13 @@ fn board_has_keyed_trigger(
 /// command zone. The shared walk the per-event replacement questions specialize — the mirror of
 /// [`functioning_board_trigger_defs`] on the replacement side, extracted (not copied) so each
 /// per-event question filters the same walk. The zone narrowing is this walk's whole contribution:
-/// `active_replacements` is all-zones, and dropping it would let a graveyard-resident
-/// replacement route loops. The host-zone test is paired with the per-definition
-/// CR 113.6b authority (`replacement_functions_in_zone`): a host CAN sit on the battlefield
-/// while its definition declares `active_zones = [Graveyard]` and therefore cannot apply,
-/// and counting that as an observer is a false veto. Both halves are needed — the host test
-/// alone admits the declared-out-of-zone def, and the authority alone would admit a
-/// graveyard host carrying an undeclared def (whose default answer covers the command zone
-/// too).
+/// `active_replacements` is all-zones, and dropping it would let a graveyard-resident replacement
+/// count as an observer. The host-zone test is paired with the per-definition CR 113.6b authority
+/// (`replacement_functions_in_zone`): a host CAN sit on the battlefield while its definition
+/// declares `active_zones = [Graveyard]` and therefore cannot apply, and counting that as an
+/// observer is a false veto. Both halves are needed — the host test alone admits the
+/// declared-out-of-zone def, and the authority alone would admit a graveyard host carrying an
+/// undeclared def (whose default answer covers the command zone too).
 ///
 /// IT YIELDS THE HOST OBJECT, AND NARROWING THE ITEM BACK TO THE BARE DEF IS A CAPABILITY
 /// DELETION, NOT A TIDY-UP. Nothing else can supply what `obj` supplies: `ReplacementDefinition`
@@ -8714,11 +8713,9 @@ fn functioning_board_replacement_defs(
                 // pipeline at all. Asking the same authority the pipeline asks
                 // (`object_replacement_candidate_applies` → this predicate)
                 // keeps the firewall from counting a definition that provably
-                // can never observe the loop, which would route an otherwise
-                // batchable loop to the safe O(N) discrete path for nothing.
-                // NARROWING, NOT LOOSENING: an undeclared definition answers
-                // `true` for both battlefield and command hosts, so every
-                // pre-existing observer is still counted.
+                // can never observe the loop. NARROWING, NOT LOOSENING: an undeclared definition
+                // answers `true` for both battlefield and command hosts, so every pre-existing
+                // observer is still counted.
                 && crate::game::functioning_abilities::replacement_functions_in_zone(obj, def)
                 && replacement_def_is_live(def)
         })
@@ -21633,7 +21630,7 @@ mod tests {
     ///
     /// If [`board_has_active_replacement_among`] did NOT exclude them, this predicate would read
     /// `true` on every realistic board — which is not conservatism, it is a firewall that has
-    /// stopped discriminating, and the route guard would degrade into "always replay".
+    /// stopped discriminating.
     ///
     /// Both halves run on the SAME board, one object apart, so the row discriminates on the
     /// `valid_card` FILTER and not on the negative half's board being empty:
@@ -21694,9 +21691,8 @@ mod tests {
 
     /// CR 113.6b: a definition that DECLARES `active_zones` functions only from the zones it
     /// names, so a battlefield HOST carrying a `[Graveyard]`-declared definition cannot apply
-    /// in the replacement pipeline at all. Counting it as an observer is a false veto: it
-    /// routes an otherwise batchable loop to the safe O(N) discrete path for a definition that
-    /// provably can never observe the growing class.
+    /// in the replacement pipeline at all. Counting it as an observer is a false veto for a
+    /// definition that provably can never observe the growing class.
     ///
     /// The host-zone test alone cannot see this — `obj.zone` is `Battlefield` in every arm
     /// below. Only the per-definition authority

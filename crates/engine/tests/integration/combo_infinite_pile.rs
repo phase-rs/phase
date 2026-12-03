@@ -819,12 +819,11 @@ fn real_4p_basalt_power_artifact_refills_colorless_only() {
     }
 }
 
-// ─────────────── PART 2: CR 732.2a boundary finite-resolution (TOKEN collapse) ───────────────
+// ─────────────── PART 2: the CR 500.5 boundary (loop-backed mana) ───────────────
 //
 // USER DIRECTIVE (memory: real-game-fixtures-not-synthetic / combo-detector-must-fire-in-real-
 // games): these LOAD the real 4p dumps and DRIVE the REAL production path (`apply(..PassPriority)`
-// per priority holder) to the phase/step boundary. T1 is the primary token payoff; T2 is the
-// matched mana NEGATIVE discriminator.
+// per priority holder) to the phase/step boundary.
 
 /// Every battlefield Saproling P0 controls (tapped or not) — the mint oracle.
 fn p0_saproling_ids(state: &GameState) -> BTreeSet<ObjectId> {
@@ -922,19 +921,7 @@ fn real_4p_basalt_mana_loop_boundary_drains_and_derealizes() {
     );
 }
 
-// ───────────── REVISION 2: one-shot-bootstrap tapped seed + convoke=None over-fire guard ─────────────
-//
-// The accepted object-growth loop can be DEMONSTRATED off a one-shot: the human convoked the
-// {B}{G} cost-reducer (Witherbloom) for the {G}, tapping it — it can't re-tap next cycle, so the
-// sustainable period taps a created Saproling instead. At the accept beat ZERO tapped Saprolings
-// exist on the live board, so `tapped_fodder_members` is ∅ → the ∞ pile rendered empty (the user's
-// bug). REVISION 2 seeds a representative tapped Saproling (∞ anchor) + a CR 702.51a optional-
-// convoke untapped remainder (W+1), gated on `period.taps_fodder && is_empty()` so a convoke=None
-// UNTAPPED-growth loop (which the `board_covers_modulo_fodder` `>=` cover also admits with an empty
-// tapped set) is NOT seeded.
-
-/// P0's UNTAPPED battlefield Saprolings — the working-set remainder (W) plus the CR 702.51a
-/// untapped remainder seed; correctly EXCLUDED from the tapped ∞ pile.
+/// P0's UNTAPPED battlefield Saprolings; correctly EXCLUDED from the tapped ∞ pile.
 fn p0_untapped_saprolings(state: &GameState) -> BTreeSet<ObjectId> {
     state
         .battlefield

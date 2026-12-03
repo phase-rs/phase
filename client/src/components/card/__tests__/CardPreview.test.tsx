@@ -632,7 +632,7 @@ describe("CardPreview unbounded counters", () => {
     expect(screen.queryByText(/2 charge counters/i)).not.toBeInTheDocument();
   });
 
-  // REGRESSION (F2) — this test used to assert the GAP, and now asserts its fix.
+  // REGRESSION (F2).
   //
   // The engine now publishes a self-sufficient ROW carrying the live count (`0` when absent), so
   // the display renders it without synthesizing anything: the frontend still must NOT invent a
