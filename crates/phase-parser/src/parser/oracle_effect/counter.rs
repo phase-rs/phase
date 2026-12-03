@@ -462,7 +462,12 @@ fn resolve_counter_placement_target<'a>(
     // above), and tracked-set populations (a zone-crossing set keeps its
     // tracked identity) all keep their existing routes: only a non-tracked-set
     // broadcast population rebinds, and the `PutCounterAll` fork below takes
-    // the `Typed` filter without further change.
+    // the `Typed` filter without further change. The rebind is a LIVE filter,
+    // correct only when membership cannot change between the two instructions
+    // (CR 608.2c reads "them" as the same objects; CR 611.2c locks a resolved
+    // grant's affected set): `chain_nearest_mass_population` admits only
+    // membership-preserving producers (P/T changes, counters, mass tap/untap,
+    // continuous grants), never control, zone, damage or counter-spell ones.
     if anaphor_is_distributive_them(on_rest)
         && !ctx.parent_target_available
         && ctx.declared_target_slots.is_empty()

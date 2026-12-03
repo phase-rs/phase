@@ -33166,10 +33166,40 @@ fn chain_prior_mass_tap_selection(clauses: &[ClauseIr]) -> Option<TargetFilter> 
 
 /// CR 608.2c: the nearest ungated clause's mass or continuous-grant population,
 /// the antecedent of a following distributive "each of them". A pronoun takes
-/// its nearest antecedent, so an intervening clause blocks the read.
+/// its nearest antecedent, so an intervening clause blocks the read. Only a
+/// membership-preserving mass producer qualifies (see
+/// [`mass_effect_preserves_population_membership`]).
 fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     let prev = nearest_ungated_clause(clauses)?;
-    clause_ir_mass_population(prev).or_else(|| clause_ir_continuous_grant_population(prev))
+    if mass_effect_preserves_population_membership(&prev.parsed.effect) {
+        return clause_ir_mass_population(prev);
+    }
+    clause_ir_continuous_grant_population(prev)
+}
+
+/// CR 608.2c + CR 611.2c: does this mass effect leave its population's
+/// membership unchanged, so a live filter still names the same objects at the
+/// next instruction? P/T changes, counters and tapping keep every member inside
+/// the population filter; control changes, zone changes, damage (lethal damage
+/// leads to destruction) and countering can move members across the filter
+/// boundary, so their population is not rebound by a live filter.
+fn mass_effect_preserves_population_membership(effect: &Effect) -> bool {
+    match effect {
+        Effect::PumpAll { .. }
+        | Effect::DoublePTAll { .. }
+        | Effect::PutCounterAll { .. }
+        | Effect::SetTapState {
+            scope: EffectScope::All,
+            ..
+        } => true,
+        Effect::CounterAll { .. }
+        | Effect::GainControlAll { .. }
+        | Effect::DamageAll { .. }
+        | Effect::DestroyAll { .. }
+        | Effect::BounceAll { .. }
+        | Effect::ExploreAll { .. } => false,
+        _ => false,
+    }
 }
 
 /// CR 611.2a + CR 400.7: An `Otherwise, return it ... and it's a <animation>` else
@@ -65342,6 +65372,37 @@ mod chain_declared_object_target_tests {
         // (e) no clause yet → None.
         let builder = ClauseIrBuilder::new("tap each creature");
         assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+
+        // (f) a membership-changing mass producer → None (CR 611.2c: a live
+        // filter no longer names the moved objects), while the shared
+        // population authority still reports its population; (a) is the
+        // paired membership-preserving positive.
+        for (text, effect) in [
+            (
+                "gain control of all creatures",
+                Effect::GainControlAll {
+                    target: creature_filter(),
+                },
+            ),
+            (
+                "destroy all creatures",
+                Effect::DestroyAll {
+                    target: creature_filter(),
+                    cant_regenerate: false,
+                },
+            ),
+        ] {
+            let mut builder = ClauseIrBuilder::new(text);
+            builder
+                .clause(text, parsed_clause(effect), None, emit())
+                .push();
+            assert_eq!(
+                builder.clauses().last().and_then(clause_ir_mass_population),
+                Some(population.clone()),
+                "reach: {text} is a mass population",
+            );
+            assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+        }
     }
 }
 

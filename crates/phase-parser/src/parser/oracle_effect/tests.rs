@@ -50619,9 +50619,8 @@ fn heroic_feast_counter_keeps_parent_target() {
 /// {W}{W} spent" mana-prefix gap (`unparsed_quantity`) sits upstream of
 /// counter-target resolution, so the rebind cannot reach it. No `PutCounter`
 /// and no `PutCounterAll` node is present; the `TargetOnly` head pins the
-/// chosen-creatures declaration. (The plan's partition lists Clay Champion as
-/// ParentTarget-correct-today; measured against the parser and the committed
-/// export, the counter clause is honestly gapped — this pin guards the gap.)
+/// chosen-creatures declaration. (Clay Champion's counter clause is honestly
+/// gapped upstream of counter-target resolution — this pin guards the gap.)
 #[test]
 fn clay_champion_counter_clause_keeps_current_shape() {
     let parsed = parse_named_face(
@@ -50750,8 +50749,9 @@ fn knights_of_round_chapter_five_rebinds_counter_to_pump_population() {
     }
 }
 
-/// CR 608.2c (Suppression Ray; its ruling: "each of them" names the chosen
-/// subset of the creatures tapped this way): the mass tap is not the NEAREST
+/// CR 608.2c (Suppression Ray: "If you do, choose up to that many creatures
+/// tapped this way. Put a stun counter on each of them." — "each of them" names
+/// the chosen creatures): the mass tap is not the NEAREST
 /// antecedent clause, because the energy payment and the choice intervene, so
 /// the counter clause does not rebind to the tap's population. It keeps
 /// `ParentTarget`, and the upstream choice stays honestly unimplemented.

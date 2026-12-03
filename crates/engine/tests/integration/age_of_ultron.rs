@@ -609,6 +609,20 @@ fn knights_of_round_chapter_five_counters_land_on_other_creatures_you_control() 
         0,
         "the opponent's creature is outside the pump set"
     );
+    // Reach-guard on the same event stream as the negative below: the
+    // counter-placement events of this resolution reach `outcome.events`.
+    for (label, id) in [("bear A", bear_a), ("bear B", bear_b)] {
+        assert!(
+            outcome.events.iter().any(|event| matches!(
+                event,
+                GameEvent::CounterAdded { object_id, counter_type, .. }
+                    if *object_id == id
+                        && *counter_type == CounterType::Keyword(KeywordKind::Indestructible)
+            )),
+            "reach: {label}'s indestructible CounterAdded event is in outcome.events; events: {:?}",
+            outcome.events
+        );
+    }
     let saga_counter_events = outcome
         .events
         .iter()
