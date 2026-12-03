@@ -11804,8 +11804,7 @@ fn has_legal_completion_with_specs(
 }
 
 /// The completion walk as it stood before the visitor refactor, kept only as
-/// the differential oracle for [`has_legal_completion_with_specs`] and
-/// [`legal_targets_for_slot_with_specs`].
+/// the differential oracle for [`has_legal_completion_with_specs`].
 #[cfg(test)]
 fn has_legal_completion_with_specs_reference(
     state: &GameState,
