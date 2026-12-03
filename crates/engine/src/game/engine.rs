@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -2729,6 +2730,7 @@ pub(crate) fn finalize_persisted_restore(
 fn restore_engine_derived_retarget_prompts(
     state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
+    restore_ordinary_target_repair(state)?;
     effects::copy_choice::restore_copy_target_walk(state)?;
     if let WaitingFor::RetargetChoice {
         player,
@@ -2777,6 +2779,121 @@ fn restore_engine_derived_retarget_prompts(
             )
             .map_err(|error| PersistedRestoreError::PrioritySettlementFailed(error.to_string()))?;
         }
+    }
+    Ok(())
+}
+
+fn restore_ordinary_target_repair(state: &mut GameState) -> Result<(), PersistedRestoreError> {
+    let invalid = || {
+        PersistedRestoreError::RehydrationFailed(
+            "ordinary target repair no longer matches its announcement".into(),
+        )
+    };
+    match &state.waiting_for {
+        WaitingFor::ChooseAnnouncingOpponent {
+            resume_target_prefix: Some(receipt),
+            ..
+        } => {
+            if !receipt.is_structurally_valid() {
+                return Err(invalid());
+            }
+        }
+        WaitingFor::TargetSelection {
+            pending_cast,
+            selection,
+            ..
+        } if selection.repair.is_some() => {
+            let controller = pending_cast.ability.controller;
+            let object = pending_cast.object_id;
+            let live_proposal = if pending_cast.activation_ability_index.is_some() {
+                pending_cast.ability.source_id == object && state.objects.contains_key(&object)
+            } else {
+                state.stack.iter().any(|entry| {
+                    entry.id == object
+                        && entry.source_id == object
+                        && entry.controller == controller
+                        && matches!(
+                            entry.kind,
+                            StackEntryKind::Spell { card_id, ability: None, .. }
+                                if card_id == pending_cast.card_id
+                        )
+                })
+            };
+            if !live_proposal || !players::is_alive(state, controller) {
+                return Err(invalid());
+            }
+            let (slots, progress) = ability_utils::restore_active_target_repair(
+                state,
+                &pending_cast.ability,
+                pending_cast.distribute.as_ref(),
+                &pending_cast.target_constraints,
+                selection,
+            )
+            .ok_or_else(invalid)?;
+            let actor = ability_utils::prompt_actor_for_selection(
+                &slots,
+                progress.current_slot,
+                controller,
+            );
+            if ability_utils::has_departed_target_announcer(state, &slots, &progress) {
+                return Err(invalid());
+            }
+            if let WaitingFor::TargetSelection {
+                player,
+                target_slots,
+                selection,
+                ..
+            } = &mut state.waiting_for
+            {
+                *player = actor;
+                *target_slots = slots;
+                *selection = progress;
+            }
+        }
+        WaitingFor::TriggerTargetSelection { selection, .. } if selection.repair.is_some() => {
+            let (slots, progress) = with_departure_trigger_target_context(state, |state| {
+                let id = live_trigger_target_entry(state)?;
+                let trigger = state.pending_trigger.as_ref()?;
+                let entry = state.stack.back()?;
+                let WaitingFor::TriggerTargetSelection {
+                    player,
+                    target_constraints,
+                    selection,
+                    ..
+                } = &state.waiting_for
+                else {
+                    return None;
+                };
+                if entry.id != id
+                    || entry.controller != *player
+                    || trigger.ability.controller != *player
+                    || entry.source_id != trigger.ability.source_id
+                    || !matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    || !players::is_alive(state, *player)
+                {
+                    return None;
+                }
+                ability_utils::restore_active_target_repair(
+                    state,
+                    &trigger.ability,
+                    None,
+                    target_constraints,
+                    selection,
+                )
+            })
+            .flatten()
+            .ok_or_else(invalid)?;
+            if let WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            } = &mut state.waiting_for
+            {
+                *target_slots = slots;
+                *selection = progress;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -3321,46 +3438,72 @@ fn settle_finished_game(state: &mut GameState, result: &mut ActionResult) {
     }
 }
 
-/// CR 117.2e + CR 608.2c + CR 117.5: finish a resolution that a player's
-/// departure left unsettled (`elimination::DepartureResume::ResolutionTail`),
-/// then settle it as any action that completed one: the owed final part (CR 608.2n),
-/// state-based actions (CR 704.3), then the queued triggered abilities. The
-/// pipeline scans `events[scan_from..]` and skips every occurrence the departure
-/// already claimed (the departure collects its own triggers once, against the
-/// observers as they were before it: CR 603.10a, CR 603.2c), so the player-loss
-/// safety net starts at the departure's events and a concession at the resumed
-/// ones. The resume runs in its own buffer, because a drain that stops on another prompt takes
-/// the buffer it is handed into its parked carrier. A departure is never
-/// undone, so a failure is reported rather than returned.
-fn settle_resolution_resumed_after_departure(
+/// CR 117.2e + CR 608.2c + CR 117.5: settle the boundary a departure left
+/// owed — a resolution it left unsettled
+/// (`elimination::DepartureResume::ResolutionTail`), or the `Priority` a
+/// completed (or reversed) announcement produced
+/// (`elimination::DepartureResume::AnnouncementTail`). Either way the action is
+/// settled as any action that completed one: the owed final part (CR 608.2n),
+/// state-based actions (CR 704.3), then the queued triggered abilities
+/// (CR 603.3b). The pipeline scans `events[scan_from..]` and skips every
+/// occurrence the departure already claimed (the departure collects its own
+/// triggers once, against the observers as they were before it: CR 603.10a,
+/// CR 603.2c), so the player-loss safety net starts at the departure's events
+/// and a concession at the resumed ones. The resume runs in its own buffer,
+/// because a drain that stops on another prompt takes the buffer it is handed
+/// into its parked carrier. A departure is never undone, so a failure is
+/// reported rather than returned.
+fn settle_owed_boundary_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     scan_from: usize,
+    owed: Option<PlayerId>,
 ) {
     let mut resumed = Vec::new();
     if let Err(error) = resume_pending_continuation_if_priority(state, &mut resumed) {
-        tracing::error!(%error, "a resolution resumed after a departure did not finish");
+        tracing::error!(%error, "the owed boundary after a departure did not finish");
         debug_assert!(
             false,
-            "a resolution resumed after a departure did not finish: {error}"
+            "the owed boundary after a departure did not finish: {error}"
         );
     }
     events.append(&mut resumed);
     let provisional = state.waiting_for.clone();
-    match super::engine_priority::run_post_action_pipeline_from(
-        state,
-        events,
-        scan_from,
-        &provisional,
-        false,
-        false,
-    ) {
-        Ok(settled) => sync_waiting_for(state, &settled),
+    // CR 117.3c + CR 117.5 + CR 704.3 + CR 603.3b: a departure-completed
+    // announcement settles through the same one sequence — SBAs, one placement
+    // batch, then the announcer's seat (CR 800.4a re-points a departed one).
+    let settled = if let Some(owed) = owed {
+        super::engine_priority::run_post_action_pipeline_after_announcement(
+            state,
+            events,
+            scan_from,
+            &provisional,
+            false,
+            false,
+            owed,
+        )
+    } else {
+        super::engine_priority::run_post_action_pipeline_from(
+            state,
+            events,
+            scan_from,
+            &provisional,
+            false,
+            false,
+        )
+    };
+    match settled {
+        Ok(settled) => {
+            sync_waiting_for(state, &settled);
+            // CR 117.3c + CR 117.5: a pause of the caller's own pass keeps the
+            // seat for its answer; a `Priority` receives it.
+            super::triggers::finish_departed_settlement_seat(state);
+        }
         Err(error) => {
-            tracing::error!(%error, "a resolution resumed after a departure did not settle");
+            tracing::error!(%error, "the owed boundary after a departure did not settle");
             debug_assert!(
                 false,
-                "a resolution resumed after a departure did not settle: {error}"
+                "the owed boundary after a departure did not settle: {error}"
             );
         }
     }
@@ -3433,11 +3576,22 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
             sba::check_state_based_actions_reporting_departure(state, &mut result.events);
         match resume {
             super::elimination::DepartureResume::ResolutionTail => {
-                settle_resolution_resumed_after_departure(
+                settle_owed_boundary_after_departure(
                     state,
                     &mut result.events,
                     departure_start,
+                    None,
                 );
+            }
+            // CR 117.5 + CR 704.3 + CR 603.3b: an announcement completion owes
+            // the same boundary from its own unclaimed start. It cannot occur on
+            // this state-based-action route: the variant is produced only by a
+            // concession, and a live cast prompt withholds priority
+            // (`withholds_priority`), so this net does not run while one is open.
+            // Handled explicitly rather than with a wildcard so a future producer
+            // cannot silently lose the pass.
+            super::elimination::DepartureResume::AnnouncementTail { events_from } => {
+                settle_owed_boundary_after_departure(state, &mut result.events, events_from, None);
             }
             // CR 603.3 + CR 117.5: nothing was resumed, so no pipeline follows the
             // loss on this route; the abilities the departure triggered and queued
@@ -11512,17 +11666,26 @@ pub(crate) fn advance_copy_walk(
     picks: Vec<crate::game::retarget_completion::RetargetPick>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    match effects::copy_choice::walk_step(state, walk, picks)? {
-        Some(effects::copy_choice::CopyWalkStep::Prompt(prompt)) => {
+    let step = effects::copy_choice::walk_step(state, walk, picks)?.ok_or_else(|| {
+        EngineError::InvalidAction("Copy has no retargetable position".to_string())
+    })?;
+    apply_copy_walk_step(state, walk, step, events)
+}
+
+pub(super) fn apply_copy_walk_step(
+    state: &mut GameState,
+    walk: &effects::copy_choice::CopyWalk,
+    step: effects::copy_choice::CopyWalkStep,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    match step {
+        effects::copy_choice::CopyWalkStep::Prompt(prompt) => {
             state.waiting_for = *prompt;
             Ok(())
         }
-        Some(effects::copy_choice::CopyWalkStep::Complete(picks)) => {
+        effects::copy_choice::CopyWalkStep::Complete(picks) => {
             finalize_copy_walk(state, walk, picks, events)
         }
-        None => Err(EngineError::InvalidAction(
-            "Copy has no retargetable position".to_string(),
-        )),
     }
 }
 
@@ -12823,10 +12986,15 @@ fn apply_action(
     // owned it (see `elimination::concede`), and queues what the departure triggered
     // (CR 603.6c), since no pipeline scans the departure's own events. When the
     // departure left a resolution still under way unsettled (see
-    // `elimination::DepartureResume::ResolutionTail`), the resolution is finished
-    // and the action settled through the post-action pipeline
-    // (`settle_resolution_resumed_after_departure`).
+    // `elimination::DepartureResume::ResolutionTail`) or completed/reversed an
+    // announcement (`elimination::DepartureResume::AnnouncementTail`), that
+    // boundary is settled through the post-action pipeline
+    // (`settle_owed_boundary_after_departure`).
     if let GameAction::Concede { player_id } = action {
+        // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
+        // captured before the departure mutates any carrier. A resolution-time
+        // cast never owed it in the first place.
+        let departure_owed = casting::priority_announcement_in_flight_recipient(state);
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
         // completed before the first prompt) is not re-executed under the
@@ -12835,14 +13003,14 @@ fn apply_action(
         let mut events = Vec::new();
         let departure = super::elimination::concede(state, player_id, &mut events);
         // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
-        // still under way unsettled (`DepartureResume::ResolutionTail`).
-        // Finish that resolution, then settle
-        // the action as any action that completed one: the owed final part
-        // (CR 608.2n), state-based actions (CR 704.3), then the triggered
-        // abilities the departure queued together with the resumed ones.
-        if departure.resume == super::elimination::DepartureResume::ResolutionTail {
-            let scan_from = events.len();
-            settle_resolution_resumed_after_departure(state, &mut events, scan_from);
+        // still under way unsettled (`DepartureResume::ResolutionTail`), or it
+        // completed/reversed an announcement (`DepartureResume::AnnouncementTail`).
+        // Settle that boundary, then settle the action as any action that
+        // completed one: the owed final part (CR 608.2n), state-based actions
+        // (CR 704.3), then the triggered abilities the departure queued together
+        // with the resumed ones (CR 603.3b).
+        if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
+            settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
         }
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
@@ -13239,6 +13407,131 @@ pub(super) fn auto_advance_settling_deferral(
     }
 }
 
+/// CR 117.3c + CR 117.5: the ordinary priority-window actor whose priority this
+/// pass must hand back when that actor is not the active player.
+///
+/// Returns `Some(actor)` only when all four hold:
+/// (a) the action settled into `actor`'s own `Priority` window — the pass handed
+///     priority back to the player who took the action;
+/// (b) the action itself was taken as the holder of that priority window, so a
+///     cast made during a resolution (cascade, discover, a free-cast window), a
+///     miracle/madness offer, or any other prompted step is excluded;
+/// (c) `actor` is not the active seat, so the active-player baseline is
+///     untouched (`living_priority_seat` already handles a departed active
+///     player, CR 800.4j);
+/// (d) the action is one of the ordinary priority actions with a direct
+///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
+///
+/// A cast or activation whose last step ran under
+/// `TargetSelection`/`ManaPayment`/`ChooseXValue` does not satisfy (b), so it
+/// supplies no actor here; the announcement settlement wrapper
+/// (`engine_priority::run_post_action_pipeline_after_announcement`) owns that
+/// seat instead. This gate still serves every action that appends no
+/// `Spell`/`ActivatedAbility`/`KeywordAction` entry — a mana-ability activation
+/// is the concrete witness (`ActivateAbility` with a mana ability pushes
+/// nothing), alongside `Transform`, `TurnFaceUp`, `UnlockRoomDoor`,
+/// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
+fn ordinary_priority_actor(
+    action: &GameAction,
+    pre_action_play_window: PreActionPlayWindow,
+    actor: PlayerId,
+    produced: &WaitingFor,
+    state: &GameState,
+) -> Option<PlayerId> {
+    // (a) CR 117.3c + CR 117.5: the pass handed priority back to the actor.
+    if !matches!(produced, WaitingFor::Priority { player } if *player == actor) {
+        return None;
+    }
+    // (b) CR 117.3c: the action answered that same player's priority window.
+    if pre_action_play_window.priority_holder != Some(actor) {
+        return None;
+    }
+    // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
+    if actor == living_priority_seat(state) {
+        return None;
+    }
+    // (d) just the ordinary priority actions, all of which have a direct
+    // `(WaitingFor::Priority, ..)` arm and may grow the stack. Miracle and
+    // madness casts reach the reducer only from their offers (CR 608.2g), so
+    // they are enumerated nowhere here.
+    matches!(
+        action,
+        GameAction::CastSpell { .. }
+            | GameAction::CastSpellAsSneak { .. }
+            | GameAction::CastSpellAsWebSlinging { .. }
+            | GameAction::CastSpellForFree { .. }
+            | GameAction::Foretell { .. }
+            | GameAction::ActivateAbility { .. }
+            | GameAction::ActivateNinjutsu { .. }
+            | GameAction::Transform { .. }
+            | GameAction::PlayFaceDown { .. }
+            | GameAction::TurnFaceUp { .. }
+            | GameAction::UnlockRoomDoor { .. }
+            | GameAction::CompanionToHand
+            | GameAction::EndContinuousEffect { .. }
+            | GameAction::RollPlanarDie
+    )
+    .then_some(actor)
+}
+
+/// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
+/// read through a borrow. Never clone the prompt: a `TargetSelection` owns a
+/// boxed `PendingCast` and its slot vector.
+#[derive(Clone, Copy)]
+struct PreActionPlayWindow {
+    /// The player whose priority window this action answers, if it answers one.
+    priority_holder: Option<PlayerId>,
+    /// Whether the wait chooses a play made before any announcement exists.
+    chooses_play_before_announcement: bool,
+    /// Whether the wait is a pause the announcement settlement itself opened
+    /// (state-based-action or replacement choice) and so still owes a seat.
+    continues_settlement: bool,
+}
+
+impl PreActionPlayWindow {
+    fn classify(waiting_for: &WaitingFor) -> Self {
+        Self {
+            priority_holder: match waiting_for {
+                WaitingFor::Priority { player } => Some(*player),
+                _ => None,
+            },
+            chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
+            continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
+        }
+    }
+
+    fn holds_priority(self) -> bool {
+        self.priority_holder.is_some()
+    }
+}
+
+/// CR 117.3c + CR 601.2i + CR 602.2b + CR 702.122a: the controller of the
+/// spell, activated ability, or activated keyword action this action just
+/// announced, read from the stack entry it appended — never from the produced
+/// `Priority` (which may already have been overwritten to the active seat). A
+/// land play, a special action, or a prompt that did not complete adds no such
+/// entry.
+fn announcement_started_now_controller(
+    stack: &im::Vector<StackEntry>,
+    stack_len_before: usize,
+    pre_action_play_window: PreActionPlayWindow,
+) -> Option<PlayerId> {
+    let started_here = pre_action_play_window.holds_priority()
+        || pre_action_play_window.chooses_play_before_announcement;
+    if !started_here {
+        return None;
+    }
+    stack
+        .iter()
+        .skip(stack_len_before)
+        .find_map(|entry| match &entry.kind {
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. } => Some(entry.controller),
+            _ => None,
+        })
+}
+
 fn apply_non_priority_pass_action(
     state: &mut GameState,
     actor: PlayerId,
@@ -13251,6 +13544,17 @@ fn apply_non_priority_pass_action(
     let mut resolution_answer_event_start = None;
     let skip_deferred_trigger_drain = false;
     let action_for_divergence = action.clone();
+    // CR 117.3c: the priority window this action answers, read before the match
+    // consumes the action and before any arm mutates the pre-action state. Only
+    // an action taken as the priority holder can hand that holder priority back.
+    let pre_action_play_window = PreActionPlayWindow::classify(&state.waiting_for);
+    // CR 117.3c + CR 117.5 + CR 601.2i + CR 602.2b: the announcement this
+    // action continues, captured before the match mutates any carrier, and
+    // whether that announcement was granted by a resolving effect (CR 608.2g).
+    // `started_now` reads the stack depth this action began from.
+    let pre_announcer = state.announcement_in_flight_recipient();
+    let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
+    let stack_len_before = state.stack.len();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -14973,7 +15277,34 @@ fn apply_non_priority_pass_action(
                         // returns. Every other owner keeps its queue and
                         // returns the frame's wait unchanged.
                         let wait = *wait;
-                        let wait = if settled_direct_priority_root {
+                        // CR 117.3c + CR 605.4a: the accepted triggered-mana
+                        // occurrence resumed this action's cast/activation
+                        // payment, so the announcement captured at entry owns
+                        // the seat. The readiness flag classifies the *root*,
+                        // never the announcement; only the entry-captured
+                        // accessor may answer that (one authority).
+                        // CR 608.2g: a cast made during a resolution is not an
+                        // announcement completion for this settlement and keeps
+                        // the old path.
+                        let announcement_owed = match &wait {
+                            WaitingFor::Priority { player }
+                                if !resolution_live && pre_announcer == Some(*player) =>
+                            {
+                                Some(*player)
+                            }
+                            _ => None,
+                        };
+                        let wait = if let Some(owed) = announcement_owed {
+                            engine_priority::run_post_action_pipeline_after_announcement(
+                                state,
+                                &mut events,
+                                events_before,
+                                &wait,
+                                false,
+                                false,
+                                owed,
+                            )?
+                        } else if settled_direct_priority_root {
                             engine_priority::run_post_action_pipeline_from_settled_priority(
                                 state,
                                 &mut events,
@@ -14981,6 +15312,17 @@ fn apply_non_priority_pass_action(
                                 &wait,
                             )?
                         } else {
+                            // An announcement was in flight at entry, yet the
+                            // completion produced a `Priority` naming someone
+                            // else. That is the anchor defect the settlement
+                            // wrapper exists to catch; "no announcement in
+                            // flight" is the only expected way here.
+                            debug_assert!(
+                                resolution_live
+                                    || pre_announcer.is_none()
+                                    || !matches!(&wait, WaitingFor::Priority { .. }),
+                                "an announcement in flight ({pre_announcer:?}) produced a Priority naming another player: {wait:?}",
+                            );
                             wait
                         };
                         state.waiting_for = wait.clone();
@@ -15032,6 +15374,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             // CR 603.2c: For a `Priority` resume the post-action pipeline WOULD
@@ -15428,6 +15775,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             wf
@@ -15703,10 +16055,7 @@ fn apply_non_priority_pass_action(
         // now routes that slot's chooser to the controller-selected opponent.
         (
             WaitingFor::ChooseAnnouncingOpponent {
-                player,
-                candidates,
-                pending_cast,
-                ..
+                player, candidates, ..
             },
             GameAction::ChooseAnnouncingOpponent { opponent },
         ) => {
@@ -15716,19 +16065,32 @@ fn apply_non_priority_pass_action(
                 )));
             }
             let caster = *player;
-            let chosen = opponent;
-            let mut pending = (**pending_cast).clone();
+            let WaitingFor::ChooseAnnouncingOpponent {
+                pending_cast,
+                resume_target_prefix,
+                ..
+            } = input_wait.clone()
+            else {
+                unreachable!("matched the election above");
+            };
+            let mut pending = *pending_cast;
             // CR 601.2c + CR 115.1: Record the announcer for the FIRST still-
             // unassigned "of an opponent's choice" slot group only. Each such
-            // effect is decided independently; `begin_deferred_target_selection`
-            // re-prompts for any remaining groups, so the controller may pick the
+            // effect is decided independently; the continuation re-prompts for
+            // any remaining groups, so the controller may pick the
             // same or different opponents per effect (Volcanic Offering).
-            if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, chosen) {
+            if !casting_costs::assign_next_announcing_opponent(&mut pending.ability, opponent) {
                 return Err(EngineError::InvalidAction(
                     "No opponent-choice effect is awaiting an announcing opponent".to_string(),
                 ));
             }
-            casting_costs::begin_deferred_target_selection(state, caster, pending, &mut events)?
+            casting_costs::continue_deferred_target_selection(
+                state,
+                caster,
+                pending,
+                resume_target_prefix,
+                &mut events,
+            )?
         }
         // CR 601.2 + CR 115.10a: caster chose the opponent for the prompt's purpose.
         (
@@ -16005,6 +16367,11 @@ fn apply_non_priority_pass_action(
                 if let Some(order_wf) =
                     super::triggers::preserve_order_triggers_resume(state, wf.clone())
                 {
+                    super::triggers::retain_announcement_recipient_across_order_prompt(
+                        state,
+                        pre_announcer,
+                        &wf,
+                    );
                     return Ok(ActionResult::applied(events, order_wf));
                 }
                 wf
@@ -16040,6 +16407,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, waiting_for.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &waiting_for,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             waiting_for
@@ -16101,6 +16473,11 @@ fn apply_non_priority_pass_action(
             if let Some(order_wf) =
                 super::triggers::preserve_order_triggers_resume(state, wf.clone())
             {
+                super::triggers::retain_announcement_recipient_across_order_prompt(
+                    state,
+                    pre_announcer,
+                    &wf,
+                );
                 return Ok(ActionResult::applied(events, order_wf));
             }
             wf
@@ -16634,7 +17011,7 @@ fn apply_non_priority_pass_action(
             // whole ordered batch, so it is where the construction finisher runs
             // — covering the multi-group re-prompt, both early returns after
             // `pending_trigger_order.take()`, and the terminal resume.
-            let produced = triggers::handle_order_triggers(state, order)?;
+            let produced = triggers::handle_order_triggers(state, order, &mut events)?;
             triggers::finish_trigger_construction_action(state, &mut events, produced)
         }
         // CR 707.9: Player chose a permanent to copy for "enter as a copy of" replacement.
@@ -17468,7 +17845,7 @@ fn apply_non_priority_pass_action(
         }
         (
             WaitingFor::TriggerTargetSelection {
-                player,
+                selection,
                 target_slots,
                 target_constraints,
                 ..
@@ -17476,7 +17853,7 @@ fn apply_non_priority_pass_action(
             GameAction::SelectTargets { targets },
         ) => engine_stack::handle_trigger_target_selection_select_targets(
             state,
-            *player,
+            selection,
             target_slots,
             target_constraints,
             targets,
@@ -17856,8 +18233,9 @@ fn apply_non_priority_pass_action(
                 effects::copy_choice::walk_of(&state.waiting_for).ok_or_else(|| {
                     EngineError::InvalidAction("Copy target walk is not normalized".to_string())
                 })?;
-            effects::copy_choice::elect_announcing_opponent(state, &walk, opponent)?;
-            advance_copy_walk(state, &walk, picks, &mut events)?;
+            let step =
+                effects::copy_choice::elect_announcing_opponent(state, &walk, opponent, picks)?;
+            apply_copy_walk_step(state, &walk, step, &mut events)?;
             state.waiting_for.clone()
         }
         (
@@ -17867,11 +18245,13 @@ fn apply_non_priority_pass_action(
             },
             GameAction::ChooseTarget { target },
         ) => {
-            let (walk, picks) =
+            let (mut walk, picks) =
                 effects::copy_choice::walk_of(&state.waiting_for).ok_or_else(|| {
                     EngineError::InvalidAction("Copy target walk is not normalized".to_string())
                 })?;
-            let picks = effects::copy_choice::advance_walk(state, &walk, &picks, &target)?;
+            let (picks, receipt) =
+                effects::copy_choice::advance_walk(state, &walk, &picks, &target)?;
+            walk.announcement_repair = receipt;
             advance_copy_walk(state, &walk, picks, &mut events)?;
             state.waiting_for.clone()
         }
@@ -18411,6 +18791,42 @@ fn apply_non_priority_pass_action(
         // still the only placement that beats the SBA pass. Same gate as that boundary call, one
         // authority; keeping it here also avoids two full pipeline passes per settling action.
         effects::token::realize_settled_token_battlefield_entry(state, &mut events);
+        // CR 117.3c + CR 601.2i + CR 602.2b: the announcement's own object, not any
+        // trigger the pass appended. The nine
+        // `chooses_play_before_announcement` prompts are cast/activation steps
+        // with no `PendingCast`; they are "started here" only when the answer
+        // appends the announcement's own entry. A resolution-owned prompt is
+        // excluded (CR 608.2g), and a land face pushes nothing.
+        let announcer = if !resolution_live {
+            pre_announcer.or_else(|| {
+                announcement_started_now_controller(
+                    &state.stack,
+                    stack_len_before,
+                    pre_action_play_window,
+                )
+            })
+        } else {
+            None
+        };
+        let owed = if announcer.is_some() {
+            match &waiting_for {
+                WaitingFor::Priority { player } => Some(*player),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // CR 117.3c + CR 117.5 + CR 704.3: this action answers a pause the
+        // settlement opened and the finisher has not already handed the seat
+        // back inside its own handler.
+        let settlement_recipient = (pre_action_play_window.continues_settlement
+            && !state.trigger_construction_finisher_ran_this_action)
+            .then_some(state.pending_trigger_construction_priority_recipient)
+            .flatten();
+        debug_assert!(
+            owed.is_none() || settlement_recipient.is_none(),
+            "one action cannot both complete an announcement and answer a settlement pause",
+        );
         let wf = if let Some(carrier) = completed_resolution {
             engine_priority::run_post_action_pipeline_after_resumed_resolution(
                 state,
@@ -18421,13 +18837,53 @@ fn apply_non_priority_pass_action(
                 skip_deferred_trigger_drain,
                 carrier,
             )?
-        } else {
-            engine_priority::run_post_action_pipeline(
+        } else if let Some(owed) = owed {
+            // CR 117.3c + CR 601.2i + CR 602.2b: a completion hands priority
+            // to the player who announced, never to the active seat. A route
+            // that produces the wrong player is a defect in its anchor, not a
+            // reason to relax this assertion.
+            debug_assert!(
+                announcer.is_none_or(|announcer| announcer == owed),
+                "a completion produced priority for {owed:?}, not its announcer {announcer:?}",
+            );
+            engine_priority::run_post_action_pipeline_after_announcement(
+                state,
+                &mut events,
+                0,
+                &waiting_for,
+                triggers_processed_inline,
+                skip_deferred_trigger_drain,
+                owed,
+            )?
+        } else if let Some(owed) = settlement_recipient {
+            engine_priority::run_post_action_pipeline_after_settlement_answer(
                 state,
                 &mut events,
                 &waiting_for,
                 triggers_processed_inline,
                 skip_deferred_trigger_drain,
+                owed,
+            )?
+        } else {
+            // CR 117.3c + CR 117.5: an ordinary priority action taken by a
+            // non-active player who is not the active seat hands that player
+            // the priority this pass settles back into. The predicate excludes
+            // every step that merely answers a prompt (and the resumed-
+            // resolution branch above).
+            let ordinary_action_actor = ordinary_priority_actor(
+                &action_for_divergence,
+                pre_action_play_window,
+                actor,
+                &waiting_for,
+                state,
+            );
+            engine_priority::run_post_action_pipeline_after_ordinary_action(
+                state,
+                &mut events,
+                &waiting_for,
+                triggers_processed_inline,
+                skip_deferred_trigger_drain,
+                ordinary_action_actor,
             )?
         };
         sync_waiting_for(state, &wf);
@@ -19226,7 +19682,13 @@ pub(super) fn clear_pending_trigger_optional(state: &mut GameState) {
 /// SBAs, exile returns, delayed triggers, and layer evaluation still run.
 pub(super) fn begin_pending_trigger_target_selection(
     state: &mut GameState,
+    events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
+    // `events` is the caller's action buffer. This function only reads state
+    // until a construction completes without a prompt (the early finish below);
+    // that completion appends its targeting/dilemma/construction-span events
+    // here and returns any prompt its own deferred-sibling drain surfaced, for
+    // the caller to install. Every prompt branch emits nothing.
     let Some(trigger) = state.pending_trigger.as_ref() else {
         return Ok(None);
     };
@@ -19297,7 +19759,9 @@ pub(super) fn begin_pending_trigger_target_selection(
                 return Ok(None);
             };
 
-            // CR 700.2b (override) + CR 701.9b (analogous): "choose ... at
+            // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you
+            // choose a mode at random", so the controller is the mode chooser
+            // and the draw faces a dilemma. "Choose ... at
             // random" modal triggers (Cult of Skaro) are resolved inline by
             // `dispatch_pending_trigger_context` via `state.rng` — they clear
             // `modal` before this re-entry surfaces a `WaitingFor`, so reaching
@@ -19456,6 +19920,82 @@ pub(super) fn begin_pending_trigger_target_selection(
         drop_mid_construction_pending_trigger(state);
         return Ok(None);
     };
+    // CR 115.6 + CR 603.3d: every remaining declaration is an optional "up to N"
+    // slot with no legal target, so the progress walk auto-skipped past the end
+    // (`selection.current_slot == target_slots.len()`). No target is announced
+    // for those declarations and there is nothing to choose, so COMPLETE the
+    // construction instead of installing a prompt whose `selection.current_slot`
+    // indexes past `target_slots` (the client `ChooseTarget` walk would index
+    // out of bounds). Same outcome as the answered final `ChooseTarget` with a
+    // declined slot: the trigger goes on the stack with an empty target record.
+    // This is what a reflexive min-0 "fights up to one" reaches when it has no
+    // legal opposing creature; the mandatory host that precedes it never reaches
+    // here because its slot build fails (`No legal targets available`).
+    //
+    // Guarded by `novel_nunchaku_without_a_legal_host_removes_the_trigger`
+    // (`crates/engine/tests/integration/luxior_ignited_zero_target_attach.rs`):
+    // remove this early finish and the second half of that test (the declared
+    // host board with no opposing creature) panics with an index out of bounds
+    // at the `TriggerTargetSelection` drive arm's
+    // `target_slots[selection.current_slot]` (scenario.rs:4005) instead of
+    // resolving. The same file's
+    // `novel_nunchaku_reflexive_fight_still_prompts_with_a_legal_opponent` pins
+    // the other side: a slot that still has a legal target must still prompt, so
+    // the finish must fire only when the cursor is at or past the slot count.
+    if selection.current_slot >= target_slots.len() {
+        if state.pending_trigger_entry.is_some() {
+            // CR 601.2c + CR 603.3d: completion shares the answered
+            // `ChooseTarget` and departure assignment authority. It assigns
+            // the positional slots under the firing event, consumes the
+            // carrier, then places the targets and drains deferred siblings.
+            // Placement records history for the dilemma faced at mode choice.
+            //
+            // The CR 603.12a priority-boundary tail is deliberately NOT run: this
+            // function is entered from inside another handler (a reflexive's
+            // resolution step, trigger dispatch, a post-action pipeline), and
+            // `finish_trigger_construction_action` may run at most once per
+            // reducer action, at that handler's own seam. The tail's
+            // repeated-payment resume also needs the caller's own wait, which
+            // this function does not install.
+            let produced = super::engine_stack::complete_trigger_target_selection_inner(
+                state,
+                &selection.selected_slots,
+                events,
+            )?;
+            priority::clear_priority_passes(state);
+            // No prompt for this construction: `None` lets the caller continue
+            // (a mid-resolution reflexive keeps resolving) or fall through to a
+            // priority window. A prompt the finisher's deferred-sibling drain
+            // surfaced belongs to a different trigger's construction; surfacing
+            // it is required, or the caller would overwrite it with its own wait.
+            if matches!(produced, WaitingFor::Priority { .. }) {
+                return Ok(None);
+            }
+            return Ok(Some(produced));
+        }
+        // No mid-construction entry to finalize (manual/legacy state): assign the
+        // declared slots and release the carrier so the caller can hand priority
+        // back. The placement finisher needs a stack entry and cannot run here.
+        let mut completed = ability.clone();
+        // The assignment recomputes each spec's legality, so re-establish the
+        // firing event window it was built under.
+        let assignment_snapshot = super::triggers::push_trigger_event_context(
+            state,
+            trigger_event.as_ref(),
+            &trigger_events,
+            subject_match_count,
+        );
+        let assignment = ability_utils::assign_selected_slots_in_chain(
+            state,
+            &mut completed,
+            &selection.selected_slots,
+        );
+        super::triggers::restore_trigger_event_context(state, assignment_snapshot);
+        assignment?;
+        super::triggers::release_pending_trigger_construction(state);
+        priority::clear_priority_passes(state);
+        return Ok(None);
+    }
     Ok(Some(WaitingFor::TriggerTargetSelection {
         player,
         trigger_controller: Some(trigger_controller),
@@ -19468,6 +20008,223 @@ pub(super) fn begin_pending_trigger_target_selection(
         source_id: Some(source_id),
         description,
     }))
+}
+
+pub(super) struct PendingTriggerDepartureAnswers {
+    entry_id: ObjectId,
+    answers: ability_utils::DepartureTargetAnswers,
+}
+
+fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
+    // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
+    // ability being put on the stack.
+    state
+        .pending_trigger_entry
+        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+}
+
+/// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.
+fn with_departure_trigger_target_context<T>(
+    state: &mut GameState,
+    read: impl FnOnce(&GameState) -> T,
+) -> Option<T> {
+    let pending = state.pending_trigger.as_ref()?;
+    let event = pending.trigger_event.clone();
+    let batch = state.pending_trigger_event_batch.clone();
+    let subject_match_count = pending.subject_match_count;
+    let snapshot = super::triggers::push_trigger_event_context(
+        state,
+        event.as_ref(),
+        &batch,
+        subject_match_count,
+    );
+    super::engine_stack::restamp_pending_die_result(state);
+    let result = read(state);
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    Some(result)
+}
+
+pub(super) fn capture_pending_trigger_target_answers(
+    state: &mut GameState,
+) -> Option<PendingTriggerDepartureAnswers> {
+    let WaitingFor::TriggerTargetSelection { selection, .. } = &state.waiting_for else {
+        return None;
+    };
+    if !ability_utils::target_selection_has_answers(selection) {
+        return None;
+    }
+    let entry_id = live_trigger_target_entry(state)?;
+    let answers = with_departure_trigger_target_context(state, |state| {
+        let WaitingFor::TriggerTargetSelection {
+            target_slots,
+            target_constraints,
+            selection,
+            ..
+        } = &state.waiting_for
+        else {
+            return None;
+        };
+        ability_utils::capture_departure_target_answers(
+            state,
+            &state.pending_trigger.as_ref()?.ability,
+            None,
+            target_constraints,
+            target_slots,
+            selection,
+        )
+    })??;
+    Some(PendingTriggerDepartureAnswers { entry_id, answers })
+}
+
+/// CR 601.2c + CR 603.3d + CR 800.4a: Rebuild the live triggered-ability target
+/// prompt after a departure changed which targets are legal, instead of leaving
+/// the controller to answer from the pre-departure legal set. A departure
+/// removes the objects the leaving player owns and ends the control effects it
+/// gave, so the slots captured when the prompt opened can name objects that
+/// just left the game.
+///
+/// Preconditions: `waiting_for` is `TriggerTargetSelection`, the construction
+/// cursor names the topmost stack entry, and the pending trigger is present.
+///
+/// A complete walk goes through [`engine_stack::complete_trigger_target_selection`]
+/// instead of installing a prompt. A rebuild with no physical slots supplies
+/// `[]`; a complete nonempty walk supplies its replayed targets and skipped
+/// optional slots in order (CR 115.6).
+///
+/// Returns `true` if the prompt was kept or rebuilt, or the trigger completed.
+/// Returns `false` for a failed precondition or a walk that cannot be rebuilt or
+/// assigned (including an unanswerable required slot or cross-target
+/// constraint). The caller owns removal.
+pub(super) fn rebuild_pending_trigger_target_selection_prompt(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    capture: Option<&PendingTriggerDepartureAnswers>,
+) -> bool {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        target_constraints,
+        selection,
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let Some(entry_id) = live_trigger_target_entry(state) else {
+        return false;
+    };
+    let Some(pending) = state.pending_trigger.as_ref() else {
+        return false;
+    };
+    let answers = capture
+        .filter(|capture| {
+            capture.entry_id == entry_id
+                && capture.answers.matches_prompt(
+                    &pending.ability,
+                    None,
+                    target_constraints,
+                    target_slots,
+                    selection,
+                )
+        })
+        .map(|capture| &capture.answers);
+    if ability_utils::target_selection_has_answers(selection) && answers.is_none() {
+        return true;
+    }
+
+    // CR 603.3c + CR 603.3d: the pending ability includes the chosen modes;
+    // the stack shell identifies the construction, not its declarations.
+    let Some(rebuilt) = with_departure_trigger_target_context(state, |state| {
+        let WaitingFor::TriggerTargetSelection {
+            target_constraints,
+            selection,
+            ..
+        } = &state.waiting_for
+        else {
+            unreachable!("target prompt held during scoped read");
+        };
+        let pending = state
+            .pending_trigger
+            .as_ref()
+            .expect("live trigger during scoped read");
+        ability_utils::rebuild_target_selection_progress(
+            state,
+            &pending.ability,
+            None,
+            target_constraints,
+            selection,
+            answers,
+        )
+    }) else {
+        return false;
+    };
+    if matches!(&rebuilt, Ok(None)) {
+        return true;
+    }
+    // The completion path consumes the pending firing's die result too.
+    super::engine_stack::restamp_pending_die_result(state);
+    use ability_utils::RebuiltDepartureTargetSelection::{Empty, Walk};
+    let (target_slots, selection) = match rebuilt {
+        Ok(Some(Walk {
+            slots, selection, ..
+        })) => (slots, selection),
+        Ok(Some(Empty)) => return complete_departed_trigger_target_step(state, &[], events),
+        Ok(None) => return true,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "pending trigger target prompt could not be rebuilt after a departure"
+            );
+            return false;
+        }
+    };
+    // CR 115.6 + CR 603.3d: `build_target_selection_progress_for_ability`
+    // auto-skips empty optional slots. If the walk is already complete, pass
+    // its positional choices (both replayed and declined) to the finisher.
+    if selection.current_slot >= target_slots.len() {
+        return complete_departed_trigger_target_step(state, &selection.selected_slots, events);
+    }
+    // CR 700.2 / CR 601.2b: per-slot mode labels are display-only and parallel
+    // to the slots; keep them only when the rebuilt set still has that shape.
+    let WaitingFor::TriggerTargetSelection {
+        target_slots: prompt_slots,
+        mode_labels: prompt_labels,
+        selection: prompt_selection,
+        ..
+    } = &mut state.waiting_for
+    else {
+        return false;
+    };
+    if prompt_labels.len() != target_slots.len() {
+        prompt_labels.clear();
+    }
+    *prompt_slots = target_slots;
+    *prompt_selection = selection;
+    true
+}
+
+/// CR 601.2c + CR 603.3d + CR 115.6: finish a departed trigger's target step
+/// through the same authority an answered final `ChooseTarget` uses. The
+/// caller has established that no slot remains to answer. An empty rebuilt
+/// slot set supplies `[]`; a completed nonempty walk supplies its actual
+/// selections, including declined slots and any replayed targets.
+pub(super) fn complete_departed_trigger_target_step(
+    state: &mut GameState,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match super::engine_stack::complete_trigger_target_selection(state, selected_slots, events) {
+        Ok(waiting_for) => {
+            state.waiting_for = waiting_for;
+            true
+        }
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "pending trigger target step could not complete after a departure"
+            );
+            false
+        }
+    }
 }
 
 /// CR 604.2 + CR 110.4: If a land was played from the graveyard via a
@@ -24827,7 +25584,16 @@ mod stage2_injector_tests {
     /// `is_accepted_triggered_mana_pause` admits, for the legacy-save placement predicate's
     /// carrier row (`placement_may_be_under_way_is_each_carrier`). It is `#[cfg(test)]`-only
     /// and mints no production producer; the producer and reader multisets are unchanged,
-    /// so the partition moves from `4 / 9 / 42` to `4 / 9 / 43`.
+    /// so the partition moved from `4 / 9 / 42` to `4 / 9 / 43`.
+    ///
+    /// The r15f delta is three more in-test sites, all in `types/game_state.rs`: the three
+    /// `announcement_in_flight_recipient` accessor tests each park one
+    /// `OptionalEffectChoice` — `a_triggered_mana_pause_on_a_cast_payment_is_an_announcement_at_all_three_prompts`,
+    /// `a_triggered_mana_root_that_is_not_a_cast_payment_is_not_an_announcement`, and
+    /// `a_triggered_mana_parent_or_colour_choice_shape_is_not_an_announcement`. They are
+    /// `#[cfg(test)]`-only: the producer multiset and the reader multiset are byte-identical
+    /// to the previous pin, so no PRODUCER appeared and no production READER moved — only
+    /// the in-test column moved, from 43 to 46 (partition `4 / 9 / 46`).
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_sixth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -24870,7 +25636,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            56,
+            59,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -24878,13 +25644,15 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 43),
+            (4, 9, 46),
             "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
-             readers (including the two optional-subject projection reads), and 43 \
+             readers (including the two optional-subject projection reads), and 46 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
-             constructs each accepted triggered-mana pause (both test-only: neither mints a producer).\n\
+             constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
+             plus the three `announcement_in_flight_recipient` accessor fixtures in \
+             `types/game_state.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -25950,27 +26718,26 @@ mod bounded_offer_conjunct_tests {
     /// conjuncts the first has. After adoption, `effects::upfront_optional_gate` is the only
     /// place the set is assembled, and the census is what keeps it that way.
     ///
-    /// MEASURED counts, not derived ones. The plan's derivation predicted `2 / 2 / 2 / 1 / 2`
-    /// and the tree measured `2 / 2 / 2 / 1 / 2`; the gate family's decline route then moved
-    /// from the wrapper spelling to the reason spelling, and the tree measures
-    /// `2 / 2 / 2 / 1 / 1 / 2`. If these ever disagree the MEASURED value is what belongs
-    /// here.
+    /// The original plan and census agreed at `2 / 2 / 2 / 1 / 2`. The gate's
+    /// decline route later moved from the wrapper spelling to the reason spelling.
+    /// The current pins are `2 / 3 / 2 / 4 / 1 / 2`; each new consumer must be
+    /// adjudicated as a driver, a read-only query, or a duplicate gate.
     ///
     /// | predicate | production sites | where |
     /// |---|---|---|
     /// | `has_kind_driven_repeat` | 2 | `upfront_optional_gate` + `repeat_for_outermost_with_scope_or_unless` |
-    /// | `has_member_driven_repeat_after_hydration` | 2 | `upfront_optional_gate` + `resolve_chain_body`'s driver guard |
+    /// | `has_member_driven_repeat_after_hydration` | 3 | `upfront_optional_gate` + `resolve_chain_body`'s driver guard and per-member unless-payment gate |
     /// | `is_repeated_optional_payment` | 2 | `upfront_optional_gate` + `resolve_chain_body`'s driver dispatch |
-    /// | `optional_prompt_player` | 2 | `upfront_optional_gate` + `offer_repeated_payment` (names who is asked each CR 603.12a payment offer; opens no up-front window) |
+    /// | `optional_prompt_player` | 4 | `upfront_optional_gate` + three chooser-only consumers: `offer_repeated_payment`, `optional_rider_chooser`, and `direct_optional_sacrifice_is_admitted` |
     /// | `optional_effect_is_infeasible` | 1 | `upfront_optional_gate`'s probe arm (the decline route moved to the reason authority below) |
     /// | `optional_effect_infeasibility` | 2 | the boolean wrapper's own body (`.is_some()`) + `resolve_chain_body`'s decline route, which needs the `Conjunction`/`Instruction` reason |
     ///
     /// **THE NON-AUTHORITY SITES ARE NOT COPIES, AND FOLDING THEM IN WOULD BE WRONG.**
-    /// They consume these predicates to decide WHICH DRIVER RUNS — whether a counted repeat
-    /// has to wrap scoped/unless-pay instructions (CR 608.2c), which repeat driver takes the
-    /// ability, and the CR 603.12a repeated-payment dispatch that fires *because* the up-front
-    /// gate suppressed itself. That is a different question from "does one up-front window
-    /// open", and it is asked after the gate has already declined.
+    /// The driver sites decide which repeat, payment, or decline path runs, not whether
+    /// one up-front window opens. The chooser-only sites name the recipient of a
+    /// repeated payment offer, order combat prevention riders, or prove at departure
+    /// that the announced chooser owns the already-open direct sacrifice picker.
+    /// None of those chooser queries opens an up-front window or selects a driver.
     ///
     /// **HONEST GUARANTEE.** This enforces that no fourth copy is built OUT OF THESE
     /// PREDICATES. A copy that re-derives the same conjunct from `ability.repeat_for` (or from
@@ -26037,7 +26804,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 3),
+            (format!("optional_prompt{}player(", '_'), 4),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -26123,9 +26890,11 @@ mod bounded_offer_conjunct_tests {
              DRIVER rather than opening an up-front window — plus `offer_repeated_payment`, \
              which only names who is asked a driver's per-iteration offer, and \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
-             \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), so a \
-             NEW site is a \
-             decision to adjudicate here and not a number to move. Within the gate family \
+             \"may\" would ask so Phase D orders the choices in APNAP order (CR 101.4), \
+             and `direct_optional_sacrifice_is_admitted`, which only names the announced \
+             chooser to prove ownership of the already-open direct sacrifice picker at \
+             departure. A NEW site is a decision to adjudicate here and not a number to \
+             move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\
              \nsites={sites:#?}"
@@ -26158,9 +26927,9 @@ mod bounded_offer_conjunct_tests {
 #[cfg(test)]
 mod resolving_carrier_settle_tests {
     use super::{
-        apply, resolving_carrier_parity_is_coherent, resolving_stack_entry_can_settle,
-        settle_resolving_stack_entry_after_continuation_resume,
-        take_transition_deferred_probe_for_test,
+        announcement_started_now_controller, apply, resolving_carrier_parity_is_coherent,
+        resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
+        take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
@@ -28021,31 +28790,23 @@ mod resolving_carrier_settle_tests {
     #[test]
     fn a_finished_lagging_carrier_does_not_take_priority_from_a_nonactive_caster() {
         use crate::game::scenario::GameScenario;
-        use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-        // Exact pinned Oracle.
-        const KITT_KANTO: &str = "When Kitt Kanto enters, create a 1/1 green and white Citizen creature token.\nAt the beginning of combat on each player's turn, you may tap two untapped creatures you control. When you do, target creature that player controls gets +2/+2 and gains trample until end of turn. Goad that creature.";
-        const SHOCK: &str = "Shock deals 2 damage to any target.";
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        let db = crate::test_support::load_fixture();
         let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        let kitt = scenario
-            .add_creature_from_oracle(p1, "Kitt Kanto, Mayhem Diva", 3, 3, KITT_KANTO)
-            .id();
+        let kitt = scenario.add_real_card(p1, "Kitt Kanto, Mayhem Diva", Zone::Battlefield, &db);
         let tapped_for_kitt = [
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
-            scenario.add_creature(p1, "Grizzly Bears", 2, 2).id(),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
         ];
         // Two creatures of the active player, so the reflexive's target and
         // Shock's target are each a real choice.
-        let reflexive_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock_target = scenario.add_creature(p0, "Grizzly Bears", 2, 2).id();
-        let shock = scenario
-            .add_spell_to_hand_from_oracle(p1, "Shock", true, SHOCK)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Red],
-                generic: 0,
-            })
-            .id();
+        let reflexive_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock = scenario.add_real_card(p1, "Shock", Zone::Hand, &db);
         let mut runner = scenario.build();
         let turn = runner.state().turn_number;
 
@@ -28166,6 +28927,291 @@ mod resolving_carrier_settle_tests {
             assert!(apply(&mut rejected, wrong, GameAction::PassPriority).is_err());
             assert_eq!(rejected.stack.len(), 2);
         }
+    }
+
+    /// CR 117.3c + 601.2i + 602.2b + 702.122a: the owed-seat derivation reads the
+    /// stack entry this action appended — never the produced `Priority` — and
+    /// only from a prompt that starts a play. A land play (a new trigger), a
+    /// prompt that completes nothing, and a resolution-owned prompt add no owed
+    /// announcer.
+    #[test]
+    fn announcement_started_now_reads_only_a_new_announcement_entry() {
+        use crate::types::ability::{Effect, KeywordAction, ResolvedAbility};
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+        let ability =
+            |controller| ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), controller);
+        let spell = |controller| StackEntry {
+            id: ObjectId(10),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: crate::types::game_state::CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        };
+        let keyword_action = |controller| StackEntry {
+            id: ObjectId(11),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::KeywordAction {
+                action: KeywordAction::Crew {
+                    vehicle_id: ObjectId(1),
+                    paid_creature_ids: Vec::new(),
+                },
+            },
+        };
+        let activated = |controller| StackEntry {
+            id: ObjectId(12),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: ObjectId(1),
+                ability: Box::new(ability(controller)),
+            },
+        };
+        let triggered = |controller| StackEntry {
+            id: ObjectId(13),
+            source_id: ObjectId(1),
+            controller,
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(1),
+                ability: Box::new(ability(controller)),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                die_result: None,
+                provenance: None,
+            },
+        };
+        let priority = WaitingFor::Priority { player: P1 };
+        let modal_face = WaitingFor::ModalFaceChoice {
+            player: P1,
+            object_id: ObjectId(1),
+            card_id: CardId(1),
+            payment_mode: Default::default(),
+            resolution_additional_cost: None,
+        };
+        let mode_choice = |is_activated| WaitingFor::AbilityModeChoice {
+            player: P1,
+            modal: Default::default(),
+            source_id: ObjectId(1),
+            mode_abilities: Vec::new(),
+            is_activated,
+            ability_index: None,
+            ability_cost: None,
+            activation_cost_snapshot: None,
+            activation_payment_mode: Default::default(),
+            unavailable_modes: Vec::new(),
+        };
+        let equip = WaitingFor::EquipTarget {
+            player: P1,
+            equipment_id: ObjectId(1),
+            valid_targets: Vec::new(),
+        };
+
+        let mut stack: im::Vector<StackEntry> = im::Vector::new();
+        stack.push_back(spell(P1));
+        assert_eq!(
+            announcement_started_now_controller(
+                &stack,
+                0,
+                PreActionPlayWindow::classify(&priority),
+            ),
+            Some(P1)
+        );
+        // The same stack, but the action appended nothing.
+        assert_eq!(
+            announcement_started_now_controller(
+                &stack,
+                1,
+                PreActionPlayWindow::classify(&priority),
+            ),
+            None
+        );
+
+        let mut triggers_only: im::Vector<StackEntry> = im::Vector::new();
+        triggers_only.push_back(triggered(P0));
+        assert_eq!(
+            announcement_started_now_controller(
+                &triggers_only,
+                0,
+                PreActionPlayWindow::classify(&priority),
+            ),
+            None,
+            "a land play's landfall trigger is not an announcement"
+        );
+
+        let mut modal_stack: im::Vector<StackEntry> = im::Vector::new();
+        modal_stack.push_back(spell(P1));
+        assert_eq!(
+            announcement_started_now_controller(
+                &modal_stack,
+                0,
+                PreActionPlayWindow::classify(&modal_face),
+            ),
+            Some(P1)
+        );
+
+        let mut keyword_stack: im::Vector<StackEntry> = im::Vector::new();
+        keyword_stack.push_back(keyword_action(P1));
+        assert_eq!(
+            announcement_started_now_controller(
+                &keyword_stack,
+                0,
+                PreActionPlayWindow::classify(&equip),
+            ),
+            Some(P1),
+            "CR 702.122a: an activated keyword action is an announcement entry"
+        );
+
+        let mut activated_stack: im::Vector<StackEntry> = im::Vector::new();
+        activated_stack.push_back(activated(P1));
+        assert_eq!(
+            announcement_started_now_controller(
+                &activated_stack,
+                0,
+                PreActionPlayWindow::classify(&mode_choice(true)),
+            ),
+            Some(P1)
+        );
+        assert_eq!(
+            announcement_started_now_controller(
+                &modal_stack,
+                0,
+                PreActionPlayWindow::classify(&mode_choice(false)),
+            ),
+            None,
+            "a triggered ability's mode choice is made while putting it on the stack (CR 603.3c, 700.2b)"
+        );
+    }
+
+    /// KK (CR 117.3c + CR 608.2g discriminator): the same finished Kitt Kanto
+    /// carrier scenario as the sibling above, plus an active player's Pyrostatic
+    /// Pillar. P1 casts Shock while the finished carrier is still installed and
+    /// nobody has passed. The carrier is not a resolution cast (Shock carries no
+    /// `resolution_cleanup` permission), so P1's own cast owes P1 priority.
+    /// With `U5a` the completion drains are gone: the settlement pass places the
+    /// targetless Pillar and hands P1 the seat. The row therefore discriminates
+    /// `resolution_live`: reading carrier presence here yields `Priority{p0}`,
+    /// while the cast-during-resolution permission predicate keeps `Priority{p1}`.
+    #[test]
+    fn kk_a_finished_carrier_does_not_suppress_a_priority_window_casts_seat() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        let db = crate::test_support::load_fixture();
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(p1, "Kitt Kanto, Mayhem Diva", Zone::Battlefield, &db);
+        let tapped_for_kitt = [
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
+            scenario.add_real_card(p1, "Grizzly Bears", Zone::Battlefield, &db),
+        ];
+        let reflexive_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock_target = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shock = scenario.add_real_card(p1, "Shock", Zone::Hand, &db);
+        let pillar = scenario.add_real_card(p0, "Pyrostatic Pillar", Zone::Battlefield, &db);
+        let mut runner = scenario.build();
+        assert!(
+            !runner.state().objects[&pillar]
+                .trigger_definitions
+                .is_empty(),
+            "REACH: the Pillar's cast trigger parsed from its Oracle text"
+        );
+
+        // CR 117.4: all players pass on the empty stack, so the main phase ends
+        // and Kitt Kanto's trigger goes on the stack.
+        for player in [p0, p1, p2] {
+            assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        let kitt_trigger = runner.state().stack[0].id;
+
+        // Resolve the trigger; P1 accepts the optional tap and chooses two
+        // creatures, then answers the reflexive's target.
+        for player in [p0, p1, p2] {
+            assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == p1
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        runner
+            .act(GameAction::SelectCards {
+                cards: tapped_for_kitt.to_vec(),
+            })
+            .unwrap();
+        runner.act(choose_object_target(reflexive_target)).unwrap();
+
+        // Reach guard: the finished carrier is still installed and P1 holds the
+        // window, so the cast below is a genuine priority-window announcement.
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        assert!(state.priority_passes.is_empty());
+        assert_eq!(
+            state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+            Some(kitt_trigger)
+        );
+        assert!(resolving_stack_entry_can_settle(state));
+
+        runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Red,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+        let card_id = runner.state().objects[&shock].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: shock,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner.act(choose_object_target(shock_target)).unwrap();
+
+        let state = runner.state();
+        assert_eq!(state.players[1].mana_pool.total(), 0);
+        assert_eq!(state.stack.len(), 3, "stack = {:?}", state.stack);
+        assert!(state
+            .stack
+            .iter()
+            .any(|entry| entry.id == shock && entry.source_id == shock));
+        assert_eq!(
+            state
+                .stack
+                .iter()
+                .filter(|entry| {
+                    entry.source_id == pillar
+                        && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+                .count(),
+            1,
+            "CR 603.2c: the Pillar triggers on the MV-1 Shock exactly once: {:?}",
+            state.stack
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority { player: p1 },
+            "CR 117.3c: the priority-window caster receives priority, not the active seat"
+        );
+        assert_eq!(state.priority_player, p1);
     }
 
     /// CR 117.3b + CR 800.4j: the restore-boundary recovery of a bare

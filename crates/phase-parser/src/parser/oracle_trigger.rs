@@ -13413,8 +13413,8 @@ fn parse_event_verb_start(input: &str) -> OracleResult<'_, ()> {
         parse_event_word("exploits"),
         parse_event_word("mutates"),
         parse_event_word("transforms"),
-        // Digital-only Specialize — not in the Comprehensive Rules (absent from
-        // both the pinned 2026-09-25 edition and the 2026-11-06 latest edition).
+        // Digital-only Specialize — absent from the pinned Comprehensive Rules.
+        //
         // Admitted so `split_or_event_compound` sees the second event in
         // "When this creature enters or specializes, …" (Lae'zel, Blessed /
         // Callous / Wrathful Warrior, Illithid Thrall, Primal Warrior). The
@@ -24111,6 +24111,17 @@ fn parse_player_action_phrase_nom(input: &str) -> OracleResult<'_, PlayerActionK
             alt((tag("surveils"), tag("surveil"))),
         ),
         value(PlayerActionKind::Scry, alt((tag("scries"), tag("scry")))),
+        // "Face(s) a dilemma" — choosing one or more modes for a spell or ability.
+        value(
+            PlayerActionKind::FaceDilemma,
+            (
+                alt((tag("faces"), tag("face"))),
+                space1,
+                tag("a"),
+                space1,
+                tag("dilemma"),
+            ),
+        ),
         // CR 701.61a: Forage — exile three cards from your graveyard or
         // sacrifice a Food.
         value(

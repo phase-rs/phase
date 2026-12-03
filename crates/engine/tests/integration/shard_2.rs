@@ -206,6 +206,7 @@ mod bronze_horse_targeting_spell_prevention;
 mod burden_of_proof;
 mod burning_eye_zubera_damage_threshold;
 mod burning_rune_demon_exact_count_search;
+mod cached_target_prompt_after_departure;
 mod cait_sith_fortune_teller;
 mod calamity_of_the_titans_reveal_cost;
 mod calculating_lich_zhang_liao_that_player;
