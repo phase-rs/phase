@@ -35,6 +35,7 @@ use engine::game::takeback::{
 // public surface, but this phase must not edit that file.
 use engine::game::deck_validation::{
     draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
+    validate_supplied_horde_seat_supplementary_decks,
 };
 use engine::game::visibility::HandDisclosure;
 use engine::game::CardDbRehydrationFinalization;
@@ -2604,25 +2605,27 @@ fn validate_deck_list_seats(
     match_type: Option<MatchType>,
     player_count: usize,
 ) -> Option<Vec<String>> {
-    // Horde seats run the engine-supplied challenge library, never a
-    // player-built deck: the local path submits an empty seat for them, which
-    // must not face the survivor deck-shape check (an empty submission is
-    // only exempt for non-`PlayerBuilt` supplies, and Horde is `PlayerBuilt`
-    // for its survivors). Skip the designated Horde seats; every survivor
-    // seat is still validated. Empty for non-Horde formats — a no-op there.
+    // Horde seats receive the engine-supplied challenge library and only
+    // check submitted supplementary decks. Survivors use the regular format gate.
     let horde_seats = format_config.horde_designated_seats();
     for (seat_idx, (seat, deck)) in labelled_seats(deck_list).enumerate() {
-        if horde_seats.contains(&PlayerId(seat_idx as u8)) {
-            continue;
-        }
-        if let Err(reasons) = validate_player_deck_for_format(
-            db,
-            deck.clone(),
-            &deck_list.draft_set_codes,
-            format_config,
-            match_type,
-            player_count,
-        ) {
+        let validation = if horde_seats.contains(&PlayerId(seat_idx as u8)) {
+            validate_supplied_horde_seat_supplementary_decks(
+                &deck.attraction_deck,
+                &deck.contraption_deck,
+                &deck.sticker_sheets,
+            )
+        } else {
+            validate_player_deck_for_format(
+                db,
+                deck.clone(),
+                &deck_list.draft_set_codes,
+                format_config,
+                match_type,
+                player_count,
+            )
+        };
+        if let Err(reasons) = validation {
             return Some(
                 reasons
                     .into_iter()
@@ -14136,6 +14139,58 @@ mod deck_list_seat_validation_tests {
             refused.iter().any(|r| r.contains("exactly 100 cards")),
             "the Commander shape check fires, got {refused:?}"
         );
+    }
+
+    #[test]
+    fn horde_initializer_rejects_each_supplementary_registration_on_the_supplied_seat() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        clear_game_state();
+        let mut format = FormatConfig::horde(ChallengeDeck::SauronHorde.default_ruleset());
+        format.archenemy_player = Some(PlayerId(1));
+        let survivor = PlayerDeckList {
+            main_deck: n_plains(99),
+            commander: vec!["Isamaru, Hound of Konda".into()],
+            ..Default::default()
+        };
+        let initialize = |opponent| {
+            initialize_game_inner(
+                Some(Ok(two_seat_list(survivor.clone(), opponent))),
+                42,
+                Some(Ok(serde_json::to_value(&format).unwrap())),
+                MatchConfig::default(),
+                2,
+                Some(0),
+                None,
+                InitSessionKind::Local,
+            )
+        };
+        for opponent in [
+            PlayerDeckList {
+                attraction_deck: vec!["Clown Extruder".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                contraption_deck: vec!["Hard Hat Area".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            },
+        ] {
+            let error = initialize(opponent).expect_err("supplied Horde seat rejects registration");
+            let reason = error["reasons"][0].as_str().unwrap();
+            assert!(
+                reason.starts_with("AI opponent deck: Horde challenge seats"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+        }
+        initialize(PlayerDeckList::default()).expect("empty Horde seat gets its supplied library");
+        assert!(with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap());
+        clear_game_state();
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
     }
 
     #[test]

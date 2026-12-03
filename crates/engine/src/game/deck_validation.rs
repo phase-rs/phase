@@ -395,6 +395,25 @@ pub struct CompatibilityCheck {
     pub reasons: Vec<String>,
 }
 
+impl CompatibilityCheck {
+    fn with_supplementary_decks(
+        mut self,
+        db: &CardDatabase,
+        request: &DeckCompatibilityRequest,
+        rules: &FormatConfig,
+    ) -> Self {
+        self.reasons.extend(supplementary_deck_violations(
+            db,
+            rules,
+            &request.attraction_deck,
+            &request.contraption_deck,
+            &request.sticker_sheets,
+        ));
+        self.compatible &= self.reasons.is_empty();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeckColorDistributionEntry {
     pub color: ManaColor,
@@ -861,6 +880,22 @@ pub fn validate_player_deck_for_format(
     validate_deck_for_format(db, &request)
 }
 
+/// Check a Horde seat that receives its challenge library from the engine.
+/// Accept both submitted names and resolved card entries.
+pub fn validate_supplied_horde_seat_supplementary_decks<T>(
+    attractions: &[T],
+    contraptions: &[T],
+    sheets: &[String],
+) -> Result<(), Vec<String>> {
+    if attractions.is_empty() && contraptions.is_empty() && sheets.is_empty() {
+        return Ok(());
+    }
+    Err(vec![
+        "Horde challenge seats do not use submitted Attraction decks, Contraption decks, or sticker sheets"
+            .into(),
+    ])
+}
+
 /// Check only the optional supplementary registrations of one submitted seat.
 pub fn supplementary_deck_violations(
     db: &CardDatabase,
@@ -982,14 +1017,16 @@ fn evaluate_standard(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::standard();
     evaluate_constructed(
         db,
         request,
         unknown_cards,
-        &FormatConfig::standard(),
+        &rules,
         CardPoolAuthority::LegalityTable(LegalityFormat::Standard),
         "Standard",
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 /// Where a constructed-shaped evaluation's per-card legality verdict comes
@@ -1802,13 +1839,15 @@ fn evaluate_commander(
     request: &DeckCompatibilityRequest,
     unknown_cards: &BTreeSet<String>,
 ) -> CompatibilityCheck {
+    let rules = FormatConfig::commander();
     evaluate_commander_with_format(
         db,
         request,
         unknown_cards,
         CommanderVariantRules::commander(),
-        &FormatConfig::commander(),
+        &rules,
     )
+    .with_supplementary_decks(db, request, &rules)
 }
 
 struct CommanderVariantRules {
@@ -4216,7 +4255,15 @@ fn evaluate_format_legality(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
 ) -> BTreeMap<String, String> {
-    let unique_names: HashSet<&str> = all_deck_cards(request).collect();
+    let unique_names: HashSet<&str> = all_deck_cards(request)
+        .chain(
+            request
+                .attraction_deck
+                .iter()
+                .chain(&request.contraption_deck)
+                .map(String::as_str),
+        )
+        .collect();
     let mut result = BTreeMap::new();
 
     for format in LegalityFormat::ALL {
@@ -4232,7 +4279,6 @@ fn evaluate_format_legality(
                 }
                 LegalityStatus::NotLegal => {
                     worst = LegalityStatus::NotLegal;
-                    break; // Deck is already illegal — no need to scan further
                 }
                 LegalityStatus::Restricted | LegalityStatus::Legal => {}
             }

@@ -232,14 +232,16 @@ export function ImportDeckModal({ open, onClose, onImported }: ImportDeckModalPr
     setUrlLoading(true);
     const started = importSession.begin();
     try {
-      const content = await fetchDeckFromUrl(trimmed);
-      if (!(await stageImport(started, content))) {
+      const content = await fetchDeckFromUrl(trimmed).catch((err: unknown) => {
+        const raw = err instanceof Error ? err.message : undefined;
+        const key = Object.values(IMPORT_ERROR_KEYS).find((k) => k === raw);
+        setUrlError(key ? t(key) : raw ?? t("importDeck.errorGeneric"));
+      });
+      if (content !== undefined && !(await stageImport(started, content))) {
         setUrlError(t("importDeck.errorNoCards"));
       }
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : t("importDeck.errorGeneric");
-      const key = Object.values(IMPORT_ERROR_KEYS).find((k) => k === raw);
-      setUrlError(key ? t(key) : raw);
+    } catch {
+      setUrlError(t("importDeck.errorGeneric"));
     } finally {
       setUrlLoading(false);
     }

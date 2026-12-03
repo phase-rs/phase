@@ -6,7 +6,9 @@ use engine::ai_support::{auto_pass_recommended, legal_actions_full as engine_leg
 use engine::database::legality::{validate_cedh_bracket, CedhBracketError};
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{DeckPayload, PlayerDeckPayload};
-use engine::game::deck_validation::supplementary_deck_violations;
+use engine::game::deck_validation::{
+    supplementary_deck_violations, validate_supplied_horde_seat_supplementary_decks,
+};
 use engine::game::engine::{
     apply_with_rejection,
     resume_restored_stack_automation as resume_engine_restored_stack_automation, start_game,
@@ -1402,21 +1404,30 @@ impl GameSession {
         };
         for (seat_index, deck) in self.decks.iter().enumerate() {
             let Some(deck) = deck else { continue };
-            if (deck.attraction_deck.is_empty()
-                && deck.contraption_deck.is_empty()
-                && deck.sticker_sheets.is_empty())
-                || horde_seats.contains(&PlayerId(seat_index as u8))
-            {
-                continue;
-            }
-            let names = crate::deck_resolve::deck_data_from_payload(db, deck);
-            let reasons = supplementary_deck_violations(
-                db,
-                &self.state.format_config,
-                &names.attraction_deck,
-                &names.contraption_deck,
-                &names.sticker_sheets,
-            );
+            let reasons = if horde_seats.contains(&PlayerId(seat_index as u8)) {
+                validate_supplied_horde_seat_supplementary_decks(
+                    &deck.attraction_deck,
+                    &deck.contraption_deck,
+                    &deck.sticker_sheets,
+                )
+                .err()
+                .unwrap_or_default()
+            } else {
+                if deck.attraction_deck.is_empty()
+                    && deck.contraption_deck.is_empty()
+                    && deck.sticker_sheets.is_empty()
+                {
+                    continue;
+                }
+                let names = crate::deck_resolve::deck_data_from_payload(db, deck);
+                supplementary_deck_violations(
+                    db,
+                    &self.state.format_config,
+                    &names.attraction_deck,
+                    &names.contraption_deck,
+                    &names.sticker_sheets,
+                )
+            };
             if !reasons.is_empty() {
                 return Err(StartGameError::InvalidSupplementaryDeck {
                     seat_index: seat_index as u8,
@@ -11594,6 +11605,70 @@ mod tests {
             choice,
             resolved: crate::resolve_deck(db, &ComboTable::default(), data).unwrap(),
         });
+    }
+
+    #[test]
+    fn horde_start_rejects_each_supplementary_registration_on_the_supplied_seat() {
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let mut survivor = name_deck("Plains", 99);
+        survivor.commander.push("Isamaru, Hound of Konda".into());
+        let (mut mgr, code) = hosted_room(&db, &survivor);
+        mgr.try_session(&code).unwrap().state.format_config =
+            FormatConfig::horde(ChallengeDeck::SauronHorde.default_ruleset());
+
+        for registration in [
+            crate::starter_decks::DeckData {
+                attraction_deck: vec!["Clown Extruder".into()],
+                ..Default::default()
+            },
+            crate::starter_decks::DeckData {
+                contraption_deck: vec!["Hard Hat Area".into()],
+                ..Default::default()
+            },
+            crate::starter_decks::DeckData {
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            },
+        ] {
+            install_ai_seat(
+                &mut mgr,
+                &code,
+                &db,
+                AiDifficulty::Easy,
+                DeckChoice::DeckList(Box::new(registration.clone())),
+                &registration,
+            );
+            let mut session = mgr.try_session(&code).unwrap();
+            let revision = session.state_revision;
+            assert!(matches!(
+                session.start_game(&db),
+                Err(StartGameError::InvalidSupplementaryDeck { seat_index: 1, reasons })
+                    if reasons[0].starts_with("Horde challenge seats")
+            ));
+            assert_eq!(session.state_revision, revision);
+            assert!(!session.game_started);
+        }
+        let empty = crate::starter_decks::DeckData::default();
+        install_ai_seat(
+            &mut mgr,
+            &code,
+            &db,
+            AiDifficulty::Easy,
+            DeckChoice::DeckList(Box::new(empty.clone())),
+            &empty,
+        );
+        let mut session = mgr.try_session(&code).unwrap();
+        session.decks[0].as_mut().unwrap().sticker_sheets =
+            vec!["Playable Delusionary Hydra".into()];
+        assert!(matches!(
+            session.start_game(&db),
+            Err(StartGameError::InvalidSupplementaryDeck { seat_index: 0, reasons })
+                if reasons[0].contains("at least 10")
+        ));
+        session.decks[0].as_mut().unwrap().sticker_sheets.clear();
+        session.start_game(&db).expect("empty Horde seat starts");
+        assert!(session.game_started);
+        assert!(session.state.seats_with_empty_library().is_empty());
     }
 
     #[test]

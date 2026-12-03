@@ -206,6 +206,7 @@ fn registration_db() -> CardDatabase {
         "Forest",
         "Plains",
         ISAMARU,
+        "Jeweled Lotus",
         "Savannah Lions",
         "Snow-Covered Plains",
         "Snow-Covered Island",
@@ -279,6 +280,18 @@ fn check_registration(
             result.selected_format_compatible.unwrap(),
             &result.selected_format_reasons,
         );
+        let reference = match rules.format {
+            GameFormat::Standard => Some(&result.standard),
+            GameFormat::Commander => Some(&result.commander),
+            _ => None,
+        };
+        if let Some(reference) = reference {
+            if summary {
+                assert_eq!(reference.compatible, expected.is_empty());
+            } else {
+                check(reference.compatible, &reference.reasons);
+            }
+        }
         assert!(
             result.unknown_cards.is_empty(),
             "supplementary cards stay outside ordinary coverage"
@@ -300,6 +313,29 @@ fn commander_deck(count: usize) -> PlayerDeckList {
     deck.main_deck.push(ISAMARU.into());
     deck.commander.push(ISAMARU.into());
     deck
+}
+
+#[test]
+fn format_legality_includes_supplementary_cards_and_ignores_sticker_sheets() {
+    let db = registration_db();
+    let mut request = DeckCompatibilityRequest {
+        main_deck: names(&["Plains"]),
+        sticker_sheets: names(&SHEETS),
+        ..Default::default()
+    };
+    let legality = |request: &DeckCompatibilityRequest| {
+        evaluate_deck_compatibility(&db, request).format_legality
+    };
+    assert_eq!(legality(&request)["standard"], "legal");
+    request.attraction_deck = names(&ATTRACTIONS);
+    let with_attractions = legality(&request);
+    assert_eq!(with_attractions["standard"], "not_legal");
+    assert_eq!(with_attractions["commander"], "legal");
+    request.attraction_deck.clear();
+    request.contraption_deck = names(&CONTRAPTIONS);
+    assert_eq!(legality(&request)["standard"], "not_legal");
+    request.main_deck.push("Jeweled Lotus".into());
+    assert_eq!(legality(&request)["commander"], "banned");
 }
 
 #[test]

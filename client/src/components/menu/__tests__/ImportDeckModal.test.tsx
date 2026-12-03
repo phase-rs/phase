@@ -105,6 +105,26 @@ describe("ImportDeckModal", () => {
     expect(loadSavedDeck("URL Deck")).toMatchObject(registeredSections);
   });
 
+  it("shows the localized import error and preserves the saved deck when a URL section exceeds the limit", async () => {
+    const user = userEvent.setup();
+    const onImported = vi.fn();
+    const saved = JSON.stringify({ main: [{ name: "Plains", count: 60 }], sideboard: [] });
+    localStorage.setItem(STORAGE_KEY_PREFIX + "URL Deck", saved);
+    mocks.fetchDeckFromUrl.mockResolvedValue(
+      "Name: URL Deck\n[Main]\n1 Sol Ring\nAttractions\n201 Clown Extruder",
+    );
+    render(<ImportDeckModal open onClose={vi.fn()} onImported={onImported} />);
+
+    await user.click(screen.getByRole("button", { name: "From URL" }));
+    await user.type(screen.getByPlaceholderText(/moxfield\.com\/decks/i), "https://moxfield.com/decks/abc");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+
+    expect(await screen.findByText("Failed to import deck.")).toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + "URL Deck")).toBe(saved);
+    expect(listSavedDeckNames()).toEqual(["URL Deck"]);
+    expect(onImported).not.toHaveBeenCalled();
+  });
+
   it("saves an unmarked 60-card URL import when commander inference rejects", async () => {
     const user = userEvent.setup();
     const onImported = vi.fn();
