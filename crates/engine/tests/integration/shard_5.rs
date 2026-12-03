@@ -100,6 +100,8 @@ mod saruman_white_hand_amass;
 mod satya_localized_destruction_commander_copy;
 mod sauron_dino_devotee_modal_anaphor_7031;
 mod sba_lethal_damage_redirect_single_application;
+mod sba_replacement_choices_are_asked_in_apnap_order;
+mod sba_simultaneous_death_consults_every_replacement;
 mod scarab_god_regression;
 mod scarblade_malice_delayed_dies_762;
 mod scholarship_sponsor;
