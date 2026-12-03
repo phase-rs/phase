@@ -1973,6 +1973,9 @@ impl ForwardedResultContext {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingForwardedZoneResult {
     pub producer: ObjectId,
+    /// Present for a battlefield mass move, so settlement can recover its rider's population.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_effect: Option<EffectKind>,
     pub selected: Option<Vec<ObjectIncarnationRef>>,
     pub group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 }

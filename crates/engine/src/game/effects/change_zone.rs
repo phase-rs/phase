@@ -18751,6 +18751,7 @@ mod paused_pick_attach_host_tests {
         chain.context.pending_forwarded_zone_result =
             producer.map(|producer| PendingForwardedZoneResult {
                 producer,
+                producer_effect: None,
                 selected: None,
                 group: None,
             });

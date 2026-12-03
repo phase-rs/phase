@@ -244,9 +244,18 @@ fn two_arrival_timing(onset: ContinuousEffectOnset, expected_triggers: usize) {
     let entry = cast_afterlife(&mut runner, spell, cards, Some(cards[0]));
     let mut events = Vec::new();
     let triggers = finish(&mut runner, &mut events, servant);
-    assert_zombie(&runner, cards[0], "Bear");
-    assert_zombie(&runner, cards[1], "Cat");
-    assert_grant_recipients(&runner, &events, spell, &cards);
+    match onset {
+        ContinuousEffectOnset::WithEntry => {
+            assert_zombie(&runner, cards[0], "Bear");
+            assert_zombie(&runner, cards[1], "Cat");
+            assert_grant_recipients(&runner, &events, spell, &cards);
+        }
+        ContinuousEffectOnset::WhenFollowed => {
+            // The rider still applies after the move, but too late for entry triggers.
+            assert_zombie(&runner, cards[0], "Bear");
+            assert_zombie(&runner, cards[1], "Cat");
+        }
+    }
     // CR 611.2e: only the printed onset makes the subtype visible during entry.
     assert_resolution(&events, entry, triggers, expected_triggers);
 }

@@ -1069,23 +1069,44 @@ fn reads_arrival_controller(ability: &ResolvedAbility) -> bool {
     )
 }
 
-/// CR 608.2c + CR 611.2e: the rider reads the preceding move's completed battlefield
-/// arrivals, either through its arrival-controller condition or as the recipients of an
-/// embedded "they're … in addition to their other types" static.
-fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
-    reads_arrival_controller(ability)
-        || matches!(&ability.effect, Effect::GenericEffect { static_abilities, .. }
+/// CR 611.2e: matches the as-entering grant in lowering's
+/// `mass_move_feeds_entry_rider` consumer shape.
+fn is_plural_arrival_rider(ability: &ResolvedAbility) -> bool {
+    ability.entry_onset == ContinuousEffectOnset::WithEntry
+        && matches!(&ability.effect, Effect::GenericEffect { target: None, static_abilities, .. }
         if static_abilities.iter().any(|definition| {
             definition.affected == Some(TargetFilter::ParentTarget)
         }))
 }
 
+/// A parked rider needs the producer's identity as well as the consumer shape.
+/// After settlement the typed arrival result carries that handoff through resume.
+fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
+    reads_arrival_controller(ability)
+        || (is_plural_arrival_rider(ability)
+            && ability
+                .context
+                .pending_forwarded_zone_result
+                .as_ref()
+                .map_or_else(
+                    || {
+                        ability
+                            .context
+                            .forwarded_result_context
+                            .as_ref()
+                            .is_some_and(|result| result.battlefield_arrivals.is_some())
+                    },
+                    |marker| marker.producer_effect == Some(EffectKind::ChangeZoneAll),
+                ))
+}
+
 fn forwards_arrival_population(ability: &ResolvedAbility) -> bool {
     forwards_battlefield_move(ability)
-        && ability
-            .sub_ability
-            .as_deref()
-            .is_some_and(reads_arrival_population)
+        && ability.sub_ability.as_deref().is_some_and(|child| {
+            reads_arrival_controller(child)
+                || (matches!(ability.effect, Effect::ChangeZoneAll { .. })
+                    && is_plural_arrival_rider(child))
+        })
 }
 
 fn forwarded_battlefield_arrivals(
@@ -1120,7 +1141,7 @@ fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
 /// an ungrouped one from the single member its replacement choice paused.
 fn pending_forwarded_zone_result(
     state: &GameState,
-    producer: ObjectId,
+    ability: &ResolvedAbility,
     parked_group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> crate::types::ability::PendingForwardedZoneResult {
     let group = parked_group.or_else(|| {
@@ -1143,7 +1164,15 @@ fn pending_forwarded_zone_result(
         .flatten()
         .map(|delivery| vec![delivery.member]);
     crate::types::ability::PendingForwardedZoneResult {
-        producer,
+        producer: ability.source_id,
+        producer_effect: matches!(
+            ability.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
+            }
+        )
+        .then_some(EffectKind::ChangeZoneAll),
         selected,
         group,
     }
@@ -1750,7 +1779,7 @@ fn park_forwarded_zone_result_on_active_continuation(
     if let Some(frame) = state.ability_continuation_at_top_or_parent_mut() {
         bind_forwarded_generic_self_ref(&mut frame.pending.chain);
     }
-    let marker = pending_forwarded_zone_result(state, ability.source_id, None);
+    let marker = pending_forwarded_zone_result(state, ability, None);
     let result = forwarded_zone_result_from_events(state, None, producer_events.iter());
     if marker.group.is_some()
         || (result.object_incarnations.is_empty()
@@ -1829,13 +1858,13 @@ pub(crate) fn settle_empty_forwarded_zone_result(state: &mut GameState, producer
             .is_some_and(|marker| marker.producer == producer)
         {
             bind_forwarded_generic_self_ref(child);
-            child.context.pending_forwarded_zone_result = None;
             if reads_arrival_population(child) {
                 bind_completed_arrival_population(
                     child,
                     forwarded_battlefield_arrivals(Vec::new()),
                 );
             } else {
+                child.context.pending_forwarded_zone_result = None;
                 child.context.forwarded_result_context = Some(Box::new(ForwardedResultContext {
                     targets: Vec::new(),
                     object_incarnations: Vec::new(),
@@ -34024,8 +34053,7 @@ fn resolve_chain_body(
                 sub_clone.set_direct_damage_result(Some(awaiting), damage_delivery_owner);
             }
             if forwards_arrival_population(ability) {
-                let marker =
-                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
+                let marker = pending_forwarded_zone_result(state, ability, parked_zone_group);
                 match battlefield_arrivals.take() {
                     Some(arrivals) if marker.group.is_none() && marker.selected.is_none() => {
                         bind_moved_objects_to_child(
@@ -34042,8 +34070,7 @@ fn resolve_chain_body(
                 && forwards_battlefield_move(ability)
             {
                 bind_forwarded_generic_self_ref(&mut sub_clone);
-                let marker =
-                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
+                let marker = pending_forwarded_zone_result(state, ability, parked_zone_group);
                 let result =
                     forwarded_zone_result_from_events(state, None, events[events_before..].iter());
                 if marker.group.is_some() || result.object_incarnations.is_empty() {
