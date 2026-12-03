@@ -153,11 +153,32 @@ fn deliver_discard_to_graveyard(
         // and recorded the normal bookkeeping at its terminal point.
         return (DiscardOutcome::Complete, None);
     }
+    let destination = state.objects.get(&object_id).map(|card| card.zone);
+    let position =
+        record_unframed_discard(state, object_id, player_id, source_id, destination, events);
+    (DiscardOutcome::Complete, Some(position))
+}
+
+/// CR 701.9a + CR 701.9c: record the delivered discard once, including a
+/// redirected discard whose replacement choice completed in a later action.
+pub(crate) fn record_unframed_discard(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player_id: PlayerId,
+    source_id: Option<ObjectId>,
+    destination: Option<Zone>,
+    events: &mut Vec<GameEvent>,
+) -> usize {
     crate::game::restrictions::record_discard(state, player_id);
     // CR 701.9c + CR 702.187b: stamp the Mayhem discard marker only if the card
     // actually landed in the graveyard — a redirect (RIP → exile) leaves it
     // elsewhere, matching the Madness → exile path.
-    if state.objects.get(&object_id).map(|o| o.zone) == Some(Zone::Graveyard) {
+    if destination == Some(Zone::Graveyard)
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|card| card.zone == Zone::Graveyard)
+    {
         crate::game::restrictions::record_card_discarded(state, object_id);
     }
     let position = events.len();
@@ -166,7 +187,7 @@ fn deliver_discard_to_graveyard(
         object_id,
         source_id,
     });
-    (DiscardOutcome::Complete, Some(position))
+    position
 }
 
 /// Hands the terminal result of a Recruit discard to its directly contingent

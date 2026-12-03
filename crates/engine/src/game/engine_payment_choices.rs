@@ -3296,36 +3296,95 @@ pub(super) fn handle_ward_discard_choice(
         );
     }
 
+    let object = state
+        .objects
+        .get(&chosen[0])
+        .filter(|card| card.zone == Zone::Hand && card.owner == player)
+        .ok_or_else(|| {
+            EngineError::InvalidAction("Discard choice is no longer in the payer's hand".into())
+        })?;
+    let member = crate::types::identifiers::ObjectIncarnationRef::from_object(object);
+    let trigger_event = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| {
+            if entry.source_id == pending_effect.source_id {
+                if let crate::types::game_state::StackEntryKind::TriggeredAbility {
+                    trigger_event,
+                    ..
+                } = &entry.kind
+                {
+                    return trigger_event.clone();
+                }
+            }
+            None
+        })
+        .or_else(|| state.current_trigger_event.clone());
+    let payment = crate::types::game_state::ChosenDiscardUnlessPaymentResume {
+        payer: player,
+        member,
+        remaining,
+        filter,
+        trigger_event,
+        pending_effect,
+    };
     if let effects::discard::DiscardOutcome::NeedsReplacementChoice(choice_player) =
         effects::discard::complete_discard_to_graveyard(
             state,
-            chosen[0],
+            member.object_id,
             player,
-            Some(pending_effect.source_id),
+            Some(payment.pending_effect.source_id),
             None,
             std::collections::HashSet::new(),
             events,
         )
     {
-        state.waiting_for =
-            crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+        // CR 616.1: this member is already submitted. Only its replacement
+        // handback may finish this installment of the chosen discard cost.
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(
+            Box::new(payment),
+        ));
+        costs::pause_cost_payment_for_replacement_choice(state, choice_player);
         return Ok(state.waiting_for.clone());
     }
+    finish_chosen_discard_payment(state, payment, events)
+}
 
-    // CR 702.24a: more discards remain — re-derive hand eligibility (the
-    // just-discarded card still keys `state.objects` in the graveyard, so
-    // re-derive from hand rather than filtering by `contains_key`).
+fn finish_chosen_discard_payment(
+    state: &mut GameState,
+    payment: crate::types::game_state::ChosenDiscardUnlessPaymentResume,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let crate::types::game_state::ChosenDiscardUnlessPaymentResume {
+        payer,
+        pending_effect,
+        remaining,
+        filter,
+        trigger_event,
+        ..
+    } = payment;
     if remaining > 1 {
-        let hand_cards = crate::game::casting::find_eligible_discard_targets(
+        // CR 118.3 + CR 702.24a: do not offer a choice which can no longer
+        // pay the rest of this cost. Previously paid members stay spent.
+        let cards = crate::game::casting::find_eligible_discard_targets(
             state,
-            player,
+            payer,
             pending_effect.source_id,
             pending_effect.context.granting_object,
             filter.as_ref(),
         );
+        if cards.len() < (remaining - 1) as usize {
+            return settle_unless_selection_unpaid(
+                state,
+                payer,
+                pending_effect,
+                trigger_event,
+                events,
+            );
+        }
         state.waiting_for = WaitingFor::WardDiscardChoice {
-            player,
-            cards: hand_cards,
+            player: payer,
+            cards,
             pending_effect,
             remaining: remaining - 1,
             filter,
@@ -3333,21 +3392,76 @@ pub(super) fn handle_ward_discard_choice(
         return Ok(state.waiting_for.clone());
     }
 
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::from(&pending_effect.effect),
-        source_id: pending_effect.source_id,
-        subject: None,
-    });
-
     set_active_priority(state);
-    if let Some(report) = pending_effect
-        .terminal_report
-        .filter(|_| state.game_end.is_none())
-    {
-        report.publish(events);
+    finish_successful_unless_payment(state, pending_effect, &trigger_event, events, None)
+}
+
+/// CR 118.11 + CR 701.9a: a redirected card can pay the discard cost, but
+/// only its own completed hand departure is a discard occurrence.
+pub(super) fn resume_chosen_discard_unless_payment(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    boundary: CostMoveDrainBoundary,
+) -> Result<WaitingFor, EngineError> {
+    let Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(payment)) =
+        state.pending_cost_move_resume.take()
+    else {
+        return Err(EngineError::InvalidAction(
+            "Missing chosen discard payment".into(),
+        ));
+    };
+    if state.game_end.is_some() || !super::players::is_alive(state, payment.payer) {
+        return Ok(state.waiting_for.clone());
     }
-    resume_pending_continuation_if_priority(state, events)?;
-    Ok(state.waiting_for.clone())
+    match boundary {
+        CostMoveDrainBoundary::ReplacementDelivered { action_event_start } => {
+            let destination = events[action_event_start..]
+                .iter()
+                .find_map(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Hand),
+                        to,
+                        record,
+                    } if *object_id == payment.member.object_id
+                        && record.departure == crate::types::game_state::ZoneDeparture::Moved
+                        && record
+                            .trigger_source_context
+                            .as_ref()
+                            .is_some_and(|ctx| ctx.identity.reference == payment.member) =>
+                    {
+                        Some(*to)
+                    }
+                    _ => None,
+                });
+            if let Some(destination) = destination {
+                effects::discard::record_unframed_discard(
+                    state,
+                    payment.member.object_id,
+                    payment.payer,
+                    Some(payment.pending_effect.source_id),
+                    Some(destination),
+                    events,
+                );
+            }
+        }
+        CostMoveDrainBoundary::ReplacementPrevented { .. } => {}
+        CostMoveDrainBoundary::ReplacementAbandoned { .. } => {
+            return settle_unless_selection_unpaid(
+                state,
+                payment.payer,
+                payment.pending_effect,
+                payment.trigger_event,
+                events,
+            );
+        }
+        CostMoveDrainBoundary::PriorityBoundary => {
+            return Err(EngineError::InvalidAction(
+                "Chosen discard requires its replacement handback".into(),
+            ));
+        }
+    };
+    finish_chosen_discard_payment(state, *payment, events)
 }
 
 /// What paying a selection unless cost asks of its payer.
@@ -3822,8 +3936,8 @@ fn finish_ward_sacrifice_payment(
     Ok(state.waiting_for.clone())
 }
 
-/// CR 702.21a + CR 118.3: Settle a Ward sacrifice payment its payer can no
-/// longer complete as UNPAID. The Ward cost fails and the pending effect
+/// CR 118.3 + CR 118.12a: settle an unless selection the payer can no
+/// longer complete as unpaid. The Ward cost fails and the pending effect
 /// resolves through the same unpaid-unless settlement a `PayUnlessCost { pay:
 /// false }` answer reaches (`finish_unless_payment`'s `!pay || payment_failed`
 /// branch), minus the any-player re-poll: Ward names a single payer, and the
@@ -3848,7 +3962,7 @@ fn finish_ward_sacrifice_payment(
 /// `pending_cost_move_resume` on entry (re-pauses re-install it; this path
 /// does not), and the answer path never installs one, so settling here
 /// leaves nothing parked.
-fn settle_ward_sacrifice_payment_unpaid(
+fn settle_unless_selection_unpaid(
     state: &mut GameState,
     player: PlayerId,
     pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
@@ -3936,7 +4050,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                         state, player, *id,
                     )
             }) {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,
@@ -3952,7 +4066,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                     // replay list is fixed (no selection to retry), so the
                     // Ward settles unpaid; earlier replayed spends stand.
                     crate::game::sacrifice::SacrificeOutcome::Prohibited => {
-                        return settle_ward_sacrifice_payment_unpaid(
+                        return settle_unless_selection_unpaid(
                             state,
                             player,
                             pending_effect,
@@ -4009,7 +4123,7 @@ pub(super) fn resume_ward_sacrifice_payment(
                 // the prompt then strands the payer at an unsatisfiable
                 // choice. Take the decline path (fail the Ward cost) instead.
                 if eligible.len() < (remaining - 1) as usize {
-                    return settle_ward_sacrifice_payment_unpaid(
+                    return settle_unless_selection_unpaid(
                         state,
                         player,
                         pending_effect,
@@ -4391,7 +4505,7 @@ pub(super) fn handle_ward_sacrifice_choice(
         );
         if crate::game::sacrifice::selected_total_power(state, &chosen) < threshold {
             if no_live_set_meets_threshold {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,
@@ -4411,7 +4525,7 @@ pub(super) fn handle_ward_sacrifice_choice(
         // above, so anything missing from the live pool is dead or barred.)
         if chosen.iter().any(|id| !live_pool.contains(id)) {
             if no_live_set_meets_threshold {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,
@@ -4455,7 +4569,7 @@ pub(super) fn handle_ward_sacrifice_choice(
                         crate::types::ability::Comparator::GE,
                         threshold,
                     ) {
-                        return settle_ward_sacrifice_payment_unpaid(
+                        return settle_unless_selection_unpaid(
                             state,
                             player,
                             pending_effect,
@@ -4513,7 +4627,7 @@ pub(super) fn handle_ward_sacrifice_choice(
                 })
                 .count();
             if live_count < remaining as usize {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,
@@ -4551,7 +4665,7 @@ pub(super) fn handle_ward_sacrifice_choice(
                 })
                 .count();
             if payable_others < (remaining - 1) as usize {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,
@@ -4634,7 +4748,7 @@ pub(super) fn handle_ward_sacrifice_choice(
             // unsatisfiable choice. Take the decline path (fail the Ward
             // cost) instead; the just-spent sacrifice stands.
             if eligible.len() < (remaining - 1) as usize {
-                return settle_ward_sacrifice_payment_unpaid(
+                return settle_unless_selection_unpaid(
                     state,
                     player,
                     pending_effect,

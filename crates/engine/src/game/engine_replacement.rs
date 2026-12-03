@@ -1928,6 +1928,7 @@ fn credit_parked_loyalty_cost_receipt(state: &mut GameState, removed: u32) {
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::CounterCostRemovalPayment { pending: None, .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. }
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_),

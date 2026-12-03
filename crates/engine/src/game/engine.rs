@@ -9241,6 +9241,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     | PendingCostMoveResume::CounterCostRemovalPayment { .. }
                     | PendingCostMoveResume::LoyaltyActivation { .. }
                     | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                    | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
                     | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
                     | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
                     | PendingCostMoveResume::TurnFaceUpCostMove { .. }
@@ -9274,6 +9275,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     | PendingCostMoveResume::CounterCostRemovalPayment { .. }
                     | PendingCostMoveResume::LoyaltyActivation { .. }
                     | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                    | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
                     | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
                     | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
                     | PendingCostMoveResume::TurnFaceUpCostMove { .. }
@@ -9389,6 +9391,11 @@ pub(crate) fn drain_pending_cost_move_resume(
         Some(PendingCostMoveResume::CounterAdditionUnlessPayment { .. })
     ) {
         engine_payment_choices::resume_counter_addition_unless_payment(state, events, boundary)?
+    } else if matches!(
+        state.pending_cost_move_resume,
+        Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(_))
+    ) {
+        engine_payment_choices::resume_chosen_discard_unless_payment(state, events, boundary)?
     } else if matches!(
         state.pending_cost_move_resume,
         Some(PendingCostMoveResume::RandomDiscardUnlessPayment(..))

@@ -14227,6 +14227,8 @@ pub enum PendingCostMoveResume {
     /// a replacement pause, which is exactly the shape that guard says to box
     /// rather than widen the budget for.
     RandomDiscardUnlessPayment(Box<RandomDiscardUnlessPaymentResume>),
+    /// CR 118.11 + CR 701.9a: a chosen discard is still paying for this instruction.
+    ChosenDiscardUnlessPayment(Box<ChosenDiscardUnlessPaymentResume>),
     /// CR 702.37e + CR 116.2b + CR 118.11 + CR 614.6 + CR 616.1: A turn-face-up
     /// special action cost move (ReturnToHand, Discard, Sacrifice) paused by a
     /// replacement choice. Resumption continues at `paused_at_index + 1`.
@@ -14329,6 +14331,7 @@ impl PendingCostMoveResume {
                 ..
             }
             | Self::CounterAdditionUnlessPayment { .. }
+            | Self::ChosenDiscardUnlessPayment(_)
             | Self::RandomDiscardUnlessPayment(_)
             | Self::PlayerScopeUnlessSettlement(_)
             | Self::TurnFaceUpCostMove { .. } => None,
@@ -14370,6 +14373,7 @@ impl PendingCostMoveResume {
             | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
             | PendingCostMoveResume::UnlessBouncePayment { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_) => false,
         }
@@ -14413,6 +14417,7 @@ impl PendingCostMoveResume {
             | Self::CounterCostRemovalPayment { .. }
             | Self::LoyaltyActivation { .. }
             | Self::CounterAdditionUnlessPayment { .. }
+            | Self::ChosenDiscardUnlessPayment(_)
             | Self::RandomDiscardUnlessPayment(_)
             | Self::PlayerScopeUnlessSettlement(_) => {}
         }
@@ -14453,11 +14458,25 @@ impl PendingCostMoveResume {
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::LoyaltyActivation { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. } => None,
         }
     }
+}
+
+/// CR 118.11 + CR 616.1: the hand card submitted for this cost, and what
+/// its payment still owes after its own replacement choice settles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChosenDiscardUnlessPaymentResume {
+    pub pending_effect: Box<PendingUnlessEffect>,
+    pub payer: PlayerId,
+    pub member: ObjectIncarnationRef,
+    pub remaining: u32,
+    pub filter: Option<TargetFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_event: Option<GameEvent>,
 }
 
 /// CR 701.9b + CR 118.12 + CR 616.1: payload of
@@ -15260,6 +15279,7 @@ impl GameState {
                 | PendingCostMoveResume::ManaAbilityPayment { .. }
                 | PendingCostMoveResume::LoyaltyActivation { .. }
                 | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
                 | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
                 | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
                 | PendingCostMoveResume::TurnFaceUpCostMove { .. } => None,
@@ -15310,6 +15330,7 @@ impl GameState {
                 | PendingCostMoveResume::ManaAbilityPayment { .. }
                 | PendingCostMoveResume::LoyaltyActivation { .. }
                 | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
                 | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
                 | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
                 | PendingCostMoveResume::TurnFaceUpCostMove { .. } => None,
@@ -15720,6 +15741,11 @@ fn visit_cost_move_resume_events(
         }
         PendingCostMoveResume::CounterAdditionUnlessPayment { trigger_event, .. } => {
             if let Some(event) = trigger_event.as_mut() {
+                f(event);
+            }
+        }
+        PendingCostMoveResume::ChosenDiscardUnlessPayment(resume) => {
+            if let Some(event) = resume.trigger_event.as_mut() {
                 f(event);
             }
         }
@@ -21477,6 +21503,27 @@ fn validate_final_part_at_boundary(
             return Err("detached unless report has no unique retired ability".to_owned());
         }
         Ok(())
+    }
+    if let Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(payment)) =
+        state.pending_cost_move_resume.as_ref()
+    {
+        let valid_member = state
+            .objects
+            .get(&payment.member.object_id)
+            .is_some_and(|card| {
+                card.zone == Zone::Hand
+                    && card.owner == payment.payer
+                    && ObjectIncarnationRef::from_object(card) == payment.member
+            });
+        let matching_move = state.pending_replacement.as_ref().is_some_and(|replacement|
+            matches!(replacement.delivery_boundary_event(),
+                ProposedEvent::ZoneChange { object_id, from: Zone::Hand, to: Zone::Graveyard, cause: Some(source), .. }
+                    if *object_id == payment.member.object_id && *source == payment.pending_effect.source_id
+            )
+        );
+        if payment.remaining == 0 || !valid_member || !matching_move {
+            return Err("chosen discard payment does not match its suspended member".into());
+        }
     }
     let mut reported_entries = HashSet::new();
     let mut visit_payment = |instruction: &dyn SuspendedInstruction, _: SuspendedChainEvent<'_>| {
@@ -37071,6 +37118,10 @@ fn visit_cost_move_resume_chains<'a>(
             pending_effect,
             SuspendedChainEvent::Bound(trigger_event.as_ref()),
         ),
+        PendingCostMoveResume::ChosenDiscardUnlessPayment(resume) => f(
+            &resume.pending_effect,
+            SuspendedChainEvent::Bound(resume.trigger_event.as_ref()),
+        ),
         PendingCostMoveResume::RandomDiscardUnlessPayment(resume) => f(
             &resume.pending_effect,
             SuspendedChainEvent::Bound(resume.trigger_event.as_ref()),
@@ -40726,6 +40777,7 @@ impl GameState {
                 | PendingCostMoveResume::UnlessBouncePayment { .. }
                 | PendingCostMoveResume::LoyaltyActivation { .. }
                 | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+                | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
                 | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
                 | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
                 | PendingCostMoveResume::TurnFaceUpCostMove { .. } => false,

@@ -595,10 +595,14 @@ fn check_historical_gemrazer_prefix(case: &serde_json::Value, version: u64) {
 }
 
 #[test]
-fn authentic_v18_gemrazer_prefix_is_not_reported_again() {
-    let archive: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/terminal_stack_v18.json")).unwrap();
-    check_historical_gemrazer_prefix(&archive["gemrazer"], 18);
+fn authentic_v18_and_v19_gemrazer_prefixes_are_not_reported_again() {
+    for (version, captured) in [
+        (18, include_str!("../fixtures/terminal_stack_v18.json")),
+        (19, include_str!("../fixtures/terminal_stack_v19.json")),
+    ] {
+        let archive: serde_json::Value = serde_json::from_str(captured).unwrap();
+        check_historical_gemrazer_prefix(&archive["gemrazer"], version);
+    }
 }
 
 #[test]
@@ -2814,4 +2818,381 @@ fn current_mutate_choice_requires_matching_recorded_pins() {
         restore(wrong_actor).is_err(),
         "frame and waiting actor overrode the surviving spell controller"
     );
+}
+
+fn paid_discards(
+    events: &[GameEvent],
+    payer: engine::types::player::PlayerId,
+) -> Vec<(ObjectId, Option<ObjectId>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Discarded {
+                object_id,
+                player_id,
+                source_id,
+            } if *player_id == payer => Some((*object_id, *source_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn solitary_confinement_upkeep_with_two_replacements(pay: bool) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Untap);
+    let enchantment = s.add_real_card(P0, "Solitary Confinement", Zone::Battlefield, db());
+    for _ in 0..2 {
+        s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    }
+    let card = s.add_real_card(P0, "Forest", Zone::Hand, db());
+    let other = s.add_real_card(P0, "Island", Zone::Hand, db());
+    let mut r = s.build();
+    let mut prefix = r.advance_to_phase_collecting_events(Phase::Upkeep);
+    let trigger = r
+        .state()
+        .stack
+        .back()
+        .expect("Solitary Confinement's upkeep trigger was placed");
+    assert_eq!(trigger.source_id, enchantment);
+    assert_eq!(trigger.controller, P0);
+    let id = trigger.id;
+    assert_ne!(id, enchantment);
+    for _ in 0..2 {
+        prefix.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::UnlessPayment{player:P0,pending_effect,..} if pending_effect.source_id == enchantment)
+    );
+    let offer = reports(&prefix, id);
+    prefix.extend(r.act(GameAction::PayUnlessCost { pay }).unwrap().events);
+    if pay {
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::WardDiscardChoice{player:P0,cards,remaining:1,..} if cards.contains(&card) && cards.contains(&other))
+        );
+        prefix.extend(
+            r.act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap()
+                .events,
+        );
+    }
+    assert!(
+        matches!(
+            &r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "await real RIP ordering: {:?}",
+        r.state().waiting_for
+    );
+    let parked = reports(&prefix, id);
+    assert_eq!(r.state().objects[&card].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&enchantment].zone, Zone::Battlefield);
+    if pay {
+        let wire = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+        assert!(
+            restore(wire.clone()).is_ok(),
+            "the genuine chosen-discard owner restores"
+        );
+        let owner_path = "/state/pending_cost_move_resume/ChosenDiscardUnlessPayment";
+        let owner = wire
+            .pointer(owner_path)
+            .expect("a chosen payment owns the actual parked discard");
+        assert_eq!(owner["member"]["object_id"], serde_json::json!(card));
+        assert_eq!(owner["payer"], serde_json::json!(P0));
+        let mut wrong_member = wire.clone();
+        wrong_member.pointer_mut(owner_path).unwrap()["member"]["object_id"] =
+            serde_json::json!(other);
+        assert!(
+            restore(wrong_member).is_err(),
+            "another card in the hand cannot pay this parked cost"
+        );
+        let mut wrong_payer = wire.clone();
+        wrong_payer.pointer_mut(owner_path).unwrap()["payer"] = serde_json::json!(P1);
+        assert!(
+            restore(wrong_payer).is_err(),
+            "another player cannot own this discard"
+        );
+        let mut legacy = wire;
+        assert_eq!(legacy["state"]["resolution_state_version"], 20);
+        legacy["state"]["resolution_state_version"] = serde_json::json!(19);
+        assert!(
+            restore(legacy).is_err(),
+            "the v19 writer could not create a chosen-discard report owner"
+        );
+    }
+    let saved = checked_state(r.state());
+    let answer = |r: &mut GameRunner| {
+        r.act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events
+    };
+    let live = answer(&mut r);
+    let end = r.state().clone();
+    *r.state_mut() = saved;
+    let restored = answer(&mut r);
+    assert_eq!(restored, live);
+    assert_eq!(r.state(), &end);
+    assert_eq!(r.state().objects[&other].zone, Zone::Hand);
+    assert_eq!(
+        r.state().objects[&card].zone,
+        if pay { Zone::Exile } else { Zone::Hand }
+    );
+    assert_eq!(
+        r.state().objects[&enchantment].zone,
+        if pay { Zone::Battlefield } else { Zone::Exile }
+    );
+    let departing = if pay { card } else { enchantment };
+    let from = if pay { Zone::Hand } else { Zone::Battlefield };
+    let movement = live
+        .iter()
+        .position(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(origin),
+                to: Zone::Exile,
+                ..
+            } => *object_id == departing && *origin == from,
+            _ => false,
+        })
+        .expect("Rest in Peace delivered the selected card to exile");
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert!(r.state().stack.is_empty());
+    let settled = reports(&live, id);
+    let discarded = paid_discards(&live, P0);
+    if pay {
+        assert_eq!(discarded, [(card, Some(enchantment))]);
+        let notice = live
+            .iter()
+            .position(
+                |event| matches!(event, GameEvent::Discarded {object_id,..} if *object_id == card),
+            )
+            .unwrap();
+        assert!(movement < notice, "delivery establishes the discard");
+        assert_eq!(reports(&live[notice + 1..], id), [Resolved]);
+    } else {
+        assert!(discarded.is_empty());
+    }
+    assert!(paid_discards(&prefix, P0).is_empty());
+    assert_eq!(
+        r.state()
+            .cards_discarded_this_turn_by_player
+            .get(&P0)
+            .copied()
+            .unwrap_or(0),
+        u32::from(pay)
+    );
+    let mut later = Vec::new();
+    for _ in 0..2 {
+        later.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    let late_receipts = reports(&later, id);
+    assert!(late_receipts.is_empty());
+    assert!(
+        offer.is_empty() && parked.is_empty(),
+        "payment is not settled before the selected move"
+    );
+    assert!(reports(&live[..=movement], id).is_empty());
+    assert_eq!(settled, [Resolved]);
+}
+
+#[test]
+fn replaced_chosen_discard_finishes_the_solitary_confinement_receipt() {
+    solitary_confinement_upkeep_with_two_replacements(true);
+}
+#[test]
+fn declining_replaced_chosen_discard_sacrifices_solitary_confinement() {
+    solitary_confinement_upkeep_with_two_replacements(false);
+}
+
+/// CR 702.24a: paying cumulative upkeep chooses one discard per age counter.
+#[test]
+fn vexing_sphinx_finishes_after_both_chosen_discards_are_replaced() {
+    use engine::types::counter::CounterType;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Untap);
+    let sphinx = s.add_real_card(P0, "Vexing Sphinx", Zone::Battlefield, db());
+    s.with_counter(sphinx, CounterType::Age, 1);
+    for _ in 0..2 {
+        s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    }
+    let first = s.add_real_card(P0, "Forest", Zone::Hand, db());
+    let second = s.add_real_card(P0, "Island", Zone::Hand, db());
+    let keep = s.add_real_card(P0, "Mountain", Zone::Hand, db());
+    let mut r = s.build();
+    let mut events = r.advance_to_phase_collecting_events(Phase::Upkeep);
+    let trigger = r.state().stack.back().unwrap();
+    assert_eq!(trigger.source_id, sphinx);
+    let id = trigger.id;
+    for _ in 0..2 {
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_eq!(r.state().objects[&sphinx].counters[&CounterType::Age], 2);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::UnlessPayment {player:P0, pending_effect,..} if pending_effect.source_id == sphinx)
+    );
+    events.extend(
+        r.act(GameAction::PayUnlessCost { pay: true })
+            .unwrap()
+            .events,
+    );
+    for (n, chosen) in [first, second].into_iter().enumerate() {
+        let WaitingFor::WardDiscardChoice {
+            cards,
+            remaining,
+            player: P0,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!(
+                "expected individual discard choice, got {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(*remaining as usize, 2 - n);
+        assert!(cards.contains(&chosen) && cards.contains(&keep));
+        if n == 1 {
+            assert!(!cards.contains(&first));
+            assert!(r
+                .act(GameAction::SelectCards { cards: vec![first] })
+                .is_err());
+        }
+        events.extend(
+            r.act(GameAction::SelectCards {
+                cards: vec![chosen],
+            })
+            .unwrap()
+            .events,
+        );
+        assert!(reports(&events, id).is_empty());
+        assert_eq!(paid_discards(&events, P0).len(), n);
+        assert_eq!(r.state().objects[&chosen].zone, Zone::Hand);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        let replay = checked_state(r.state());
+        let delivered = r
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events;
+        let end = r.state().clone();
+        *r.state_mut() = replay;
+        assert_eq!(
+            r.act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap()
+                .events,
+            delivered
+        );
+        assert_eq!(r.state(), &end);
+        assert_eq!(r.state().objects[&chosen].zone, Zone::Exile);
+        assert_eq!(paid_discards(&delivered, P0), [(chosen, Some(sphinx))]);
+        if n == 0 {
+            assert!(reports(&delivered, id).is_empty());
+        } else {
+            let discarded = delivered.iter().position(|event| matches!(event, GameEvent::Discarded { object_id, .. } if *object_id == chosen)).unwrap();
+            assert_eq!(reports(&delivered[discarded + 1..], id), [Resolved]);
+        }
+        events.extend(delivered);
+    }
+    assert_eq!(r.state().objects[&sphinx].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&keep].zone, Zone::Hand);
+    assert_eq!(r.state().cards_discarded_this_turn_by_player[&P0], 2);
+    assert_eq!(reports(&events, id), [Resolved]);
+}
+
+/// CR 702.21a: the ward ability has a separate stack identity from the targeted spell.
+#[test]
+fn saruman_ward_settles_its_own_receipt_after_a_replaced_discard() {
+    for pay in [true, false] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let saruman = s.add_real_card(P1, "Saruman of Many Colors", Zone::Battlefield, db());
+        for _ in 0..2 {
+            s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+        }
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        let chosen = s.add_real_card(P0, "Counterspell", Zone::Hand, db());
+        let ineligible = s.add_real_card(P0, "Island", Zone::Hand, db());
+        s.with_mana_pool(P0, mana(1, ManaType::Red));
+        let mut r = s.build();
+        let mut events = r
+            .cast(bolt)
+            .target_object(saruman)
+            .commit()
+            .events()
+            .to_vec();
+        let entry = r.state().stack.back().unwrap();
+        let ward = entry.id;
+        assert_eq!(entry.source_id, saruman);
+        assert_ne!(ward, bolt);
+        for _ in 0..2 {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert!(
+            matches!(&r.state().waiting_for,WaitingFor::UnlessPayment{player:P0,pending_effect,..} if pending_effect.source_id == saruman)
+        );
+        events.extend(r.act(GameAction::PayUnlessCost { pay }).unwrap().events);
+        if pay {
+            assert!(
+                matches!(&r.state().waiting_for, WaitingFor::WardDiscardChoice { cards, .. } if cards == &[chosen])
+            );
+            assert!(r
+                .act(GameAction::SelectCards {
+                    cards: vec![ineligible]
+                })
+                .is_err());
+            events.extend(
+                r.act(GameAction::SelectCards {
+                    cards: vec![chosen],
+                })
+                .unwrap()
+                .events,
+            );
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        assert!(reports(&events, ward).is_empty() && reports(&events, bolt).is_empty());
+        let saved = checked_state(r.state());
+        let delivered = r
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events;
+        let end = r.state().clone();
+        *r.state_mut() = saved;
+        assert_eq!(
+            r.act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap()
+                .events,
+            delivered
+        );
+        assert_eq!(r.state(), &end);
+        assert_eq!(reports(&delivered, ward), [Resolved]);
+        events.extend(delivered);
+        assert_eq!(r.state().objects[&ineligible].zone, Zone::Hand);
+        if pay {
+            assert_eq!(r.state().objects[&chosen].zone, Zone::Exile);
+            assert_eq!(paid_discards(&events, P0), [(chosen, Some(saruman))]);
+            assert_eq!(r.state().stack.back().unwrap().id, bolt);
+            assert!(reports(&events, bolt).is_empty());
+        } else {
+            assert_eq!(r.state().objects[&chosen].zone, Zone::Hand);
+            assert!(paid_discards(&events, P0).is_empty());
+            assert!(events.iter().any(|event| matches!(event,GameEvent::SpellCountered {object_id,countered_by,..} if *object_id==bolt && *countered_by==saruman)));
+            exit_then_report(&events, bolt, Zone::Exile, Countered);
+        }
+        assert_eq!(reports(&events, ward), [Resolved]);
+    }
 }
