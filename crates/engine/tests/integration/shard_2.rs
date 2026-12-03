@@ -119,6 +119,7 @@ mod attack_owner_riders;
 mod attack_target_latch;
 mod attacked_player_referent;
 mod auntie_ool_minus_one_counter_trigger;
+mod aura_explicit_host_entry_legality;
 mod aura_graft_enchant_restriction;
 mod aura_on_player;
 mod aura_token_attach_guard;

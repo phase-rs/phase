@@ -22,19 +22,20 @@ use super::ability::is_zero_usize;
 use super::ability::{
     default_target_filter_permanent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
-    AdditionalCostInstance, AdditionalCostInstancePayment, AttackSubject, BeholdCostAction,
-    CastTimingPermission, CastVariantPaid, CastingPermission, CategoryChooserScope, ChoiceType,
-    ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute, CoinFlipResult, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition,
-    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
-    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
-    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
+    AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
+    CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
+    CoinFlipResult, ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope,
+    CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection,
+    DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef,
+    ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -4318,6 +4319,10 @@ pub struct PendingContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_kind: Option<EffectKind>,
     /// CR 303.4f: Attach host captured before SearchChoice overwrites parent targets.
+    /// CR 303.4i: also the specified host of a paused untargeted pick, parked on
+    /// the pick's own record (`effects::resolve_chain_body`) and taken
+    /// once at its `EffectZoneChoice` answer
+    /// (`change_zone::take_paused_pick_attach_host`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_attach_host: Option<AttachTarget>,
     /// CR 608.2: The resolving ability's trigger-event context, snapshotted at
@@ -12697,6 +12702,11 @@ pub enum DeferredSpellSacrifice {
     Selected {
         object_id: ObjectId,
         filter: TargetFilter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<AdditionalCostInstanceKey>,
+        /// First deferred entry of a payment with no additional-cost instance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payment_start: Option<usize>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
@@ -13076,6 +13086,10 @@ pub struct PendingCast {
     /// per-variant payments in `SpellContext::kickers_paid`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_queue: Vec<AdditionalCostInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_cost_prompt: Option<AdditionalCostInstanceKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paying_additional_cost: Option<AdditionalCostInstanceKey>,
     /// CR 601.2b + CR 702.48c: Source of the currently pending additional-cost
     /// component. This disambiguates same-shaped costs when a later object
     /// selection resumes payment.
@@ -13549,6 +13563,25 @@ pub struct ManaAbilityCostCursor {
     pub parent: Option<Box<ManaAbilityCostParent>>,
 }
 
+/// Replacement consultation outcomes retained across a spell sacrifice payment's pauses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingSpellSacrificeBatch {
+    /// Ordered payments as ranges into the continuation's chosen objects.
+    pub payments: Vec<std::ops::Range<usize>>,
+    /// The payment currently being consulted or delivered.
+    pub payment_index: usize,
+    /// One slot per consulted member in payment order. `None` records a
+    /// completed consultation that produced no move.
+    pub deliveries: VecDeque<Option<PendingSacrificeDelivery>>,
+    /// The number of outcome slots consumed from this payment during delivery.
+    #[serde(default)]
+    pub next_delivery_offset: usize,
+    /// A delivery can pause inside its post-replacement work. Resume only
+    /// after the child frames above this depth have retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_resume_at_depth: Option<usize>,
+}
+
 /// CR 601.2h + CR 602.2b + CR 616.1: The typed terminal path for a
 /// replacement-paused sacrifice cost. Selected sacrifices remove their
 /// activation-cost component; a SelfRef sacrifice resumes the automatic
@@ -13561,6 +13594,10 @@ pub enum PendingSacrificeCostCompletion {
     FinalizeSpell {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Box<FinalizePrePaymentChecks>,
+        /// Approved moves await the rest of the replacement consultations.
+        /// Absent on legacy cursors that were already delivering sequentially.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<Box<PendingSpellSacrificeBatch>>,
     },
     SelectedNonSelf,
     SelfRef,
@@ -13649,8 +13686,9 @@ pub enum PendingCostMoveResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pending: Option<Box<PendingCast>>,
         chosen: Vec<ObjectId>,
-        /// Index into `chosen` whose sacrifice completes or is prevented by
-        /// the replacement action. Resumption continues at the next index.
+        /// Index into `chosen` whose sacrifice or consult the replacement
+        /// action settles. For a batch paused during delivery this is
+        /// `chosen.len()`, since every consult is already complete.
         paused_at_index: usize,
         completion: PendingSacrificeCostCompletion,
         /// CR 603.2 + CR 603.10a: Cost events emitted in earlier actions of
@@ -14276,6 +14314,8 @@ impl PendingCast {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -22917,6 +22957,107 @@ impl GameState {
         Ok(())
     }
 
+    fn validate_restored_spell_sacrifice_batch(&self) -> Result<(), String> {
+        use crate::types::proposed_event::ProposedEvent;
+
+        let Some(PendingCostMoveResume::SacrificeForCost {
+            pending,
+            chosen,
+            paused_at_index,
+            completion:
+                PendingSacrificeCostCompletion::FinalizeSpell {
+                    batch: Some(batch), ..
+                },
+            ..
+        }) = &self.pending_cost_move_resume
+        else {
+            return Ok(());
+        };
+        if pending.is_none() {
+            return Err("paused payment has no pending cast".into());
+        }
+        let mut end = 0;
+        for payment in &batch.payments {
+            if payment.start != end || payment.is_empty() || payment.end > chosen.len() {
+                return Err("payment ranges do not partition the chosen sacrifices".into());
+            }
+            end = payment.end;
+        }
+        if end != chosen.len() {
+            return Err("payment ranges do not cover the chosen sacrifices".into());
+        }
+        // The batch is persisted only while paused. A completed batch is
+        // consumed synchronously by spell finalization.
+        let payment = batch
+            .payments
+            .get(batch.payment_index)
+            .ok_or("paused batch has no current payment")?;
+        let consulted_end = if let Some(depth) = batch.delivery_resume_at_depth {
+            // Delivery pauses use the end of chosen as their cursor sentinel.
+            if *paused_at_index != chosen.len()
+                || depth > self.resolution_stack.len()
+                || batch.next_delivery_offset == 0
+            {
+                return Err("invalid sacrifice delivery pause cursor".into());
+            }
+            payment.end
+        } else {
+            if !payment.contains(paused_at_index) {
+                return Err("sacrifice consult cursor is outside the current payment".into());
+            }
+            if batch.next_delivery_offset != 0 {
+                return Err("sacrifice consultation has already consumed delivery slots".into());
+            }
+            if !self
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|replacement| {
+                    replacement.affects_sacrifice_of(chosen[*paused_at_index])
+                })
+            {
+                return Err(
+                    "sacrifice consult cursor does not match the pending replacement".into(),
+                );
+            }
+            *paused_at_index
+        };
+        let remaining = chosen[payment.start..consulted_end]
+            .get(batch.next_delivery_offset..)
+            .ok_or("sacrifice delivery cursor is outside the consulted payment")?;
+        if batch.deliveries.len() != remaining.len() {
+            return Err("sacrifice outcomes do not cover the consulted payment suffix".into());
+        }
+        for (&chosen_id, outcome) in remaining.iter().zip(&batch.deliveries) {
+            let Some(delivery) = outcome else {
+                // The outer Sacrifice event has no registered replacements.
+                // An inner move that was prevented has an explicit InnerPrevented outcome.
+                if crate::game::targeting::is_phased_in_battlefield_permanent(self, chosen_id) {
+                    return Err("missing approved outcome for a consulted sacrifice".into());
+                }
+                continue;
+            };
+            let object_id = match &delivery.sacrifice {
+                PendingSacrificeMove::Sacrifice {
+                    object_id,
+                    zone_event:
+                        ProposedEvent::ZoneChange {
+                            object_id: moved, ..
+                        },
+                    ..
+                } if object_id == moved => *object_id,
+                PendingSacrificeMove::InnerPrevented { object_id, .. }
+                | PendingSacrificeMove::DirectMove {
+                    zone_event: ProposedEvent::ZoneChange { object_id, .. },
+                } => *object_id,
+                _ => return Err("invalid approved sacrifice move".into()),
+            };
+            if chosen_id != object_id {
+                return Err("queued sacrifice is outside the consulted payment order".into());
+            }
+        }
+        Ok(())
+    }
+
     /// CR 614.12a + CR 616.1: an accepted entry `MayCost` retained behind a
     /// leg's replacement choice
     /// ([`PendingCostMoveResume::ReplacementMayCostInnerChoice`]) is restored
@@ -23749,6 +23890,8 @@ pub enum PersistedRestoreError {
     UnsupportedStackObject(&'static str),
     #[error("persisted payment transaction is invalid: {0}")]
     InvalidPaymentTransaction(String),
+    #[error("persisted spell sacrifice batch is invalid: {0}")]
+    InvalidSpellSacrificeBatch(String),
     #[error("persisted restore finalization policy mismatch: {0}")]
     FinalizationPolicyMismatch(&'static str),
     #[error("persisted state runtime rehydration failed: {0}")]
@@ -24181,6 +24324,19 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             checkpoint.state.validate_persisted_staged_copy_ids()?;
+        }
+        state
+            .validate_restored_spell_sacrifice_batch()
+            .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint
+                .state
+                .validate_restored_spell_sacrifice_batch()
+                .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
         }
         state
             .validate_payment_transaction()
@@ -39149,6 +39305,13 @@ impl GameState {
 }
 
 impl PendingReplacement {
+    pub(crate) fn affects_sacrifice_of(&self, object_id: ObjectId) -> bool {
+        self.sacrifice_provenance
+            .map(|provenance| provenance.object_id)
+            .or_else(|| self.proposed.affected_object_id())
+            == Some(object_id)
+    }
+
     /// CR 616.1f: a record re-parked while its predecessor (stamped with
     /// `predecessor_policy`) was being answered keeps the ingress stamp. Copies
     /// `Reject` onto a record still at the default and never downgrades a
@@ -71604,6 +71767,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
                 additional_cost_queue: Vec::new(),
+                additional_cost_prompt: None,
+                paying_additional_cost: None,
                 additional_cost_source: SpellCostSource::Other,
                 additional_cost_payment_mode: None,
                 deferred_modal_choice: None,
@@ -71885,6 +72050,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 cost: crate::types::ability::AbilityCost::Blight {
                     count: crate::types::ability::BlightCount::Fixed(1),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
             },
             times_kicked: 0,
@@ -72355,6 +72521,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -78821,6 +78989,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingSacrificeCostCompletion::FinalizeSpell {
                                 phyrexian_choices: None,
                                 pre_payment_checks: Box::new(pre_payment_checks()),
+                                batch: None,
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],

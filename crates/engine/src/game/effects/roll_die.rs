@@ -5,11 +5,12 @@ use std::collections::HashSet;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    DieRollIgnoreRule, DieRollModifier, Effect, EffectError, EffectKind, ResolvedAbility, TargetRef,
+    AbilityDefinition, DieRollIgnoreRule, DieRollModifier, Effect, EffectError, EffectKind,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, ResolvingTriggerContext, WaitingFor};
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolution::{
@@ -20,6 +21,84 @@ use super::{resolve_ability_chain_step, ResolutionProgress};
 use crate::game::ability_utils::{
     build_resolved_from_def_with_targets_and_chain_root, inherit_result_branch_source_identity,
 };
+
+/// CR 706.3b + CR 608.2c: a direct or creation-time move reads the
+/// entering population before its instruction can publish another one.
+fn move_reads_incoming_set(effect: &Effect) -> bool {
+    let operand = match effect {
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: true,
+            effect,
+            ..
+        } => &*effect.effect,
+        effect => effect,
+    };
+    operand.zone_move_tracked_set_id() == Some(TrackedSetId(0))
+}
+
+pub(super) fn table_reads_incoming_set(effect: &Effect) -> bool {
+    let Effect::RollDie { results, .. } = effect else {
+        return false;
+    };
+    results
+        .iter()
+        .any(|row| row_reads_incoming_set(&row.effect))
+}
+
+fn row_reads_incoming_set(def: &AbilityDefinition) -> bool {
+    def.reads_return_result.is_none()
+        && def.modal.is_none()
+        && (move_reads_incoming_set(&def.effect)
+            || table_reads_incoming_set(&def.effect)
+            || (!def.effect.publishes_direct_tracked_set()
+                && def
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(row_reads_incoming_set)))
+}
+
+fn bind_row_input(def: &mut AbilityDefinition, input: Option<TrackedSetId>) {
+    if def.reads_return_result.is_some() || def.modal.is_some() {
+        return;
+    }
+    // Older phase-delayed rows carried a sentinel without the creation flag.
+    // A phase change supplies no object that could bind that missing input.
+    let unbound_phase_move = matches!(def.effect.as_ref(),
+        Effect::CreateDelayedTrigger {
+            condition: crate::types::ability::DelayedTriggerCondition::AtNextPhase { .. }
+                | crate::types::ability::DelayedTriggerCondition::AtNextPhaseForPlayer { .. },
+            effect, uses_tracked_set: false,
+        } if effect.effect.zone_move_tracked_set_id() == Some(TrackedSetId(0)));
+    if move_reads_incoming_set(&def.effect) || unbound_phase_move {
+        let input = if unbound_phase_move { None } else { input };
+        let operand = match def.effect.as_mut() {
+            Effect::CreateDelayedTrigger {
+                effect,
+                uses_tracked_set,
+                ..
+            } => {
+                *uses_tracked_set = input.is_some();
+                effect.effect.as_mut()
+            }
+            effect => effect,
+        };
+        // A legacy frame with no captured input must never acquire a later
+        // resolution's population while it waits for the player.
+        if let Effect::ChangeZone { target, .. } | Effect::ChangeZoneAll { target, .. } = operand {
+            *target = input.map_or(TargetFilter::None, |id| TargetFilter::TrackedSet { id });
+        }
+    }
+    if let Effect::RollDie { results, .. } = def.effect.as_mut() {
+        for row in results {
+            bind_row_input(&mut row.effect, input);
+        }
+    }
+    if !def.effect.publishes_direct_tracked_set() {
+        if let Some(next) = def.sub_ability.as_deref_mut() {
+            bind_row_input(next, input);
+        }
+    }
+}
 
 /// CR 706.2: Draw one natural result from the game's seeded RNG — "the number
 /// indicated on the top face of the die before any modifiers."
@@ -261,6 +340,10 @@ pub(crate) fn resolve_step(
     // Slot context must be captured while `ability` is still in scope — past
     // the proposal below, a CR 616.1 suspension drops it.
     let parked = crate::game::targeting::capture_parked_slot_context(state, ability);
+    let mut results_table = results.clone();
+    for row in &mut results_table {
+        bind_row_input(&mut row.effect, state.chain_tracked_set_id);
+    }
     let instruction = PendingDieRollInstruction {
         source_id: ability.source_id,
         controller: ability.controller,
@@ -276,7 +359,7 @@ pub(crate) fn resolve_step(
         // read measures the same seat the inline path measured.
         scoped_player: ability.scoped_player,
         targets: ability.targets.clone(),
-        results_table: results.clone(),
+        results_table,
         modifier: modifier.cloned(),
         // CR 706.4 + CR 608.2: carry the pre-existing die context across the
         // action boundary a replacement-ordering or keep choice would introduce.
@@ -711,7 +794,7 @@ pub(crate) fn resume_after_ignore(
         sides,
         results,
         ignore_rules,
-        results_table,
+        mut results_table,
         modifier,
         die_result,
         // CR 706.3a + CR 608.2c: where the per-die loop resumes, and the
@@ -747,6 +830,14 @@ pub(crate) fn resume_after_ignore(
     } else {
         chain_tracked_set_id
     };
+
+    // CR 706.3b + CR 608.2c: bind every outstanding row to the frame's
+    // captured input before a branch can suspend and park the table again.
+    // The legacy fallback above restores chain state but cannot supply a
+    // missing operand for a saved row.
+    for row in &mut results_table {
+        bind_row_input(&mut row.effect, chain_tracked_set_id);
+    }
 
     // Clear any resolving keep choice so a re-suspension below is unambiguous
     // for `super::waits_for_resolution_choice`, mirroring `resume_after_keep`.
@@ -862,12 +953,13 @@ pub(crate) fn resume_after_ignore(
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so
             // it acts for the object that ability captured.
             inherit_result_branch_source_identity(state, &mut sub);
-            // CR 706.3b + CR 608.2c: restore the pre-roll tracked set before each
-            // surviving die's branch and run at nested depth 1 inside a fresh
-            // return-result occurrence so the branch reads the enclosing chain's
-            // tracked set without depth-0 wiping it, and its own rebinds cannot
-            // corrupt later dice or post-roll siblings.
-            state.chain_tracked_set_id = entry_tracked_set;
+            // CR 706.3b + CR 608.2c: an independent row producer publishes
+            // its own result for its continuation. Appending that result to
+            // the entering set would change what later dice and siblings read.
+            let publishes_row_result = sub.effect.publishes_direct_tracked_set()
+                && super::next_sub_needs_tracked_set(&sub)
+                && !super::node_consumes_tracked_set(&sub);
+            state.chain_tracked_set_id = entry_tracked_set.filter(|_| !publishes_row_result);
             let child_boundary = state.resolution_stack.capture_child_boundary();
             let progress =
                 match super::with_iteration_return_result_occurrence(state, &sub, |state| {

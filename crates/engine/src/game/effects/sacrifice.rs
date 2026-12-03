@@ -873,6 +873,9 @@ pub fn resolve(
                 .get(id)
                 .cloned()
                 .unwrap_or_default(),
+            TargetFilter::TrackedSetFiltered { .. } => {
+                crate::game::targeting::resolved_object_ids_for_filter(state, ability, filter)
+            }
             TargetFilter::None
             | TargetFilter::Any
             | TargetFilter::Player
@@ -902,7 +905,6 @@ pub fn resolve(
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
-            | TargetFilter::TrackedSetFiltered { .. }
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }

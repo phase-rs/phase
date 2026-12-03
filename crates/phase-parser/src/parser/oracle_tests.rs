@@ -7563,8 +7563,9 @@ fn rottenmouth_viper_parses_optional_sacrifice_and_cost_reduction() {
     match r.additional_cost {
         Some(AdditionalCost::Optional {
             cost: AbilityCost::Sacrifice(ref sac),
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
-        }) if sac.requirement.fixed_count() == Some(u32::MAX) => {}
+        }) if sac.requirement == SacrificeRequirement::Variable => {}
         other => panic!("expected optional any-number sacrifice, got {other:?}"),
     }
     assert!(
@@ -7624,6 +7625,7 @@ fn redemptor_dreadnought_flavor_word_line_is_its_additional_cost() {
                         }]),
                 )),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         })
     );
@@ -8233,7 +8235,10 @@ fn immoral_bargain_full_oracle_parses_exact_x_targets_and_required_x_sacrifice()
     assert_eq!(
         r.additional_cost,
         Some(AdditionalCost::Required(AbilityCost::Sacrifice(
-            SacrificeCost::count(TargetFilter::Typed(TypedFilter::creature()), u32::MAX)
+            SacrificeCost::new(
+                TargetFilter::Typed(TypedFilter::creature()),
+                SacrificeRequirement::Variable
+            )
         )))
     );
     assert_eq!(r.abilities.len(), 1);
@@ -26480,6 +26485,7 @@ fn analyze_the_pollen_parses_collect_evidence_search_override() {
         result.additional_cost,
         Some(AdditionalCost::Optional {
             cost: AbilityCost::CollectEvidence { amount: 8 },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         })
     );

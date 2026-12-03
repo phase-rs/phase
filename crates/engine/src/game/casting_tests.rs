@@ -8244,13 +8244,13 @@ fn required_x_sacrifice_spell_selects_targets_before_sacrificing() {
         }));
         Arc::make_mut(&mut obj.abilities).push(ability);
         obj.additional_cost = Some(AdditionalCost::Required(AbilityCost::Sacrifice(
-            SacrificeCost::count(
+            SacrificeCost::new(
                 TargetFilter::Typed(TypedFilter {
                     type_filters: vec![TypeFilter::Creature],
                     controller: Some(ControllerRef::You),
                     ..Default::default()
                 }),
-                u32::MAX,
+                SacrificeRequirement::Variable,
             ),
         )));
     }
@@ -17715,6 +17715,7 @@ fn witherbloom_affinity_counts_buyback_during_full_cast_pipeline() {
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(3),
         },
+        printed_additional_cost_ordinal: None,
         repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
     });
     builder.with_ability(Effect::NoOp);

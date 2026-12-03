@@ -1978,6 +1978,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
+            printed_additional_cost_ordinal: None,
             repeatability: AdditionalCostRepeatability::Once,
         }
     }

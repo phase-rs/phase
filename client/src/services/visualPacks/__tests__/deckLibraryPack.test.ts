@@ -164,6 +164,20 @@ describe("deck-library membership planner", () => {
     });
   });
 
+  it("includes The Wandering Minstrel FIN 403 from a saved commander slot", async () => {
+    const name = "The Wandering Minstrel";
+    state.oracleIds.set(name, "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc");
+    state.catalog = [candidate("saved", { type: "saved" }, detectAndParseDeck(
+      `Commander\n1 ${name} (FIN) 403 *F*\nDeck\n50 Forest\n49 Island`,
+    ))];
+
+    await planDeckLibraryPack(PACK);
+
+    expect(plannedInput().deckPrintings).toEqual([{
+      oracleId: state.oracleIds.get(name), source: { setCode: "fin", collectorNumber: "403" },
+    }]);
+  });
+
   it("forwards all printings of one imported card", async () => {
     state.oracleIds.set("Forest", GIANT);
     state.catalog = [candidate("saved", { type: "saved" }, detectAndParseDeck(
