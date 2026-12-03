@@ -11322,7 +11322,7 @@ fn parse_there_are_conditions_with_quantity(
 
 fn parse_cardinality_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
     let (rest, prefix) = opt(parse_strict_comparator_prefix).parse(input)?;
-    // CR 107.1: GE is `"N or more "` / `"at least N "` via `parse_ge_threshold`;
+    // GE is `"N or more "` / `"at least N "` via `parse_ge_threshold`;
     // a following space is already consumed there, so do not `tag(" ")` after a
     // GE hit. Bare N (EQ / strict-prefix remainder) is `parse_number` + space
     // only when GE fails.

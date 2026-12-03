@@ -7,7 +7,8 @@ use crate::ai_support::CandidateAction;
 use crate::game::engine;
 use crate::game::turn_control::authorized_submitter_for_player;
 use crate::types::ability::{
-    AbilityCost, AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability,
+    AbilityCost, AdditionalCost, AdditionalCostInstanceKey, AdditionalCostOrigin,
+    AdditionalCostRepeatability,
 };
 use crate::types::actions::GameAction;
 use crate::types::game_state::{GameState, PendingCast, WaitingFor};
@@ -62,10 +63,7 @@ enum OptionalAdditionalCostBranch {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum OptionalAdditionalCostPath {
-    Queue {
-        origin: AdditionalCostOrigin,
-        origin_ordinal: u32,
-    },
+    Queue(AdditionalCostInstanceKey),
     Flow {
         repeatability: AdditionalCostRepeatability,
     },
@@ -186,11 +184,8 @@ fn selected_optional_life_branch(
 }
 
 fn optional_additional_cost_path(pending: &PendingCast) -> OptionalAdditionalCostPath {
-    if let Some(instance) = pending.additional_cost_queue.first() {
-        return OptionalAdditionalCostPath::Queue {
-            origin: instance.origin,
-            origin_ordinal: instance.origin_ordinal,
-        };
+    if let Some(key) = pending.additional_cost_prompt {
+        return OptionalAdditionalCostPath::Queue(key);
     }
     match pending.additional_cost_flow.as_ref() {
         Some(AdditionalCost::Optional { repeatability, .. }) => OptionalAdditionalCostPath::Flow {
@@ -518,18 +513,11 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                 && waiting_pending.as_ref() == pending_before
                 && is_complete_generated_candidate(state, &witness.candidate);
             let matches_path = match &witness.path {
-                OptionalAdditionalCostPath::Queue {
-                    origin,
-                    origin_ordinal,
-                } => {
+                OptionalAdditionalCostPath::Queue(key) => {
                     pending_before
                         .additional_cost_queue
                         .first()
-                        .is_some_and(|instance| {
-                            instance.origin == *origin
-                                && instance.origin_ordinal == *origin_ordinal
-                                && instance.cost == *additional_cost
-                        })
+                        .is_some_and(|instance| instance.key() == *key)
                         && match additional_cost {
                             AdditionalCost::Optional {
                                 repeatability: AdditionalCostRepeatability::Repeatable,
@@ -557,6 +545,7 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                             Some(AdditionalCost::Optional {
                                 cost,
                                 repeatability: flow_repeatability,
+                                ..
                             }) if flow_repeatability == repeatability && cost == materialized_cost
                         )
                     };
@@ -698,6 +687,7 @@ mod tests {
             selected_optional_life_branch(
                 &AdditionalCost::Optional {
                     cost: life.clone(),
+                    printed_additional_cost_ordinal: None,
                     repeatability: AdditionalCostRepeatability::Once,
                 },
                 0,
@@ -710,6 +700,7 @@ mod tests {
         assert!(selected_optional_life_branch(
             &AdditionalCost::Optional {
                 cost: life.clone(),
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             },
             1,
@@ -747,6 +738,7 @@ mod tests {
         };
         let additional_cost = AdditionalCost::Optional {
             cost: life_cost.clone(),
+            printed_additional_cost_ordinal: None,
             repeatability: AdditionalCostRepeatability::Once,
         };
         let ability = ResolvedAbility::new(

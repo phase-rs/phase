@@ -16,8 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::ability::ControllerRef;
 use super::ability::{
     AbilityCost, ActivationRestriction, CardSelectionMode, Comparator, CostObjectCount,
-    CostReduction, FilterProp, QuantityExpr, SacrificeRequirement, TargetFilter, TypeFilter,
-    TypedFilter,
+    CostReduction, FilterProp, QuantityExpr, TargetFilter, TypeFilter, TypedFilter,
 };
 use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
@@ -445,13 +444,7 @@ pub fn is_ability_cost_supported_for_morph(cost: &AbilityCost) -> bool {
         // turn-face-up flow has no X choice for non-mana counts), so a symbolic
         // reveal count is unsupported rather than read as 0.
         AbilityCost::Reveal { count, .. } => matches!(count, QuantityExpr::Fixed { .. }),
-        AbilityCost::Sacrifice(cost) => {
-            // `u32::MAX` is the parser sentinel for "X" / "any number of".
-            matches!(
-                cost.requirement,
-                SacrificeRequirement::Count { count } if count != u32::MAX
-            )
-        }
+        AbilityCost::Sacrifice(cost) => cost.requirement.fixed_count().is_some(),
         AbilityCost::Mana { .. } => true,
         AbilityCost::ManaDynamic { .. }
         | AbilityCost::Tap
@@ -7067,14 +7060,18 @@ mod tests {
                 },
             }
         ));
-        let sacrifice = |count| {
+        let sacrifice = |requirement| {
             AbilityCost::Sacrifice(crate::types::ability::SacrificeCost::new(
                 TargetFilter::Any,
-                crate::types::ability::SacrificeRequirement::Count { count },
+                requirement,
             ))
         };
-        assert!(is_ability_cost_supported_for_morph(&sacrifice(1)));
-        assert!(!is_ability_cost_supported_for_morph(&sacrifice(u32::MAX)));
+        assert!(is_ability_cost_supported_for_morph(&sacrifice(
+            crate::types::ability::SacrificeRequirement::count(1)
+        )));
+        assert!(!is_ability_cost_supported_for_morph(&sacrifice(
+            crate::types::ability::SacrificeRequirement::Variable
+        )));
     }
 
     /// Classifies every `Keyword` variant as payload-bearing (`Some(name)`) or

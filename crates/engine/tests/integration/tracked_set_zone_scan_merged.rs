@@ -470,22 +470,11 @@ fn bristlebud_farmer_empty_library_does_not_offer_the_merged_component() {
     );
 }
 
-/// Fortune, Loyal Steed's saddled-attack delayed trigger reads a set a prior
-/// effect published, bound as a concrete id carried into the resolution, never
-/// the resolution's own chain: such a read is not admitted to find components
-/// (the D7 gate). The carried set here is the single-cause fallback set Syphon
-/// Flesh published for P1's token-topped merged survivor, with Gemrazer a
-/// component in the graveyard.
-///
-/// SYNTHETIC STEPS: P1's token (a plain creature flagged as a token) is merged
-/// over Gemrazer with `merge_object_onto`, and Fortune and its saddler have
-/// summoning sickness cleared directly. Only Gemrazer's zone is asserted: where
-/// Fortune and the saddler end up is a separate known defect.
-///
-/// Revert sensitivity: a gate that admits carried ids would let the reader's bare
-/// `TrackedSet` leg find Gemrazer through the survivor's pin and exile it.
+/// Fortune offers the creature that saddled it even after Syphon Flesh has
+/// published another creature's merged components. The token is merged over
+/// Gemrazer directly and the mount and rider are readied before the attack.
 #[test]
-fn fortune_carried_set_does_not_find_the_merged_component() {
+fn fortune_offers_its_saddler_after_an_unrelated_merged_sacrifice() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let fortune = scenario
@@ -556,8 +545,29 @@ fn fortune_carried_set_does_not_find_the_merged_component() {
         "reach guard: the attack trigger created its end-of-combat delayed trigger"
     );
     let _ = runner.combat_damage();
+    let mut selected_rider = false;
     for _ in 0..30 {
         match &runner.state().waiting_for {
+            WaitingFor::EffectZoneChoice {
+                player: P0,
+                cards,
+                count: 1,
+                min_count: 0,
+                up_to: true,
+                zone: Zone::Battlefield,
+                destination: Some(Zone::Exile),
+                source_id,
+                ..
+            } if *source_id == fortune => {
+                assert!(cards.contains(&saddler));
+                assert!(!cards.contains(&gemrazer));
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![saddler],
+                    })
+                    .expect("choose the rider");
+                selected_rider = true;
+            }
             WaitingFor::OptionalEffectChoice { .. } => {
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: true })
@@ -575,6 +585,7 @@ fn fortune_carried_set_does_not_find_the_merged_component() {
             other => panic!("Fortune: unexpected prompt {other:?}"),
         }
     }
+    assert!(selected_rider, "end of combat offered the eligible rider");
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "reach guard: the end-of-combat delayed trigger fired and was consumed"
@@ -590,7 +601,7 @@ fn fortune_carried_set_does_not_find_the_merged_component() {
     assert_eq!(
         zone_of(&runner, gemrazer),
         Some(Zone::Graveyard),
-        "CR 730.3c does not reach a carried set: Gemrazer stays in the graveyard"
+        "the unrelated merged component stays in the graveyard"
     );
 }
 
