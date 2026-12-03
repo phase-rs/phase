@@ -228,17 +228,44 @@ fn check_registration(
             result.selected_format_compatible.unwrap(),
             &result.selected_format_reasons,
         );
-        for (format, reference) in [
-            (GameFormat::Standard, &result.standard),
-            (GameFormat::Commander, &result.commander),
-        ] {
-            if rules.format != format {
-                continue;
-            }
+        let reference = match rules.format {
+            GameFormat::Standard => Some((result.standard.compatible, &result.standard.reasons)),
+            GameFormat::Commander => Some((result.commander.compatible, &result.commander.reasons)),
+            GameFormat::Limited
+            | GameFormat::Pioneer
+            | GameFormat::Modern
+            | GameFormat::Premodern
+            | GameFormat::Legacy
+            | GameFormat::Vintage
+            | GameFormat::Historic
+            | GameFormat::Timeless
+            | GameFormat::Pauper
+            | GameFormat::PauperCommander
+            | GameFormat::DuelCommander
+            | GameFormat::TinyLeaders
+            | GameFormat::Oathbreaker
+            | GameFormat::Brawl
+            | GameFormat::HistoricBrawl
+            | GameFormat::FreeForAll
+            | GameFormat::TwoHeadedGiant
+            | GameFormat::TwoHeadedGiantCommander
+            | GameFormat::Archenemy
+            | GameFormat::ArchenemyCommander
+            | GameFormat::Planechase
+            | GameFormat::PlanechaseCommander
+            | GameFormat::Momir
+            | GameFormat::Horde
+            | GameFormat::CommanderDraft
+            | GameFormat::Freeform
+            | GameFormat::FreeformCommander
+            | GameFormat::Dandan
+            | GameFormat::Custom(_) => None,
+        };
+        if let Some((compatible, reasons)) = reference {
             if summary {
-                assert_eq!(reference.compatible, expected.is_empty());
+                assert_eq!(compatible, expected.is_empty());
             } else {
-                check(reference.compatible, &reference.reasons);
+                check(compatible, reasons);
             }
         }
         assert!(
