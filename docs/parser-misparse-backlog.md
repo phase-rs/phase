@@ -22,10 +22,6 @@ This is the prioritized "fix N root causes → unlock M cards" backlog: the top 
 
 Cards listed in `crates/phase-ast/data/confirmed-misparses.toml` are held unsupported in coverage until their fix lands; fixing one means deleting its row there and regenerating card data (and the committed test fixture only when its copy of that face carries the `confirmed_misparse` marker).
 
-## Deferred Treasure type replacement
-
-- Kitesail Larcenist's continuous rider adds Artifact and Treasure to the chosen permanents. Its ruling requires replacing their card types and subtypes with Artifact and Treasure while preserving supertypes.
-
 ## Regression coverage boundaries
 
 The owner/phasing repairs in PR #10635 retain distinct binding authorities:
