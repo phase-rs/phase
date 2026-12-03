@@ -26470,8 +26470,15 @@ fn perform_player_scope_sacrifices(
     // dependent clause do nothing unless the preceding action occurred. This is
     // deliberately independent of `cost_payment_failed_flag`, which the rider's
     // own gate still checks separately.
-    if completion.propagate_parent_context && !completion.sacrificed.is_empty() {
-        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+    // CR 118.11 + CR 118.12: A named sacrifice can also park during its
+    // replacement move. Its completed payment releases the same rider.
+    if (completion.propagate_parent_context || completion.spans_replacement_pause)
+        && !completion.sacrificed.is_empty()
+    {
+        if let Some(frame) = state
+            .active_ability_continuation_frame_mut()
+            .filter(|frame| frame.pending.chain.source_id == ability.source_id)
+        {
             frame
                 .pending
                 .chain
