@@ -120,4 +120,21 @@ describe("lifeReadout", () => {
   it("reads Finite when the snapshot carries no derived views", () => {
     expect(lifeReadout(buildGameState(), 1)).toEqual({ magnitude: "Finite", life: 20 });
   });
+
+  it("prefers the engine's shared team total over the seat's own shard", () => {
+    // CR 810.9a: in a shared-life format the seat's life total IS the team's
+    // total. The engine projects it on `derived.life_totals`; the client must
+    // not fall back to the per-seat `Player.life` shard (20 here).
+    const state = buildGameState({ derived: { life_totals: { 0: 60, 1: 60 } } });
+    expect(lifeReadout(state, 0)).toEqual({ magnitude: "Finite", life: 60 });
+    expect(lifeReadout(state, 1)).toEqual({ magnitude: "Finite", life: 60 });
+  });
+
+  it("keeps an unbounded readout over a shared team total", () => {
+    const state = buildGameState({
+      derived: { life_magnitude: { 0: "Unbounded" }, life_totals: { 0: 57, 1: 57 } },
+    });
+    expect(lifeReadout(state, 0)).toEqual({ magnitude: "Unbounded" });
+    expect(lifeReadout(state, 1)).toEqual({ magnitude: "Finite", life: 57 });
+  });
 });

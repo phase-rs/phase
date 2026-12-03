@@ -499,6 +499,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共有チームライフ",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",

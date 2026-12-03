@@ -5039,6 +5039,14 @@ export interface DerivedViews {
    */
   life_magnitude?: Record<string, DisplayMagnitude>;
   /**
+   * CR 810.4 + CR 810.9a: per-seat display life total — the number a seat's header renders.
+   * For a seat in a shared-life format this is the team's shared total; seats that do not share
+   * life are absent (their header reads `Player.life`). Read it through `lifeReadout`; the
+   * presence of a seat's entry is also the shared-team indicator. Mirrors
+   * `engine::game::derived_views::DerivedViews::life_totals`.
+   */
+  life_totals?: Record<string, number>;
+  /**
    * CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked damage,
    * published only while the attack declaration prompt is open; keyed by attacker id. Display-only;
    * before replacement and prevention effects. Mirrors

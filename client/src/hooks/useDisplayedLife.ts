@@ -12,6 +12,11 @@ export type LifeReadout =
 /**
  * CR 119.3 + CR 732.2a: the committed snapshot's readout for a seat — the single client authority
  * for whether a life total is `∞`, read from the engine's `derived.life_magnitude`.
+ *
+ * CR 810.9a: in a shared-life format the seat's life total IS the team's total, which the engine
+ * projects on `derived.life_totals`; the client must never sum the per-seat `Player.life` shards
+ * itself (CR 810.9 keeps those fields per-player). A seat with no `life_totals` entry does not
+ * share life, so its own `Player.life` is already the correct total.
  */
 export function lifeReadout(
   gameState: GameState | null | undefined,
@@ -20,10 +25,10 @@ export function lifeReadout(
   if (gameState?.derived?.life_magnitude?.[String(playerId)] === "Unbounded") {
     return { magnitude: "Unbounded" };
   }
-  return {
-    magnitude: "Finite",
-    life: gameState?.players.find((player) => player.id === playerId)?.life ?? 0,
-  };
+  const sharedTotal = gameState?.derived?.life_totals?.[String(playerId)];
+  const life =
+    sharedTotal ?? gameState?.players.find((player) => player.id === playerId)?.life ?? 0;
+  return { magnitude: "Finite", life };
 }
 
 export function formatLifeReadout(readout: LifeReadout): string {

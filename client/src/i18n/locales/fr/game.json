@@ -463,6 +463,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vie d'équipe partagée",
     "libraryLabel": "CARTES",
     "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
     "creaturesLeft_one": "{{count}} créature restante",

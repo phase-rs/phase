@@ -463,6 +463,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartida del equipo",
     "libraryLabel": "CARTAS",
     "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
     "creaturesLeft_one": "{{count}} criatura restante",

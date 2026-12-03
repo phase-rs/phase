@@ -463,6 +463,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartilhada da equipe",
     "libraryLabel": "CARTAS",
     "libraryTooltip": "A Horda não tem total de vida — o dano faz com que ela moa seu grimório. A Horda perde quando seus grimórios estão vazios e ela não controla criaturas (este deck: {{library}} cartas, {{creatures}} criaturas).",
     "creaturesLeft_one": "{{count}} criatura restante",

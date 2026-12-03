@@ -463,6 +463,7 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
     "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
     "creaturesLeft_one": "{{count}} creatura rimasta",

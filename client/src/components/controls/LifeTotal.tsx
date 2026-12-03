@@ -30,6 +30,13 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   const hasNoLifeTotal = useGameStore(
     (s) => s.gameState?.players[playerId]?.has_no_life_total ?? false,
   );
+  // Engine-derived: this seat shares a life pool with its teammates, so the
+  // number above is the team's total (CR 810.9a), not one seat's shard. The
+  // presence of the engine's `life_totals` entry is the authority — never
+  // inferred from format or teammate count on the client.
+  const sharesLife = useGameStore(
+    (s) => s.gameState?.derived?.life_totals?.[String(playerId)] !== undefined,
+  );
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -116,6 +123,29 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
       >
         {life}
       </motion.span>
+      {/* Shared-team indicator: two linked rings, so two equal totals read as
+          one pool rather than coincidence (CR 810.9a). The engine marks the
+          seat via `life_totals`; the glyph is decorative, the label is not. */}
+      {sharesLife ? (
+        <span
+          title={t("lifeTotal.sharedTeam")}
+          aria-label={t("lifeTotal.sharedTeam")}
+          className="shrink-0 self-center text-slate-400"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            className="h-3 w-3"
+            aria-hidden="true"
+          >
+            <circle cx="9" cy="12" r="5" />
+            <circle cx="15" cy="12" r="5" />
+          </svg>
+        </span>
+      ) : null}
     </div>
   );
 }

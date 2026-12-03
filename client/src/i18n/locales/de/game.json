@@ -463,6 +463,7 @@
   },
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
+    "sharedTeam": "Gemeinsames Teamleben",
     "libraryLabel": "KARTEN",
     "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
     "creaturesLeft_one": "{{count}} Kreatur übrig",

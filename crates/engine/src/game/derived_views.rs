@@ -1172,6 +1172,18 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub life_magnitude: BTreeMap<PlayerId, DisplayMagnitude>,
 
+    /// CR 810.4 + CR 810.9a: per-seat DISPLAY life total — the number a seat's header renders.
+    /// For a seat whose side pools life (the 2HG family, the Archenemy Commander heroes, the
+    /// Horde survivor side) this is the team's shared total, read from the engine's single
+    /// shared-life authority (`players::team_life_total`); the client must never sum the
+    /// per-seat `Player::life` shards itself, because CR 810.9 keeps those fields per-player
+    /// while the shared total is derived. Seats that do not share life are omitted, so a
+    /// non-team format's header falls back to `Player::life` and the field stays off the wire;
+    /// the presence of a seat's entry is therefore also the shared-team indicator. Computed for
+    /// every snapshot, viewer-independent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_totals: BTreeMap<PlayerId, i32>,
+
     /// CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked
     /// damage, published only while the attack declaration prompt is open; keyed by attacker
     /// id. Display-only; before replacement and prevention effects (CR 614.1 / CR 615.1).
@@ -1893,6 +1905,7 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
             _ => None,
         },
         teammates: teammate_seats(state),
+        life_totals: shared_life_totals(state),
         ..DerivedViews::default()
     };
 
@@ -2855,6 +2868,23 @@ fn teammate_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
         }
     }
     teammates
+}
+
+/// CR 810.4 + CR 810.9a: the display life total for each seat whose side pools
+/// life. Reads `players::team_life_total` — the engine's single shared-life
+/// authority — so the client never sums the per-seat `Player::life` shards
+/// (CR 810.9 keeps life per-player; the shared total is derived). Seats that do
+/// not share life are omitted, so their header falls back to `Player::life` and
+/// the field stays off the wire for individual formats; the Horde seat (no life
+/// total) is omitted with them. Viewer-independent, like [`teammate_seats`].
+fn shared_life_totals(state: &GameState) -> BTreeMap<PlayerId, i32> {
+    state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&seat| crate::game::topology::has_shared_life(state, seat))
+        .map(|seat| (seat, crate::game::players::team_life_total(state, seat)))
+        .collect()
 }
 
 fn debug_library_cards(state: &GameState, viewer: Option<PlayerId>) -> Vec<DebugLibraryCardView> {
@@ -11712,6 +11742,105 @@ mod tests {
         // Legacy snapshots predate the field: `#[serde(default)]` keeps them
         // deserializing. Compares against `default()` rather than naming the
         // field so this row compiles both before and after the projection lands.
+        let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
+        assert_eq!(legacy, DerivedViews::default());
+    }
+
+    // ---------------------------------------------------------------------
+    // `life_totals` — the engine-projected per-seat DISPLAY life total.
+    //
+    // The client's single life-readout authority reads this in preference to
+    // the raw `Player::life` shard, so a shared-life format's header shows the
+    // team's total (CR 810.9a) rather than one seat's stored shard. Every test
+    // asserts through `derive_views` / `ClientGameStateRef::wrap`, never the
+    // private projector, so each also covers the projection wiring.
+    // ---------------------------------------------------------------------
+
+    /// CR 810.4 + CR 810.9a: a Two-Headed Giant Commander team starts at 60
+    /// shared life, stored as 30 + 30 across the two seats. Every seat's
+    /// display total must read the team's 60, not its own 30 shard — the
+    /// reported bug. Both opposing teams read their own 60.
+    #[test]
+    fn life_totals_show_the_shared_team_total_for_two_headed_giant_commander() {
+        let state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
+        assert!(state.players.iter().all(|player| player.life == 30));
+        let expected: BTreeMap<PlayerId, i32> = [
+            (PlayerId(0), 60),
+            (PlayerId(1), 60),
+            (PlayerId(2), 60),
+            (PlayerId(3), 60),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(derive_views(&state, None).life_totals, expected);
+    }
+
+    /// CR 810.9 + CR 810.9a: a hit lands on one seat's shard first
+    /// (`spread_life_change`), so the two teammates' stored `life` fields
+    /// diverge (27 vs 30) while the real team total is 57. Both seats' display
+    /// total must read that same 57 — the mid-game divergence the raw shard
+    /// readout showed as 27 vs 30.
+    #[test]
+    fn life_totals_track_the_team_total_when_a_hit_lands_on_one_shard() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
+        state
+            .resolve_and_apply_player_edit(
+                PlayerId(0),
+                crate::types::resolved_commands::ResolvedPlayerEdit::Life { delta: -3 },
+            )
+            .expect("apply life change");
+        assert_eq!(state.players[0].life, 27);
+        assert_eq!(state.players[1].life, 30);
+        let totals = derive_views(&state, None).life_totals;
+        assert_eq!(totals.get(&PlayerId(0)), Some(&57));
+        assert_eq!(totals.get(&PlayerId(1)), Some(&57));
+        // The opposing team is untouched.
+        assert_eq!(totals.get(&PlayerId(2)), Some(&60));
+        assert_eq!(totals.get(&PlayerId(3)), Some(&60));
+    }
+
+    /// CR 904.13b: the Archenemy Commander heroes pool their shared 60 while
+    /// the archenemy seat keeps its own individual 60 — only the heroes get a
+    /// `life_totals` entry.
+    #[test]
+    fn life_totals_pool_the_archenemy_commander_heroes_but_not_the_archenemy() {
+        let state = GameState::new(FormatConfig::archenemy_commander(), 4, 42);
+        let totals = derive_views(&state, None).life_totals;
+        assert!(
+            !totals.contains_key(&PlayerId(0)),
+            "the archenemy is an individual seat"
+        );
+        for hero in 1..4u8 {
+            assert_eq!(totals.get(&PlayerId(hero)), Some(&60), "hero {hero}");
+        }
+    }
+
+    /// Omission rule: formats without shared life carry no `life_totals` entry
+    /// on the wire, so their header falls back to `Player::life`.
+    #[test]
+    fn life_totals_omitted_for_individual_formats() {
+        for format in [FormatConfig::commander(), FormatConfig::freeform()] {
+            let state = GameState::new(format, 4, 42);
+            let json =
+                serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
+            assert!(
+                !json.contains("life_totals"),
+                "individual formats must omit life_totals from the wire payload"
+            );
+        }
+    }
+
+    /// The envelope carries the projection to the client, and snapshots that
+    /// predate the field still deserialize.
+    #[test]
+    fn life_totals_survive_the_client_envelope() {
+        let state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
+            .expect("serialize client state");
+        assert_eq!(
+            wire["derived"]["life_totals"],
+            serde_json::json!({"0": 60, "1": 60, "2": 60, "3": 60})
+        );
         let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
         assert_eq!(legacy, DerivedViews::default());
     }
