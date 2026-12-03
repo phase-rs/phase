@@ -180,6 +180,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "omits destruction_member_index, a derived lookup cache equality skips",
     ),
+    (
+        "DeferredTriggerQueue",
+        PositionRead::Fieldwise,
+        "omits its held stages only while none is held",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
@@ -260,8 +265,8 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     (
         "DeferredTriggerQueue",
-        PositionRead::Unread,
-        "cross-type, against a Vec of deferred triggers",
+        PositionRead::Fieldwise,
+        "cross-type, against a Vec of deferred triggers, equal only while no stage is held",
     ),
     ("FaceIndex", PositionRead::Unread, "test-only"),
     (
@@ -4823,6 +4828,11 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
                 ReadingSubject::Sequence(Sequence::ZoneChanges),
                 ReadingRef::Usize(position),
             ),
+            // The parked count, so a period whose parked count moves is performed.
+            ResolvedTriggerCollection::Hold { from } => {
+                reading(f, ReadingSubject::Fixed, ReadingRef::Usize(from))
+            }
+            ResolvedTriggerCollection::Release => {}
         }
         cause.operands(f);
     }

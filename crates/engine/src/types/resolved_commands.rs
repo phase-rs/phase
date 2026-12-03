@@ -2032,6 +2032,10 @@ pub enum ResolvedTriggerCollection {
     },
     /// CR 608.2c + CR 603.6a: an instruction completed at zone-ledger length `position`.
     BoundaryMark { position: usize },
+    /// CR 603.3b: a drain holds the queued contexts from `from` on while it places them.
+    Hold { from: usize },
+    /// CR 603.3b: the drain's unplaced held contexts rejoin the queue's tail, in order.
+    Release,
 }
 
 /// Elements removed from one ordered queue: strictly increasing `positions`, each holding the
@@ -2046,27 +2050,50 @@ impl<T: PositionEq> PositionalWithdrawal<T> {
     /// Removes the recorded elements from `queue` after checking every position holds its
     /// element, so a refused withdrawal leaves the queue unchanged.
     pub(crate) fn apply_to(&self, queue: &mut Vec<T>) -> Result<(), ResolvedRowEditInvariantError> {
+        self.check(queue, &[])?;
+        self.remove_checked(queue, &mut Vec::new());
+        Ok(())
+    }
+
+    /// Checks the positions, which index `front` followed by `back`, are strictly increasing and
+    /// one per element before reading either, then that every position holds its element.
+    pub(crate) fn check(
+        &self,
+        front: &[T],
+        back: &[T],
+    ) -> Result<(), ResolvedRowEditInvariantError> {
         if self.positions.len() != self.removed.len()
             || self.positions.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err(ResolvedRowEditInvariantError::MalformedWithdrawal);
         }
+        let at = |position: usize| match position.checked_sub(front.len()) {
+            None => front.get(position),
+            Some(offset) => back.get(offset),
+        };
         if let Some((&position, _)) =
             self.positions
                 .iter()
                 .zip(&self.removed)
                 .find(|(&position, element)| {
-                    !queue
-                        .get(position)
-                        .is_some_and(|queued| position_eq(queued, *element))
+                    !at(position).is_some_and(|queued| position_eq(queued, *element))
                 })
         {
             return Err(ResolvedRowEditInvariantError::WithdrawMismatch { position });
         }
-        for &position in self.positions.iter().rev() {
-            queue.remove(position);
-        }
         Ok(())
+    }
+
+    /// Removes the recorded positions from `front` followed by `back`; `check` passed on both.
+    pub(crate) fn remove_checked(&self, front: &mut Vec<T>, back: &mut Vec<T>) {
+        let split = front.len();
+        let in_back = self.positions.partition_point(|&position| position < split);
+        for &position in self.positions[in_back..].iter().rev() {
+            back.remove(position - split);
+        }
+        for &position in self.positions[..in_back].iter().rev() {
+            front.remove(position);
+        }
     }
 }
 
@@ -2651,6 +2678,10 @@ pub enum ResolvedTriggerCollectionReplayInvariantError {
     MarkBeyondLedger { position: usize, ledger_len: usize },
     #[error("instruction boundary mark {position} is not past the last mark {last}")]
     MarkNotAfterLast { position: usize, last: usize },
+    #[error("trigger hold from {from} is past a queue of {queued}")]
+    HoldPastQueue { from: usize, queued: usize },
+    #[error("trigger release with no held stage")]
+    ReleaseWithoutHold,
 }
 
 /// Typed failure while applying an already-resolved frame transition.

@@ -4909,7 +4909,9 @@ fn unpaused_sba_iteration_stamp(with_delayed_watcher: bool) {
                         | ResolvedTriggerCollection::Rewrite(_)
                         | ResolvedTriggerCollection::CaptureLki { .. }
                         | ResolvedTriggerCollection::LinkedExile { .. }
-                        | ResolvedTriggerCollection::BoundaryMark { .. } => None,
+                        | ResolvedTriggerCollection::BoundaryMark { .. }
+                        | ResolvedTriggerCollection::Hold { .. }
+                        | ResolvedTriggerCollection::Release => None,
                     }
                 }
                 _ => None,

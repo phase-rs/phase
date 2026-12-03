@@ -1553,6 +1553,12 @@ pub fn apply_resolved_trigger_collection(
             }
             state.instruction_boundary_marks.push(position);
         }
+        ResolvedTriggerCollection::Hold { from } => {
+            state.deferred_triggers.apply_hold(*from)?;
+        }
+        ResolvedTriggerCollection::Release => {
+            state.deferred_triggers.apply_release()?;
+        }
     }
     Ok(())
 }
@@ -1564,6 +1570,46 @@ pub(crate) fn defer_pending(state: &mut GameState, contexts: Vec<PendingTriggerC
         ResolvedTriggerCollection::DeferPending { contexts },
     )
     .expect("queueing deferred triggers has no replay precondition");
+}
+
+/// CR 603.3b: puts the queue in `order`, where position `i` takes the context at `order[i]`;
+/// only the contexts from the first position that moves are re-queued.
+fn reorder_deferred(state: &mut GameState, order: &[usize]) {
+    let Some(first) = order.iter().enumerate().position(|(at, &from)| at != from) else {
+        return;
+    };
+    let moved: Vec<PendingTriggerContext> = order[first..]
+        .iter()
+        .map(|&from| state.deferred_triggers[from].clone())
+        .collect();
+    withdraw_deferred(state, |index, _| index >= first);
+    defer_pending(state, moved);
+}
+
+/// CR 603.3b: holds the queued contexts from `from` on while this drain places them.
+fn hold_deferred(state: &mut GameState, from: usize) {
+    resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Hold { from })
+        .expect("a hold built from the live queue fits it");
+}
+
+/// CR 603.3b: this drain's unplaced held contexts rejoin the queue's tail.
+fn release_held(state: &mut GameState) {
+    resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Release)
+        .expect("a release follows its drain's hold");
+}
+
+/// CR 603.3b: `placed`, the held stage's front, left the queue for the stack or a prompt.
+fn place_held(state: &mut GameState, placed: Vec<PendingTriggerContext>) {
+    let front = state.deferred_triggers.len();
+    let withdrawal = PositionalWithdrawal {
+        positions: (front..front + placed.len()).collect(),
+        removed: placed,
+    };
+    resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(withdrawal)),
+    )
+    .expect("the placed contexts are the held front");
 }
 
 /// The elements of `queue` `predicate` selects, with their positions, in queue order.
@@ -1758,7 +1804,9 @@ pub fn resolve_and_apply_trigger_collection(
             withdrawal.positions.is_empty()
         }
         ResolvedTriggerCollection::Rewrite(rewrites) => rewrites.is_empty(),
-        ResolvedTriggerCollection::CaptureLki { .. }
+        ResolvedTriggerCollection::Hold { .. }
+        | ResolvedTriggerCollection::Release
+        | ResolvedTriggerCollection::CaptureLki { .. }
         | ResolvedTriggerCollection::LinkedExile { .. }
         | ResolvedTriggerCollection::BoundaryMark { .. } => false,
     };
@@ -12094,7 +12142,7 @@ fn queued_triggers_continue_chosen_order(
     })
 }
 
-/// CR 603.3b: put a drained deferred queue into placement order before grouping.
+/// CR 603.3b: the deferred queue's placement order, as queue indices, before grouping.
 /// Segment and settlement collectors append their contexts as each delivery
 /// completes, so a fresh collection is normalized back to placement order
 /// (part, then APNAP, then timestamp within a controller) and every controller
@@ -12103,7 +12151,7 @@ fn queued_triggers_continue_chosen_order(
 /// chose keeps that chosen order: re-sorting it would move triggers the player
 /// has already placed. A chosen remainder belongs to one placement process, so
 /// the remainder is judged per (process, ordering controller).
-fn normalize_deferred_trigger_order(state: &GameState, pending: &mut [PendingTriggerContext]) {
+fn deferred_placement_order(state: &GameState, pending: &[PendingTriggerContext]) -> Vec<usize> {
     type RemainderKey = (TriggerPlacementProcess, PlayerId);
     let remainder_key = |ctx: &PendingTriggerContext| -> Option<RemainderKey> {
         match ctx.placement_part() {
@@ -12133,7 +12181,9 @@ fn normalize_deferred_trigger_order(state: &GameState, pending: &mut [PendingTri
         .collect();
     // The sort is stable: a chosen remainder carries no timestamp key, so it keeps
     // its queued order within its part and controller's APNAP slot.
-    pending.sort_by_key(|ctx| {
+    let mut order: Vec<usize> = (0..pending.len()).collect();
+    order.sort_by_key(|&index| {
+        let ctx = &pending[index];
         let key = trigger_placement_key(state, ctx);
         if remainder_key(ctx).is_some_and(|k| chosen_remainders.contains(&k)) {
             key.keeping_chosen_order()
@@ -12141,6 +12191,7 @@ fn normalize_deferred_trigger_order(state: &GameState, pending: &mut [PendingTri
             key
         }
     });
+    order
 }
 
 thread_local! {
@@ -12278,10 +12329,17 @@ fn begin_trigger_ordering(
     state: &mut GameState,
     pending: Vec<PendingTriggerContext>,
 ) -> TriggerOrderingDisposition {
-    use crate::types::game_state::{PendingTriggerOrder, TriggerOrderGroup};
-
     // CR 603.3b: one pass places one part of one placement process. First-part abilities of every player go before any second-part ability, the second part starts once the first is placed, and abilities that triggered during the process wait until it is placed. This process repeats.
     let pending = take_placement_stage(state, pending);
+    begin_stage_ordering(state, pending)
+}
+
+/// CR 603.3b: [`begin_trigger_ordering`] for `pending`, already one placement stage.
+fn begin_stage_ordering(
+    state: &mut GameState,
+    pending: Vec<PendingTriggerContext>,
+) -> TriggerOrderingDisposition {
+    use crate::types::game_state::{PendingTriggerOrder, TriggerOrderGroup};
 
     // Partition by ordering controller while preserving the input (placement) order.
     //
@@ -12361,6 +12419,27 @@ fn begin_trigger_ordering(
     TriggerOrderingDisposition::PromptForChoice(Box::new(wf))
 }
 
+/// CR 603.3b: the (process, part) stage of `pending` one pass places: the process under way when
+/// any context belongs to it, otherwise a fresh one, and that process's lowest part.
+fn placement_stage<'a>(
+    pending: impl Iterator<Item = &'a PendingTriggerContext> + Clone,
+) -> Option<(TriggerPlacementProcess, TriggerPlacementPart)> {
+    let process = if pending
+        .clone()
+        .any(|ctx| ctx.placement_process == TriggerPlacementProcess::UnderWay)
+    {
+        TriggerPlacementProcess::UnderWay
+    } else {
+        TriggerPlacementProcess::Fresh
+    };
+    #[expect(clippy::disallowed_methods, reason = "trigger placement part order")]
+    let part = pending
+        .filter(|ctx| ctx.placement_process == process)
+        .map(PendingTriggerContext::placement_part)
+        .min()?;
+    Some((process, part))
+}
+
 /// CR 603.3b: select the one (process, part) stage of `pending` this pass
 /// places, and park every other context back in `deferred_triggers`, in order.
 ///
@@ -12375,21 +12454,7 @@ fn take_placement_stage(
     state: &mut GameState,
     pending: Vec<PendingTriggerContext>,
 ) -> Vec<PendingTriggerContext> {
-    let process = if pending
-        .iter()
-        .any(|ctx| ctx.placement_process == TriggerPlacementProcess::UnderWay)
-    {
-        TriggerPlacementProcess::UnderWay
-    } else {
-        TriggerPlacementProcess::Fresh
-    };
-    #[expect(clippy::disallowed_methods, reason = "trigger placement part order")]
-    let Some(part) = pending
-        .iter()
-        .filter(|ctx| ctx.placement_process == process)
-        .map(PendingTriggerContext::placement_part)
-        .min()
-    else {
+    let Some((process, part)) = placement_stage(pending.iter()) else {
         return pending;
     };
     let (mut stage, parked): (Vec<_>, Vec<_>) = pending
@@ -17840,21 +17905,57 @@ fn drain_deferred_trigger_queue_unchecked(
     state: &mut GameState,
     events_out: &mut Vec<GameEvent>,
 ) -> Option<crate::types::game_state::WaitingFor> {
-    let mut pending = withdraw_deferred(state, |_, _| true);
     // CR 603.3b: APNAP placement for fresh collections; an already chosen
     // order's parked remainder keeps the player's order.
-    normalize_deferred_trigger_order(state, &mut pending);
-    match begin_trigger_ordering(state, pending) {
+    let order = deferred_placement_order(state, &state.deferred_triggers);
+    let queue = &state.deferred_triggers;
+    let stage = placement_stage(order.iter().map(|&index| &queue[index]));
+    let (stage_indices, mut parked_indices): (Vec<usize>, Vec<usize>) =
+        order.iter().partition(|&&index| {
+            stage.is_none_or(|(process, part)| {
+                queue[index].placement_process == process && queue[index].placement_part() == part
+            })
+        });
+    // CR 603.3b: a fresh stage starts a placement process, and every queued context joins it.
+    if matches!(stage, Some((TriggerPlacementProcess::Fresh, _))) {
+        rewrite_deferred(state, 0.., |_, ctx| {
+            ctx.placement_process = TriggerPlacementProcess::UnderWay;
+        });
+    }
+    let staged: Vec<PendingTriggerContext> = stage_indices
+        .iter()
+        .map(|&index| state.deferred_triggers[index].clone())
+        .collect();
+    match begin_stage_ordering(state, staged) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
-            // Mid-batch re-order (the withdrawal above emptied `deferred_triggers`, so
-            // this arm must NOT clear — the covering ephemeral marker must survive the
-            // re-prompt). A blanket clear after the match would wipe it here.
+            // The stage left the queue for the prompt; the parked contexts stay, in placement
+            // order. Mid-batch re-order: this arm must NOT clear — the covering ephemeral
+            // marker must survive the re-prompt. A blanket clear after the match would wipe it.
+            let parked = parked_indices.len();
+            parked_indices.extend(stage_indices);
+            reorder_deferred(state, &parked_indices);
+            withdraw_deferred(state, |index, _| index >= parked);
             let wf = *wf;
             state.set_waiting_for(wf.clone());
             Some(wf)
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
-            let wf = dispatch_deferred_triggers_in_order(state, pending, events_out);
+            // The queue becomes the parked contexts, then the stage in dispatch order, which
+            // this drain holds while it places it.
+            let parked = parked_indices.len();
+            parked_indices.extend(dispatch_order_indices(
+                &state.deferred_triggers,
+                &stage_indices,
+                &pending,
+            ));
+            reorder_deferred(state, &parked_indices);
+            hold_deferred(state, parked);
+            let wf = dispatch_deferred_triggers_in_order(
+                state,
+                pending,
+                DispatchSource::Held,
+                events_out,
+            );
             // CR 603.3b batch-completion clear: a full drain leaves `deferred_triggers`
             // empty; a pause re-parks the tail (non-empty) → skip so the covering marker
             // survives to the tail's next re-drain.
@@ -17866,20 +17967,78 @@ fn drain_deferred_trigger_queue_unchecked(
     }
 }
 
-/// Dispatch an already-ordered deferred batch. On pause, park the tail back
-/// into `deferred_triggers` for a later drain at a true resolution boundary.
+/// The queue index of each context of `ordered`, a permutation of the queued contexts at
+/// `stage_indices`; an unpermuted stage maps position by position.
+fn dispatch_order_indices(
+    queue: &[PendingTriggerContext],
+    stage_indices: &[usize],
+    ordered: &[PendingTriggerContext],
+) -> Vec<usize> {
+    let mut used = vec![false; stage_indices.len()];
+    ordered
+        .iter()
+        .enumerate()
+        .map(|(at, ctx)| {
+            let from = if queue[stage_indices[at]] == *ctx && !used[at] {
+                at
+            } else {
+                (0..stage_indices.len())
+                    .find(|&from| !used[from] && queue[stage_indices[from]] == *ctx)
+                    .expect("trigger ordering permutes its stage")
+            };
+            used[from] = true;
+            stage_indices[from]
+        })
+        .collect()
+}
+
+/// Where an ordered batch waits while [`dispatch_deferred_triggers_in_order`] places it.
+#[derive(Clone, Copy)]
+enum DispatchSource {
+    /// Out of the queue; on a pause the unplaced rest rejoins the queue's tail.
+    Withdrawn,
+    /// The draining queue's innermost held stage, in dispatch order; the placed front is
+    /// withdrawn from it and the rest released.
+    Held,
+}
+
+impl DispatchSource {
+    /// CR 603.3b: ends a dispatch, returning the batch's unplaced contexts to the queue.
+    fn settle(
+        self,
+        state: &mut GameState,
+        placed: Vec<PendingTriggerContext>,
+        rest: impl Iterator<Item = PendingTriggerContext>,
+    ) {
+        match self {
+            Self::Withdrawn => defer_pending(state, rest.collect()),
+            Self::Held => {
+                place_held(state, placed);
+                release_held(state);
+            }
+        }
+    }
+}
+
+/// Dispatch an already-ordered deferred batch. On pause, the unplaced rest returns to
+/// `deferred_triggers` for a later drain at a true resolution boundary.
 fn dispatch_deferred_triggers_in_order(
     state: &mut GameState,
     pending: Vec<PendingTriggerContext>,
+    source: DispatchSource,
     events_out: &mut Vec<GameEvent>,
 ) -> Option<crate::types::game_state::WaitingFor> {
+    let mut placed = Vec::new();
     let mut iter = pending.into_iter();
     while let Some(trigger_context) = iter.next() {
+        if matches!(source, DispatchSource::Held) {
+            placed.push(trigger_context.clone());
+        }
         let events_before = events_out.len();
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
         {
             collect_target_lock_side_effects(state, events_out, events_before);
-            defer_pending(state, iter.collect());
+            source.settle(state, placed, iter);
             if matches!(
                 state.waiting_for,
                 crate::types::game_state::WaitingFor::DistributeAmong { .. }
@@ -17892,6 +18051,7 @@ fn dispatch_deferred_triggers_in_order(
         }
         collect_target_lock_side_effects(state, events_out, events_before);
     }
+    source.settle(state, placed, iter);
     drain_deferred_triggers_after_trigger_construction(state, events_out)
 }
 
@@ -19035,7 +19195,12 @@ pub fn check_delayed_triggers(state: &mut GameState, events: &[GameEvent]) -> Ve
             state.set_waiting_for(*wf);
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
-            dispatch_deferred_triggers_in_order(state, pending, &mut new_events);
+            dispatch_deferred_triggers_in_order(
+                state,
+                pending,
+                DispatchSource::Withdrawn,
+                &mut new_events,
+            );
             // CR 603.3b (Gap-B hardening): a persistent template auto-orders a fresh
             // batch with no prompt and registers an ephemeral marker; if the batch
             // dispatched fully (no parked tail) clear it now, mirroring the re-drain and
@@ -22570,7 +22735,12 @@ fn process_collected_triggers_with_delayed_events_scoped(
             state.set_waiting_for(*wf);
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
-            dispatch_deferred_triggers_in_order(state, pending, events_out);
+            dispatch_deferred_triggers_in_order(
+                state,
+                pending,
+                DispatchSource::Withdrawn,
+                events_out,
+            );
             // CR 603.3b (Gap-B hardening): as in the delayed path — a persistent
             // template's ephemeral marker registered while auto-ordering this fresh
             // batch is dropped once the batch dispatches fully (empty ⇒ no parked tail).
@@ -68069,8 +68239,11 @@ pub mod tests {
                 provenance: None,
             })
         };
-        let sources = |pending: &[PendingTriggerContext]| -> Vec<u64> {
-            pending.iter().map(|ctx| ctx.pending.source_id.0).collect()
+        let placed = |state: &GameState, pending: &[PendingTriggerContext]| -> Vec<u64> {
+            deferred_placement_order(state, pending)
+                .into_iter()
+                .map(|index| pending[index].pending.source_id.0)
+                .collect()
         };
         let mut unmarked = setup();
         unmarked.active_player = PlayerId(0);
@@ -68084,33 +68257,29 @@ pub mod tests {
         marked.set_trigger_order_template(build_ephemeral_order_template(PlayerId(0), &chosen));
 
         // The parked remainder Y, Z keeps the chosen order inside its APNAP slot.
-        let mut remainder = vec![
+        let remainder = [
             context(4, PlayerId(1), 0),
             chosen[1].clone(),
             chosen[2].clone(),
         ];
-        normalize_deferred_trigger_order(&marked, &mut remainder);
-        assert_eq!(sources(&remainder), vec![2, 3, 4]);
+        assert_eq!(placed(&marked, &remainder), vec![2, 3, 4]);
 
         // A fresh observer joining that remainder makes a new, unordered group.
-        let mut mixed = vec![
+        let mixed = [
             chosen[1].clone(),
             chosen[2].clone(),
             context(5, PlayerId(0), 0),
         ];
-        normalize_deferred_trigger_order(&marked, &mut mixed);
-        assert_eq!(sources(&mixed), vec![5, 3, 2]);
+        assert_eq!(placed(&marked, &mixed), vec![5, 3, 2]);
 
         // Covered sources that are not the end of the chosen order are not a
         // remainder of it.
-        let mut not_a_remainder = vec![chosen[0].clone(), chosen[2].clone()];
-        normalize_deferred_trigger_order(&marked, &mut not_a_remainder);
-        assert_eq!(sources(&not_a_remainder), vec![3, 1]);
+        let not_a_remainder = [chosen[0].clone(), chosen[2].clone()];
+        assert_eq!(placed(&marked, &not_a_remainder), vec![3, 1]);
 
         // Without a chosen order the same queue is normalized.
-        let mut fresh = vec![chosen[1].clone(), chosen[2].clone()];
-        normalize_deferred_trigger_order(&unmarked, &mut fresh);
-        assert_eq!(sources(&fresh), vec![3, 2]);
+        let fresh = [chosen[1].clone(), chosen[2].clone()];
+        assert_eq!(placed(&unmarked, &fresh), vec![3, 2]);
     }
 
     /// CR 603.3b: the placement-process mark survives a serialized pause and is

@@ -2751,6 +2751,17 @@ fn an_entry_ordered_inside_a_takes_run_keeps_every_window() {
 /// Cannonade deals 2 damage to each non-Pirate creature.") for Birds of Paradise's {R}, and every
 /// Blood Artist trigger targets P0. Returns the board at the first priority over the flood.
 fn cannonade_flood(count: u32) -> GameState {
+    let mut state = cannonade_cast(count);
+    for _ in 0..5_000 {
+        if !flood_step(&mut state) {
+            return state;
+        }
+    }
+    panic!("the Cannonade made no flood");
+}
+
+/// [`cannonade_flood`]'s board with Fiery Cannonade cast, before any pass.
+fn cannonade_cast(count: u32) -> GameState {
     let mut state = mill_offer(mill_dump());
     take(&mut state, P0, count);
     assert_eq!(
@@ -2767,36 +2778,113 @@ fn cannonade_flood(count: u32) -> GameState {
     engine::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
     plant(&mut state, P0, "Blood Artist", Zone::Battlefield);
     let cannonade = plant(&mut state, P0, "Fiery Cannonade", Zone::Hand);
-    let mut state = GameRunner::from_state(state)
+    GameRunner::from_state(state)
         .cast(cannonade)
         .commit()
         .state()
-        .clone();
-    for _ in 0..5_000 {
-        match &state.waiting_for {
-            WaitingFor::Priority { .. } if state.stack.len() > 1 => {
-                return state;
-            }
-            WaitingFor::Priority { player } => {
-                let actor =
-                    engine::game::turn_control::authorized_submitter_for_player(&state, *player);
-                apply(&mut state, actor, GameAction::PassPriority).expect("the pass applies");
-            }
-            WaitingFor::TriggerTargetSelection { player, .. } => {
-                let player = *player;
-                apply(
-                    &mut state,
-                    player,
-                    GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P0)),
-                    },
-                )
-                .expect("Blood Artist targets P0");
-            }
-            other => panic!("unexpected prompt {other:?}"),
+        .clone()
+}
+
+/// One step of [`cannonade_flood`]: a pass, or Blood Artist's target answered with P0. False once
+/// the flood waits at priority over its triggers.
+fn flood_step(state: &mut GameState) -> bool {
+    match &state.waiting_for {
+        WaitingFor::Priority { .. } if state.stack.len() > 1 => return false,
+        WaitingFor::Priority { player } => {
+            let actor = engine::game::turn_control::authorized_submitter_for_player(state, *player);
+            apply(state, actor, GameAction::PassPriority).expect("the pass applies");
+        }
+        WaitingFor::TriggerTargetSelection { player, .. } => {
+            let player = *player;
+            apply(
+                state,
+                player,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P0)),
+                },
+            )
+            .expect("Blood Artist targets P0");
+        }
+        other => panic!("unexpected prompt {other:?}"),
+    }
+    true
+}
+
+/// The pending trigger contexts the trigger-collection entries from `from` on copy into the
+/// journal.
+fn journaled_contexts(state: &GameState, from: usize) -> usize {
+    use engine::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
+    };
+    state
+        .resolved_rules_journal
+        .entries_since(from)
+        .iter()
+        .map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::TriggerCollection(command)) => match &command.collection {
+                ResolvedTriggerCollection::DeferPending { contexts } => contexts.len(),
+                ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(
+                    withdrawal,
+                )) => withdrawal.removed.len(),
+                ResolvedTriggerCollection::Rewrite(rows) => 2 * rows.len(),
+                _ => 0,
+            },
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Replays the trigger-collection entries from `from` on onto `before` and returns its queue.
+fn replayed_queue(
+    mut before: GameState,
+    after: &GameState,
+    from: usize,
+) -> engine::types::game_state::DeferredTriggerQueue {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    for entry in after.resolved_rules_journal.entries_since(from).iter() {
+        if let Some(ResolvedRulesCommand::TriggerCollection(command)) = entry.command.as_ref() {
+            engine::game::triggers::apply_resolved_trigger_collection(&mut before, command)
+                .expect("the action's trigger-collection commands replay");
         }
     }
-    panic!("the Cannonade made no flood");
+    before.deferred_triggers
+}
+
+/// CR 603.3b + CR 603.3d: each Blood Artist target answered in the flood journals only the context
+/// it places, the next queued one, and replaying the answer's trigger-collection commands reaches
+/// the queue the answer left: the rest, in order.
+#[test]
+fn a_flood_answer_journals_only_the_context_it_places() {
+    let mut state = cannonade_cast(20);
+    let mut answers = 0;
+    loop {
+        if !matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. }) {
+            if flood_step(&mut state) {
+                continue;
+            }
+            break;
+        }
+        let before = state.clone();
+        let from = before.resolved_rules_journal.entries().len();
+        assert!(flood_step(&mut state));
+        answers += 1;
+        assert_eq!(
+            journaled_contexts(&state, from),
+            before.deferred_triggers.len().min(1),
+            "answer {answers}"
+        );
+        let rest: Vec<_> = before.deferred_triggers.iter().skip(1).cloned().collect();
+        assert_eq!(state.deferred_triggers, rest, "answer {answers}");
+        assert_eq!(
+            replayed_queue(before, &state, from),
+            state.deferred_triggers,
+            "answer {answers}"
+        );
+    }
+    assert_eq!(
+        answers, 25,
+        "reach: every Blood Artist trigger asked for its target"
+    );
 }
 
 /// CR 603.10a + CR 117.3d: R1's flood under a unanimous Resolve All. No run key admits a Blood
@@ -2831,4 +2919,153 @@ fn a_cannonade_flood_under_resolve_all_ends_where_one_at_a_time_play_ends() {
         &(resolve_all, resolve_all_events),
         &(one_at_a_time, one_at_a_time_events),
     );
+}
+
+const VENGEFUL_BLOODWITCH: &str = "Whenever this creature or another creature you control dies, target opponent loses 1 life and you gain 1 life.";
+
+/// One action on [`a_crime_during_a_held_dispatch_queues_ahead_of_the_release`]'s board. After it
+/// no drain stage is held, and its trigger-collection commands, replayed onto the state before,
+/// reach the queue it left. Returns the journal length before the action.
+fn act_replaying_the_queue(state: &mut GameState, actor: PlayerId, action: GameAction) -> usize {
+    let before = state.clone();
+    let from = before.resolved_rules_journal.entries().len();
+    apply(state, actor, action).expect("the action applies");
+    assert!(
+        state.deferred_triggers == state.deferred_triggers.to_vec(),
+        "a drain stage is still held"
+    );
+    assert_eq!(replayed_queue(before, state, from), state.deferred_triggers);
+    from
+}
+
+/// CR 603.3b + CR 603.3d + CR 700.13: Viscera Seer is sacrificed beside Vengeful Bloodwitch, two
+/// Blood Artists and Zulaport Cutthroat. Once the first Blood Artist's target is chosen, the drain
+/// places Bloodwitch's trigger with its one legal target, the opponent, which commits a crime, so
+/// Deepmuck Desperado's and Vadmir, New Blood's triggers are queued while the drain's stage is
+/// held. They stay ahead of the stage's unplaced rest, Zulaport's trigger, and a later drain asks
+/// P0 to order them.
+#[test]
+fn a_crime_during_a_held_dispatch_queues_ahead_of_the_release() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::CastPaymentMode;
+    use engine::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedTriggerCollection, TriggerQueueWithdrawal,
+    };
+    let db = crate::support::shared_card_db().expect("card db");
+    let mut scenario = engine::game::scenario::GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let seer = scenario.add_real_card(P0, "Viscera Seer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    scenario.add_creature_from_oracle(P0, "Vengeful Bloodwitch", 1, 1, VENGEFUL_BLOODWITCH);
+    scenario.add_real_card(P0, "Deepmuck Desperado", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Vadmir, New Blood", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    let queue_names = |state: &GameState| -> Vec<String> {
+        state
+            .deferred_triggers
+            .iter()
+            .map(|ctx| name_of(state, ctx.pending.source_id).to_string())
+            .collect()
+    };
+    let prompt_names = |state: &GameState| -> Vec<String> {
+        let WaitingFor::OrderTriggers { player, triggers } = &state.waiting_for else {
+            panic!("expected OrderTriggers, got {:?}", state.waiting_for);
+        };
+        assert_eq!(*player, P0);
+        triggers.iter().map(|t| t.source_name.clone()).collect()
+    };
+    let answer_p0 = GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P0)),
+    };
+
+    // CR 602.2b + CR 601.2h: the bear is sacrificed to pay, so it dies (CR 701.21a + CR 700.4).
+    act_replaying_the_queue(
+        &mut state,
+        P0,
+        GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    act_replaying_the_queue(
+        &mut state,
+        P0,
+        GameAction::SelectCards { cards: vec![bear] },
+    );
+    assert_eq!(
+        prompt_names(&state),
+        [
+            "Blood Artist",
+            "Vengeful Bloodwitch",
+            "Blood Artist",
+            "Zulaport Cutthroat"
+        ]
+    );
+    act_replaying_the_queue(
+        &mut state,
+        P0,
+        GameAction::OrderTriggers {
+            order: vec![0, 1, 2, 3],
+        },
+    );
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P0, .. }
+    ));
+
+    let from = act_replaying_the_queue(&mut state, P0, answer_p0.clone());
+    let entries = state.resolved_rules_journal.entries_since(from);
+    let collections: Vec<&ResolvedTriggerCollection> = entries
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::TriggerCollection(command)) => match &command.collection {
+                ResolvedTriggerCollection::ConsumeBeforePriority { .. } => None,
+                collection => Some(collection),
+            },
+            _ => None,
+        })
+        .collect();
+    let [ResolvedTriggerCollection::Hold { .. }, ResolvedTriggerCollection::DeferPending { contexts }, ResolvedTriggerCollection::Withdraw(TriggerQueueWithdrawal::Deferred(placed)), ResolvedTriggerCollection::Release] =
+        collections.as_slice()
+    else {
+        panic!("the first answer's drain journals {collections:?}");
+    };
+    let crime: Vec<&str> = contexts
+        .iter()
+        .map(|ctx| name_of(&state, ctx.pending.source_id))
+        .collect();
+    assert_eq!(crime, ["Deepmuck Desperado", "Vadmir, New Blood"]);
+    assert_eq!(placed.positions, [2, 3]);
+    assert_eq!(
+        queue_names(&state),
+        [
+            "Deepmuck Desperado",
+            "Vadmir, New Blood",
+            "Zulaport Cutthroat"
+        ]
+    );
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P0, .. }
+    ));
+
+    act_replaying_the_queue(&mut state, P0, answer_p0);
+    assert_eq!(
+        prompt_names(&state),
+        ["Deepmuck Desperado", "Vadmir, New Blood"]
+    );
+    assert!(state.deferred_triggers.is_empty());
+    act_replaying_the_queue(
+        &mut state,
+        P0,
+        GameAction::OrderTriggers { order: vec![1, 0] },
+    );
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
 }

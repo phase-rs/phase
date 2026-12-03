@@ -1007,13 +1007,26 @@ fn assert_taken(
 /// tallied. Member 1 is the newest copy, so no tallied member shares its source.
 #[test]
 fn a_doubling_take_applies_its_middle_repetitions() {
-    assert_take_applies(
-        board(1, 6, &[], LoopDetectionMode::Interactive),
-        Order::Printed,
-        6,
-        2,
-        [[2, 2], [2, 64]],
-    );
+    use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedTriggerCollection};
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    let from = board.state().resolved_rules_journal.entries().len();
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let holds = board
+        .state()
+        .resolved_rules_journal
+        .entries_since(from)
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.command.as_ref(),
+                Some(ResolvedRulesCommand::TriggerCollection(command))
+                    if matches!(command.collection, ResolvedTriggerCollection::Hold { .. })
+            )
+        })
+        .count();
+    assert!(holds > 0, "reach: the recorded period drains a held stage");
+    let taken = take_both_ways(board.state(), 6);
+    assert_taken(board.state(), taken, 6, 2, [[2, 2], [2, 64]]);
 }
 
 /// S1: at three and four seats every seat passes between two Scute triggers' resolutions

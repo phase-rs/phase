@@ -3401,52 +3401,86 @@ impl LinkedExileLki {
 /// CR 603.3b: the queue of triggered abilities waiting to be put on the stack, in placement
 /// order. A live state changes only through a journaled trigger-collection command, so a
 /// repetition's replay reproduces every queue write; a filtered or normalized copy writes through
-/// [`DeferredTriggerQueue::projection_mut`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// [`DeferredTriggerQueue::projection_mut`]. A drain's held stages are outside the queue's reads,
+/// length, iteration and serialized form, and none is held at an action boundary.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct DeferredTriggerQueue(Vec<crate::game::triggers::DeferredTrigger>);
+pub struct DeferredTriggerQueue {
+    queued: Vec<crate::game::triggers::DeferredTrigger>,
+    /// The stages running drains are placing, innermost last; each drain releases its own.
+    #[serde(skip)]
+    held: Vec<Vec<crate::game::triggers::DeferredTrigger>>,
+}
+
+impl std::fmt::Debug for DeferredTriggerQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.held.is_empty() {
+            f.debug_tuple("DeferredTriggerQueue")
+                .field(&self.queued)
+                .finish()
+        } else {
+            f.debug_struct("DeferredTriggerQueue")
+                .field("queued", &self.queued)
+                .field("held", &self.held)
+                .finish()
+        }
+    }
+}
 
 impl DeferredTriggerQueue {
     fn empty() -> Self {
-        Self(Vec::new())
+        Self::from_queued(Vec::new())
+    }
+
+    fn from_queued(queued: Vec<crate::game::triggers::DeferredTrigger>) -> Self {
+        Self {
+            queued,
+            held: Vec::new(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.queued.is_empty()
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.queued.len()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_contexts_for_tests(contexts: Vec<crate::game::triggers::DeferredTrigger>) -> Self {
-        Self(contexts)
+        Self::from_queued(contexts)
     }
 
     /// A unit fixture's unjournaled append; no non-test build has it.
     #[cfg(test)]
     pub(crate) fn push(&mut self, context: crate::game::triggers::DeferredTrigger) {
-        self.0.push(context);
+        self.queued.push(context);
     }
 
     /// The queue of a copy that is not the live state (a viewer filter, a loop normalization,
     /// a resource projection), or of a restored state before it is live.
     pub(crate) fn projection_mut(&mut self) -> &mut Vec<crate::game::triggers::DeferredTrigger> {
-        &mut self.0
+        &mut self.queued
     }
 
     pub(crate) fn apply_defer(&mut self, contexts: &[crate::game::triggers::DeferredTrigger]) {
-        self.0.extend_from_slice(contexts);
+        self.queued.extend_from_slice(contexts);
     }
 
+    /// Positions index the queue followed by the innermost held stage, so a drain places its
+    /// held front at the queue's length.
     pub(crate) fn apply_withdrawal(
         &mut self,
         withdrawal: &super::resolved_commands::PositionalWithdrawal<
             crate::game::triggers::DeferredTrigger,
         >,
     ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
-        withdrawal.apply_to(&mut self.0).map_err(Into::into)
+        let mut no_stage = Vec::new();
+        let stage = self.held.last_mut().unwrap_or(&mut no_stage);
+        withdrawal.check(&self.queued, stage)?;
+        withdrawal.remove_checked(&mut self.queued, stage);
+        Ok(())
     }
 
     pub(crate) fn apply_rewrite(
@@ -3455,7 +3489,37 @@ impl DeferredTriggerQueue {
             crate::game::triggers::DeferredTrigger,
         >],
     ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
-        super::resolved_commands::apply_row_rewrites(&mut self.0, rewrites).map_err(Into::into)
+        super::resolved_commands::apply_row_rewrites(&mut self.queued, rewrites).map_err(Into::into)
+    }
+
+    /// CR 603.3b: the queued contexts from `from` on become the innermost held stage.
+    pub(crate) fn apply_hold(
+        &mut self,
+        from: usize,
+    ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
+        let queued = self.queued.len();
+        if from > queued {
+            return Err(
+                super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError::HoldPastQueue {
+                    from,
+                    queued,
+                },
+            );
+        }
+        let stage = self.queued.split_off(from);
+        self.held.push(stage);
+        Ok(())
+    }
+
+    /// CR 603.3b: the innermost held stage rejoins the queue's tail, in order.
+    pub(crate) fn apply_release(
+        &mut self,
+    ) -> Result<(), super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError> {
+        let stage = self.held.pop().ok_or(
+            super::resolved_commands::ResolvedTriggerCollectionReplayInvariantError::ReleaseWithoutHold,
+        )?;
+        self.queued.extend(stage);
+        Ok(())
     }
 }
 
@@ -3489,13 +3553,13 @@ impl std::ops::Deref for DeferredTriggerQueue {
     type Target = [crate::game::triggers::DeferredTrigger];
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.queued
     }
 }
 
 impl PartialEq<Vec<crate::game::triggers::DeferredTrigger>> for DeferredTriggerQueue {
     fn eq(&self, other: &Vec<crate::game::triggers::DeferredTrigger>) -> bool {
-        self.0 == *other
+        self.held.is_empty() && self.queued == *other
     }
 }
 
@@ -3504,7 +3568,7 @@ impl<'a> IntoIterator for &'a DeferredTriggerQueue {
     type IntoIter = std::slice::Iter<'a, crate::game::triggers::DeferredTrigger>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.queued.iter()
     }
 }
 
