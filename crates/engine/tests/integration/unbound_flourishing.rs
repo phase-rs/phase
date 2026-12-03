@@ -1060,7 +1060,7 @@ fn an_ability_announcing_x_without_the_x_symbol_is_not_copied() {
                 if krav.iter().any(|cost| matches!(
                     cost,
                     AbilityCost::Sacrifice(sacrifice)
-                        if sacrifice.requirement == SacrificeRequirement::Count { count: u32::MAX }
+                        if sacrifice.requirement == SacrificeRequirement::Variable
                 ))
         ) && costs.get(1).is_some_and(is_x_mana),
         "fixture: Lazav is Krav with its own {{X}} ability second: {costs:?}"

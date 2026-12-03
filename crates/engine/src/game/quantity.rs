@@ -7638,36 +7638,28 @@ fn resolve_ref(
         QuantityRef::AdditionalCostPaymentCountFor {
             origin,
             origin_ordinal,
-        } => ctx
-            .trigger_source
-            .as_ref()
-            .filter(|_| ctx.entering.is_none())
-            .map(|source| {
-                let payments = source.source_read(state).additional_cost_payments();
-                let count = origin_ordinal.map_or_else(
-                    || {
-                        crate::types::ability::additional_cost_instance_payment_count(
-                            &payments, *origin,
-                        )
-                    },
-                    |ordinal| {
-                        crate::types::ability::additional_cost_instance_payment_count_for_ordinal(
-                            &payments, *origin, ordinal,
-                        )
-                    },
-                );
-                u32_to_i32_saturating(count)
-            })
-            .or_else(|| {
-                state.objects.get(&ctx.self_object()).map(|object| {
-                    let count = origin_ordinal.map_or_else(
-                        || object.instance_payment_count(*origin),
-                        |ordinal| object.instance_payment_count_for_ordinal(*origin, ordinal),
-                    );
-                    u32_to_i32_saturating(count)
+            measure,
+        } => {
+            let read = |payments: &[crate::types::ability::AdditionalCostInstancePayment]| {
+                u32_to_i32_saturating(crate::types::ability::measure_additional_cost_payments(
+                    payments,
+                    *origin,
+                    *origin_ordinal,
+                    *measure,
+                ))
+            };
+            ctx.trigger_source
+                .as_ref()
+                .filter(|_| ctx.entering.is_none())
+                .map(|source| read(&source.source_read(state).additional_cost_payments()))
+                .or_else(|| {
+                    state
+                        .objects
+                        .get(&ctx.self_object())
+                        .map(|object| read(&object.additional_cost_payments))
                 })
-            })
-            .unwrap_or(0),
+                .unwrap_or(0)
+        }
         QuantityRef::ConvokedCreatureCount => ctx
             .trigger_source
             .as_ref()

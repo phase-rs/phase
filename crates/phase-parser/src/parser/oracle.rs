@@ -54,8 +54,9 @@ use super::oracle_nom::primitives::{
 use super::oracle_attraction::parse_attraction_visit_triggers;
 use super::oracle_casting::{
     additional_cost_line_text, extract_spend_only_on_x_prefix, is_cast_this_spell_only_line,
-    parse_additional_cost_line, parse_casting_restriction_line, parse_conditional_self_payment,
-    parse_spell_casting_option_line, split_additional_cost_trailing_spell_reduction,
+    parse_additional_cost_copy_trigger, parse_additional_cost_line, parse_casting_restriction_line,
+    parse_conditional_self_payment, parse_spell_casting_option_line,
+    split_additional_cost_trailing_spell_reduction, split_additional_cost_when_you_do,
 };
 use super::oracle_class::parse_class_oracle_text;
 use super::oracle_classifier::{
@@ -7159,8 +7160,42 @@ fn parse_normalized_oracle_ir(
         {
             let (cost_line, trailing_reduction) =
                 split_additional_cost_trailing_spell_reduction(cost_text, &cost_text_lower);
+            let (cost_line, trailing_trigger) =
+                split_additional_cost_when_you_do(cost_line, &cost_line.to_lowercase());
             let cost_lower = cost_line.to_lowercase();
             result.additional_cost = parse_additional_cost_line(&cost_lower, cost_line);
+            if let Some(tail) = trailing_trigger {
+                let trigger = match &mut result.additional_cost {
+                    Some(AdditionalCost::Optional {
+                        cost: AbilityCost::Sacrifice(cost),
+                        printed_additional_cost_ordinal,
+                        ..
+                    }) => {
+                        // A spell face currently exports one printed additional-cost slot.
+                        let ordinal = 0;
+                        parse_additional_cost_copy_trigger(tail, cost, ordinal).inspect(|_| {
+                            *printed_additional_cost_ordinal = Some(ordinal);
+                        })
+                    }
+                    Some(AdditionalCost::Optional { .. })
+                    | Some(AdditionalCost::Kicker { .. })
+                    | Some(AdditionalCost::Choice(_))
+                    | Some(AdditionalCost::Required(_))
+                    | None => None,
+                };
+                if let Some(trigger) = trigger {
+                    emitter.trigger_ir_at(item_line, TriggerNodeIr::from_definition(tail, trigger));
+                } else {
+                    // CR 601.2h + CR 601.2i: report the post-payment trigger
+                    // separately from the spell's resolving instructions.
+                    ctx.diagnostics.push(OracleDiagnostic::swallowed_clause(
+                        "AdditionalCostFollowUp",
+                        tail,
+                        None,
+                    ));
+                }
+            }
+
             if result.additional_cost.is_some() {
                 additional_cost_line.get_or_insert(item_line);
             }

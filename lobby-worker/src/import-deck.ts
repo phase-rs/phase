@@ -166,6 +166,7 @@ interface MoxfieldCard {
 
 interface MoxfieldEntry {
   quantity?: unknown;
+  finish?: unknown;
   card?: MoxfieldCard;
 }
 
@@ -201,12 +202,16 @@ function moxfieldBoardToCards(board: Record<string, MoxfieldEntry> | undefined):
     const name = asString(entry?.card?.name)?.trim();
     const count = typeof entry?.quantity === "number" ? entry.quantity : 0;
     if (!name || count <= 0) continue;
-    cards.push({
+    const card: ImportCard = {
       count,
       name,
       set: asString(entry?.card?.set),
       collectorNumber: asString(entry?.card?.cn),
-    });
+    };
+    if (entry.finish === "foil") {
+      card.finish = "foil";
+    }
+    cards.push(card);
   }
   return cards;
 }
@@ -326,7 +331,7 @@ function projectArchidekt(deck: ArchidektDeck): { text: string; empty: boolean }
     const bucket = classifyArchidektCard(categories, inclusion);
     if (bucket === "skip") continue;
     const finish = archidektFinish(entry.modifier);
-    if ((bucket === "main" || bucket === "sideboard") && finish) {
+    if (bucket !== "companion" && finish) {
       card.finish = finish;
     }
     sections[bucket].push(card);
