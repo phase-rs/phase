@@ -1983,7 +1983,44 @@ pub(crate) fn move_objects_returning_group(
     reqs: Vec<ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
 ) -> BatchDeliveryResult {
-    deliver_simultaneous_batch(state, reqs, Vec::new(), None, &mut None, None, None, events)
+    deliver_simultaneous_batch(
+        state,
+        reqs,
+        BatchAdmission::Ordinary,
+        Vec::new(),
+        None,
+        &mut None,
+        None,
+        None,
+        events,
+    )
+}
+
+/// CR 608.2f + CR 616.1: a single counter instruction consults its
+/// physical stack departures together, even when (for example) flashback
+/// sends one to exile and the others were announced for the graveyard.
+pub(crate) fn move_countered_population(
+    state: &mut GameState,
+    requests: Vec<ZoneMoveRequest>,
+    events: &mut Vec<GameEvent>,
+) -> BatchDeliveryResult {
+    deliver_simultaneous_batch(
+        state,
+        requests,
+        BatchAdmission::CounteredSpells,
+        Vec::new(),
+        None,
+        &mut None,
+        None,
+        None,
+        events,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchAdmission {
+    Ordinary,
+    CounteredSpells,
 }
 
 /// CR 603.10a + CR 616.1: As [`move_objects_simultaneously`], but runs a typed
@@ -2109,6 +2146,7 @@ fn move_arranged_batch_then(
     match deliver_simultaneous_batch(
         state,
         reqs,
+        BatchAdmission::Ordinary,
         arrangements,
         library_reorder,
         &mut completion,
@@ -2135,6 +2173,7 @@ fn move_arranged_batch_then(
 fn deliver_simultaneous_batch(
     state: &mut GameState,
     mut reqs: Vec<ZoneMoveRequest>,
+    admission: BatchAdmission,
     arrangements: Vec<StagedLibraryArrangement>,
     library_reorder: Option<crate::types::game_state::LibraryReorderOperation>,
     completion: &mut Option<BatchCompletion>,
@@ -2156,7 +2195,8 @@ fn deliver_simultaneous_batch(
         .map_or(arrangements.as_slice(), |link| {
             link.inherited_arrangements.as_slice()
         });
-    let staged_entry = if staged_batch_admission(state, &reqs)
+    let staged_entry = if (admission == BatchAdmission::CounteredSpells
+        || staged_batch_admission(state, &reqs))
         && (!delegated || component_family)
         && (!component_family
             || component_arrangement_admission(
@@ -2185,6 +2225,11 @@ fn deliver_simultaneous_batch(
             lead_with_merge_survivor(&mut reqs, departure.object_id);
         }
         let mut staged = new_staged_batch(state, &reqs, arrangements);
+        if admission == BatchAdmission::CounteredSpells {
+            for member in &mut staged.members {
+                member.expected_origin = Some(Zone::Stack);
+            }
+        }
         if let Some(departure) = merged_departure {
             for member in &mut staged.members {
                 member.merged_departure = Some(departure);

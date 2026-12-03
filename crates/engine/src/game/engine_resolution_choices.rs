@@ -13107,8 +13107,10 @@ pub(crate) fn run_batch_completion(
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
         BatchCompletion::CounterDelivery {
-            victim, population, ..
-        } => effects::counter::resume_counter_delivery(state, victim, *population, events),
+            victims,
+            population,
+            ..
+        } => effects::counter::resume_counter_delivery(state, victims, *population, events),
         BatchCompletion::DestroyPopulationSettled {
             ability,
             settled_destroyed,

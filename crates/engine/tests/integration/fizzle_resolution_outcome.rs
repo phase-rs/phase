@@ -1815,9 +1815,32 @@ fn pass_to_caster(r: &mut GameRunner, seat: engine::types::player::PlayerId) {
     );
 }
 
+fn countered_by(events: &[GameEvent], source: ObjectId) -> Vec<ObjectId> {
+    let mut ids: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::SpellCountered {
+                object_id,
+                countered_by,
+                ..
+            } if *countered_by == source => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
 fn assert_counter_population_rejects_crossed_state(state: &GameState) {
     let saved = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
-    for field in ["group_id", "victim", "remaining", "announcement"] {
+    assert!(restore(saved.clone()).is_ok());
+    for field in [
+        "group_id",
+        "victim",
+        "duplicate",
+        "announcement",
+        "unrelated",
+    ] {
         let mut corrupt = saved.clone();
         let batch = corrupt["state"]["resolution_frames"]["frames"]
             .as_array_mut()
@@ -1825,30 +1848,36 @@ fn assert_counter_population_rejects_crossed_state(state: &GameState) {
             .iter_mut()
             .map(|frame| &mut frame["data"])
             .find(|data| data["completion"].get("CounterDelivery").is_some())
-            .expect("the live batch owns the counter population");
+            .expect("the live batch owns the whole canceled population");
         let counter = &mut batch["completion"]["CounterDelivery"];
-        let current = counter["victim"]["identity"].clone();
+        assert_eq!(counter["victims"].as_array().unwrap().len(), 2);
+        let current = counter["victims"][0]["spell"]["identity"].clone();
         assert!(current["object_id"].is_number() && current["incarnation"].is_number());
         match field {
             "group_id" => {
                 counter["group_id"] = serde_json::json!(counter["group_id"].as_u64().unwrap() + 1)
             }
             "victim" => {
-                counter["victim"]["identity"]["incarnation"] =
+                counter["victims"][0]["spell"]["identity"]["incarnation"] =
                     serde_json::json!(current["incarnation"].as_u64().unwrap() + 1)
+            }
+            "duplicate" => counter["victims"][1]["spell"]["identity"] = current,
+            "unrelated" => {
+                let source = counter["population"]["source_id"].clone();
+                let canceled = counter["population"]["countered"].as_array_mut().unwrap();
+                let mut extra = canceled[0].clone();
+                extra[0] = source;
+                canceled.push(extra);
             }
             "announcement" => {
                 let announced = batch["logical_zone_change_group"]["announced_members"]
                     .as_array_mut()
                     .unwrap();
-                assert_eq!(announced.as_slice(), std::slice::from_ref(&current));
-                announced[0]["incarnation"] =
+                assert_eq!(announced.len(), 2);
+                let pin = announced.iter_mut().find(|pin| **pin == current).unwrap();
+                pin["incarnation"] =
                     serde_json::json!(current["incarnation"].as_u64().unwrap() + 1);
             }
-            "remaining" => counter["population"]["remaining"]
-                .as_array_mut()
-                .unwrap()
-                .push(serde_json::json!({"Spell": current})),
             _ => unreachable!(),
         }
         assert!(
@@ -1858,16 +1887,21 @@ fn assert_counter_population_rejects_crossed_state(state: &GameState) {
     }
 }
 
-/// CR 701.6a + CR 800.4a: Swift Silence counts a spell already countered
-/// when its owner leaves, but cannot counter an unprocessed spell that left.
+/// CR 701.6a + CR 800.4a: a later departure cannot erase either cancellation;
+/// its already resolving spell finishes (CR 608.2m), but a departed player cannot draw.
 #[test]
 fn swift_silence_retains_its_countered_population_across_choices_and_departure() {
     let p2 = PlayerId(2);
-    for departing in [None, Some(P1), Some(P0)] {
+    for departing in [None, Some(P1), Some(P0), Some(p2)] {
         let mut s = GameScenario::new_n_player(3, 42);
         s.at_phase(Phase::PreCombatMain);
         for _ in 0..2 {
-            s.add_real_card(p2, "Rest in Peace", Zone::Battlefield, db());
+            s.add_real_card(
+                if departing == Some(p2) { P0 } else { p2 },
+                "Rest in Peace",
+                Zone::Battlefield,
+                db(),
+            );
             s.add_real_card(p2, "Island", Zone::Library, db());
         }
         let first = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
@@ -1931,10 +1965,13 @@ fn swift_silence_retains_its_countered_population_across_choices_and_departure()
                 ..
             }
         ));
-        assert!(prefix.iter().any(|e| matches!(e, GameEvent::SpellCountered{object_id,countered_by,..} if *object_id == first && *countered_by == silence)));
-        assert!(reports(&prefix, first).is_empty());
-        assert_eq!(r.state().objects[&first].zone, Zone::Stack);
-        assert!(r.state().stack.iter().any(|e| e.id == second));
+        assert_eq!(countered_by(&prefix, silence), [first, second]);
+        assert!(r.state().stack.iter().any(|entry| entry.id == protected));
+        for victim in [first, second] {
+            assert!(!r.state().stack.iter().any(|entry| entry.id == victim));
+            assert!(reports(&prefix, victim).is_empty());
+            assert_eq!(r.state().objects[&victim].zone, Zone::Stack);
+        }
         let saved = checked_state(r.state());
         if departing.is_none() {
             assert_counter_population_rejects_crossed_state(r.state());
@@ -1976,7 +2013,10 @@ fn swift_silence_retains_its_countered_population_across_choices_and_departure()
                 );
             }
             assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
-            assert!(r.state().stack.iter().any(|e| e.id == protected));
+            assert_eq!(
+                r.state().stack.iter().any(|e| e.id == protected),
+                departing != Some(p2)
+            );
             events
         };
         let live = finish(&mut r);
@@ -1986,45 +2026,26 @@ fn swift_silence_retains_its_countered_population_across_choices_and_departure()
         assert_eq!(resumed, live);
         assert_eq!(r.state(), &end);
         prefix.extend(resumed);
-        let cancellations: Vec<_> = prefix
-            .iter()
-            .filter_map(|e| match e {
-                GameEvent::SpellCountered {
-                    object_id,
-                    countered_by,
-                    ..
-                } if *countered_by == silence => Some(*object_id),
-                _ => None,
-            })
-            .collect();
-        let expected = if departing == Some(P1) {
-            vec![first]
-        } else {
-            vec![first, second]
-        };
-        assert_eq!(cancellations, expected);
-        if departing == Some(P0) {
-            assert_eq!(reports(&prefix, first), [Countered]);
-            let exits: Vec<_> = prefix
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: Some(Zone::Stack),
-                        record,
-                        ..
-                    } if *object_id == first => Some(record.departure),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(exits, [engine::types::game_state::ZoneDeparture::LeftGame]);
-        } else {
-            exit_then_report(&prefix, first, Zone::Exile, Countered);
-        }
-        if departing == Some(P1) {
-            assert!(reports(&prefix, second).is_empty());
-        } else {
-            exit_then_report(&prefix, second, Zone::Exile, Countered);
+        assert_eq!(countered_by(&prefix, silence), [first, second]);
+        for (seat, victim) in [(P0, first), (P1, second)] {
+            if departing == Some(seat) {
+                assert_eq!(reports(&prefix, victim), [Countered]);
+                let exits: Vec<_> = prefix
+                    .iter()
+                    .filter_map(|event| match event {
+                        GameEvent::ZoneChanged {
+                            object_id,
+                            from: Some(Zone::Stack),
+                            record,
+                            ..
+                        } if *object_id == victim => Some(record.departure),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(exits, [engine::types::game_state::ZoneDeparture::LeftGame]);
+            } else {
+                exit_then_report(&prefix, victim, Zone::Exile, Countered);
+            }
         }
         assert!(reports(&prefix, protected).is_empty());
         let draws: Vec<_> = prefix
@@ -2034,9 +2055,35 @@ fn swift_silence_retains_its_countered_population_across_choices_and_departure()
                 matches!(e, GameEvent::CardDrawn {player_id,..} if *player_id == p2).then_some(i)
             })
             .collect();
-        assert_eq!(draws.len(), expected.len());
-        assert!(reports(&prefix[..=*draws.last().unwrap()], silence).is_empty());
-        exit_then_report(&prefix, silence, Zone::Exile, Resolved);
+        if departing == Some(p2) {
+            assert!(draws.is_empty());
+            let exits: Vec<_> = prefix
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Stack),
+                        record,
+                        ..
+                    } if *object_id == silence => Some(record.departure),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(exits, [engine::types::game_state::ZoneDeparture::LeftGame]);
+            assert_eq!(reports(&prefix, silence), [Resolved]);
+            let published = prefix.iter().position(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == silence)).unwrap();
+            for victim in [first, second] {
+                assert_eq!(
+                    reports(&prefix[..published], victim),
+                    [Countered],
+                    "the resolving spell finishes its remaining possible work"
+                );
+            }
+        } else {
+            assert_eq!(draws.len(), 2);
+            assert!(reports(&prefix[..=*draws.last().unwrap()], silence).is_empty());
+            exit_then_report(&prefix, silence, Zone::Exile, Resolved);
+        }
     }
 }
 
@@ -3377,4 +3424,201 @@ fn quandary_replacement_still_accepts_payment_after_an_unrelated_concession() {
 #[test]
 fn quandary_replacement_accepts_payment_without_a_concession() {
     quandary_concession_during_discard(None);
+}
+
+fn answer_counter_move(r: &mut GameRunner, chooser: PlayerId, member: ObjectId) -> Vec<GameEvent> {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::ReplacementChoice {player, candidate_count:2, ..} if player == chooser)
+    );
+    assert!(matches!(
+        &r.state().pending_replacement.as_ref().unwrap().proposed,
+        engine::types::proposed_event::ProposedEvent::ZoneChange {object_id,from:Zone::Stack,to:Zone::Graveyard,..} if *object_id == member
+    ));
+    let before = checked_state(r.state());
+    let live = r
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap()
+        .events;
+    let end = r.state().clone();
+    *r.state_mut() = before;
+    assert_eq!(
+        r.act(GameAction::ChooseReplacement { index: 0 })
+            .unwrap()
+            .events,
+        live
+    );
+    assert_eq!(r.state(), &end);
+    live
+}
+
+/// CR 101.4 + CR 608.2f + CR 616.1: replacement choices are made in seat order,
+/// even when stack order differs or another victim's destination is already exile.
+#[test]
+fn swift_silence_offers_replacements_in_apnap_after_first_replacement() {
+    let p2 = PlayerId(2);
+    let p3 = PlayerId(3);
+    for mixed in [false, true] {
+        let mut s = GameScenario::new_n_player(4, 42);
+        s.at_phase(Phase::PreCombatMain);
+        // Leyline leaves its controller's graveyard alone, so P3 can flash back
+        // Think Twice while both replacement effects are on the battlefield.
+        let replacement = if mixed {
+            "Leyline of the Void"
+        } else {
+            "Rest in Peace"
+        };
+        for _ in 0..2 {
+            s.add_real_card(p3, replacement, Zone::Battlefield, db());
+        }
+        for _ in 0..4 {
+            s.add_real_card(p3, "Island", Zone::Library, db());
+        }
+        let bolts =
+            [P0, p2, P1].map(|caster| s.add_real_card(caster, "Lightning Bolt", Zone::Hand, db()));
+        let flashback = mixed.then(|| s.add_real_card(p3, "Think Twice", Zone::Graveyard, db()));
+        let silence = s.add_real_card(p3, "Swift Silence", Zone::Hand, db());
+        for player in [P0, P1, p2] {
+            s.with_mana_pool(player, mana(1, ManaType::Red));
+        }
+        let mut pool = mana(7, ManaType::Blue);
+        pool.extend(mana(1, ManaType::White));
+        s.with_mana_pool(p3, pool);
+        let mut r = s.build();
+        assert_eq!(r.state().active_player, P0);
+        for (player, bolt) in [P0, p2, P1].into_iter().zip(bolts) {
+            pass_to_caster(&mut r, player);
+            r.cast(bolt).target_player(p3).commit();
+        }
+        pass_to_caster(&mut r, p3);
+        if let Some(card) = flashback {
+            r.cast(card)
+                .casting_variant(CastingVariant::Flashback)
+                .commit();
+        }
+        r.cast(silence).commit();
+        let victims: Vec<_> = bolts.into_iter().chain(flashback).collect();
+        let mut expected_stack = victims.clone();
+        expected_stack.push(silence);
+        assert_eq!(
+            r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+            expected_stack
+        );
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert_eq!(countered_by(&events, silence), victims);
+        for (index, (seat, member)) in [(P0, bolts[0]), (P1, bolts[2]), (p2, bolts[1])]
+            .into_iter()
+            .enumerate()
+        {
+            for victim in &victims {
+                assert!(!r.state().stack.iter().any(|entry| entry.id == *victim));
+                assert_eq!(
+                    r.state().objects[victim].zone,
+                    Zone::Stack,
+                    "no delivery ahead of choice {index}"
+                );
+                assert!(reports(&events, *victim).is_empty());
+            }
+            assert!(!events.iter().any(
+                |event| matches!(event,GameEvent::CardDrawn {player_id,..} if *player_id==p3)
+            ));
+            events.extend(answer_counter_move(&mut r, seat, member));
+        }
+        if !mixed {
+            assert!(reports(&events, silence).is_empty());
+            events.extend(answer_counter_move(&mut r, p3, silence));
+        }
+        assert_eq!(countered_by(&events, silence), victims);
+        for victim in &victims {
+            exit_then_report(&events, *victim, Zone::Exile, Countered);
+        }
+        let draws: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, event)| {
+                matches!(event,GameEvent::CardDrawn {player_id,..} if *player_id==p3).then_some(pos)
+            })
+            .collect();
+        assert_eq!(draws.len(), victims.len());
+        for victim in victims {
+            assert_eq!(reports(&events[..draws[0]], victim), [Countered]);
+        }
+        assert!(reports(&events[..=*draws.last().unwrap()], silence).is_empty());
+        exit_then_report(
+            &events,
+            silence,
+            if mixed { Zone::Graveyard } else { Zone::Exile },
+            Resolved,
+        );
+        assert!(r.state().stack.is_empty());
+    }
+}
+
+/// CR 101.4c: the affected player chooses which of their replacement
+/// decisions to make first. Both victims end in exile on this board.
+#[test]
+fn swift_silence_lets_one_player_choose_which_replacement_to_answer_first() {
+    for reverse in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+            s.add_real_card(P1, "Island", Zone::Library, db());
+        }
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        let shock = s.add_real_card(P0, "Shock", Zone::Hand, db());
+        let silence = s.add_real_card(P1, "Swift Silence", Zone::Hand, db());
+        s.with_mana_pool(P0, mana(2, ManaType::Red));
+        let mut pool = mana(4, ManaType::Blue);
+        pool.extend(mana(1, ManaType::White));
+        s.with_mana_pool(P1, pool);
+        let mut r = s.build();
+        r.cast(bolt).target_player(P1).commit();
+        r.cast(shock).target_player(P1).commit();
+        pass_to_caster(&mut r, P1);
+        r.cast(silence).commit();
+        let mut events = r.act(GameAction::PassPriority).unwrap().events;
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        assert_eq!(countered_by(&events, silence), [bolt, shock]);
+        let WaitingFor::ReplacementDecisionOrder {
+            player: P0,
+            objects,
+        } = &r.state().waiting_for
+        else {
+            panic!(
+                "expected P0 to choose which card to discuss first, got {:?}",
+                r.state().waiting_for
+            );
+        };
+        let mut offered = objects.clone();
+        offered.sort();
+        assert_eq!(offered, [bolt, shock]);
+        let order = if reverse {
+            [shock, bolt]
+        } else {
+            [bolt, shock]
+        };
+        let before = checked_state(r.state());
+        let choose = GameAction::SelectCards {
+            cards: vec![order[0]],
+        };
+        let selected = r.act(choose.clone()).unwrap().events;
+        let end = r.state().clone();
+        *r.state_mut() = before;
+        assert_eq!(r.act(choose).unwrap().events, selected);
+        assert_eq!(r.state(), &end);
+        events.extend(selected);
+        for member in order {
+            assert!(reports(&events, bolt).is_empty() && reports(&events, shock).is_empty());
+            events.extend(answer_counter_move(&mut r, P0, member));
+        }
+        events.extend(answer_counter_move(&mut r, P1, silence));
+        for member in order {
+            exit_then_report(&events, member, Zone::Exile, Countered);
+        }
+        exit_then_report(&events, silence, Zone::Exile, Resolved);
+        assert_eq!(countered_by(&events, silence), [bolt, shock]);
+    }
 }

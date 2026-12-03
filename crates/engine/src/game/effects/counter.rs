@@ -12,8 +12,8 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BatchCompletion, CastingVariant, CounterPopulation, CounterStackTarget, GameState, StackEntry,
-    StackEntryKind,
+    BatchCompletion, CastingVariant, CounterPopulation, CounterSpellDelivery, GameState,
+    StackEntry, StackEntryKind,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::statics::StaticMode;
@@ -66,30 +66,27 @@ pub fn resolve(
 
     // CR 614.1a: an exile rider only names cards countered by this instruction.
     state.exile_rider_countered_ids.clear();
-    let targets = countered_targets(state, ability);
-    debug_assert!(targets.len() <= 1, "mass counter uses CounterAll");
-    let referent = targets.iter().find_map(|target| match target {
-        TargetRef::Object(id) => Some(*id),
-        _ => None,
-    });
-    let mut population = CounterPopulation::new(state, ability);
-    if let Some(id) = referent {
-        if let Some(target) = countered_stack_index(state, ability, id)
-            .and_then(|index| CounterStackTarget::capture(state, &state.stack[index]))
-        {
-            population.remaining.push_back(target);
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let targets = countered_targets(state, ability)
+        .into_iter()
+        .filter_map(|target| {
+            let TargetRef::Object(referent) = target else {
+                return None;
+            };
+            let index = countered_stack_index(state, ability, referent)?;
+            let entry = &state.stack[index];
+            seen.insert(entry.id).then_some(())?;
+            admit_counter(state, ability, entry, referent)
+        })
+        .collect();
     let mut countered_ability_source = None;
     if matches!(
         drive_counters(
             state,
-            population,
-            Some(ability),
-            referent,
-            false,
+            ability,
+            targets,
             &mut countered_ability_source,
-            events
+            events,
         ),
         BatchMoveResult::NeedsChoice
     ) {
@@ -293,10 +290,10 @@ pub fn resolve_all(
         _ => TargetFilter::None,
     };
 
-    // CR 405.2: freeze the bottom-first population. A pause does not admit a
-    // spell cast later using a previously selected card's storage ID.
-    let mut population = CounterPopulation::new(state, ability);
-    population.remaining = state
+    // CR 608.2f: decide which entries the instruction affects in the common
+    // pre-action state. Stack order identifies members; it does not determine
+    // which affected player gets a replacement choice first.
+    let targets = state
         .stack
         .iter()
         .filter(|entry| {
@@ -308,61 +305,82 @@ pub fn resolve_all(
                 ability.source_id,
             )
         })
-        .filter_map(|entry| CounterStackTarget::capture(state, entry))
+        .filter_map(|entry| admit_counter(state, ability, entry, entry.id))
         .collect();
-    drive_counters(state, population, None, None, false, &mut None, events);
+    drive_counters(state, ability, targets, &mut None, events);
     Ok(())
 }
 
-impl CounterStackTarget {
-    fn capture(state: &GameState, entry: &StackEntry) -> Option<Self> {
-        match entry.kind {
-            StackEntryKind::Spell { .. } => state
-                .objects
-                .get(&entry.id)
-                .map(ObjectIncarnationRef::from_object)
-                .map(Self::Spell),
-            _ => Some(Self::Ability(entry.id)),
-        }
-    }
+struct AdmittedCounter {
+    entry: ObjectId,
+    referent: ObjectId,
+    spell: Option<AdmittedSpell>,
 }
 
-impl CounterPopulation {
-    fn new(state: &GameState, ability: &ResolvedAbility) -> Self {
-        Self {
-            source_id: ability.source_id,
-            controller: ability.controller,
-            parent_entry: state.resolving_stack_entry.as_ref().map(|entry| entry.id),
-            kind: EffectKind::from(&ability.effect),
-            track_result: super::resolution_next_needs_tracked_set(state, ability),
-            remaining: Default::default(),
-            countered: Vec::new(),
-        }
-    }
+struct AdmittedSpell {
+    identity: ObjectIncarnationRef,
+    request: ZoneMoveRequest,
+    casting_variant: CastingVariant,
+    cause: Option<crate::types::ability::ThisWayCause>,
 }
 
-/// CR 701.6a + CR 608.2c: remove each admitted victim once and settle its
-/// own move before advancing. The ordinary instruction chain owns later effects.
+fn admit_counter(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    entry: &StackEntry,
+    referent: ObjectId,
+) -> Option<AdmittedCounter> {
+    // CR 101.2: a counter prohibition is checked before any of the other
+    // entries affected by this instruction are removed.
+    if spell_cant_be_countered(state, referent) {
+        return None;
+    }
+    let spell = if let StackEntryKind::Spell {
+        casting_variant, ..
+    } = entry.kind
+    {
+        let identity = ObjectIncarnationRef::from_object(state.objects.get(&entry.id)?);
+        let (request, cause) = counter_destination(state, ability, entry.id, casting_variant);
+        Some(AdmittedSpell {
+            identity,
+            request,
+            casting_variant,
+            cause,
+        })
+    } else {
+        None
+    };
+    Some(AdmittedCounter {
+        entry: entry.id,
+        referent,
+        spell,
+    })
+}
+
+/// CR 701.6a + CR 608.2f: cancel the entire admitted population as one action.
+/// Its physical cards are a single batch, including cards with different destinations.
 fn drive_counters(
     state: &mut GameState,
-    mut population: CounterPopulation,
-    single: Option<&ResolvedAbility>,
-    referent: Option<ObjectId>,
-    resumed: bool,
+    ability: &ResolvedAbility,
+    targets: Vec<AdmittedCounter>,
     countered_ability_source: &mut Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
-    while let Some(target) = population.remaining.pop_front() {
-        let id = target.id();
-        let cancellation_id = referent.unwrap_or(id);
-        if spell_cant_be_countered(state, cancellation_id) {
-            continue;
-        }
-        let Some(index) = state.stack.iter().position(|entry| {
-            entry.id == id && CounterStackTarget::capture(state, entry) == Some(target)
-        }) else {
-            continue;
-        };
+    let mut population = CounterPopulation {
+        source_id: ability.source_id,
+        parent_entry: state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+        kind: EffectKind::from(&ability.effect),
+        track_result: super::resolution_next_needs_tracked_set(state, ability),
+        countered: Vec::with_capacity(targets.len()),
+    };
+    let mut victims = Vec::new();
+    let mut requests = Vec::new();
+    for target in targets {
+        let index = state
+            .stack
+            .iter()
+            .position(|entry| entry.id == target.entry)
+            .expect("admitted stack entry must remain until its simultaneous cancellation");
         let removed = stack::remove_nonresolving_stack_entry_at(
             state,
             index,
@@ -370,63 +388,61 @@ fn drive_counters(
         )
         .expect("matched entry is on the stack");
         events.push(GameEvent::SpellCountered {
-            object_id: cancellation_id,
-            countered_by: population.source_id,
-            countered_by_controller: population.controller,
+            object_id: target.referent,
+            countered_by: ability.source_id,
+            countered_by_controller: ability.controller,
         });
-        match target {
-            CounterStackTarget::Ability(_) => {
-                *countered_ability_source = Some(removed.entry.source_id);
-                population.countered.push((cancellation_id, None));
-                stack::report_countered_ability(removed, events);
+        if let Some(spell) = target.spell {
+            if spell.cause.is_some() {
+                state.exile_rider_countered_ids.push(target.entry);
             }
-            CounterStackTarget::Spell(identity) => {
-                let StackEntryKind::Spell {
-                    casting_variant, ..
-                } = removed.entry.kind
-                else {
-                    unreachable!("spell was admitted by incarnation")
-                };
-                let victim = CounteredSpell::from_removed(removed, identity);
-                let request =
-                    counter_destination(state, single, population.source_id, id, casting_variant);
-                let destination = request.to;
-                let cause = single
-                    .filter(|_| state.exile_rider_countered_ids.contains(&id))
-                    .map(|_| crate::types::ability::ThisWayCause::Exiled);
-                population.countered.push((cancellation_id, cause));
-                let batch_depth = state.resolution_stack.capture_child_boundary();
-                match zone_pipeline::move_objects_returning_group(state, vec![request], events) {
-                    BatchDeliveryResult::Done(_) => victim.finish_delivery(events),
-                    BatchDeliveryResult::NeedsChoice(parked) => {
-                        if !resumed {
-                            // CR 608.2c: any following instruction must wait below the
-                            // entire victim delivery, including its replacement children.
-                            state.staged_population_parent =
-                                Some(crate::types::game_state::StagedPopulationParent {
-                                    group: parked.0.group(),
-                                    batch_depth,
-                                });
-                        }
-                        let completion = BatchCompletion::CounterDelivery {
-                            group_id: parked.0.group(),
-                            victim,
-                            destination,
-                            population: Box::new(population),
-                        };
-                        zone_pipeline::defer_completion_on_paused_move(
-                            state,
-                            PausedMoveOwner::Batch(parked),
-                            completion,
-                        );
-                        return BatchMoveResult::NeedsChoice;
-                    }
-                }
+            if spell.casting_variant.restores_front_face_after_stack_exit() {
+                super::super::stack::restore_alternative_spell_face_before_zone_delivery(
+                    state,
+                    target.entry,
+                    spell.casting_variant,
+                );
             }
+            victims.push(CounterSpellDelivery {
+                spell: CounteredSpell::from_removed(removed, spell.identity),
+                destination: spell.request.to,
+            });
+            requests.push(spell.request);
+            population.countered.push((target.referent, spell.cause));
+        } else {
+            *countered_ability_source = Some(removed.entry.source_id);
+            population.countered.push((target.referent, None));
+            stack::report_countered_ability(removed, events);
         }
     }
-    if resumed && population.track_result {
-        super::publish_tracked_set_with_causes(state, population.countered);
+    if !requests.is_empty() {
+        let batch_depth = state.resolution_stack.capture_child_boundary();
+        let result = if population.countered.len() > 1 {
+            zone_pipeline::move_countered_population(state, requests, events)
+        } else {
+            zone_pipeline::move_objects_returning_group(state, requests, events)
+        };
+        if let BatchDeliveryResult::NeedsChoice(parked) = result {
+            state.staged_population_parent =
+                Some(crate::types::game_state::StagedPopulationParent {
+                    group: parked.0.group(),
+                    batch_depth,
+                });
+            let completion = BatchCompletion::CounterDelivery {
+                group_id: parked.0.group(),
+                victims,
+                population: Box::new(population),
+            };
+            zone_pipeline::defer_completion_on_paused_move(
+                state,
+                PausedMoveOwner::Batch(parked),
+                completion,
+            );
+            return BatchMoveResult::NeedsChoice;
+        }
+    }
+    for victim in victims {
+        victim.spell.finish_delivery(events);
     }
     events.push(GameEvent::EffectResolved {
         kind: population.kind,
@@ -438,41 +454,48 @@ fn drive_counters(
 
 pub(crate) fn resume_counter_delivery(
     state: &mut GameState,
-    victim: CounteredSpell,
+    victims: Vec<CounterSpellDelivery>,
     population: CounterPopulation,
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
-    victim.finish_delivery(events);
-    // CR 800.4a: a settled victim was already countered; a departed
-    // controller cannot carry out further instructions of a vanished effect.
-    if state.game_end.is_some() || state.eliminated_players.contains(&population.controller) {
-        return BatchMoveResult::Done;
+    for victim in victims {
+        victim.spell.finish_delivery(events);
     }
-    drive_counters(state, population, None, None, true, &mut None, events)
+    // CR 608.2m: the counter instruction already began resolving. Hand
+    // back what it actually countered even if its controller has left; the
+    // remaining instructions determine which of their actions are possible.
+    if state.game_end.is_none() {
+        if population.track_result {
+            super::publish_tracked_set_with_causes(state, population.countered);
+        }
+        events.push(GameEvent::EffectResolved {
+            kind: population.kind,
+            source_id: population.source_id,
+            subject: None,
+        });
+    }
+    BatchMoveResult::Done
 }
 
 fn counter_destination(
-    state: &mut GameState,
-    ability: Option<&ResolvedAbility>,
-    source_id: ObjectId,
+    state: &GameState,
+    ability: &ResolvedAbility,
     obj_id: ObjectId,
     casting_variant: CastingVariant,
-) -> ZoneMoveRequest {
+) -> (ZoneMoveRequest, Option<crate::types::ability::ThisWayCause>) {
     let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile();
-    let countered_spell_zone = ability.and_then(|ability| match &ability.effect {
+    let countered_spell_zone = match &ability.effect {
         Effect::Counter {
             countered_spell_zone,
             ..
         } => countered_spell_zone.as_ref(),
         _ => None,
-    });
-    let exile_rider = ability
+    };
+    let exile_rider = matches!(&ability.effect, Effect::Counter { .. })
+        .then_some(ability)
         .and_then(|ability| ability.sub_ability.as_deref())
         .filter(|sub| super::cast_from_zone::graveyard_exile_rider_applies_to(state, sub, obj_id));
     let exile_instead_of_graveyard_on_counter = exile_rider.is_some();
-    if exile_instead_of_graveyard_on_counter {
-        state.exile_rider_countered_ids.push(obj_id);
-    }
     // CR 122.1 + CR 614.1a: the counters the applying rider puts
     // on the card it exiles (Delay: "exile it with three time
     // counters on it", issue #8795) travel with the move, so the
@@ -509,14 +532,7 @@ fn counter_destination(
             None => Zone::Graveyard,
         }
     };
-    if casting_variant.restores_front_face_after_stack_exit() {
-        super::super::stack::restore_alternative_spell_face_before_zone_delivery(
-            state,
-            obj_id,
-            casting_variant,
-        );
-    }
-    let mut req = ZoneMoveRequest::effect(obj_id, dest, source_id);
+    let mut req = ZoneMoveRequest::effect(obj_id, dest, ability.source_id);
     if !rider_entry_counters.is_empty() {
         req = req.with_counters(rider_entry_counters);
     }
@@ -526,7 +542,11 @@ fn counter_destination(
         // rather than shuffling in.
         req = req.at_library_position(position);
     }
-    req
+    (
+        req,
+        exile_instead_of_graveyard_on_counter
+            .then_some(crate::types::ability::ThisWayCause::Exiled),
+    )
 }
 
 /// CR 611.2: Register a transient continuous effect for a counter's
@@ -730,6 +750,52 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::SpellCountered { .. })));
+    }
+
+    // Double Negative reads “Counter up to two target spells.” Its optional
+    // two-target announcement is not yet admitted by the parser. This checks
+    // the resolver's already-bound target list without claiming cast coverage.
+    #[test]
+    fn targeted_counter_settles_every_bound_spell_once() {
+        let mut state = GameState::new_two_player(42);
+        let mut targets = Vec::new();
+        for name in ["Lightning Bolt", "Shock"] {
+            let id = create_object(&mut state, CardId(1), PlayerId(1), name.into(), Zone::Stack);
+            state.stack.push_back(StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(1),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: None,
+                    casting_variant: CastingVariant::Normal,
+                    actual_mana_spent: 0,
+                },
+            });
+            targets.push(id);
+        }
+        let ability = ResolvedAbility::new(
+            Effect::Counter {
+                target: TargetFilter::StackSpell,
+                source_rider: None,
+                countered_spell_zone: None,
+            },
+            targets.iter().copied().map(TargetRef::Object).collect(),
+            ObjectId(100),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        for id in targets {
+            assert!(state.players[1].graveyard.contains(&id));
+            assert_eq!(
+                events.iter().filter(|event| matches!(event,
+                    GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Countered }
+                        if *object_id == id)).count(),
+                1
+            );
+        }
     }
 
     #[test]

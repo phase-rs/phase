@@ -32901,8 +32901,8 @@ fn resolve_chain_body(
     //     creatures" after a mass counter instruction means the permanents that
     //     actually received counters.
     // CR 608.2c: a counter which parked on its victim's move owns its
-    // whole result until the frozen population is exhausted. Its first action
-    // may already contain a cancellation, but that is only a prefix.
+    // whole result until all physical deliveries have settled. Its first action
+    // already contains the cancellations, but the result is not yet due.
     let counter_result_pending = matches!(
         ability.effect,
         Effect::Counter { .. } | Effect::CounterAll { .. }

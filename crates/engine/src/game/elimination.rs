@@ -2911,24 +2911,31 @@ fn exile_owned_objects_on_player_left_game(
     // CR 800.4a + CR 701.6a: cancellation removes the stack entry before
     // the physical spell moves. The batch owns that original object while
     // its destination is undecided; it still leaves with its owner.
-    let countered_spells = state.resolution_stack.iter().filter_map(|frame| {
-        let crate::types::resolution::ResolutionFrame::BatchDelivery(batch) = frame else {
-            return None;
-        };
-        let crate::types::game_state::BatchCompletion::CounterDelivery { victim, .. } =
-            batch.completion.as_ref()?
-        else {
-            return None;
-        };
-        let pin = victim.identity();
-        state
-            .objects
-            .get(&pin.object_id)
-            .filter(|object| {
-                object.zone == Zone::Stack && ObjectIncarnationRef::from_object(object) == pin
-            })
-            .map(|object| object.id)
-    });
+    let countered_spells = state
+        .resolution_stack
+        .iter()
+        .filter_map(|frame| {
+            let crate::types::resolution::ResolutionFrame::BatchDelivery(batch) = frame else {
+                return None;
+            };
+            let crate::types::game_state::BatchCompletion::CounterDelivery { victims, .. } =
+                batch.completion.as_ref()?
+            else {
+                return None;
+            };
+            Some(victims)
+        })
+        .flatten()
+        .filter_map(|victim| {
+            let pin = victim.spell.identity();
+            state
+                .objects
+                .get(&pin.object_id)
+                .filter(|object| {
+                    object.zone == Zone::Stack && ObjectIncarnationRef::from_object(object) == pin
+                })
+                .map(|object| object.id)
+        });
     let mut to_exile: Vec<_> = state
         .battlefield
         .iter()

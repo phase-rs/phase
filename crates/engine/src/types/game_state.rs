@@ -9493,21 +9493,21 @@ impl PendingBatchDeliveries {
     fn validate_counter_delivery(&self) -> Result<(), String> {
         let Some(BatchCompletion::CounterDelivery {
             group_id,
-            victim,
-            destination,
+            victims,
             population,
         }) = &self.completion
         else {
             return Ok(());
         };
-        let pin = victim.identity();
         if *group_id != self.logical_zone_change_group.logical_group_id
-            || self.logical_zone_change_group.announced_members() != [pin]
-            || self.remaining.iter().any(|id| *id != pin.object_id)
-            || !matches!(
-                destination,
-                Zone::Graveyard | Zone::Exile | Zone::Hand | Zone::Library
-            )
+            || victims.is_empty()
+            || self.destination != victims[0].destination
+            || !self
+                .logical_zone_change_group
+                .announced_members()
+                .iter()
+                .copied()
+                .eq(victims.iter().map(|victim| victim.spell.identity()))
             || !matches!(
                 population.kind,
                 EffectKind::Counter | EffectKind::CounterAll
@@ -9515,44 +9515,52 @@ impl PendingBatchDeliveries {
         {
             return Err("counter delivery has an incompatible logical owner".into());
         }
-        if matches!(population.kind, EffectKind::Counter)
-            && (!population.remaining.is_empty() || population.countered.len() != 1)
-        {
-            return Err("single counter owns more than one victim".into());
+        let mut canceled = HashSet::new();
+        if !population.countered.iter().all(|(id, cause)| {
+            id.0 != 0 && matches!(cause, None | Some(ThisWayCause::Exiled)) && canceled.insert(*id)
+        }) {
+            return Err("counter population repeats or omits a selected entry identity".into());
         }
-        if !population
-            .countered
-            .last()
-            .is_some_and(|(id, _)| *id == pin.object_id)
-        {
-            return Err("counter delivery does not name its last canceled spell".into());
+        let mut physical = HashSet::new();
+        for victim in victims {
+            let id = victim.spell.identity().object_id;
+            if !physical.insert(id)
+                || !canceled.contains(&id)
+                || !matches!(
+                    victim.destination,
+                    Zone::Graveyard | Zone::Exile | Zone::Hand | Zone::Library
+                )
+            {
+                return Err("counter delivery disagrees with its canceled spells".into());
+            }
         }
-        let mut selected = HashSet::new();
-        if !population
-            .countered
-            .iter()
-            .map(|(id, _)| *id)
-            .chain(population.remaining.iter().map(|target| target.id()))
-            .all(|id| selected.insert(id))
-        {
-            return Err("counter population repeats a selected entry".into());
+        if self.remaining.iter().any(|id| !physical.contains(id)) {
+            return Err("counter delivery has an unrelated remaining member".into());
         }
         if let Some(staged) = &self.staged {
-            if !matches!(staged.members.as_slice(), [member] if member.identity == pin
-                && member.expected_origin.is_none_or(|origin| origin == Zone::Stack)
-                && member.request.destination == *destination
-                && matches!(member.request.cause, PendingBatchZoneChangeCause::Effect { source }
-                    if source == population.source_id))
-            {
-                return Err("counter delivery disagrees with its staged member".into());
+            if staged.members.len() != victims.len() || !staged.members.iter().zip(victims).all(|(member, victim)| {
+                member.identity == victim.spell.identity()
+                    && (member.expected_origin == Some(Zone::Stack)
+                        || (victims.len() == 1 && member.expected_origin.is_none()))
+                    && matches!(member.operation, StagedMemberOperation::ZoneMove)
+                    && member.request.destination == victim.destination
+                    && matches!(member.request.cause, PendingBatchZoneChangeCause::Effect { source } if source == population.source_id)
+            }) {
+                return Err("counter delivery disagrees with its staged members".into());
             }
-        } else if let Some(current) = &self.paused_current {
-            if current.member != pin
-                || !matches!(&current.expected_event,
-                ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
-                    if *object_id == pin.object_id && to == destination)
-            {
-                return Err("counter delivery disagrees with its paused member".into());
+        } else {
+            let [victim] = victims.as_slice() else {
+                return Err("a counter population needs simultaneous member custody".into());
+            };
+            if let Some(current) = &self.paused_current {
+                let pin = victim.spell.identity();
+                if current.member != pin
+                    || !matches!(&current.expected_event,
+                        ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                            if *object_id == pin.object_id && *to == victim.destination)
+                {
+                    return Err("counter delivery disagrees with its paused member".into());
+                }
             }
         }
         Ok(())
@@ -11294,32 +11302,21 @@ impl BatchCompletion {
     }
 }
 
-/// An admitted counter target. A spell can leave and reappear under its storage
-/// ID; a noncard stack entry already has its own unique allocated ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CounterStackTarget {
-    Spell(ObjectIncarnationRef),
-    Ability(ObjectId),
+/// The original physical spell and announced destination of a committed counter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterSpellDelivery {
+    pub(crate) spell: crate::game::stack::CounteredSpell,
+    pub(crate) destination: Zone,
 }
 
-impl CounterStackTarget {
-    pub(crate) fn id(self) -> ObjectId {
-        match self {
-            Self::Spell(identity) => identity.object_id,
-            Self::Ability(id) => id,
-        }
-    }
-}
-
-/// Remaining members and already committed cancellations of one counter instruction.
+/// Cancellations committed together by one counter instruction. Ability entries
+/// count even though they have no physical member in the zone-change group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CounterPopulation {
     pub(crate) source_id: ObjectId,
-    pub(crate) controller: PlayerId,
     pub(crate) parent_entry: Option<ObjectId>,
     pub(crate) kind: EffectKind,
     pub(crate) track_result: bool,
-    pub(crate) remaining: std::collections::VecDeque<CounterStackTarget>,
     pub(crate) countered: Vec<(ObjectId, Option<ThisWayCause>)>,
 }
 
@@ -11379,12 +11376,11 @@ pub struct DigSecondKeepPrompt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
-    /// CR 701.6a: the victim was countered before its own move paused.
-    /// Its report and the remaining counter instruction belong to this batch.
+    /// CR 701.6a + CR 608.2f: every physical victim was countered before
+    /// consultation. This one group owns all of their terminal reports.
     CounterDelivery {
         group_id: LogicalZoneChangeGroupId,
-        victim: crate::game::stack::CounteredSpell,
-        destination: Zone,
+        victims: Vec<CounterSpellDelivery>,
         population: Box<CounterPopulation>,
     },
     /// CR 608.2c + CR 614.6 + CR 616.1: Publish one instruction's exact
@@ -21713,11 +21709,29 @@ fn validate_final_part_at_boundary(
             continue;
         };
         if let Some(BatchCompletion::CounterDelivery {
-            victim, population, ..
+            victims,
+            population,
+            ..
         }) = &batch.completion
         {
-            if !counter_victims.insert(victim.identity()) {
+            if !victims
+                .iter()
+                .all(|victim| counter_victims.insert(victim.spell.identity()))
+            {
                 return Err("multiple counter deliveries own the same spell".into());
+            }
+            for (id, _) in &population.countered {
+                // CR 113.7a: the nonphysical cancellations in this result are
+                // retired ability entries, never an unrelated card or live ability.
+                if id.0 >= state.next_object_id
+                    || (!victims
+                        .iter()
+                        .any(|victim| victim.spell.identity().object_id == *id)
+                        && (state.objects.contains_key(id)
+                            || state.stack.iter().any(|entry| entry.id == *id)))
+                {
+                    return Err("counter result does not name a canceled stack entry".into());
+                }
             }
             if let Some(entry) = &state.resolving_stack_entry {
                 if population
