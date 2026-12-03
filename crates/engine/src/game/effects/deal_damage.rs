@@ -3555,16 +3555,11 @@ pub(crate) fn run_object_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
     kind: EffectKind,
+    origin: DamageBatchOrigin,
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
     let split = partition_original_damage(state, &mut portions);
-    let origin = match kind {
-        EffectKind::DealDamage | EffectKind::DamageAll | EffectKind::DamageEachPlayer => {
-            DamageBatchOrigin::IndividualDamageInstruction
-        }
-        _ => DamageBatchOrigin::BatchInstruction,
-    };
     let portions = portions
         .into_iter()
         .map(|(ctx, target, amount)| BatchPortion::Ungated {
@@ -4841,6 +4836,7 @@ fn resolve_with_splice(
             state,
             ability,
             EffectKind::from(&ability.effect),
+            DamageBatchOrigin::IndividualDamageInstruction,
             portions,
             events,
         );
@@ -5879,6 +5875,7 @@ fn resolve_all_portions(
             state,
             ability,
             EffectKind::from(&ability.effect),
+            DamageBatchOrigin::IndividualDamageInstruction,
             portions,
             events,
         );
@@ -6561,6 +6558,7 @@ fn resolve_each_player_portions(
             state,
             ability,
             EffectKind::from(&ability.effect),
+            DamageBatchOrigin::IndividualDamageInstruction,
             portions,
             events,
         );

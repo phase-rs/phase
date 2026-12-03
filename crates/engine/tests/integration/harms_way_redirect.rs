@@ -466,6 +466,67 @@ fn shield_redirect_recipient(runner: &mut GameRunner, wall: ObjectId, passages: 
     }
 }
 
+/// CR 614.9 + CR 702.26b: if the chosen recipient phases out while the damage
+/// spell is on the stack, the original recipient takes the whole hit.
+#[test]
+fn harms_way_leaves_all_damage_on_original_recipient_after_target_phases_out() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    scenario.with_library_top(P0, &["P0 draw"]);
+    scenario.with_library_top(P1, &["P1 draw"]);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let harms_way = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harm's Way", true, HARMS_WAY)
+        .id();
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Strike", true, LIGHTNING_STRIKE)
+        .id();
+    let slip = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Slip Out the Back",
+            true,
+            "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)",
+        )
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    let life_before = runner.life(P0);
+
+    let mut cast = runner.cast(strike).target_player(P0).commit();
+    cast.act(GameAction::PassPriority).unwrap();
+    let response = cast.cast(harms_way).target_object(bears).resolve();
+    assert!(matches!(
+        response.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player, options, .. }
+            if *player == P0 && options.contains(&strike)
+    ));
+    cast.act(GameAction::ChooseDamageSource { source: strike })
+        .unwrap();
+
+    let mut slip_cast = cast.cast(slip).target_object(bears).commit();
+    slip_cast.act(GameAction::PassPriority).unwrap();
+    slip_cast.act(GameAction::PassPriority).unwrap();
+    assert_eq!(cast.state().objects[&slip].zone, Zone::Graveyard);
+    assert_eq!(cast.state().objects[&bears].zone, Zone::Battlefield);
+    assert!(!cast.state().objects[&bears].is_phased_in());
+    assert_eq!(cast.state().objects[&strike].zone, Zone::Stack);
+    cast.resolve();
+
+    assert_eq!(runner.state().objects[&strike].zone, Zone::Graveyard);
+    assert_eq!(damage_marked(&runner, bears), 0);
+    assert_eq!(runner.life(P0), life_before - 3);
+    let hits: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .filter(|record| record.source_id == strike)
+        .map(|record| (record.target.clone(), record.amount))
+        .collect();
+    assert_eq!(hits, [(TargetRef::Player(P0), 3)]);
+}
+
 fn answer_partial_redirect(
     runner: &mut GameRunner,
     source: ObjectId,
@@ -1403,8 +1464,11 @@ fn partial_redirect_partitions_intrinsic_excess_before_a_creature_redirect() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let trampler = scenario
-        .add_creature(P0, "Trampler", 7, 7)
-        .from_oracle_text_with_keywords(&["Trample"], "Trample")
+        .add_creature(P0, "Duskdale Wurm", 7, 7)
+        .from_oracle_text_with_keywords(
+            &["Trample"],
+            "Trample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)",
+        )
         .id();
     let crusader = scenario
         .add_creature(P1, "Zhalfirin Crusader", 2, 2)
