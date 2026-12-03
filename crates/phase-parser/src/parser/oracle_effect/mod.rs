@@ -21002,17 +21002,6 @@ fn clause_is_extra_loyalty_activation_grant(clause: &ParsedEffectClause) -> bool
     matches!(&clause.effect, Effect::GrantExtraLoyaltyActivations { .. })
 }
 
-/// CR 116.2c: no longer the PRIMARY path for the mana-cost shape — that clause is
-/// now absorbed into `Effect::GenericEffect.end_cost` by the `EndEffectCost`
-/// continuation. Kept as defense-in-depth for the non-mana shape (a hypothetical
-/// "pay 2 life to end this effect"), which the narrow extractor rejects and which
-/// therefore still lowers to a non-optional `PayCost`.
-fn clause_is_pay_to_end_effect_termination(source_text: &str) -> bool {
-    crate::parser::clause_shell::is_you_may_pay_to_end_effect_phrase(
-        &source_text.to_ascii_lowercase(),
-    )
-}
-
 pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
     text: &str,
     kind: AbilityKind,
@@ -58794,7 +58783,17 @@ fn parse_effect_chain_ir_body(
             || clause_is_additional_land_permission(&clause)
             || clause_is_flash_timing_permission_grant(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
-            || clause_is_pay_to_end_effect_termination(normalized_text)
+        // CR 116.2c is deliberately ABSENT from this force-mandatory list:
+        // "You may pay {X} to end this effect" grants a standing permission
+        // ("any time they have priority"). The mana shape — every printed
+        // card (the thirteen Licids) — is absorbed into
+        // `Effect::GenericEffect.end_cost` by the `EndEffectCost`
+        // continuation and never reaches here. The single authority for the
+        // non-mana shape the narrow extractor rejects (a hypothetical "pay 2
+        // life to end this effect", printed by no card) is
+        // `oracle_effect/assembly.rs`, whose `is_pay_to_end_effect_termination`
+        // guards keep it a non-optional `PayCost`; that shape is not the
+        // CR 116.2c special action either way.
         {
             false
         } else {

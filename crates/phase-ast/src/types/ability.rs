@@ -30099,6 +30099,9 @@ fn immediate_modification_target_slot_filter(
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: the removal names a printed ability slot, not a quantity —
+        // no count-derived target slot, exactly like `RemoveAllAbilities`.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -47922,6 +47925,84 @@ pub enum ContinuousModification {
         replacement: Box<ReplacementDefinition>,
     },
     RemoveAllAbilities,
+    /// CR 113.10 + CR 613.1f + CR 611.2a: removal of ONE named activated
+    /// ability, as opposed to `RemoveAllAbilities`' total wipe.
+    ///
+    /// **Authorizing rule: CR 113.10** — "Effects can add or remove abilities of
+    /// objects… An effect that removes an ability will state that the object
+    /// 'loses' that ability." CR 613.1f is the LAYER it applies in (layer 6,
+    /// ability-removing effects) and CR 113.10b ("effects that remove an ability
+    /// remove all instances of it") is why the apply arm strips every
+    /// structurally-equal instance rather than one position.
+    ///
+    /// Written by "<object> loses this ability": the thirteen Licids ("This
+    /// creature loses this ability and becomes an Aura enchantment with enchant
+    /// creature", Flanking Licid's "becomes a creature enchantment that reads
+    /// \"…\" instead of a creature" variant included). Great Fang Chroniclers
+    /// prints the same clause as an intra-sentence ", then this creature loses
+    /// this ability" tail, which `split_comma_clause_boundary` does not yet cut,
+    /// so that card produces nothing today and is covered only by the
+    /// two-sentence fixture in
+    /// `tests/integration/loses_this_ability_removal.rs`.
+    ///
+    /// CR 113.7a lets the activated ability that installs this effect finish
+    /// resolving after it has removed itself: once activated, the ability exists
+    /// on the stack independently of its source. Neither printed text states a
+    /// duration, so per CR 611.2a the installing effect carries
+    /// `Duration::Permanent` — it lasts until the end of the game, or, for a
+    /// Licid, until its CR 116.2c "pay {X} to end this effect" permission is
+    /// taken (`calming_licid_loses_its_own_ability_when_it_becomes_an_aura`
+    /// drives that path).
+    ///
+    /// # Identity: two representations, one consumer
+    ///
+    /// `ability_index` is the PARSE-TIME representation and the card-data wire
+    /// shape. It addresses the printed activated-ability track (CR 602.1) and is
+    /// the index convention `RetainPrintedAbilityFromSource` already uses: baked
+    /// as `None` by the clause lowerer — which does not know its own printed
+    /// position — and resolved post-assembly by
+    /// `oracle_ir::doc::stamp_printed_ability_slot`, the same pass CR 707.9a's
+    /// copy-except retains use. `None` means "this clause names no printed
+    /// activated-ability slot" — a triggered ability's body, whose "this
+    /// ability" lives in `base_trigger_definitions` (CR 603.1 vs CR 602.1). No
+    /// printed card produces the `None` form today.
+    ///
+    /// `ability` is the ANNOUNCEMENT-BOUND identity and the only thing the
+    /// layer arm reads. CR 602.2a creates an activated ability on the stack at
+    /// announcement with "the text of the ability that created it", and
+    /// CR 113.7a makes it independent of its source from then on — so "this
+    /// ability" is the activated ability as it was announced, and nothing the
+    /// source's ability list does afterwards changes it.
+    /// `casting::record_activation_announcement` binds it
+    /// (`ResolvedAbility::bind_source_ability_removal_recursive`) from the
+    /// announced live slot, so it rides the stack object, its copies
+    /// (CR 707.10) and every continuation of the chain.
+    ///
+    /// A printed slot cannot be that identity. The same `AbilityDefinition` can
+    /// be GAINED by another object (Agatha's Soul Cauldron exiling a Licid and
+    /// donating its ability; Necrotic Ooze, Experiment Kraj, Myr Welder and the
+    /// rest of that family), where it occupies a live slot whose number says
+    /// nothing about the recipient's printed list. And the source's live list
+    /// can change while the ability waits on the stack: a Turn to Frog response
+    /// empties it, a Mirrorweave response replaces it with a copied creature's.
+    /// Re-reading the source at resolution would then bind nothing (and the
+    /// ability returns when Frog ends) or bind an unrelated ability.
+    ///
+    /// `None` resolves to nothing (CR 609.3: an effect does only as much as it
+    /// can). That is the fail-closed state for every path that never reaches the
+    /// announcement binding: a printed `StaticDefinition` carrying this
+    /// modification (gathered by `def_index`, never bound), a parse-time
+    /// value decoded from card data, an unstamped clause (`ability_index:
+    /// None`), and a triggered ability's body (never announced). The binding is
+    /// read from a live ability whose own nested modifications are parser
+    /// values, so the embedded definition always carries `ability: None` — the
+    /// nesting is one level deep by construction and cannot recurse.
+    RemoveSourceAbility {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_index: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability: Option<Box<AbilityDefinition>>,
+    },
     AddType {
         core_type: CoreType,
     },
