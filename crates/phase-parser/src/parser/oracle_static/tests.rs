@@ -37606,13 +37606,14 @@ fn top_of_library_frequency_display_roundtrip() {
 fn top_of_library_rider(
     def: &crate::types::ability::StaticDefinition,
 ) -> Option<&crate::types::ability::PendingEntersModifications> {
-    match &def.mode {
-        StaticMode::TopOfLibraryCastPermission {
-            enters_modifications,
-            ..
-        } => Some(enters_modifications),
-        _ => None,
-    }
+    let StaticMode::TopOfLibraryCastPermission {
+        enters_modifications,
+        ..
+    } = &def.mode
+    else {
+        return None;
+    };
+    Some(enters_modifications)
 }
 
 /// CR 611.3d + CR 400.7b + CR 400.7h: the static-route building block — a

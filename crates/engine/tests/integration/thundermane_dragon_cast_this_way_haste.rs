@@ -26,6 +26,13 @@
 //! alternative cost, so the permission actually used is observable as the
 //! payment.
 //!
+//! Ashnod's Altar (verbatim): "Sacrifice a creature: Add {C}{C}." — a mana
+//! ability, so Thundermane can leave mid-payment (CR 601.2g) or afterward.
+//!
+//! Cloudshift (verbatim): "Exile target creature you control, then return that
+//! card to the battlefield under your control." — the zone change that makes
+//! the hasty permanent a new object (CR 400.7).
+//!
 //! The library and hand creatures are textless vanilla bodies named after
 //! the printed vanilla creature Craw Wurm (6/4, {4}{G}{G});
 //! the behaviour under test is entirely the verbatim Oracle text above.
@@ -34,7 +41,7 @@ use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -42,6 +49,11 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const THUNDERMANE: &str = "Flying\nYou may look at the top card of your library any time.\nYou may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.";
+
+const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
+
+const CLOUDSHIFT: &str =
+    "Exile target creature you control, then return that card to the battlefield under your control.";
 
 const BOLAS_CITADEL: &str = "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library. If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost.\n{T}, Sacrifice ten nonland permanents: Each opponent loses 10 life.";
 
@@ -53,11 +65,16 @@ fn craw_wurm_cost() -> ManaCost {
     }
 }
 
-/// Six green units — exactly Craw Wurm's {4}{G}{G}.
-fn six_green() -> Vec<ManaUnit> {
-    (0..6)
+/// `count` green units.
+fn green(count: usize) -> Vec<ManaUnit> {
+    (0..count)
         .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
         .collect()
+}
+
+/// Six green units — exactly Craw Wurm's {4}{G}{G}.
+fn six_green() -> Vec<ManaUnit> {
+    green(6)
 }
 
 fn add_thundermane(scenario: &mut GameScenario) -> ObjectId {
@@ -88,6 +105,33 @@ fn build_thundermane_runner() -> (GameRunner, ObjectId, ObjectId) {
     let top = add_craw_wurm_to_library_top(&mut scenario);
     scenario.with_mana_pool(P0, six_green());
     (scenario.build(), thundermane, top)
+}
+
+fn add_altar(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .id()
+}
+
+/// Sacrifice `creature` to Ashnod's Altar through the public activation path.
+fn sacrifice_to_altar(runner: &mut GameRunner, altar: ObjectId, creature: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Ashnod's Altar is activatable");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("sacrificing the creature to the Altar is legal");
+    assert_eq!(
+        runner.state().objects[&creature].zone,
+        Zone::Graveyard,
+        "reach guard: the sacrificed creature is in the graveyard"
+    );
 }
 
 fn has_haste(runner: &GameRunner, id: ObjectId) -> bool {
@@ -197,31 +241,83 @@ fn haste_ends_at_cleanup() {
 }
 
 /// V3 — CR 611.3d (exception to CR 611.3b): the granted haste does not end when
-/// Thundermane Dragon leaves the battlefield.
+/// Thundermane Dragon leaves the battlefield after the creature has resolved.
 #[test]
 fn haste_survives_thundermane_leaving() {
-    let (mut runner, thundermane, top) = build_thundermane_runner();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thundermane = add_thundermane(&mut scenario);
+    let altar = add_altar(&mut scenario);
+    let top = add_craw_wurm_to_library_top(&mut scenario);
+    scenario.with_mana_pool(P0, six_green());
+    let mut runner = scenario.build();
     cast_and_resolve(&mut runner, top);
     assert!(
         has_haste(&runner, top),
         "reach guard: haste is present before Thundermane leaves"
     );
-    let mut events = Vec::new();
-    engine::game::zones::move_to_zone(
-        runner.state_mut(),
-        thundermane,
-        Zone::Graveyard,
-        &mut events,
-    );
-    engine::game::layers::flush_layers(runner.state_mut());
-    assert_ne!(
-        runner.state().objects.get(&thundermane).map(|obj| obj.zone),
-        Some(Zone::Battlefield),
-        "reach guard: Thundermane left the battlefield"
-    );
+    sacrifice_to_altar(&mut runner, altar, thundermane);
     assert!(
         has_haste(&runner, top),
         "the haste is locked to the cast creature and survives its source leaving"
+    );
+}
+
+/// V3b — CR 601.2g + CR 611.3d: the rider is fixed when the cast is
+/// announced through Thundermane's permission. Sacrificing Thundermane to
+/// Ashnod's Altar for mana while paying Craw Wurm's cost does not take the
+/// haste away: the permission's source need not stay on the battlefield
+/// until the cast finishes.
+#[test]
+fn haste_survives_thundermane_sacrificed_mid_payment() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thundermane = add_thundermane(&mut scenario);
+    let altar = add_altar(&mut scenario);
+    let top = add_craw_wurm_to_library_top(&mut scenario);
+    // Four green plus the Altar's {C}{C} pays {4}{G}{G} exactly.
+    scenario.with_mana_pool(P0, green(4));
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&top].card_id;
+    let waiting = runner
+        .act(GameAction::CastSpell {
+            object_id: top,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("casting the top card through Thundermane starts")
+        .waiting_for;
+    assert!(
+        matches!(waiting, WaitingFor::ManaPayment { .. }),
+        "reach guard: the cast waits for mana payment, got {waiting:?}"
+    );
+    sacrifice_to_altar(&mut runner, altar, thundermane);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach guard: still paying after the Altar, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("committing the payment completes the cast");
+    assert_eq!(
+        runner.state().objects[&top].zone,
+        Zone::Stack,
+        "reach guard: Craw Wurm is cast, waiting for {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "reach guard: the full {{4}}{{G}}{{G}} was paid"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&top].zone, Zone::Battlefield);
+    assert!(
+        has_haste(&runner, top),
+        "the rider latched at announcement survives Thundermane being sacrificed mid-payment"
     );
 }
 
@@ -311,49 +407,48 @@ fn rider_follows_the_permission_used() {
 }
 
 /// V12 — CR 400.7: the hasty permanent that leaves the battlefield and returns
-/// is a new object without the granted haste.
+/// is a new object without the granted haste. Cloudshift blinks it through the
+/// production resolution path.
 #[test]
 fn new_object_after_zone_change_has_no_haste() {
-    let (mut runner, _thundermane, top) = build_thundermane_runner();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    add_thundermane(&mut scenario);
+    let top = add_craw_wurm_to_library_top(&mut scenario);
+    // Cloudshift's printed {W} is waived so the six green pay Craw Wurm alone;
+    // the cost is not under test.
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_mana_pool(P0, six_green());
+    let mut runner = scenario.build();
     cast_and_resolve(&mut runner, top);
     assert!(
         has_haste(&runner, top),
-        "reach guard: haste is present before the bounce"
+        "reach guard: haste is present before the blink"
     );
-    let mut events = Vec::new();
-    engine::game::zones::move_to_zone(runner.state_mut(), top, Zone::Hand, &mut events);
-    let in_hand = runner
-        .state()
-        .players
-        .iter()
-        .find(|player| player.id == P0)
-        .and_then(|player| {
-            player.hand.iter().copied().find(|id| {
-                runner
-                    .state()
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.name == "Craw Wurm")
-            })
-        })
-        .expect("the bounced creature is in hand");
-    engine::game::zones::move_to_zone(runner.state_mut(), in_hand, Zone::Battlefield, &mut events);
-    engine::game::layers::flush_layers(runner.state_mut());
-    let returned = runner
-        .state()
-        .battlefield
-        .iter()
-        .copied()
-        .find(|id| {
-            runner
-                .state()
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.name == "Craw Wurm")
-        })
-        .expect("reach guard: the creature returned to the battlefield");
+    let incarnation = runner.state().objects[&top].incarnation;
+
+    runner.cast(cloudshift).target_object(top).resolve();
+    while !runner.state().stack.is_empty() {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority pass must advance resolution");
+    }
+
+    assert_eq!(
+        runner.state().objects[&top].zone,
+        Zone::Battlefield,
+        "reach guard: Cloudshift returned the creature to the battlefield"
+    );
+    assert_ne!(
+        runner.state().objects[&top].incarnation,
+        incarnation,
+        "reach guard: the returned permanent is a new object"
+    );
     assert!(
-        !has_haste(&runner, returned),
+        !has_haste(&runner, top),
         "the returned permanent is a new object without the granted haste"
     );
 }
