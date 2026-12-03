@@ -6302,6 +6302,7 @@ fn grant_digest(definition: &StaticDefinition) -> Option<crate::types::game_stat
 #[derive(Clone)]
 struct ExilePermissionSource<'a> {
     source_id: ObjectId,
+    supplier: Option<crate::game::game_object::ExileSupplier>,
     filter: &'a TargetFilter,
     frequency: CastFrequency,
     /// CR 118.9a: How the spell's mana cost is paid when cast via this
@@ -6402,22 +6403,56 @@ fn exile_permission_pools_cannot_offer(state: &GameState, candidate: ObjectId) -
             .is_none_or(|obj| obj.counters.is_empty())
 }
 
+/// CR 607.2a: Strict characteristic-pair membership for an ability-linked
+/// permission. CR 607.2b replacement-linked permissions retain the source pile.
+fn permission_link_matches_supplier(
+    reader: Option<crate::game::game_object::ExileSupplier>,
+    supplier: Option<crate::game::game_object::ExileSupplier>,
+) -> bool {
+    reader.is_none_or(|reader| supplier.is_some_and(|supplier| supplier.pairs_with(reader)))
+}
+
+/// CR 607.2a: The turn ledger tracks when an exile happened. The live links
+/// also track which ability caused it, so an ability-linked reader needs both.
+fn permission_this_turn_pile<'a>(
+    state: &'a GameState,
+    source: &ExilePermissionSource<'_>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let source_id = source.source_id;
+    let supplier = source.supplier;
+    let current_incarnation = state.objects.get(&source_id).map(|obj| obj.incarnation);
+    let matching_links = supplier.map(|reader| {
+        super::exile_links::links_for_reader(state, source_id, current_incarnation)
+            .filter(|link| permission_link_matches_supplier(Some(reader), link.supplier))
+            .map(|link| link.exiled_id)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    state
+        .cards_exiled_with_source_this_turn
+        .get(&source_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(move |id| {
+            matching_links
+                .as_ref()
+                .is_none_or(|links| links.contains(id))
+        })
+}
+
 /// CR 113.6b + CR 406.6: The set of exiled object ids this source's permission
 /// may currently draw from, per its pool scope. `ThisTurn` reads the per-turn
 /// rolling list; `Persistent` reads the lifetime `exile_links` set (the same
 /// source-keyed set that backs `TargetFilter::ExiledBySource`); `CounterLinked`
 /// scans live `state.exile` for cards the matcher counts (no link record).
 fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) -> Vec<ObjectId> {
-    let mut pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .cloned()
-            .unwrap_or_default(),
+    let mut pool: Vec<ObjectId> = match &source.pool {
+        ExileCardPool::ThisTurn => permission_this_turn_pile(state, source).collect(),
         // CR 406.6: lifetime per-source linked-exile pool.
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
+                .filter(|entry| permission_link_matches_supplier(source.supplier, entry.supplier))
                 .map(|entry| entry.exiled_id)
                 .collect()
         }
@@ -6457,8 +6492,8 @@ fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) 
 /// without building it. Each arm transcribes its enumeration arm's filter to a
 /// point predicate, so this agrees with
 /// `exile_permission_pool(state, source).contains(&candidate)` on every
-/// consistent state: `ThisTurn` is the per-turn map lookup for `source_id`;
-/// `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
+/// consistent state: `ThisTurn` checks the per-turn map and, for a paired
+/// reader, confirms the live link supplier. `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
 /// instead of collect-then-`contains` (LKI/trigger fallbacks identical by
 /// construction); `CounterLinked` is the same `count_in > 0` filter with the
 /// `obj.zone == Zone::Exile` conjunct from the exile-membership authority
@@ -6472,14 +6507,31 @@ fn exile_permission_pool_contains(
     candidate: ObjectId,
 ) -> bool {
     let in_pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .is_some_and(|pile| pile.contains(&candidate)),
+        ExileCardPool::ThisTurn => {
+            state
+                .cards_exiled_with_source_this_turn
+                .get(&source.source_id)
+                .is_some_and(|pile| pile.contains(&candidate))
+                && source.supplier.is_none_or(|reader| {
+                    let incarnation = state
+                        .objects
+                        .get(&source.source_id)
+                        .map(|obj| obj.incarnation);
+                    super::exile_links::links_for_reader(state, source.source_id, incarnation).any(
+                        |link| {
+                            link.exiled_id == candidate
+                                && permission_link_matches_supplier(Some(reader), link.supplier)
+                        },
+                    )
+                })
+        }
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
-                .any(|entry| entry.exiled_id == candidate)
+                .any(|entry| {
+                    entry.exiled_id == candidate
+                        && permission_link_matches_supplier(source.supplier, entry.supplier)
+                })
         }
         ExileCardPool::CounterLinked { matcher } => state
             .objects
@@ -6584,6 +6636,12 @@ fn exile_permission_sources(state: &GameState, player: PlayerId) -> Vec<ExilePer
                         .as_ref()
                         .map(|filter| ExilePermissionSource {
                             source_id,
+                            supplier: match pool {
+                                ExileCardPool::Persistent | ExileCardPool::ThisTurn => {
+                                    super::exile_links::characteristic_exile_permission_reader(obj)
+                                }
+                                ExileCardPool::CounterLinked { .. } => None,
+                            },
                             filter,
                             frequency,
                             cost,

@@ -599,6 +599,63 @@ pub(crate) fn resolving_exile_supplier(
     }
 }
 
+/// CR 607.2a: A permission supplied by the object's characteristic activated
+/// or triggered exile instructions reads that incarnation and characteristic set.
+/// This identifies the printed set, so all its exile suppliers share the pair.
+pub(crate) fn characteristic_exile_permission_reader(
+    obj: &crate::game::GameObject,
+) -> Option<ExileSupplier> {
+    use crate::types::ability::{AbilityDefinition, AbilityKind, Effect};
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use crate::types::identifiers::ObjectIncarnationRef;
+    use std::ops::ControlFlow;
+
+    fn exiles(ability: &AbilityDefinition) -> bool {
+        visit_ability_def_scoped(ability, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            match effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ExileTop { .. } => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        })
+        .is_break()
+    }
+
+    // CR 607.2b: A printed exile replacement supplies the source-wide reader.
+    if obj
+        .base_replacement_definitions
+        .iter()
+        .filter_map(|replacement| replacement.execute.as_deref())
+        .any(exiles)
+    {
+        return None;
+    }
+
+    let has_supplier = obj
+        .base_abilities
+        .iter()
+        .filter(|ability| ability.kind == AbilityKind::Activated)
+        .chain(
+            obj.base_trigger_definitions
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .any(exiles);
+    has_supplier.then(|| {
+        ExileSupplier::Paired(LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+            characteristic_set: obj.characteristic_set(),
+        })
+    })
+}
+
 /// CR 607.1d + CR 607.2a + CR 114.4: a card exiled by an object is also
 /// "exiled with" that object for every command-zone emblem that object
 /// created and whose abilities refer to cards exiled with it. The mirror

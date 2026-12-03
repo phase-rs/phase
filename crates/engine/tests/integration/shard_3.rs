@@ -18,6 +18,7 @@ mod darkness_crystal_exiled_with_activation_8164;
 mod darksteel_angel_cant_have_counters;
 mod dathon_his_heart_open_counter_kind;
 mod dawnbreak_reclaimer;
+mod dawnhand_dissident;
 mod dazzling_beauty_become_blocked;
 mod death_by_dragons;
 mod death_priest_myrkul_oxford_anthem;

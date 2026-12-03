@@ -1,0 +1,532 @@
+use std::{path::Path, sync::OnceLock};
+
+use crate::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
+use engine::game::coverage::card_face_gaps;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityKind, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::counter::{CounterMatch, CounterType};
+use engine::types::game_state::{CastPaymentMode, CounterCostChoice, PayCostKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+const DAWNHAND: &str = "Dawnhand Dissident";
+
+fn parser_db() -> &'static CardDatabase {
+    static DB: OnceLock<CardDatabase> = OnceLock::new();
+    DB.get_or_init(|| {
+        CardDatabase::from_mtgjson(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/mtgjson/test_fixture.json"),
+        )
+        .expect("raw Oracle fixture")
+    })
+}
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("integration card fixture")
+}
+
+fn board() -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island", "Island"]);
+    scenario.with_library_top(P1, &["Island", "Island"]);
+    let dawnhand = scenario.add_real_card(P0, DAWNHAND, Zone::Battlefield, parser_db());
+    let blight_bearer = scenario.add_real_card(P0, "Phyrexian Walker", Zone::Battlefield, db());
+    let shield_bearer = scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db());
+    scenario.with_counter(shield_bearer, CounterType::Shield, 1);
+    (scenario, dawnhand, blight_bearer, shield_bearer)
+}
+
+fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: dawnhand,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the printed graveyard exile ability");
+    // A lone legal target is chosen automatically.
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(card)),
+            })
+            .expect("choose a graveyard card");
+    }
+    let WaitingFor::BlightChoice {
+        player,
+        counters,
+        creatures,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Blight 2, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, *counters), (P0, 2));
+    assert!(creatures.contains(&bearer));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![bearer],
+        })
+        .expect("pay Blight 2");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    assert!(runner.state().objects[&dawnhand].tapped);
+}
+
+fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
+    runner.advance_to_combat();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner.declare_attackers(&[]).expect("declare no attacks");
+    }
+    runner.advance_to_end_step();
+    assert_eq!(
+        runner.state().phase,
+        Phase::End,
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Pass turns until P0's precombat main phase on a later turn. A turn with no
+/// possible attackers skips its declare-attackers step (CR 508.8), so this
+/// steps by main phase and end step instead of by combat.
+fn advance_to_next_own_main(runner: &mut GameRunner) {
+    let start = runner.state().turn_number;
+    for _ in 0..16 {
+        let state = runner.state();
+        if state.turn_number > start
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            return;
+        }
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            runner.declare_attackers(&[]).expect("declare no attacks");
+        } else if state.phase == Phase::PreCombatMain {
+            runner.advance_to_phase(Phase::End);
+        } else {
+            runner.advance_to_phase(Phase::PreCombatMain);
+        }
+    }
+    panic!(
+        "never reached P0's next main phase: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn cast_action(
+    runner: &GameRunner,
+    object_id: ObjectId,
+    payment_mode: CastPaymentMode,
+) -> GameAction {
+    GameAction::CastSpell {
+        object_id,
+        card_id: runner.state().objects[&object_id].card_id,
+        targets: vec![],
+        payment_mode,
+    }
+}
+
+fn offered(runner: &GameRunner, id: ObjectId) -> bool {
+    engine::ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id))
+}
+
+fn pay_counters(runner: &mut GameRunner, blight_bearer: ObjectId, shield_bearer: ObjectId) {
+    let WaitingFor::PayCost {
+        player,
+        kind:
+            PayCostKind::RemoveCounter {
+                counter_type: CounterMatch::Any,
+                count: 3,
+                ..
+            },
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected removal of three counters, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(choices.contains(&blight_bearer));
+    assert!(choices.contains(&shield_bearer));
+    runner
+        .act(GameAction::ChooseRemoveCounterCostDistribution {
+            distribution: vec![
+                CounterCostChoice {
+                    object_id: blight_bearer,
+                    counter_type: CounterType::Minus1Minus1,
+                    count: 2,
+                },
+                CounterCostChoice {
+                    object_id: shield_bearer,
+                    counter_type: CounterType::Shield,
+                    count: 1,
+                },
+            ],
+        })
+        .expect("remove three mixed counters from two creatures");
+    assert!(runner.state().objects[&blight_bearer].counters.is_empty());
+    assert!(runner.state().objects[&shield_bearer].counters.is_empty());
+}
+
+#[test]
+fn printed_dawnhand_parses_both_activations_and_static() {
+    let face = parser_db()
+        .get_face_by_name(DAWNHAND)
+        .expect("printed Dawnhand");
+    assert!(
+        card_face_gaps(face).is_empty(),
+        "{:?}",
+        card_face_gaps(face)
+    );
+    let (scenario, dawnhand, _, _) = board();
+    let runner = scenario.build();
+    let object = &runner.state().objects[&dawnhand];
+    assert_eq!(
+        object
+            .abilities
+            .iter()
+            .filter(|ability| ability.kind == AbilityKind::Activated)
+            .count(),
+        2
+    );
+    assert_eq!(object.static_definitions.len(), 1);
+}
+
+#[test]
+fn casts_on_a_later_turn_and_pays_mana_and_mixed_counters() {
+    let (mut scenario, dawnhand, blight_bearer, shield_bearer) = board();
+    let card = scenario.add_real_card(P0, "Myr Retriever", Zone::Graveyard, db());
+    let lands = [
+        scenario.add_basic_land(P0, ManaColor::Blue),
+        scenario.add_basic_land(P0, ManaColor::Blue),
+    ];
+    let mut runner = scenario.build();
+    let initial_turn = runner.state().turn_number;
+    exile(&mut runner, dawnhand, card, blight_bearer);
+    advance_to_next_own_main(&mut runner);
+    assert!(runner.state().turn_number > initial_turn);
+    assert_eq!(runner.state().active_player, P0);
+    assert!(offered(&runner, card));
+    runner
+        .act(cast_action(&runner, card, CastPaymentMode::Auto))
+        .expect("start playing the linked card");
+    pay_counters(&mut runner, blight_bearer, shield_bearer);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+    assert!(lands.iter().all(|id| runner.state().objects[id].tapped));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+fn wrong_supplier_board() -> (GameRunner, ObjectId, ObjectId) {
+    let (mut scenario, dawnhand, blight_bearer, _) = board();
+    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db());
+    let ooze = scenario.add_real_card(P0, "Scavenging Ooze", Zone::Graveyard, db());
+    let paired = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db());
+    let granted = scenario.add_real_card(P0, "Phyrexian Walker", Zone::Graveyard, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    runner
+        .activate(cauldron, 0)
+        .target_objects(&[ooze, dawnhand])
+        .resolve();
+    assert_eq!(runner.state().objects[&ooze].zone, Zone::Exile);
+    let granted_index = runner.state().objects[&dawnhand]
+        .granted_abilities_from
+        .expect("Cauldron granted the Ooze activation");
+    runner
+        .activate(dawnhand, granted_index)
+        .target_object(granted)
+        .resolve();
+    assert_eq!(runner.state().objects[&granted].zone, Zone::Exile);
+    exile(&mut runner, dawnhand, paired, blight_bearer);
+    (runner, paired, granted)
+}
+
+#[test]
+fn granted_exile_is_excluded_from_cast_offers() {
+    let (runner, paired, granted) = wrong_supplier_board();
+    let candidates = engine::game::casting::spell_objects_available_to_cast(runner.state(), P0);
+    assert!(
+        candidates.contains(&paired),
+        "the printed exile is enumerated"
+    );
+    assert!(
+        !candidates.contains(&granted),
+        "the granted exile is never enumerated"
+    );
+    assert!(offered(&runner, paired));
+    assert!(!offered(&runner, granted));
+}
+
+#[test]
+fn granted_exile_is_rejected_by_direct_cast_admission() {
+    let (mut runner, paired, granted) = wrong_supplier_board();
+    assert!(runner
+        .act(cast_action(&runner, granted, CastPaymentMode::Auto))
+        .is_err());
+    assert_eq!(runner.state().objects[&granted].zone, Zone::Exile);
+    assert!(runner.state().pending_cast.is_none());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    runner
+        .act(cast_action(&runner, paired, CastPaymentMode::Auto))
+        .expect("submit the same cast action for the printed supplier's exile");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::RemoveCounter { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn turn_gate_and_normal_spell_timing_both_apply() {
+    for (name, castable_in_own_end_step) in [("Faerie Mastermind", true), ("Myr Retriever", false)]
+    {
+        let (mut scenario, dawnhand, bearer, _) = board();
+        let card = scenario.add_real_card(P0, name, Zone::Graveyard, db());
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        let mut runner = scenario.build();
+        exile(&mut runner, dawnhand, card, bearer);
+        assert!(
+            offered(&runner, card),
+            "{name} is payable in the main phase"
+        );
+        finish_combat_and_reach_end_step(&mut runner);
+        assert_eq!(offered(&runner, card), castable_in_own_end_step);
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, P1);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass opponent priority");
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player, .. } if player == P0)
+        );
+        assert!(!offered(&runner, card));
+    }
+}
+
+#[test]
+fn permission_filters_by_owner_and_creature_type() {
+    for (owner, name, can_cast) in [
+        (P0, "Island", false),
+        (P0, "Disenchant", false),
+        (P1, "Myr Retriever", false),
+        (P0, "Myr Retriever", true),
+    ] {
+        let (mut scenario, dawnhand, bearer, _) = board();
+        let card = scenario.add_real_card(owner, name, Zone::Graveyard, db());
+        let hand_land = scenario.add_real_card(P0, "Island", Zone::Hand, db());
+        scenario.add_basic_land(P0, ManaColor::White);
+        scenario.add_basic_land(P0, ManaColor::White);
+        scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db());
+        let mut runner = scenario.build();
+        exile(&mut runner, dawnhand, card, bearer);
+        assert_eq!(runner.state().active_player, P0);
+        assert_eq!(
+            offered(&runner, card),
+            can_cast,
+            "{name} owned by {owner:?}"
+        );
+        let actions = engine::ai_support::legal_actions(runner.state());
+        let has_land_play = |id| {
+            actions.iter().any(|action| {
+            matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == id)
+        })
+        };
+        assert!(has_land_play(hand_land), "a land play is available");
+        assert!(!has_land_play(card));
+    }
+}
+
+#[test]
+fn counters_on_noncreatures_and_opposing_creatures_cannot_fund_the_cast() {
+    let (mut scenario, dawnhand, bearer, shield_bearer) = board();
+    let card = scenario.add_real_card(P0, "Phyrexian Walker", Zone::Graveyard, db());
+    let opponent = scenario.add_real_card(P1, "Phyrexian Walker", Zone::Battlefield, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    scenario.with_counter(opponent, CounterType::Shield, 3);
+    scenario.with_counter(island, CounterType::Shield, 3);
+    let mut runner = scenario.build();
+    exile(&mut runner, dawnhand, card, bearer);
+    assert!(
+        offered(&runner, card),
+        "one shield and two blight counters fund the cast"
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&shield_bearer)
+        .unwrap()
+        .counters
+        .clear();
+    assert!(!offered(&runner, card), "only two eligible counters remain");
+}
+
+#[test]
+fn a_blinked_dawnhand_cannot_offer_its_previous_pile() {
+    let (mut scenario, dawnhand, bearer, _) = board();
+    let card = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db());
+    let blink = scenario.add_real_card(P0, "Momentary Blink", Zone::Hand, parser_db());
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    exile(&mut runner, dawnhand, card, bearer);
+    assert!(offered(&runner, card));
+    let original = runner.state().objects[&dawnhand].incarnation;
+    runner
+        .cast(blink)
+        .target_object(dawnhand)
+        .commit()
+        .resolve();
+    let returned = &runner.state().objects[&dawnhand];
+    assert_eq!(returned.zone, Zone::Battlefield);
+    assert_ne!(returned.incarnation, original);
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    assert!(!offered(&runner, card));
+}
+
+#[test]
+fn rona_offers_cards_from_both_printed_exile_abilities() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let rona = scenario.add_real_card(P0, "Rona, Disciple of Gix", Zone::Hand, parser_db());
+    let historic = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db());
+    scenario.with_library_top(P1, &["Island", "Island"]);
+    scenario.add_real_card(P0, "Myr Retriever", Zone::Library, db());
+    scenario.add_real_card(P0, "Ornithopter", Zone::Library, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let mut runner = scenario.build();
+    runner
+        .cast(rona)
+        .target_object(historic)
+        .accept_optional()
+        .resolve();
+    assert_eq!(runner.state().objects[&historic].zone, Zone::Exile);
+    assert!(offered(&runner, historic));
+
+    advance_to_next_own_main(&mut runner);
+    let top_card = runner
+        .state()
+        .library_of(P0)
+        .front()
+        .copied()
+        .expect("Rona's library has another card to exile");
+    runner.activate(rona, 0).resolve();
+    assert_eq!(runner.state().objects[&top_card].zone, Zone::Exile);
+    assert!(offered(&runner, historic));
+    assert!(offered(&runner, top_card));
+}
+
+#[test]
+fn replacement_linked_valgavoth_can_cast_and_pay_life() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+    scenario.with_library_top(P0, &["Island"]);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+    );
+    scenario.add_real_card(P0, "Valgavoth, Terror Eater", Zone::Battlefield, db());
+    let scour = scenario.add_real_card(P0, "Thought Scour", Zone::Hand, db());
+    let milled = scenario.add_real_card(P1, "Myr Retriever", Zone::Library, db());
+    let mut runner = scenario.build();
+    runner.cast(scour).target_player(P1).commit().resolve();
+    assert_eq!(runner.state().objects[&milled].zone, Zone::Exile);
+    assert!(offered(&runner, milled));
+    runner
+        .act(cast_action(&runner, milled, CastPaymentMode::Auto))
+        .expect("cast through the replacement link");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&milled].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[P0.0 as usize].life, 18);
+}
+
+#[test]
+fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
+    let (mut scenario, dawnhand, blight_bearer, shield_bearer) = board();
+    let card = scenario.add_real_card(P0, "Myr Retriever", Zone::Graveyard, db());
+    let altar = scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    exile(&mut runner, dawnhand, card, blight_bearer);
+    runner
+        .act(cast_action(&runner, card, CastPaymentMode::Manual))
+        .expect("announce the cast");
+    pay_counters(&mut runner, blight_bearer, shield_bearer);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Ashnod's Altar in the mana window");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            ..
+        }
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![dawnhand],
+        })
+        .expect("sacrifice the permission source");
+    assert_eq!(runner.state().objects[&dawnhand].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("finish the committed cast");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+}
