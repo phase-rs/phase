@@ -1827,14 +1827,16 @@ fn pass_to_caster(r: &mut GameRunner, seat: engine::types::player::PlayerId) {
 
 fn assert_counter_population_rejects_crossed_state(state: &GameState) {
     let saved = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
-    for field in ["group_id", "victim", "remaining"] {
+    for field in ["group_id", "victim", "remaining", "announcement"] {
         let mut corrupt = saved.clone();
-        let counter = corrupt["state"]["resolution_frames"]["frames"]
+        let batch = corrupt["state"]["resolution_frames"]["frames"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find_map(|frame| frame["data"]["completion"].get_mut("CounterDelivery"))
+            .map(|frame| &mut frame["data"])
+            .find(|data| data["completion"].get("CounterDelivery").is_some())
             .expect("the live batch owns the counter population");
+        let counter = &mut batch["completion"]["CounterDelivery"];
         let current = counter["victim"]["identity"].clone();
         assert!(current["object_id"].is_number() && current["incarnation"].is_number());
         match field {
@@ -1844,6 +1846,14 @@ fn assert_counter_population_rejects_crossed_state(state: &GameState) {
             "victim" => {
                 counter["victim"]["identity"]["incarnation"] =
                     serde_json::json!(current["incarnation"].as_u64().unwrap() + 1)
+            }
+            "announcement" => {
+                let announced = batch["logical_zone_change_group"]["announced_members"]
+                    .as_array_mut()
+                    .unwrap();
+                assert_eq!(announced.as_slice(), std::slice::from_ref(&current));
+                announced[0]["incarnation"] =
+                    serde_json::json!(current["incarnation"].as_u64().unwrap() + 1);
             }
             "remaining" => counter["population"]["remaining"]
                 .as_array_mut()

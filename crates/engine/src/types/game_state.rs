@@ -9420,6 +9420,7 @@ impl PendingBatchDeliveries {
         };
         let pin = victim.identity();
         if *group_id != self.logical_zone_change_group.logical_group_id
+            || self.logical_zone_change_group.announced_members() != [pin]
             || self.remaining.iter().any(|id| *id != pin.object_id)
             || !matches!(
                 destination,
