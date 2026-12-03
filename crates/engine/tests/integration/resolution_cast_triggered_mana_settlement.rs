@@ -6,10 +6,12 @@
 //! reserved for casts made from a priority window (CR 117.3c). The terminal
 //! Ripple boundary is a separate settlement, proven by the two rows below.
 //!
-//! Thalia, Guardian of Thraben taxes Surging Flame's Ripple free cast by {1}
-//! (CR 702.60a + CR 118.9d). Paying that tax from a Mountain raises the Synthetic
-//! Opponent-May Observer's `OpponentMayChoice`, whose answer is the
-//! `engine_payment_choices` arm under test.
+//! Thalia, Guardian of Thraben increases the total cost of Surging Flame's free
+//! Ripple cast by {1} (CR 601.2f; CR 118.9d applies that increase to the free
+//! cast's alternative cost). The free cast itself is Ripple's CR 702.60a.
+//! Paying that tax from a Mountain raises the Synthetic Opponent-May Observer's
+//! `OpponentMayChoice`, whose answer is the `engine_payment_choices` arm under
+//! test.
 //!
 //! Both rows are enabled witnesses of the terminal-Ripple boundary this arm
 //! now implements (CR 603.3b + CR 608.2g). The `final_cast` marker on
@@ -150,8 +152,9 @@ fn resolution_cast_paused_on_opponent_may(db: &'static CardDatabase) -> GameRunn
     runner
 }
 
-/// Cast from the pool, pass to Ripple, and take its free cast. Thalia's {1}
-/// tax on the second cast must come from the Mountain, which can pause payment.
+/// Cast from the pool, pass to Ripple, and take its free cast (CR 702.60a).
+/// Thalia's {1} cost increase (CR 601.2f + CR 118.9d) on that free cast must
+/// come from the Mountain, which can pause payment.
 fn drive_ripple_cast_to_payment(runner: &mut GameRunner, spell: ObjectId, target: PlayerId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -397,9 +400,10 @@ fn nonactive_ripple_cast_returns_active_priority_after_opponent_may_payment() {
 }
 
 /// CR 608.2g + CR 117.3b: declining the opponent-may mana body produces no
-/// mana, but the Mountain's R was already added, so the free cast still pays
-/// Thalia's tax and completes. The terminal Ripple settlement then hands the
-/// active player priority with both spells on the stack.
+/// mana, but the Mountain's R was already added, so the free cast (CR 702.60a)
+/// still pays Thalia's {1} cost increase (CR 601.2f + CR 118.9d) and completes.
+/// The terminal Ripple settlement then hands the active player priority with
+/// both spells on the stack.
 #[test]
 fn nonactive_ripple_cast_declined_mana_body_returns_active_priority() {
     let db = shared_card_db().expect("printed Surging Flame, Thalia, and Mountain fixtures");

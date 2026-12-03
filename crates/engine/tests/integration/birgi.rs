@@ -748,11 +748,17 @@ fn h2_a_priority_window_modal_face_choice_keeps_the_non_active_casters_seat() {
         "the completed Birgi cast is on the stack: {:?}",
         runner.state().stack
     );
-    assert!(
-        runner.state().stack.iter().any(|entry| {
-            entry.source_id == pillar
-                && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
-        }),
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| {
+                entry.source_id == pillar
+                    && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+            })
+            .count(),
+        1,
         "CR 603.2c: the Pillar's cast trigger is placed once: {:?}",
         runner.state().stack
     );

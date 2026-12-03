@@ -3833,8 +3833,11 @@ fn a_chooser_who_concedes_at_the_payment_prompt_leaves_the_cast_with_its_caster(
         "the caster's announcement survives the chooser's departure"
     );
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "REACH: the payment is still the caster's: {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { player: P1, .. }
+        ),
+        "REACH: the payment is still the caster's (P1): {:?}",
         runner.state().waiting_for
     );
 }
@@ -4508,7 +4511,7 @@ fn a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient()
         construction_recipient(&runner),
         Some(P1),
         "CR 117.3c + CR 117.5 + CR 603.3b: the deferred sibling prompt keeps the \
-         batch's owed recipient (head: None)"
+         batch's owed recipient (reverted: None)"
     );
 
     runner
@@ -4534,7 +4537,7 @@ fn a_dropped_triggers_deferred_sibling_target_prompt_keeps_the_batch_recipient()
             WaitingFor::Priority { player: P1 }
         ),
         "CR 117.3c + CR 117.5: the non-active caster keeps the priority its own \
-         cast earned, not Kaervek's controller (head: Priority{{P3}}): {:?}",
+         cast earned, not Kaervek's controller (reverted: Priority{{P3}}): {:?}",
         runner.state().waiting_for
     );
 }

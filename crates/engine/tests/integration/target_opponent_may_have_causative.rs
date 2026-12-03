@@ -1360,72 +1360,51 @@ fn rakdos_end_step_one_permanent_pool_gets_no_prompt_and_draws_two() {
 }
 
 /// T-Rakdos-concede — CR 118.3 + CR 118.12 + CR 608.2d + CR 800.4a: P1 controls
-/// two Grizzly Bears, but Bear B is OWNED by P2 (a Donate-shaped permanent).
-/// P2 concedes while P1's may prompt is open, so CR 800.4a takes Bear B out of
-/// the game and leaves P1 a one-permanent pool. P1's accepted "sacrifice two"
-/// can no longer be paid in full (CR 118.3 + CR 608.2d), so the answer resolves
-/// as a decline (CR 118.12): Bear A stays on the battlefield, no sacrifice
-/// selection opens, and the "If they don't" rider draws P0 two cards before
-/// P0 regains priority with an empty stack.
+/// a Grizzly Bear plus a printed Captive Audience that entered under P1's
+/// control and is owned by P2 (CR 614.12a's printed "under the control of an
+/// opponent of your choice" choice, the same two-to-one shape as a Donate
+/// permanent). P2 concedes while P1's may prompt is open, so CR 800.4a takes
+/// the audience out of the game and leaves P1 a one-permanent pool. P1's
+/// accepted "sacrifice two" can no longer be paid in full (CR 118.3 +
+/// CR 608.2d), so the answer resolves as a decline (CR 118.12): Bear A stays
+/// on the battlefield, no sacrifice selection opens, and the "If they don't"
+/// rider draws P0 two cards before P0 regains priority with an empty stack.
 #[test]
 fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_draws_two() {
     let Some(db) = shared_card_db() else {
         return;
     };
     let mut scenario = three_players();
-    // Postcombat main: Rakdos is an eligible attacker, so a precombat-main
-    // start would halt at the declare-attackers step (CR 508.1).
-    scenario.at_phase(Phase::PostCombatMain);
-    scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Battlefield, db);
+    // Reach P2's precombat main for Captive Audience's printed entry choice,
+    // then return to P0's main to cast Rakdos. The turn walk handles the
+    // declare-attackers steps (CR 508.1) that a postcombat-main start avoided.
+    add_islands(&mut scenario, 5);
+    scenario.add_basic_land(P2, ManaColor::Black);
+    scenario.add_basic_land(P2, ManaColor::Red);
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let rakdos = scenario.add_real_card(P0, "Rakdos, Patron of Chaos", Zone::Hand, db);
     let bear_a = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    let bear_b = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let audience = scenario.add_real_card(P2, "Captive Audience", Zone::Hand, db);
     let mut runner = scenario.build();
-    // CR 800.4a test setup: no scenario builder separates owner from controller,
-    // so Bear B is made Donate-shaped — controlled by P1, owned by P2. Only the
-    // owner is overridden; P1 keeps control.
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&bear_b)
-        .expect("Bear B exists")
-        .owner = P2;
+
+    // CR 614.12a: the printed Captive Audience chooses its controller as it
+    // enters, giving P1 a permanent it controls but P2 owns.
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P2), None);
+    give_audience(&mut runner, audience, P1);
+    advance_picker_scenario(&mut runner, |runner| idle_main(runner, P0), None);
+    announce_cast(&mut runner, rakdos);
+    return_to_cast_priority(&mut runner, P0);
+    assert_gift(&runner, audience, P2, P1);
+
     let p0_hand = hand_len(&runner, P0);
     let p0_library = runner.state().players[P0.0 as usize].library.len();
-    runner.advance_to_end_step();
 
     // Drive to P1's may choice: answer the trigger's declared target, passing
     // priority until the trigger resolves into the optional offer.
-    let mut reached = false;
-    for _ in 0..256 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .expect("CR 115.1: P1 is a legal target");
-            }
-            WaitingFor::OptionalEffectChoice { player, .. } => {
-                assert_eq!(player, P1, "only the declared target is asked");
-                reached = true;
-                break;
-            }
-            WaitingFor::Priority { .. } => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("pass priority so the Rakdos trigger resolves");
-            }
-            WaitingFor::OrderTriggers { .. } => {
-                drain_order_triggers_with_identity(runner.state_mut());
-            }
-            other => panic!("unexpected prompt before the may choice: {other:?}"),
-        }
-    }
-    assert!(
-        reached,
-        "REACH: P1's may prompt is open: {:?}",
-        runner.state().waiting_for
-    );
+    reach_picker_offer(&mut runner, P1, Some(TargetRef::Player(P1)));
 
     runner
         .act(GameAction::Concede { player_id: P2 })
@@ -1443,8 +1422,8 @@ fn rakdos_end_step_stale_acceptance_after_a_concession_sacrifices_nothing_and_dr
         "two players remain, so the game is not over"
     );
     assert!(
-        !state.battlefield.contains(&bear_b) && state.exile.contains(&bear_b),
-        "CR 800.4a: P2's Bear leaves the game even though P1 controlled it"
+        !state.battlefield.contains(&audience) && state.exile.contains(&audience),
+        "CR 800.4a: P2's Captive Audience leaves the game even though P1 controlled it"
     );
     assert!(
         matches!(
@@ -2066,11 +2045,24 @@ fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
     assert_picker_completed(&runner);
 }
 
-fn assert_picker_non_interference(runner: &GameRunner, before: &WaitingFor) {
+fn assert_picker_non_interference(runner: &GameRunner, source: ObjectId) {
     let state = runner.state();
-    assert_eq!(
-        &state.waiting_for, before,
-        "only the departure's sweep affected the picker"
+    // `cards` is deliberately not matched: the departure sweep may freely
+    // refresh the candidate list without replacing the pending accepted choice.
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::EffectZoneChoice {
+                player: P0,
+                source_id,
+                effect_kind: EffectKind::Sacrifice,
+                zone: Zone::Battlefield,
+                up_to: false,
+                ..
+            } if *source_id == source
+        ),
+        "the accepted positive-only sacrifice picker must remain open for {source:?}: {:?}",
+        state.waiting_for
     );
     assert!(state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
     assert!(
@@ -2148,7 +2140,11 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
             .condition
             .as_ref()
             .is_some_and(AbilityCondition::is_optional_effect_performed));
-        let wait = state.waiting_for.clone();
+        let picker_source = state
+            .resolving_stack_entry
+            .as_ref()
+            .expect("the accepted picker is resolving")
+            .source_id;
         let before = (
             runner.life(P0),
             runner.life(P1),
@@ -2163,7 +2159,7 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
         );
         // With a short pool, admitting a controller picker with only a
         // positive scoped rider would wrongly consume the key and picker.
-        assert_picker_non_interference(&runner, &wait);
+        assert_picker_non_interference(&runner, picker_source);
         assert_eq!(
             (
                 runner.life(P0),
