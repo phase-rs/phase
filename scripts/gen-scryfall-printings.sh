@@ -15,18 +15,52 @@ VALIDATOR="$SCRIPT_DIR/validate-basic-land-art.sh"
 
 echo "=== Scryfall Printings Generation ==="
 
+# The renderer validator checks the multiple index's base schema and land tuples.
+FINISH_METADATA_JQ='
+  def string_array: type == "array" and all(.[]; type == "string");
+  def finish_metadata:
+    has("frame") and (.frame | type == "string" or type == "null")
+    and (.games | string_array) and (.finishes | string_array) and (.promo_types | string_array);
+'
+
+current_printings() {
+  jq -e "$FINISH_METADATA_JQ"'all(.[][]; finish_metadata)' "$1" >/dev/null
+}
+
+current_singletons() {
+  # Match the browser's singleton row schema and require current finish metadata.
+  jq -es "$FINISH_METADATA_JQ"'
+    def face:
+      type == "object"
+      and all(.small, .normal, .art_crop; type == "null" or type == "string")
+      and ((has("orientation") | not) or .orientation == "portrait" or .orientation == "landscape");
+    def singleton_row:
+      type == "object"
+      and all(.id, .set, .set_name, .collector_number, .released_at, .border_color; type == "string")
+      and (.frame_effects | string_array) and (.full_art | type == "boolean")
+      and (.faces | type == "array" and length > 0 and all(.[]; face))
+      and finish_metadata;
+    length == 1 and (.[0] | type == "object" and all(.[]; singleton_row))
+  ' "$1" >/dev/null
+}
+
 refresh_printings=1
 if [ -f "$OUTPUT" ]; then
   "$VALIDATOR" renderer "$CATALOG" "$OUTPUT"
-  if jq -e 'all(.[][]; (.games | type == "array") and (.finishes | type == "array") and (.promo_types | type == "array"))' "$OUTPUT" >/dev/null; then
+  if current_printings "$OUTPUT"; then
     refresh_printings=0
-    if [ -f "$SINGLETONS" ]; then
-      echo "Skipping generation — $OUTPUT and $SINGLETONS already exist (delete to regenerate)."
-      exit 0
-    fi
   else
     echo "Refreshing $OUTPUT to include finish metadata..."
   fi
+fi
+
+refresh_singletons=1
+if [ -f "$SINGLETONS" ] && current_singletons "$SINGLETONS"; then
+  refresh_singletons=0
+fi
+if [ "$refresh_printings" = 0 ] && [ "$refresh_singletons" = 0 ]; then
+  echo "Skipping generation — $OUTPUT and $SINGLETONS already exist (delete to regenerate)."
+  exit 0
 fi
 
 if [ ! -f "$CARDS_FILE" ]; then
@@ -74,6 +108,7 @@ PRINTING_ENTRY_JQ='def printing_entry:
     finishes: (.finishes // []),
     promo_types: (.promo_types // []),
     games: (.games // []),
+    frame: .frame,
     released_at: .released_at,
     border_color: .border_color,
     frame_effects: (.frame_effects // []),
@@ -111,11 +146,13 @@ if [ "$refresh_printings" = 1 ]; then
 ' "$CARDS_FILE" > "$candidate"
 
   "$VALIDATOR" renderer "$CATALOG" "$candidate"
+  current_printings "$candidate" || { echo "Invalid finish metadata in $OUTPUT candidate" >&2; exit 1; }
 fi
 
-# Count distinct paper printings independently of the multiple-art catalog.
-# Keep exact faces in this sidecar for owner-art admission.
-jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
+if [ "$refresh_singletons" = 1 ]; then
+  # Count distinct paper printings independently of the multiple-art catalog.
+  # Keep exact faces in this sidecar for owner-art admission.
+  jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   [.[] |
     (.oracle_id // .card_faces[0].oracle_id) as $oracle_id |
     select($oracle_id != null and (.games | index("paper"))) |
@@ -125,14 +162,19 @@ jq -c --argjson exclude "$NON_PLAYABLE" "$PRINTING_ENTRY_JQ"'
   group_by(.oracle_id) |
   map(unique_by([.set, .collector_number]) |
     select(length == 1 and .[0].set != "plst") |
-    {key: .[0].oracle_id, value: (.[0] | del(.oracle_id) | with_entries(select(.value != null)))}
+    {key: .[0].oracle_id, value: (.[0] | del(.oracle_id) | with_entries(select(.value != null or .key == "frame")))}
   ) |
   from_entries
 ' "$CARDS_FILE" > "$singleton_candidate"
 
-chmod a+r "$singleton_candidate"
-mv -f -- "$singleton_candidate" "$SINGLETONS"
-echo "Generated $SINGLETONS"
+  current_singletons "$singleton_candidate" || { echo "Invalid $SINGLETONS candidate" >&2; exit 1; }
+fi
+
+if [ "$refresh_singletons" = 1 ]; then
+  chmod a+r "$singleton_candidate"
+  mv -f -- "$singleton_candidate" "$SINGLETONS"
+  echo "Generated $SINGLETONS"
+fi
 
 if [ "$refresh_printings" = 1 ]; then
   chmod a+r "$candidate"
