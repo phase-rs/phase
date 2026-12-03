@@ -1176,8 +1176,8 @@ pub struct DerivedViews {
     /// For a seat whose side pools life (the 2HG family, the Archenemy Commander heroes, the
     /// Horde survivor side) this is the team's shared total, read from the engine's single
     /// shared-life authority (`players::team_life_total`); the client must never sum the
-    /// per-seat `Player::life` shards itself, because CR 810.9 keeps those fields per-player
-    /// while the shared total is derived. Seats that do not share life are omitted, so a
+    /// per-seat `Player::life` shards itself. Splitting the pool across those fields is how the
+    /// engine stores it, not a rules concept. Seats that do not share life are omitted, so a
     /// non-team format's header falls back to `Player::life` and the field stays off the wire;
     /// the presence of a seat's entry is therefore also the shared-team indicator. Computed for
     /// every snapshot, viewer-independent.
@@ -2872,8 +2872,8 @@ fn teammate_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
 
 /// CR 810.4 + CR 810.9a: the display life total for each seat whose side pools
 /// life. Reads `players::team_life_total` — the engine's single shared-life
-/// authority — so the client never sums the per-seat `Player::life` shards
-/// (CR 810.9 keeps life per-player; the shared total is derived). Seats that do
+/// authority — so the client never sums the per-seat `Player::life` shards,
+/// which are how the engine stores the pool. Seats that do
 /// not share life are omitted, so their header falls back to `Player::life` and
 /// the field stays off the wire for individual formats; the Horde seat (no life
 /// total) is omitted with them. Viewer-independent, like [`teammate_seats`].
@@ -11756,8 +11756,10 @@ mod tests {
     // private projector, so each also covers the projection wiring.
     // ---------------------------------------------------------------------
 
-    /// CR 810.4 + CR 810.9a: a Two-Headed Giant Commander team starts at 60
-    /// shared life, stored as 30 + 30 across the two seats. Every seat's
+    /// CR 810.4 + CR 810.9a: a Two-Headed Giant team shares one life total.
+    /// The Commander variant's 60 is this format's own choice (see
+    /// `FormatConfig::two_headed_giant_commander`; CR 810.4 starts teams at 30),
+    /// and the engine stores it as 30 + 30 across the two seats. Every seat's
     /// display total must read the team's 60, not its own 30 shard — the
     /// reported bug. Both opposing teams read their own 60.
     #[test]
