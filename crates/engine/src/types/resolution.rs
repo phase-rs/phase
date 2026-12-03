@@ -6426,6 +6426,9 @@ const LEGACY_UNRECORDED_PROSPECTIVE_ENTRANTS_RESOLUTION_STATE_WIRE_VERSION: u64 
 /// reader copies the event set into each key-less batch.
 const LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION: u64 = 15;
 
+/// Last writer that published a Mutate report at the offer and stored no participant pins.
+const LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION: u64 = 18;
+
 /// Bound random-result branches identify their v11 format, not unrelated
 /// features added to later full-state resolution versions.
 const RANDOM_RESULT_BINDING_WIRE_VERSION: u64 =
@@ -7696,7 +7699,7 @@ impl ResolutionStateWire {
             | LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION
             | 16
             | 17
-            | 18
+            | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -7745,7 +7748,7 @@ impl ResolutionStateWire {
         };
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
-        if version <= 18 {
+        if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
             migrate_legacy_merge_reports(&mut value)?;
         }
         migrate_legacy_prospective_entrants(&mut value, version);
@@ -8107,7 +8110,7 @@ impl ResolutionStateWire {
                 }
                 let mut state = GameStateDecode::materialize_prepared(state_value)?;
                 if let Some(frame) = frames.active_mutate_merge_mut() {
-                    if version < RESOLUTION_STATE_WIRE_VERSION {
+                    if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
                         frame.recover_legacy_pins(&state);
                     }
                     frame.validate(&state)?;
