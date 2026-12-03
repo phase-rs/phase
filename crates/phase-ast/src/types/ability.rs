@@ -11699,7 +11699,7 @@ pub fn attach_host_filter_needs_target_slot(filter: &TargetFilter) -> bool {
         // attachment ('enchanted creature', 'equipped creature') is defined by
         // that relation and is not a target, so it claims no slot. Other
         // untargeted described hosts ('a creature you control', One Last Job)
-        // still claim a slot here; that is a known gap tracked separately.
+        // still claim a slot here; that is a known gap, not covered here.
         && !filter.contains_source_attachment_host()
 }
 

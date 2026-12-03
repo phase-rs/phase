@@ -117,13 +117,6 @@ fn entry_host_source(ability: &ResolvedAbility) -> Option<EntryHostSource> {
         .then_some(EntryHostSource::PriorInstructionResult)
 }
 
-/// Whether this node's `Attach` sub only carries the host its cards enter
-/// attached to (CR 303.4i, CR 301.5e), so it is realized by the entry itself
-/// and is not a further instruction (`effects::resolve_chain_body`).
-pub(crate) fn entry_realized_attach(ability: &ResolvedAbility) -> bool {
-    entry_host_source(ability).is_some()
-}
-
 /// CR 608.2c + CR 400.7: "that creature" is the object the previous instruction
 /// put onto the battlefield, while it is still that object, on the battlefield
 /// and phased in (CR 702.26b). `None` when that instruction returned nothing or
@@ -5570,7 +5563,6 @@ mod tests {
             ("no forward result", &unforwarded),
         ] {
             assert_eq!(entry_host_source(ability), None, "{label}");
-            assert!(!entry_realized_attach(ability), "{label}");
         }
     }
 

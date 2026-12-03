@@ -33501,21 +33501,6 @@ fn resolve_chain_body(
         } else {
             ability
         };
-        // CR 303.4i + CR 301.5e + CR 608.2c: an entry "attached to that
-        // creature" / "attached to enchanted creature" was realized by the
-        // parent's own move (its `Attach` sub carried only the entry host), so
-        // that `Attach` is not a further instruction: running it would re-home
-        // an entered card or attach one that entered unattached. Continue with
-        // the instruction after it. The synchronous, paused and missing-result
-        // hand-offs all take `sub` from here.
-        let sub = if change_zone::entry_realized_attach(ability) {
-            let Some(next) = sub.sub_ability.as_ref() else {
-                return Ok(progress);
-            };
-            next
-        } else {
-            sub
-        };
         // CR 608.2c: a cast parent's typed metadata riders (enters-with-counter,
         // gains-modifications) are consumed, not resolved. Splice the metadata
         // run out of the walk so the generic tail below resolves the next

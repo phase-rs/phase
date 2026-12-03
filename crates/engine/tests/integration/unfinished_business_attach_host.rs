@@ -333,6 +333,34 @@ fn unfinished_business_undefined_host_keeps_aura_and_unattaches_equipment() {
     assert!(runner.state().objects[&bystander].attachments.is_empty());
 }
 
+/// CR 303.4i + CR 301.5e: Containment Priest ("Flash / If a nontoken creature
+/// would enter and it wasn't cast, exile it instead.") exiles the creature card
+/// the first instruction moved, so it never arrives and "that creature" is
+/// undefined: Holy Strength remains in the graveyard with no host prompt, and
+/// Bonesplitter enters unattached.
+#[test]
+fn unfinished_business_replaced_creature_entry_keeps_aura_and_unattaches_equipment() {
+    let mut scenario = scenario();
+    let priest = card(&mut scenario, "Containment Priest", Zone::Battlefield);
+    let bystander = card(&mut scenario, "Hill Giant", Zone::Battlefield);
+    let bears = card(&mut scenario, "Grizzly Bears", Zone::Graveyard);
+    let holy = card(&mut scenario, "Holy Strength", Zone::Graveyard);
+    let splitter = card(&mut scenario, "Bonesplitter", Zone::Graveyard);
+    let spell = card(&mut scenario, "Unfinished Business", Zone::Hand);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    commit_unfinished_business(&mut runner, spell, &[bears, holy, splitter]);
+    settle(&mut runner, &mut events);
+
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, bears), Zone::Exile, "the Priest exiles it");
+    assert_eq!(zone(&runner, holy), Zone::Graveyard);
+    assert_unattached_on_battlefield(&runner, splitter, "Bonesplitter");
+    assert!(runner.state().objects[&bystander].attachments.is_empty());
+    assert!(runner.state().objects[&priest].attachments.is_empty());
+}
+
 /// CR 608.2b: Cremate ("Exile target card from a graveyard. / Draw a card.")
 /// exiles the creature card in response. That instruction's only target is
 /// illegal, so it returns nothing: in particular not the other creature card in
@@ -747,9 +775,7 @@ fn mantle_and_its_host_gone_keep_aura_and_unattach_equipment() {
     mantle_and_host_gone(false);
 }
 
-/// The Attach that carries the entry host is not a second instruction: once
-/// Bonesplitter entered unattached, nothing attaches it to a creature that
-/// happens to carry an Aura.
+/// Once Bonesplitter entered unattached (CR 301.5e), nothing attaches it to another creature that happens to carry an Aura.
 #[test]
 fn mantle_and_its_host_gone_do_not_attach_equipment_to_an_enchanted_bystander() {
     mantle_and_host_gone(true);
