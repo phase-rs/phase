@@ -115900,47 +115900,65 @@ fn war_in_heaven_chapter_three_forwards_arrivals_to_plural_entry_rider() {
 }
 
 #[test]
-fn summon_the_pack_rider_requires_a_battlefield_move_antecedent() {
-    let mover_text =
-        "Put all creature cards from all graveyards onto the battlefield under your control.";
-    for rider in [
-        "They're Zombies in addition to their other types.",
-        "They’re Zombies in addition to their other types.",
-    ] {
-        // The printed booster-opening producer remains unsupported.
-        let oracle = format!("{mover_text} {rider}");
+fn summon_the_pack_rider_parses_while_the_booster_instruction_stays_unsupported() {
+    let oracle = "Open a sealed Magic booster pack, reveal the cards, and put all creature cards revealed this way onto the battlefield under your control. They're Zombies in addition to their other types. (Remove those cards from your deck before beginning a new game.)";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
         let parsed = parse_card(&oracle, "Summon the Pack", &[], &["Sorcery"]);
-        let mover = &parsed.abilities[0];
+        let nodes: Vec<_> = std::iter::successors(Some(&parsed.abilities[0]), |node| {
+            node.sub_ability.as_deref()
+        })
+        .collect();
         assert!(
-            matches!(
-                *mover.effect,
-                Effect::ChangeZoneAll {
-                    destination: Zone::Battlefield,
-                    ..
-                }
-            ),
-            "{mover:#?}"
+            nodes
+                .iter()
+                .any(|node| matches!(*node.effect, Effect::Unimplemented { .. })),
+            "the booster instruction has no implementation: {nodes:#?}"
         );
+        let mover = nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    *node.effect,
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("missing battlefield move in {nodes:#?}"));
         assert_plural_entry_rider(
             mover,
             &ContinuousModification::AddSubtype {
                 subtype: "Zombie".into(),
             },
         );
+    }
+}
 
-        let unbound = parse_card(rider, "Summon the Pack", &[], &["Sorcery"]);
+// Synthetic grammar controls: no printed card has these wordings. The move is
+// Grimoire of the Dead's, whose rider is "They're black Zombies in addition to
+// their other colors and types."
+#[test]
+fn plural_entry_rider_declines_without_a_move_or_the_additive_tail() {
+    for rider in [
+        "They're Zombies in addition to their other types.",
+        "They’re Zombies in addition to their other types.",
+    ] {
+        let unbound = parse_card(rider, "Grimoire of the Dead", &[], &["Sorcery"]);
         assert!(matches!(
             *unbound.abilities[0].effect,
             Effect::Unimplemented { .. }
         ));
     }
 
+    let mover_text =
+        "Put all creature cards from all graveyards onto the battlefield under your control.";
     for rider in [
         "They're Zombies.",
         "They're a Zombie in addition to their other types.",
     ] {
         let oracle = format!("{mover_text} {rider}");
-        let parsed = parse_card(&oracle, "Summon the Pack", &[], &["Sorcery"]);
+        let parsed = parse_card(&oracle, "Grimoire of the Dead", &[], &["Sorcery"]);
         let rider = parsed.abilities[0]
             .sub_ability
             .as_deref()

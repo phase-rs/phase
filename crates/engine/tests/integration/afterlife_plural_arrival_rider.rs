@@ -208,13 +208,17 @@ fn assert_grant_recipients(
     expected: &[ObjectId],
 ) {
     let state = runner.state();
+    // Every grant on these boards comes from the rider. Read them all, so one
+    // bound to a diverted card under another source is also caught.
     let mut actual: Vec<_> = state
         .transient_continuous_effects
         .iter()
-        .filter(|effect| effect.source_id == spell)
-        .map(|effect| match effect.affected {
-            TargetFilter::SpecificObject { id } => id,
-            ref other => panic!("unexpected arrival rider recipient filter {other:?}"),
+        .map(|effect| {
+            assert_eq!(effect.source_id, spell, "{effect:?}");
+            match effect.affected {
+                TargetFilter::SpecificObject { id } => id,
+                ref other => panic!("unexpected arrival rider recipient filter {other:?}"),
+            }
         })
         .collect();
     actual.sort_unstable();
@@ -356,20 +360,18 @@ fn priest_diverts_both_arrivals_and_the_rider_has_no_recipient() {
     );
 }
 
-#[test]
-fn the_parked_mimic_choice_preserves_both_arrivals_for_the_rider() {
-    let (mut runner, spell, servant, cards) = board(["Metallic Mimic", "Grizzly Bears"], false);
-    let entry = cast_afterlife(&mut runner, spell, cards, Some(cards[0]));
+/// Resolves Afterlife up to Metallic Mimic's as-enters choice.
+fn pass_to_mimic_choice(runner: &mut GameRunner) -> Vec<GameEvent> {
     let mut events = Vec::new();
     for _ in 0..2 {
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
-        events.extend(pass(&mut runner));
+        events.extend(pass(runner));
     }
     let state = runner.state();
-    // CR 614.12a: make the choice while both entries are still pending.
+    // CR 614.12a: make the choice while every entry is still pending.
     let WaitingFor::NamedChoice {
         player: P0,
         choice_type: ChoiceType::CreatureType { .. },
@@ -387,6 +389,24 @@ fn the_parked_mimic_choice_preserves_both_arrivals_for_the_rider() {
         state.pending_replacement.is_some(),
         "Mimic's entry proposal is parked"
     );
+    events
+}
+
+fn name_wizard(runner: &mut GameRunner) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Wizard".to_owned(),
+        })
+        .expect("Mimic names Wizard")
+        .events
+}
+
+#[test]
+fn the_parked_mimic_choice_preserves_both_arrivals_for_the_rider() {
+    let (mut runner, spell, servant, cards) = board(["Metallic Mimic", "Grizzly Bears"], false);
+    let entry = cast_afterlife(&mut runner, spell, cards, Some(cards[0]));
+    let mut events = pass_to_mimic_choice(&mut runner);
+    let state = runner.state();
     let marker = state
         .ability_continuation_at_top_or_parent()
         .and_then(|frame| {
@@ -406,19 +426,26 @@ fn the_parked_mimic_choice_preserves_both_arrivals_for_the_rider() {
     for card in cards {
         assert_eq!(state.objects[&card].zone, Zone::Graveyard);
     }
-    events.extend(
-        runner
-            .act(GameAction::ChooseOption {
-                choice: "Wizard".to_owned(),
-            })
-            .expect("Mimic names Wizard")
-            .events,
-    );
+    events.extend(name_wizard(&mut runner));
     let triggers = finish(&mut runner, &mut events, servant);
     assert_zombie(&runner, cards[0], "Shapeshifter");
     assert_zombie(&runner, cards[1], "Bear");
     assert_grant_recipients(&runner, &events, spell, &cards);
     assert_resolution(&events, entry, triggers, 2);
+}
+
+#[test]
+fn a_single_parked_mimic_enters_as_a_zombie() {
+    let (mut runner, spell, servant, cards) = board(["Grizzly Bears", "Metallic Mimic"], false);
+    let entry = cast_afterlife(&mut runner, spell, cards, None);
+    let mut events = pass_to_mimic_choice(&mut runner);
+    assert_eq!(runner.state().objects[&cards[1]].zone, Zone::Graveyard);
+    events.extend(name_wizard(&mut runner));
+    let triggers = finish(&mut runner, &mut events, servant);
+    assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Graveyard);
+    assert_zombie(&runner, cards[1], "Shapeshifter");
+    assert_grant_recipients(&runner, &events, spell, &cards[1..]);
+    assert_resolution(&events, entry, triggers, 1);
 }
 
 fn activate_grimoire(priest: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, [ObjectId; 2]) {
