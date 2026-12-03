@@ -3692,8 +3692,8 @@ function AbilityChoiceModal() {
             ? obj.abilities[action.data.ability_index]
             : undefined;
         // A lone runtime-granted action with no published ability entry still
-        // dispatches directly. In a mixed bucket, use the engine-authored label
-        // above without inferring a kind or cost.
+        // dispatches directly. In a mixed bucket its row shows the label helper's
+        // fallback above; no kind or cost is inferred for it.
         const badge = loyaltyBadge(ability?.cost);
         if (badge) {
           return {
