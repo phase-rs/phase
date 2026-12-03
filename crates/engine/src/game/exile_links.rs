@@ -599,6 +599,67 @@ pub(crate) fn resolving_exile_supplier(
     }
 }
 
+/// CR 607.2a: A permission supplied by the object's characteristic activated
+/// or triggered exile instructions reads that incarnation and characteristic set.
+/// This identifies the printed set, so all its exile suppliers share the pair.
+/// CR 607.2b: a permission on an object whose pile comes from a replacement
+/// effect (Valgavoth, Terror Eater) is linked to that replacement instead. This
+/// reader returns `None` for it, which leaves it on the engine's existing
+/// source-wide lookup.
+pub(crate) fn characteristic_exile_permission_reader(
+    obj: &crate::game::GameObject,
+) -> Option<ExileSupplier> {
+    use crate::types::ability::{AbilityDefinition, AbilityKind, AbilityProvenance, Effect};
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use crate::types::identifiers::ObjectIncarnationRef;
+    use std::ops::ControlFlow;
+
+    fn exiles(ability: &AbilityDefinition) -> bool {
+        visit_ability_def_scoped(ability, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            match effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ExileTop { .. } => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        })
+        .is_break()
+    }
+
+    // CR 607.5 + CR 707.2: read the live abilities of the current copiable
+    // set (a copy's are the copied ones); layer-6 grants (CR 613.1f) never
+    // supply this reader.
+    let characteristic = AbilityProvenance::Characteristic(obj.characteristic_set());
+    let has_supplier = obj
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(index, ability)| {
+            ability.kind == AbilityKind::Activated
+                && obj.activated_ability_provenance(*index) == characteristic
+        })
+        .map(|(_, ability)| ability)
+        .chain(
+            obj.trigger_definitions
+                .iter_all()
+                .filter(|entry| entry.occurrence.provenance() == Some(characteristic))
+                .filter_map(|entry| entry.definition.execute.as_deref()),
+        )
+        .any(exiles);
+    has_supplier.then(|| {
+        ExileSupplier::Paired(LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+            characteristic_set: obj.characteristic_set(),
+        })
+    })
+}
+
 /// CR 607.1d + CR 607.2a + CR 114.4: a card exiled by an object is also
 /// "exiled with" that object for every command-zone emblem that object
 /// created and whose abilities refer to cards exiled with it. The mirror

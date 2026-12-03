@@ -32295,6 +32295,10 @@ declare_game_state! {
     /// consults it only inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_casting_permission_index: Option<CastingPermissionIndex>,
+    /// CR 601.2a + CR 609.4b: The exile spell's prepared route during mana
+    /// probes and while the finalizer temporarily owns the pending cast.
+    #[serde(skip)]
+    pub(crate) active_exile_cast_route: Option<(ObjectId, CastingVariant)>,
     /// CR 601.2a + CR 609.4b: transient copy of the graveyard permission latch
     /// (`SpellContext::graveyard_permission_latch`) while finalization owns the
     /// `PendingCast` by value, so the spend reads the grant's mana concession.
@@ -44514,6 +44518,7 @@ impl GameState {
             pre_entry_board_cache: Default::default(),
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
+            active_exile_cast_route: None,
             active_graveyard_permission_latch: None,
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
@@ -48762,6 +48767,7 @@ impl GameState {
             pre_entry_board_cache: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
+            active_exile_cast_route: _,
             active_graveyard_permission_latch: _,
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
@@ -50372,6 +50378,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pre_entry_board_cache: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
+        active_exile_cast_route: _,
         active_graveyard_permission_latch: _,
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,

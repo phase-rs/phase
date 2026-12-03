@@ -18562,6 +18562,53 @@ fn exile_cast_permission_rejects_missing_this_turn_suffix() {
     );
 }
 
+#[test]
+fn dawnhand_dissident_static_keeps_the_turn_gate_and_additional_cost() {
+    use crate::types::ability::{AbilityCost, CounterCostSelection};
+    use crate::types::counter::CounterMatch;
+    use crate::types::statics::CastCostMode;
+
+    let text = "During your turn, you may cast creature spells from among cards you own exiled with this creature by removing three counters from among creatures you control in addition to paying their other costs.";
+    let definition = parse_static_line(text).expect("printed exile permission parses");
+    let StaticMode::ExileCastPermission {
+        frequency: CastFrequency::Unlimited,
+        play_mode: CardPlayMode::Cast,
+        cost: ExileCastCost::PayNormalCost,
+        pool: ExileCardPool::Persistent,
+        timing: ExileCastTiming::YourTurnOnly,
+        extra_cost: Some(extra),
+        ..
+    } = definition.mode
+    else {
+        panic!(
+            "expected turn-gated exile permission: {:?}",
+            definition.mode
+        );
+    };
+    assert_eq!(extra.mode, CastCostMode::Additional);
+    let AbilityCost::RemoveCounter {
+        count: 3,
+        counter_type: CounterMatch::Any,
+        target: Some(TargetFilter::Typed(payment)),
+        selection: CounterCostSelection::AmongObjects,
+    } = extra.cost
+    else {
+        panic!("expected three counters among creatures: {:?}", extra.cost);
+    };
+    assert_eq!(payment.type_filters, [TypeFilter::Creature]);
+    assert_eq!(payment.controller, Some(ControllerRef::You));
+    let Some(TargetFilter::Typed(card)) = definition.affected else {
+        panic!("expected typed creature permission");
+    };
+    assert_eq!(card.type_filters, [TypeFilter::Creature]);
+    assert_eq!(
+        card.properties,
+        [FilterProp::Owned {
+            controller: ControllerRef::You
+        }]
+    );
+}
+
 /// CR 601.2a: The graveyard sibling handler must NOT intercept the
 /// exile-cast permission line. Regression guard against accidentally
 /// over-anchoring the graveyard branch on "you may cast" alone.
