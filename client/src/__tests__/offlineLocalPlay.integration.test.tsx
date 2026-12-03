@@ -586,11 +586,11 @@ describe("offline local play integration", () => {
       await user.click(candidate);
       await waitFor(() => expect(commanderCandidates).toHaveBeenLastCalledWith({
         main_deck: [name], commander: [name], selected_format: "Commander",
-        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], sticker_sheets: [],
+        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], attraction_deck: [], contraption_deck: [], sticker_sheets: [],
       }, "commanders-outside"));
       expect(commanderCandidates).toHaveBeenCalledWith({
         main_deck: [name, name], commander: [], selected_format: "Commander",
-        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], sticker_sheets: [],
+        sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], attraction_deck: [], contraption_deck: [], sticker_sheets: [],
       }, "commanders-outside");
       expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
     } finally {

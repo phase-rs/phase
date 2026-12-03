@@ -31,8 +31,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
-    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, ParseContext,
-    SpellAnaphorBinding, TriggerConditionObjects,
+    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
+    ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
@@ -10180,7 +10180,36 @@ pub(crate) fn parse_shared_quality_reference<'a>(
         // Throwaway (`ChosenColorQualifierScope` rule 1) — only the resolved
         // filter is kept.
         let mut ctx_mut = ctx.clone_throwaway();
-        return Ok((rest, resolve_pronoun_target(&mut ctx_mut, "it")));
+        // CR 608.2k: a self-trigger's shares-"it" names the trigger event's
+        // subject — the source's own firing incarnation — when the body
+        // declares no target for "it" to name instead (Titan of Littjara,
+        // Tajuru Paragon). The event-context branch reads the firing
+        // incarnation live, else its exit LKI (CR 608.2h). CR 608.2c: any
+        // declared-target signal keeps the compound-instruction `ParentTarget`
+        // anaphor (Daring Thief class); a pinned `object_pronoun_ref` likewise
+        // keeps the resolver's existing answer. `Indeterminate` slot
+        // registries fail closed (they record announced slots the walk could
+        // not number, so they still indicate a declared target).
+        let no_declared_slots = matches!(
+            &ctx.chain_declared_slots,
+            DeclaredSlotRegistry::Known(slots) if slots.is_empty()
+        );
+        let filter = match (
+            &ctx.subject,
+            ctx.object_pronoun_ref.is_some(),
+            ctx.parent_target_available,
+            ctx.parent_target_is_chosen,
+            ctx.chain_prior_chosen_target.is_some(),
+            ctx.chain_declared_object_target.is_some(),
+            ctx.declared_target_slots.is_empty(),
+            no_declared_slots,
+        ) {
+            (Some(TargetFilter::SelfRef), false, false, false, false, false, true, true) => {
+                TargetFilter::TriggeringSource
+            }
+            _ => resolve_pronoun_target(&mut ctx_mut, "it"),
+        };
+        return Ok((rest, filter));
     }
 
     // CR 608.2k: a singular demonstrative back-reference ("that creature" /

@@ -94,8 +94,6 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
-#[cfg(test)]
-use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
@@ -113,6 +111,8 @@ use crate::types::ability::{
     UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
     ZoneOwner,
 };
+#[cfg(test)]
+use crate::types::ability::{AttackRelationReading, CoAttackerScope};
 use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
@@ -5676,7 +5676,11 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::EchoDue => Axes::NONE,
-        TriggerCondition::MinCoAttackers { filter, minimum: _ } => {
+        TriggerCondition::MinCoAttackers {
+            filter,
+            minimum: _,
+            scope: _,
+        } => {
             let mut acc = Axes::NONE;
             if let Some(x) = filter {
                 acc = acc.or(scan_target_filter(
@@ -12738,7 +12742,8 @@ mod tests {
         assert!(scan_trigger_condition(
             &TriggerCondition::MinCoAttackers {
                 minimum: 1,
-                filter: Some(ct())
+                filter: Some(ct()),
+                scope: CoAttackerScope::Any,
             },
             LoopFirewall
         )

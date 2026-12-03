@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
-use engine::game::deck_validation::validate_name_deck_for_format_full;
+use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::types::format::FormatConfig;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
@@ -265,15 +265,9 @@ fn spawn_one(
     // other format rule are enforced there, not re-derived here.
     for seat in &hostable.seats {
         let deck = &seat.deck;
-        validate_name_deck_for_format_full(
+        validate_player_deck_for_format(
             db,
-            &deck.main_deck,
-            &deck.sideboard,
-            &deck.commander,
-            &deck.companion,
-            &deck.planar_deck,
-            &deck.scheme_deck,
-            &deck.signature_spell,
+            deck.clone().into(),
             &[],
             &format_config,
             Some(match_config.match_type),
@@ -482,6 +476,32 @@ mod tests {
             )
             .expect("the same legal deck can be resolved below capacity"),
         )
+    }
+
+    #[test]
+    fn supplementary_gate_rejects_the_submitting_tournament_seat_before_spawn() {
+        let env = FakeEnv::new();
+        let mut pairing = ready_tournament(&env, 2)
+            .hostable_pairings("T")
+            .pop()
+            .unwrap();
+        let mut games = SessionManager::new();
+        let db = forest_db();
+        let combos = ComboTable::default();
+        pairing.seats[1]
+            .deck
+            .sticker_sheets
+            .push("Unknown sheet".into());
+        let refusal = spawn_one("T", &pairing, &mut games, &db, &combos).unwrap_err();
+        assert!(
+            refusal.contains(&pairing.seats[1].player_key)
+                && refusal.contains("Sticker sheets: unknown sheet"),
+            "{refusal}"
+        );
+        assert_eq!(games.game_count(), 0);
+        pairing.seats[1].deck.sticker_sheets.clear();
+        spawn_one("T", &pairing, &mut games, &db, &combos).unwrap();
+        assert_eq!(games.game_count(), 1);
     }
 
     #[test]

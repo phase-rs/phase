@@ -4493,9 +4493,10 @@ fn begin_empty_continuation_batch(state: &mut GameState, ordinary: PendingTrigge
         outcome.fired,
         "the ordinary trigger fixture must reach trigger construction"
     );
-    state.waiting_for = crate::game::engine::begin_pending_trigger_target_selection(state)
-        .expect("a real pending trigger must begin construction")
-        .expect("the interactive trigger fixture must surface its public prompt");
+    state.waiting_for =
+        crate::game::engine::begin_pending_trigger_target_selection(state, &mut Vec::new())
+            .expect("a real pending trigger must begin construction")
+            .expect("the interactive trigger fixture must surface its public prompt");
     assert!(
         state.deferred_triggers.is_empty(),
         "the empty-tail control must begin with no deferred context"

@@ -4605,6 +4605,7 @@ mod live_quantity_targeting_tests {
                         TargetRef::Player(PlayerId(0)),
                         TargetRef::Player(PlayerId(1)),
                     ],
+                    repair: None,
                 },
             },
             candidates: Vec::new(),
@@ -4667,6 +4668,7 @@ mod live_quantity_targeting_tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal_targets,
+                repair: None,
             },
         };
         exact_pending_impact_from_live_state(state, candidate)

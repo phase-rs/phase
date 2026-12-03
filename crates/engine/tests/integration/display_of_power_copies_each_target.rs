@@ -15,7 +15,6 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const DISPLAY: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
-const STAFF: &str = "If you would copy a spell one or more times, instead copy it that many times plus an additional time. You may choose new targets for the additional copy.\n{7}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.";
 
 struct Board {
     runner: GameRunner,
@@ -50,6 +49,7 @@ fn board(with_staff: bool) -> Board {
 }
 
 fn build_board(mut scenario: GameScenario, with_staff: bool) -> Board {
+    let db = crate::support::shared_card_db().expect("printed copy-board fixtures");
     scenario.at_phase(Phase::PreCombatMain);
     for _ in 0..8 {
         scenario.add_card_to_library_top(P0, "Island");
@@ -104,24 +104,12 @@ fn build_board(mut scenario: GameScenario, with_staff: bool) -> Board {
             vec![ManaCostShard::Blue; 2],
         )
     });
-    let creature = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
-    let grizzly_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let silver_knight = scenario
-        .add_creature(P1, "Silver Knight", 2, 2)
-        .from_oracle_text_with_keywords(
-            &["first strike", "protection"],
-            "First strike, protection from red",
-        )
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::White; 2],
-            generic: 0,
-        })
-        .id();
-    let bell = scenario
-        .add_artifact_from_oracle(P0, "Ghoulcaller's Bell", "{T}: Each player mills a card.")
-        .id();
+    let creature = scenario.add_real_card(P1, "Ancient Brontodon", Zone::Battlefield, db);
+    let grizzly_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let silver_knight = scenario.add_real_card(P1, "Silver Knight", Zone::Battlefield, db);
+    let bell = scenario.add_real_card(P0, "Ghoulcaller's Bell", Zone::Battlefield, db);
     if with_staff {
-        scenario.add_artifact_from_oracle(P0, "Twinning Staff", STAFF);
+        scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
     }
     scenario.with_mana_pool(
         P0,
@@ -1548,9 +1536,8 @@ fn display_recounts_copies_when_a_concession_returns_twinning_staff() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::End);
     scenario.add_card_to_library_top(P1, "Island");
-    let staff = scenario
-        .add_artifact_from_oracle(P0, "Twinning Staff", STAFF)
-        .id();
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let staff = scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
     let display = spell(
         &mut scenario,
         "Display of Power",
@@ -1578,7 +1565,6 @@ fn display_recounts_copies_when_a_concession_returns_twinning_staff() {
             generic: 0,
         })
         .id();
-    let db = crate::support::shared_card_db().expect("integration card fixture");
     let steal = scenario.add_real_card(P1, "Steal Artifact", Zone::Hand, db);
     for (player, color, count) in [
         (P0, ManaColor::Red, 3),

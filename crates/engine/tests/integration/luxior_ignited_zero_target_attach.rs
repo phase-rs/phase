@@ -27,15 +27,19 @@
 //! failed, so only the same-graveyard positive is kept.
 
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const LUXIOR_ORACLE: &str = "Equipped creature gets +1/+1 for each counter on Luxior, Ignited.\n[+1]: Attach this Equipment to up to one target creature you control.\n[\u{2212}2]: Equipped creature gets +2/+2 and gains double strike until end of turn.";
 
@@ -46,8 +50,6 @@ const STING_ORACLE: &str = "Flash\nWhen Sting enters, put a hone counter on Stin
 const ASSASSIN_GAUNTLET_ORACLE: &str = "When this Equipment enters, attach it to up to one target creature you control. Tap all creatures target opponent controls.\nEquipped creature gets +1/+1 and has \"Whenever this creature deals combat damage to a player, draw a card, then discard a card.\"\nEquip {2}";
 
 const HUNTERS_BOW_ORACLE: &str = "When this Equipment enters, attach it to target creature you control. That creature deals damage equal to its power to up to one target creature you don't control.\nEquipped creature has reach and ward {2}.\nEquip {1}";
-
-const NOVEL_NUNCHAKU_ORACLE: &str = "When this Equipment enters, attach it to target creature you control. When you do, equipped creature fights up to one target creature an opponent controls. (Each deals damage equal to its power to the other.)\nEquipped creature gets +1/+1 and has trample.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)";
 
 const SERENE_REMEMBRANCE_ORACLE: &str = "Shuffle Serene Remembrance and up to three target cards from a single graveyard into their owners' libraries.";
 
@@ -236,6 +238,126 @@ fn aetherspark_plus_one_with_no_creature_puts_no_counter() {
         "an ineligible creature receives no counter"
     );
     assert!(attach_effect_resolved(&declined));
+}
+
+/// CR 601.2c + CR 800.4a + CR 606.4: the only legal host is owned by P1 and
+/// controlled by P0. P1 concedes while the [+1] host prompt is open: P1's owned
+/// creature leaves the game, the rebuilt walk auto-skips the now-empty optional
+/// slot, and the activation must complete — paying the loyalty cost and
+/// resolving with neither an attachment nor a counter — instead of publishing a
+/// prompt whose cursor already sits past the last slot.
+#[test]
+fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spark = GameScenarioDbExt::add_real_card(
+        &mut scenario,
+        P0,
+        "The Aetherspark",
+        Zone::Battlefield,
+        db,
+    );
+    let host = scenario.add_creature(P1, "Donated Host", 2, 2).id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        // Fixture control: P0 controls P1's creature. A full layer pass resets
+        // `controller` to `base_controller`, so set that base too; ownership
+        // stays P1, which is what the departure sweep reads (CR 800.4a).
+        let object = state.objects.get_mut(&host).unwrap();
+        object.controller = P0;
+        object.base_controller = Some(P0);
+        state.layers_dirty.mark_full();
+    }
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(
+        runner.state().objects[&host].controller,
+        P0,
+        "REACH: P0 controls P1's creature"
+    );
+    grant_priority(&mut runner, P0);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: spark,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the [+1] activation is announced");
+
+    let legal_before = match runner.state().waiting_for.clone() {
+        WaitingFor::TargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } => {
+            assert_eq!(player, P0);
+            target_slots[selection.current_slot].legal_targets.clone()
+        }
+        other => panic!("REACH: the [+1] asks P0 for its host: {other:?}"),
+    };
+    assert!(
+        legal_before.contains(&TargetRef::Object(host)),
+        "REACH: the P1-owned, P0-controlled creature is a legal host: {legal_before:?}"
+    );
+
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes while the host prompt is open");
+
+    assert_ne!(
+        runner.state().objects[&host].zone,
+        Zone::Battlefield,
+        "CR 800.4a: P1's owned creature left the game"
+    );
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::GameOver { .. }
+        ),
+        "the completed walk must not publish an unanswerable prompt: {:?}",
+        runner.state().waiting_for
+    );
+    let stack_entry = runner
+        .state()
+        .stack
+        .last()
+        .expect("the announced ability is on the stack");
+    assert_eq!(stack_entry.source_id, spark);
+
+    let events = super::support::advance_until_stack_empty_and_collect_events(&mut runner);
+
+    assert_eq!(
+        runner.state().objects[&spark]
+            .counters
+            .get(&CounterType::Loyalty)
+            .copied()
+            .unwrap_or(0),
+        5,
+        "CR 606.4: the [+1] loyalty cost was paid"
+    );
+    assert_eq!(
+        attached_object_by_state(&runner, spark),
+        None,
+        "no host survived, so the Attach declines"
+    );
+    assert!(
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|object| !object.counters.contains_key(&CounterType::Plus1Plus1)),
+        "the counter rider has no host and puts no counter anywhere"
+    );
+    assert!(
+        attach_effect_resolved_in(&events),
+        "the declined Attach still resolves as a no-op: {events:?}"
+    );
+    assert!(runner.state().stack.is_empty(), "the activation resolved");
 }
 
 // ---------------------------------------------------------------------------
@@ -717,12 +839,14 @@ fn novel_nunchaku_without_a_legal_host_removes_the_trigger() {
     // CR 115.6 + CR 601.2c + CR 603.3d: mandatory host, no legal creature on the
     // board, so the enters trigger is removed; no Attach resolves and the "When
     // you do" reflexive fight never triggers.
+    let db = shared_card_db().expect("the integration card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let nunchaku = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
     let mut runner = scenario.build();
     grant_priority(&mut runner, P0);
     let declined = runner.cast(nunchaku).resolve();
@@ -752,15 +876,147 @@ fn novel_nunchaku_without_a_legal_host_removes_the_trigger() {
     // trigger is on the stack (it may still be declined for want of a target).
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let nunchaku = scenario
-        .add_artifact_to_hand_from_oracle(P0, "Novel Nunchaku", NOVEL_NUNCHAKU_ORACLE)
-        .with_subtypes(vec!["Equipment"])
-        .id();
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
     let mine = scenario.add_creature(P0, "Chosen Host", 3, 3).id();
     let mut chosen_runner = scenario.build();
     grant_priority(&mut chosen_runner, P0);
     let chosen = chosen_runner.cast(nunchaku).target_object(mine).resolve();
     assert_eq!(attached_object(&chosen, nunchaku), Some(mine));
+}
+
+#[test]
+fn novel_nunchaku_reflexive_fight_still_prompts_with_a_legal_opponent() {
+    // CR 603.3d + CR 115.6: the reflexive "fights up to one target creature an
+    // opponent controls" has a live slot with a legal target, so its
+    // announcement MUST prompt. The completed-walk early finish in
+    // `begin_pending_trigger_target_selection` (`current_slot >=
+    // target_slots.len()`) only applies when the walk ran past the end; here it
+    // stops on slot 0 of 1, so the prompt must survive. The sibling test above
+    // covers the no-legal-target board, where the same finish is required.
+    //
+    // The board gives P0 TWO creatures on purpose: with a single legal host,
+    // `prepare_trigger_targets` auto-announces the mandatory host through
+    // `auto_select_targets_for_ability` (exactly one legal complete assignment),
+    // so the first `TriggerTargetSelection` would already be the reflexive
+    // fight and the host prompt this test drives would never appear. Two legal
+    // hosts make the host slot a real choice (CR 601.2c announcement).
+    let db = shared_card_db().expect("the integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nunchaku = scenario.add_real_card(P0, "Novel Nunchaku", Zone::Hand, db);
+    // Three untapped lands pay the printed {2}{G}.
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let host = scenario.add_creature(P0, "Chosen Host", 3, 3).id();
+    let second_host = scenario.add_creature(P0, "Second Host", 2, 2).id();
+    let opponent = scenario.add_creature(P1, "Opposing Creature", 2, 2).id();
+    let mut runner = scenario.build();
+    grant_priority(&mut runner, P0);
+
+    // Commit the cast, then drive by hand: `resolve()` would auto-decline the
+    // optional fight slot, hiding the prompt this test exists to pin.
+    drop(runner.cast(nunchaku).commit());
+    let mut events = Vec::new();
+
+    // First prompt: the mandatory ETB Attach host ("target creature you
+    // control"), answered with the legal host.
+    advance_to_attach_trigger_prompt(&mut runner, &mut events);
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the ETB Attach trigger must prompt for its host, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let host_slot = &target_slots[selection.current_slot];
+    assert!(
+        host_slot.legal_targets.contains(&TargetRef::Object(host))
+            && host_slot
+                .legal_targets
+                .contains(&TargetRef::Object(second_host)),
+        "both creatures P0 controls must be offered by the Attach trigger host slot, got {:?}",
+        host_slot.legal_targets
+    );
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(host)),
+            })
+            .expect("the mandatory host must be answerable")
+            .events,
+    );
+
+    // Second prompt: the "When you do" reflexive fight. Its one printed target
+    // is optional ("up to one") and the opponent creature is legal.
+    advance_to_attach_trigger_prompt(&mut runner, &mut events);
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the reflexive fight trigger must prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1, "one printed fight target");
+    assert_eq!(
+        selection.current_slot, 0,
+        "the walk must stop on the live fight slot, not past it"
+    );
+    let fight_slot = &target_slots[selection.current_slot];
+    assert!(
+        fight_slot.optional,
+        "the fight target is \"up to one\", so its slot must be declinable"
+    );
+    assert!(
+        fight_slot
+            .legal_targets
+            .contains(&TargetRef::Object(opponent)),
+        "the opposing creature must be a legal fight target, got {:?}",
+        fight_slot.legal_targets
+    );
+    assert_eq!(
+        attached_object_by_state(&runner, nunchaku),
+        Some(host),
+        "the Attach resolved before the reflexive trigger prompted"
+    );
+
+    // Answer the legal fight target: the trigger advances to the stack and its
+    // fight instruction resolves (the resolution delta this file asserts on).
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(opponent)),
+            })
+            .expect("the legal fight target must be acceptable")
+            .events,
+    );
+    finish_pending_trigger(&mut runner, &mut events);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::Fight,
+                ..
+            }
+        )),
+        "the answered fight must resolve: {events:?}"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 // ---------------------------------------------------------------------------
 // Serene Remembrance — the compound-shuffle second subject

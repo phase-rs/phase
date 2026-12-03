@@ -25,6 +25,8 @@ export function isCanonicalizableDeck(value: unknown): value is ParsedDeck & Rec
   if (!isOptionalStringArray(value.signature_spell)) return false;
   if (!isOptionalStringArray(value.planar_deck)) return false;
   if (!isOptionalStringArray(value.scheme_deck)) return false;
+  if (!isOptionalStringArray(value.attraction_deck)) return false;
+  if (!isOptionalStringArray(value.contraption_deck)) return false;
   if (!isOptionalStringArray(value.sticker_sheets)) return false;
   if (value.companion !== undefined && typeof value.companion !== "string") return false;
   return true;
@@ -40,7 +42,8 @@ export function deckCardNames(deck: ParsedDeck): string[] {
     ...(deck.signature_spell ?? []),
     ...(deck.planar_deck ?? []),
     ...(deck.scheme_deck ?? []),
-    ...(deck.sticker_sheets ?? []),
+    ...(deck.attraction_deck ?? []),
+    ...(deck.contraption_deck ?? []),
   ];
 }
 
@@ -116,7 +119,8 @@ export function applyCanonicalNames(
   if (deck.signature_spell) next.signature_spell = deck.signature_spell.map(rename);
   if (deck.planar_deck) next.planar_deck = deck.planar_deck.map(rename);
   if (deck.scheme_deck) next.scheme_deck = deck.scheme_deck.map(rename);
-  if (deck.sticker_sheets) next.sticker_sheets = deck.sticker_sheets.map(rename);
+  if (deck.attraction_deck) next.attraction_deck = deck.attraction_deck.map(rename);
+  if (deck.contraption_deck) next.contraption_deck = deck.contraption_deck.map(rename);
   return next;
 }
 
