@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Publish terminal StackResolved outcomes for resolution attempts, counters, and trigger removal for missing targets. Persist pending report ownership through replacement, unless-payment, and Mutate choices, preserve already-reported legacy saves, and redact private obligations from player views."
+  "reason": "Publish terminal StackResolved outcomes for resolution attempts, counters, and initial trigger placement that finds no legal required targets. Persist pending report ownership through replacement, unless-payment, and Mutate choices, preserve already-reported legacy saves, and redact private obligations from player views."
 }
