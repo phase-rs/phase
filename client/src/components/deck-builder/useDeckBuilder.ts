@@ -8,7 +8,7 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import type { ParsedDeck, DeckEntry, FinishIntent } from "../../services/deckParser";
 import { isCurrentDeckCardTarget, type CommanderTarget, type DeckCardTarget } from "./deckGrouping";
 import { resolveCommander } from "../../services/commanderResolution";
-import { addOneCopy, commanderDeckEntry, commanderNames, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, removeOneCopy, repairParsedDeck, takeOneCopy, toCommanderEntry } from "../../services/deckParser";
+import { addOneCopy, commanderDeckEntry, commanderNames, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, parsedDeckHasCards, removeOneCopy, repairParsedDeck, takeOneCopy, toCommanderEntry } from "../../services/deckParser";
 import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
 import {
   STORAGE_KEY_PREFIX,
@@ -60,6 +60,8 @@ import {
   signatureSpellSelectionPolicy,
   type DeckCopyLimit,
 } from "../../services/engineRuntime";
+
+export type SupplementarySection = keyof Pick<ParsedDeck, "attraction_deck" | "contraption_deck" | "sticker_sheets">;
 
 const PRECON_PREFIX = "[Pre-built] ";
 
@@ -219,6 +221,8 @@ export function useDeckBuilder({
     ...deck.sideboard.map((entry) => entry.name),
     ...(deck.planar_deck ?? []),
     ...(deck.scheme_deck ?? []),
+    ...(deck.attraction_deck ?? []),
+    ...(deck.contraption_deck ?? []),
     ...(deck.signature_spell ?? []),
     ...(deck.companion ? [deck.companion] : []),
     ...commanders,
@@ -286,34 +290,8 @@ export function useDeckBuilder({
   // This editor offers only the commander family's dedicated companion slot.
   const offersDedicatedCompanion = formatMetadata(format)?.companion_slot.type === "CommanderFamily";
 
-  // Stable key for deck contents to debounce compatibility evaluation
-  const deckKey = useMemo(
-    () => [
-      ...deck.main.map((e) => `${e.count}x${e.name}`),
-      "//",
-      ...deck.sideboard.map((e) => `${e.count}x${e.name}`),
-      "//",
-      ...(deck.planar_deck ?? []),
-      "//",
-      ...(deck.scheme_deck ?? []),
-      "//",
-      ...(deck.signature_spell ?? []),
-      "//",
-      deck.companion ?? "",
-      "//",
-      ...commanders,
-    ].join("|"),
-    [deck, commanders],
-  );
-
   useEffect(() => {
-    if (
-      currentDeck.main.length === 0
-      && currentDeck.sideboard.length === 0
-      && (currentDeck.planar_deck?.length ?? 0) === 0
-      && (currentDeck.scheme_deck?.length ?? 0) === 0
-      && (currentDeck.commander?.length ?? 0) === 0
-    ) {
+    if (!parsedDeckHasCards(currentDeck)) {
       setCompatibilityAnswer(null);
       return;
     }
@@ -326,7 +304,7 @@ export function useDeckBuilder({
       });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [currentDeck, deckKey, format]);
+  }, [currentDeck, format]);
 
   useEffect(() => {
     let cancelled = false;
@@ -478,6 +456,17 @@ export function useDeckBuilder({
 
     setDeck((prev) => ({ ...prev, main: addOneCopy(prev.main, card.name) }));
   }, [cacheCards, markDirty, setDeck]);
+
+  const handleAddSupplementary = useCallback((section: SupplementarySection, name: string) => {
+    markDirty();
+    setDeck((prev) => ({ ...prev, [section]: [...(prev[section] ?? []), name] }));
+  }, [markDirty, setDeck]);
+
+  const handleRemoveSupplementary = useCallback((section: SupplementarySection, index: number) => {
+    if (deck[section]?.[index] === undefined) return;
+    markDirty();
+    setDeck((prev) => ({ ...prev, [section]: prev[section]?.filter((_, i) => i !== index) }));
+  }, [deck, markDirty, setDeck]);
 
   const handleRemoveCard = useCallback(
     (entry: DeckEntry, section: "main" | "sideboard") => {
@@ -700,6 +689,9 @@ export function useDeckBuilder({
         sideboard: deduplicateEntries(sideboard ?? []),
         planar_deck: projected.planar_deck ? [...projected.planar_deck] : undefined,
         scheme_deck: projected.scheme_deck ? [...projected.scheme_deck] : undefined,
+        attraction_deck: projected.attraction_deck ? [...projected.attraction_deck] : undefined,
+        contraption_deck: projected.contraption_deck ? [...projected.contraption_deck] : undefined,
+        sticker_sheets: projected.sticker_sheets ? [...projected.sticker_sheets] : undefined,
         signature_spell: projected.signature_spell ? [...projected.signature_spell] : undefined,
         companion: companionInDedicatedSlot,
       },
@@ -1206,6 +1198,8 @@ export function useDeckBuilder({
     handleSearchTrigger,
     handleAddCard,
     handleRemoveCard,
+    handleAddSupplementary,
+    handleRemoveSupplementary,
     handleIncrementCard,
     canIncrement,
     handleMoveCard,

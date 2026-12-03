@@ -14,7 +14,7 @@ use crate::types::ability::{
     ActivationRestriction, AdditionalCost, AdditionalCostOrigin, AdditionalCostPaymentMeasure,
     AdditionalCostPaymentSource, AggregateFunction, AttachCardinality, AttachSelection,
     AttackSubject, CardPlayMode, CastFromZoneDriver, CastManaObjectScope, CastManaSpentMetric,
-    CastVariantPaid, ChoiceType, ChooseOneOfKind, CombatHistoryScope, Comparator,
+    CastVariantPaid, ChoiceType, ChooseOneOfKind, CoAttackerScope, CombatHistoryScope, Comparator,
     ContinuousModification, ControllerRef, CopyRetargetPermission, CounterTriggerFilter,
     DamageChannel, DamageKindFilter, DamageModification, DelayedTriggerCondition, Duration, Effect,
     EffectScope, FilterProp, KickerVariant, ManaContribution, ManaProduction,
@@ -6455,6 +6455,7 @@ fn build_exalted_trigger() -> TriggerDefinition {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         })
         .execute(execute)
@@ -6625,6 +6626,7 @@ fn build_training_trigger() -> TriggerDefinition {
         .condition(TriggerCondition::MinCoAttackers {
             minimum: 1,
             filter: Some(training_higher_power_coattacker_filter()),
+            scope: CoAttackerScope::Any,
         })
         .execute(execute)
         .description(
@@ -6648,6 +6650,7 @@ fn is_training_trigger(t: &TriggerDefinition) -> bool {
             Some(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: Some(f),
+                scope: CoAttackerScope::Any,
             }) if f == &training_higher_power_coattacker_filter()
         )
         && matches!(
@@ -26401,7 +26404,11 @@ mod afflict_training_poisonous_synthesis_tests {
         assert!(matches!(t.valid_card, Some(TargetFilter::SelfRef)));
 
         // CR 702.149a: gated on at least one higher-power co-attacker.
-        let Some(TriggerCondition::MinCoAttackers { minimum, filter }) = t.condition.as_ref()
+        let Some(TriggerCondition::MinCoAttackers {
+            minimum,
+            filter,
+            scope: CoAttackerScope::Any,
+        }) = t.condition.as_ref()
         else {
             panic!(
                 "Training must gate on MinCoAttackers, got {:?}",

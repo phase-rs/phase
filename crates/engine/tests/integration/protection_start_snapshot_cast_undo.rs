@@ -238,6 +238,7 @@ fn cancel_then_repaint(mut runner: GameRunner, before_cancel: Option<GameAction>
         "reach guard: the Bears left, so Blessing holds no snapshot until the cancellation"
     );
 
+    let conceded = before_cancel.is_some();
     if let Some(action) = before_cancel {
         runner.act(action).expect("the independent action applies");
         let reversal =
@@ -252,6 +253,12 @@ fn cancel_then_repaint(mut runner: GameRunner, before_cancel: Option<GameAction>
         .act(GameAction::CancelCast)
         .expect("the cast can be canceled");
     let state = runner.state();
+    if conceded {
+        assert!(
+            state.players[P2.0 as usize].is_eliminated,
+            "canceling the cast must not undo the independent concession"
+        );
+    }
     assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
     assert_eq!(state.objects[&blessing].zone, Zone::Battlefield);
     assert_eq!(state.objects[&blessing].attached_to, Some(bears.into()));

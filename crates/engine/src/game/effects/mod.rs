@@ -3668,6 +3668,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             events,
             collector,
             crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
+            crate::game::triggers::DelayedDepartureHandoff::PinnedOnly,
         );
         // CR 614.13a: the resumed mass/targeted co-entry finished without pausing —
         // the whole ChangeZone entry event is complete, so clear the pre-entry
@@ -3730,10 +3731,13 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
 /// in-line so the loop only pauses again when an inner effect actually
 /// transitions to a player-choice state.
 fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    while let Some(pending) = state
-        .take_active_repeat_for()
-        .expect("repeat-for drain may consume only the active repeat-for frame")
-    {
+    // CR 608.2c: a finished batch can expose the following instruction's
+    // continuation. Leave that frame to the continuation driver.
+    while state.active_repeat_for().is_some() {
+        let pending = state
+            .take_active_repeat_for()
+            .expect("repeat-for drain may consume only the active repeat-for frame")
+            .expect("active repeat-for frame");
         if pending.staged_copies.is_some() {
             if drive_spell_copy_batch(state, pending, events).is_pending() {
                 return;
@@ -6176,7 +6180,7 @@ fn try_materialize_reflexive_trigger_inner(
         state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
         state.pending_trigger_entry = Some(entry_id);
 
-        match crate::game::engine::begin_pending_trigger_target_selection(state)
+        match crate::game::engine::begin_pending_trigger_target_selection(state, events)
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?
         {
             Some(wf) => {
@@ -6265,7 +6269,7 @@ fn try_materialize_reflexive_trigger_inner(
         state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
         state.pending_trigger_entry = Some(entry_id);
         if let Some(waiting_for) =
-            crate::game::engine::begin_pending_trigger_target_selection(state)
+            crate::game::engine::begin_pending_trigger_target_selection(state, events)
                 .map_err(|error| EffectError::InvalidParam(error.to_string()))?
         {
             state.waiting_for = waiting_for;
@@ -7847,7 +7851,9 @@ fn batch_completion_matches(
         | BatchCompletion::ForEachCategoryExileComplete { ability, .. } => {
             resolved_chain_matches(ability, query)
         }
-        BatchCompletion::ChangeZonePopulationSettled { .. } => false,
+        BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::DestroyEventsOnlySettled
+        | BatchCompletion::StateBasedDestroyPopulationSettled { .. } => false,
         BatchCompletion::LibrarySearchDeliverySettled { resume }
         | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
             library_search_resume_matches(resume, query)
@@ -9385,6 +9391,54 @@ fn resolve_optional_effect_decision_step(
     if choice == AutoMayChoice::Accept
         && ability.optional
         && !accepted_conjunction_commits(state, &ability)
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
+    // CR 121.3a + CR 608.2d: feasibility is an ANSWER-time fact. The player
+    // announces the choice while applying the effect, and "if an effect says
+    // that [the drawer] can’t draw a card, the choice can’t be taken." The
+    // per-turn allowance the offer was judged against (CR 121.2b) is read from
+    // the live battlefield, so it can be gone by the time the offered seat
+    // answers. The `TargetOnly` discriminant keeps this to the causative-draw
+    // class `optional_instruction_is_infeasible` probes at offer time: the gate
+    // only establishes the "target opponent" of the controller's continuation
+    // draw, so the draw IS the option. An accepted causative draw the drawer can
+    // no longer complete is therefore answered as a decline: CR 118.12 reads
+    // "if they don’t" as the player not choosing the optional action, so the
+    // rider runs.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::TargetOnly { .. })
+        && causative_optional_draw_is_infeasible(state, &ability)
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
+    // CR 118.3 + CR 608.2d + CR 118.12 + CR 800.4a: feasibility is likewise an
+    // ANSWER-time fact for the sacrifice class. The offer was judged against the
+    // live pool (CR 608.2d), but a player can leave the game while it is open,
+    // and every object that player owns leaves with them (CR 800.4a) —
+    // including one another player controls. An accepted sacrifice that can no
+    // longer be paid in full (CR 118.3) resolves as a decline, so CR 118.12
+    // reads "if they don't" as the player not choosing the optional action and
+    // the rider runs. The probe reads the same declared-player sacrificer
+    // binding the offer-time `optional_sacrifice_is_infeasible` arm used
+    // (`resolve_sacrifice_scope` over `ability.targets`).
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && matches!(&ability.effect, Effect::Sacrifice { .. })
+        && sacrifice::optional_sacrifice_is_infeasible(state, &ability)
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -15815,10 +15869,24 @@ fn filter_is_parent_object_anaphor(filter: &TargetFilter) -> bool {
     )
 }
 
+/// CR 608.2c + CR 118.12: whether the node `detach_after_player_scope_local_chain`
+/// is judging belongs to an instruction a per-seat performed gate governs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeatGateMembership {
+    /// The fan-out head, or a node outside any per-seat gated instruction. The
+    /// head's own gate is the gate the whole fan-out inherited (extort's "If you
+    /// do", CR 702.101a), not one seat's decision.
+    Ungoverned,
+    /// A descendant whose own performed gate, or whose instruction's gate, reads
+    /// this seat's optional decision.
+    PerSeatGated,
+}
+
 fn detach_after_player_scope_local_chain(
     node: &mut ResolvedAbility,
     scope: &PlayerFilter,
     referent_introduced: bool,
+    membership: SeatGateMembership,
 ) -> Option<Box<ResolvedAbility>> {
     let mut next = node.sub_ability.take()?;
     // CR 115.10 + CR 608.2c: a decline-branch sub-ability whose own condition is
@@ -15938,11 +16006,24 @@ fn detach_after_player_scope_local_chain(
         && !child_scope_is_distinct
         && is_player_scope_local_continuation(&node.effect, &next.effect, scope)
         && !next_is_scoped_search_shuffle_tail;
+    // CR 608.2c + CR 118.12: a resolution step of a per-seat gated instruction
+    // ("For each opponent who doesn't, that player loses 2 life and you draw a
+    // card" — Braids, Arisen Nightmare; "If they do, untap this creature and
+    // remove it from combat" — Shakedown Heavy) is part of that instruction: it
+    // resolves inside the seat's template and is skipped with its gate when the
+    // gate is false (`starts_independent_instruction`). The fan-out head is
+    // never a per-seat gate (extort, CR 702.101a). A child with its OWN
+    // `player_scope` is the next multi-player action (CR 608.2e) and is judged
+    // as before.
+    let next_is_gated_instruction_step = membership == SeatGateMembership::PerSeatGated
+        && !starts_independent_instruction(&next)
+        && next.player_scope.is_none();
     if next_is_performed_gated
         || next_is_scoped_player_zone_change_gated
         || next_is_co_scoped_anaphoric_consumer
         || next_is_optional_clause_continuation
         || next_is_local_continuation
+        || next_is_gated_instruction_step
     {
         // CR 608.2c: co-scoped continuations kept inside the scoped template
         // inherit the outer iteration — redundant `player_scope` on the child
@@ -15951,7 +16032,17 @@ fn detach_after_player_scope_local_chain(
         if next_is_local_continuation {
             next.player_scope = None;
         }
-        let tail = detach_after_player_scope_local_chain(&mut next, scope, referent_in_scope);
+        let next_membership = if next_is_performed_gated || next_is_gated_instruction_step {
+            SeatGateMembership::PerSeatGated
+        } else {
+            SeatGateMembership::Ungoverned
+        };
+        let tail = detach_after_player_scope_local_chain(
+            &mut next,
+            scope,
+            referent_in_scope,
+            next_membership,
+        );
         node.sub_ability = Some(next);
         tail
     } else {
@@ -15965,7 +16056,12 @@ pub fn split_player_scope_chain(
 ) -> (ResolvedAbility, Option<Box<ResolvedAbility>>) {
     let mut scoped = ability.clone();
     scoped.player_scope = None;
-    let tail = detach_after_player_scope_local_chain(&mut scoped, scope, false);
+    let tail = detach_after_player_scope_local_chain(
+        &mut scoped,
+        scope,
+        false,
+        SeatGateMembership::Ungoverned,
+    );
     scoped.detached_remainder = detached_remainder_verdict(tail.as_deref());
     (scoped, tail)
 }
@@ -21682,6 +21778,15 @@ fn copies_each_parent_target(effect: &Effect, qty: &QuantityExpr) -> bool {
     )
 }
 
+fn stack_copy_population(qty: &QuantityExpr) -> Option<&TargetFilter> {
+    match qty {
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } if filter.is_stack_exclusive() => Some(filter),
+        _ => None,
+    }
+}
+
 fn effect_iterates_over_parent_target(effect: &Effect) -> bool {
     if matches!(
         effect,
@@ -23043,8 +23148,46 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             deal_damage::awaits_resolution_recipient_choice(ability)
                 && deal_damage::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
+        // draw N cards" cannot be chosen when N exceeds the drawing player's
+        // remaining allowance for the turn.
+        Effect::TargetOnly { .. } => causative_optional_draw_is_infeasible(state, ability),
         _ => false,
     }
+}
+
+/// CR 121.2b + CR 121.3 + CR 121.3a + CR 608.2d: the causative optional draw
+/// whose prompt only establishes the "target opponent" of a continuation
+/// `Draw` for the controller. The option is impossible only when the drawer's
+/// remaining allowance cannot cover the resolved count; a non-positive
+/// resolution, an empty library, and a replaced draw all keep it available.
+fn causative_optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    if ability.condition.is_some() || ability.player_scope.is_some() {
+        return false;
+    }
+    let Some(sub) = ability.sub_ability.as_deref() else {
+        return false;
+    };
+    if sub.sub_link != SubAbilityLink::ContinuationStep {
+        return false;
+    }
+    let Effect::Draw { count, target } = &sub.effect else {
+        return false;
+    };
+    if !matches!(
+        target,
+        TargetFilter::OriginalController | TargetFilter::Controller
+    ) {
+        return false;
+    }
+    // CR 121.2b: compare the resolved count, never an assumed one. A count the
+    // state cannot yet answer resolves non-positive, and an option that draws
+    // nothing stays choosable.
+    let requested = crate::game::quantity::resolve_quantity_with_targets(state, count, sub);
+    if requested <= 0 {
+        return false;
+    }
+    draw::draw_choice_is_infeasible(state, ability.controller, requested as u32)
 }
 
 /// CR 608.2c + CR 101.4: an any-player instruction's "their" is the seat that takes
@@ -31122,6 +31265,10 @@ fn resolve_chain_body(
             // option; accepting would leave its "when you do" reflexive to
             // read an action that never happened.
             | Effect::CollectEvidence { .. }
+            // CR 121.2b + CR 118.12: an unaffordable "may have you draw" is a
+            // declined option, so the printed "If they don't" branch runs and
+            // its payload is not suppressed by an impossible accept.
+            | Effect::TargetOnly { .. }
     );
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
@@ -31908,10 +32055,12 @@ fn resolve_chain_body(
                             ..
                         }
                     ) && (tracked_set_member_repetitions(qty).is_some()
-                        || copies_each_parent_target(&effective.effect, qty)) =>
+                        || copies_each_parent_target(&effective.effect, qty)
+                        || stack_copy_population(qty).is_some()) =>
                 {
                     member_driven = true;
                     per_member_copy_counts = true;
+                    let stack_members;
                     let (members, repetitions) =
                         if let Some(repetitions) = tracked_set_member_repetitions(qty) {
                             let tracked_members = state
@@ -31920,6 +32069,17 @@ fn resolve_chain_body(
                                 .map(Vec::as_slice)
                                 .unwrap_or_default();
                             (tracked_members, repetitions)
+                        } else if let Some(filter) = stack_copy_population(qty) {
+                            // CR 608.2c + CR 608.2h: snapshot the pending stack
+                            // when this instruction starts, after earlier batches publish.
+                            let ctx = filter::FilterContext::from_ability(effective);
+                            stack_members = crate::game::quantity::object_count_matching_ids(
+                                state,
+                                filter,
+                                &ctx,
+                                effective.source_id,
+                            );
+                            (stack_members.as_slice(), 1)
                         } else {
                             (
                                 effective
@@ -35118,10 +35278,14 @@ pub(crate) fn record_player_actions_performed(state: &mut GameState, new_events:
     for (player_id, action) in performed_actions_in(new_events) {
         state.player_actions_this_way.insert((player_id, action));
         // Draw completions record their turn-ledger entry at the single event
-        // emission site in `draw.rs`; overlapping nested chain windows may
-        // still see that event for the resolution-local set, but must not
-        // append it to the Vec more than once.
-        if action != PlayerActionKind::Draw {
+        // emission site in `draw.rs`, and a faced dilemma at stack placement
+        // (`ability_utils::record_face_dilemma_after_stack_placement`);
+        // overlapping nested chain windows may still see those events for the
+        // resolution-local set, but must not append them to the Vec again.
+        if !matches!(
+            action,
+            PlayerActionKind::Draw | PlayerActionKind::FaceDilemma
+        ) {
             record_player_action_this_turn(state, player_id, action);
         }
     }
@@ -49279,6 +49443,71 @@ mod tests {
             crate::game::ability_utils::validate_targets_in_chain(&state, &ability);
         assert_eq!(stale_incarnation.targets, vec![TargetRef::Object(source)]);
         assert!(optional_effect_is_infeasible(&state, &stale_incarnation));
+    }
+
+    /// CR 121.2b + CR 121.3 + CR 121.3a + CR 608.2d: "target opponent may have
+    /// you draw N cards" is impossible only when N exceeds the drawing player's
+    /// allowance. An empty library keeps the prompt (CR 121.3).
+    #[test]
+    fn causative_draw_choice_is_infeasible_only_past_the_draw_allowance() {
+        // Synthetic: not a printed card; Narset's printed limit is one card, covered by the integration rows.
+        fn synthetic_draw_limit(state: &mut GameState, max: u32) {
+            let source = create_object(
+                state,
+                CardId(1),
+                PlayerId(1),
+                "Synthetic draw-limit source".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::PerTurnDrawLimit {
+                    who: crate::types::statics::ProhibitionScope::Opponents,
+                    max,
+                }));
+        }
+        fn causative_draw(count: i32) -> ResolvedAbility {
+            let mut root = ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Any,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            );
+            root.optional = true;
+            root.sub_ability = Some(Box::new(ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: count },
+                    target: TargetFilter::OriginalController,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            )));
+            root
+        }
+
+        let mut state = GameState::new_two_player(42);
+        synthetic_draw_limit(&mut state, 1);
+        state.players[0].cards_drawn_this_turn = 1;
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(1)));
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
+
+        state.players[0].cards_drawn_this_turn = 0;
+        assert!(!optional_effect_is_infeasible(&state, &causative_draw(1)));
+        assert!(optional_effect_is_infeasible(&state, &causative_draw(3)));
+
+        let mut roomy = GameState::new_two_player(42);
+        synthetic_draw_limit(&mut roomy, 3);
+        assert!(!optional_effect_is_infeasible(&roomy, &causative_draw(3)));
+
+        let empty = GameState::new_two_player(42);
+        assert!(!optional_effect_is_infeasible(&empty, &causative_draw(1)));
+        assert!(!optional_effect_is_infeasible(&empty, &causative_draw(3)));
     }
 
     /// CR 603.2 + CR 608.2d: feasibility must hydrate the same event-context
@@ -72242,6 +72471,193 @@ mod tests {
         assert_eq!(state.players[0].mana_pool.total(), 0, "nothing was spent");
     }
 
+    /// The resolved chain of the first trigger whose `execute` carries a
+    /// `player_scope`, parsed from verbatim Oracle text, for a face with its
+    /// printed keywords and subtypes.
+    fn scoped_trigger_resolved_with(
+        text: &str,
+        name: &str,
+        keywords: &[&str],
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> ResolvedAbility {
+        let owned =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|t| t.to_string()).collect() };
+        let parsed = crate::parser::parse_oracle_text(
+            text,
+            name,
+            &owned(keywords),
+            &owned(types),
+            &owned(subtypes),
+        );
+        let execute = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .find(|execute| execute.player_scope.is_some())
+            .expect("REACH: a scoped trigger body parses");
+        build_resolved_from_def(execute, ObjectId(100), PlayerId(0))
+    }
+
+    /// Split `ability` at its first `player_scope` node, the way the
+    /// `player_scope` driver in `resolve_chain_body` does.
+    fn split_at_first_scope(
+        ability: &ResolvedAbility,
+    ) -> (ResolvedAbility, Option<Box<ResolvedAbility>>) {
+        let mut cursor = Some(ability);
+        while let Some(node) = cursor {
+            if let Some(scope) = node.player_scope.clone() {
+                return split_player_scope_chain(node, &scope);
+            }
+            cursor = node.sub_ability.as_deref();
+        }
+        panic!("no player_scope node in {ability:?}");
+    }
+
+    /// The template's nodes after the head, in order.
+    fn template_steps(template: &ResolvedAbility) -> Vec<&ResolvedAbility> {
+        let mut steps = Vec::new();
+        let mut cursor = template.sub_ability.as_deref();
+        while let Some(node) = cursor {
+            steps.push(node);
+            cursor = node.sub_ability.as_deref();
+        }
+        steps
+    }
+
+    /// Syndic of Tithes' verbatim Oracle text (MTGJSON `AtomicCards.json`).
+    const SYNDIC_OF_TITHES_ORACLE: &str = "Extort (Whenever you cast a spell, you may pay {W/B}. If you do, each opponent loses 1 life and you gain that much life.)";
+
+    /// The printed face of Syndic of Tithes, parsed from that Oracle text the
+    /// way the card database does it: `Extort` is a printed keyword, so the
+    /// reminder text carries no ability of its own and the keyword trigger is
+    /// installed by `synthesize_extort`.
+    fn syndic_of_tithes_face() -> CardFace {
+        let parsed = crate::parser::parse_oracle_text(
+            SYNDIC_OF_TITHES_ORACLE,
+            "Syndic of Tithes",
+            &["Extort".to_string()],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Cleric".to_string()],
+        );
+        assert!(
+            parsed.triggers.is_empty(),
+            "REACH: the printed reminder text is not a trigger: {:?}",
+            parsed.triggers
+        );
+        let mut face = CardFace {
+            name: "Syndic of Tithes".to_string(),
+            oracle_text: Some(SYNDIC_OF_TITHES_ORACLE.to_string()),
+            keywords: vec!["Extort".parse().expect("printed keyword")],
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..CardFace::default()
+        };
+        synthesize_extort(&mut face);
+        face
+    }
+
+    /// U2 — CR 702.101a: the fan-out head's own gate is the gate the whole
+    /// fan-out inherited (extort's "If you do"), not one seat's decision, so
+    /// "you gain life equal to the total life lost this way" stays the one
+    /// aggregate tail after every seat.
+    ///
+    /// Printed card: Syndic of Tithes — "Extort (Whenever you cast a spell, you
+    /// may pay {W/B}. If you do, each opponent loses 1 life and you gain that
+    /// much life.)" Parsed from that Oracle text, then `synthesize_extort`.
+    /// Mutant: classifying the head's performed gate as `PerSeatGated` keeps
+    /// the aggregate `GainLife` in the seat template, resolving it once per
+    /// opponent instead of once.
+    #[test]
+    fn player_scope_head_gate_does_not_retain_aggregate_tail() {
+        let face = syndic_of_tithes_face();
+        let execute = face
+            .triggers
+            .iter()
+            .find(|t| matches!(t.mode, TriggerMode::SpellCast))
+            .and_then(|t| t.execute.as_deref())
+            .expect("extort trigger from the printed card");
+        let resolved = build_resolved_from_def(execute, ObjectId(100), PlayerId(0));
+        let (template, tail) = split_at_first_scope(&resolved);
+        assert!(matches!(template.effect, Effect::LoseLife { .. }));
+        assert!(
+            template
+                .condition
+                .as_ref()
+                .is_some_and(condition_depends_on_effect_performed),
+            "REACH: the head carries the controller's performed gate"
+        );
+        assert!(template.sub_ability.is_none(), "template: {template:?}");
+        assert!(
+            tail.as_deref()
+                .is_some_and(|tail| matches!(tail.effect, Effect::GainLife { .. })),
+            "the aggregate gain is the detached tail: {tail:?}"
+        );
+    }
+
+    /// U3 — CR 608.2c: a `SequentialSibling` is the next printed instruction,
+    /// which ends the gated instruction. Wernog, Rider's Chaplain: "You
+    /// investigate X times …" resolves once after every seat.
+    #[test]
+    fn player_scope_gated_instruction_stops_at_sequential_sibling() {
+        // Printed type line: Legendary Creature — Human (the helper takes card
+        // types and subtypes; the supertype does not reach the parser).
+        let resolved = scoped_trigger_resolved_with(
+            "When Wernog, Rider's Chaplain enters or leaves the battlefield, each opponent may investigate. Each opponent who doesn't loses 1 life. You investigate X times, where X is one plus the number of opponents who investigated this way.\nPartner—Friends forever (You can have two commanders if both have this ability.)",
+            "Wernog, Rider's Chaplain",
+            &[],
+            &["Creature"],
+            &["Human"],
+        );
+        let (template, tail) = split_at_first_scope(&resolved);
+        assert!(matches!(template.effect, Effect::Investigate));
+        let steps = template_steps(&template);
+        assert_eq!(steps.len(), 1, "template: {template:?}");
+        assert!(matches!(steps[0].effect, Effect::LoseLife { .. }));
+        assert!(
+            steps[0].condition.is_some(),
+            "REACH: the life loss is gated"
+        );
+        let tail = tail.expect("the trailing investigate detaches");
+        assert!(matches!(tail.effect, Effect::Investigate));
+        assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+    }
+
+    /// U6 — CR 608.2c + CR 118.12: the positive-gate member of the class.
+    /// Shakedown Heavy: "If they do, untap this creature and remove it from
+    /// combat" — the removal is a continuation step of the gated untap and
+    /// stays in the defending player's template.
+    #[test]
+    fn player_scope_positive_gated_instruction_keeps_its_continuation_step() {
+        // Printed type line: Creature — Ogre Warrior.
+        let resolved = scoped_trigger_resolved_with(
+            "Menace\nWhenever this creature attacks, defending player may have you draw a card. If they do, untap this creature and remove it from combat.",
+            "Shakedown Heavy",
+            &[],
+            &["Creature"],
+            &["Ogre", "Warrior"],
+        );
+        let (template, tail) = split_at_first_scope(&resolved);
+        assert!(matches!(template.effect, Effect::Draw { .. }));
+        let steps = template_steps(&template);
+        assert_eq!(steps.len(), 2, "template: {template:?}");
+        assert!(matches!(steps[0].effect, Effect::SetTapState { .. }));
+        assert!(
+            steps[0]
+                .condition
+                .as_ref()
+                .is_some_and(condition_depends_on_effect_performed),
+            "REACH: the untap carries the per-seat accept gate"
+        );
+        assert!(
+            matches!(steps[1].effect, Effect::RemoveFromCombat { .. }),
+            "the removal is retained in the seat template"
+        );
+        assert!(tail.is_none(), "nothing detaches: {tail:?}");
+    }
+
     #[test]
     fn optional_resolution_pay_ability_cost_if_you_do_draws_after_composite_payment() {
         let mut state = GameState::new_two_player(42);
@@ -77103,7 +77519,12 @@ mod tests {
         child.player_scope = Some(PlayerFilter::Opponent);
         node.sub_ability = Some(Box::new(child));
 
-        let tail = detach_after_player_scope_local_chain(&mut node, &owner_shuffle_scope, false);
+        let tail = detach_after_player_scope_local_chain(
+            &mut node,
+            &owner_shuffle_scope,
+            false,
+            SeatGateMembership::Ungoverned,
+        );
         let tail = tail.expect("a distinct child scope is detached, not absorbed");
         assert_eq!(
             tail.player_scope,
@@ -77137,7 +77558,13 @@ mod tests {
         child.sub_link = SubAbilityLink::ContinuationStep;
         node.sub_ability = Some(Box::new(child));
         assert!(
-            detach_after_player_scope_local_chain(&mut node, &owner_shuffle_scope, false).is_none(),
+            detach_after_player_scope_local_chain(
+                &mut node,
+                &owner_shuffle_scope,
+                false,
+                SeatGateMembership::Ungoverned
+            )
+            .is_none(),
             "an unscoped owner-seat continuation stays in the iteration"
         );
         let attached = node

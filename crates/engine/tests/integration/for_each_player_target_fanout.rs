@@ -590,9 +590,13 @@ fn stolen_vronos_activation_reverses_with_an_unanswered_surviving_target() {
         .expect("P1 concedes during target announcement");
     // CR 800.4a: the departure removes P1's objects and leaves P2's Spirit.
     assert!(runner.state().players[1].is_eliminated);
-    for object in [vronos, departing_spirit] {
-        assert_eq!(runner.state().objects[&object].zone, Zone::Exile);
-    }
+    assert_eq!(runner.state().objects[&vronos].zone, Zone::Exile);
+    // CR 704.5d + CR 117.5: the exiled Spirit ceases to exist when state-based
+    // actions are checked before P0 regains priority.
+    assert!(
+        !runner.state().objects.contains_key(&departing_spirit),
+        "the exiled Spirit token must cease to exist before priority"
+    );
     assert_eq!(
         runner.state().objects[&surviving_spirit].zone,
         Zone::Battlefield

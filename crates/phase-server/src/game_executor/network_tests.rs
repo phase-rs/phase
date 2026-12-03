@@ -5765,8 +5765,10 @@ mod oversized_publication {
                 let mut accepter = table.connect(P1).await;
                 declare(&mut declarer).await;
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                assert_whole_take(&completion(&mut accepter, 7).await, before);
-                let decision = next_decision(&mut declarer).await;
+                // Poll both peers while the take runs so neither misses native heartbeats.
+                let (accepted, decision) =
+                    tokio::join!(completion(&mut accepter, 7), next_decision(&mut declarer));
+                assert_whole_take(&accepted, before);
                 assert_eq!(smaug_damage(&decision), before + u64::from(TAKE));
             })
             .await;
@@ -5815,7 +5817,11 @@ mod oversized_publication {
                     .await;
                 drop(lease);
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                let accepted = completion(&mut accepter, 7).await;
+                let (accepted, seen) = tokio::join!(
+                    completion(&mut accepter, 7),
+                    until_type(&mut declarer, "StateUpdate")
+                );
+                assert_whole_take(&seen, before);
                 assert_whole_take(&accepted, before);
                 assert_eq!(accepted["data"]["legal_actions"], serde_json::json!([]));
                 let revision = accepted["data"]["state_revision"].as_u64().unwrap();
@@ -5837,23 +5843,24 @@ mod oversized_publication {
     fn oversized_exile_reaches_both_humans_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut caster = table.connect(P0).await;
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(&table, state, &[]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
-                let resolved = completion(&mut passer, 7).await;
+                // The observer must also read during the held game call, not
+                // only after the command socket receives its completion.
+                let (resolved, seen) = tokio::join!(
+                    completion(&mut passer, 7),
+                    until_type(&mut caster, "StateUpdate")
+                );
                 assert_trap_resolved(&resolved);
-                let revision = &resolved["data"]["state_revision"];
-                let seen = loop {
-                    let frame = receive_command_frame(&mut caster).await;
-                    if frame["type"] == "StateUpdate"
-                        && frame["data"]["state_revision"] == *revision
-                    {
-                        break frame;
-                    }
-                };
+                assert_eq!(
+                    seen["data"]["state_revision"],
+                    resolved["data"]["state_revision"]
+                );
                 assert_trap_resolved(&seen);
             })
             .await;
@@ -5867,10 +5874,11 @@ mod oversized_publication {
     fn oversized_exile_with_an_ai_followup_is_published_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[P0]).await;
+                install(&table, state, &[P0]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
                 let resolved = completion(&mut passer, 7).await;
                 assert_trap_resolved(&resolved);
@@ -5898,6 +5906,7 @@ mod oversized_publication {
     fn oversized_concession_reaches_the_opponent_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), P1);
             let table = NativeTable::seated(
                 GameExecutor::new(NonZeroUsize::MIN),
                 3,
@@ -5907,12 +5916,7 @@ mod oversized_publication {
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut opponent = table.connect(P0).await;
                 let mut conceder = table.connect(P1).await;
-                install(
-                    &table,
-                    trap_held_by(GameScenario::new_n_player(3, 42), P1),
-                    &[],
-                )
-                .await;
+                install(&table, state, &[]).await;
                 send_test_message(&mut conceder, &ClientMessage::Concede, false).await;
                 let update = loop {
                     let frame = receive_command_frame(&mut opponent).await;
@@ -5945,6 +5949,7 @@ mod oversized_publication {
         run_async_test(|| async {
             capture_server_log();
             const AI: PlayerId = PlayerId(2);
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), AI);
             let table = NativeTable::seated(
                 GameExecutor::new(NonZeroUsize::MIN),
                 3,
@@ -5953,26 +5958,16 @@ mod oversized_publication {
             .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut observer = table.connect(P0).await;
-                install(
-                    &table,
-                    trap_held_by(GameScenario::new_n_player(3, 42), AI),
-                    &[AI],
-                )
-                .await;
-                // P1's reconnect runs the AI seat, whose pass resolves the Trap; this handshake
-                // skips the keep-alive Ping (sent after 10 s) that `connect` panics on.
-                let _returning = table
-                    .connect_with_format(
+                install(&table, state, &[AI]).await;
+                // Poll the observer while P1's reconnect runs the AI pass.
+                // The formatted handshake and observer both service native heartbeats.
+                let (_returning, update) = tokio::join!(
+                    table.connect_with_format(
                         P1,
                         Some(server_core::protocol::WireFormat::GzipEnvelopeV1),
-                    )
-                    .await;
-                let update = loop {
-                    let frame = receive_command_frame(&mut observer).await;
-                    if frame["type"] == "StateUpdate" {
-                        break frame;
-                    }
-                };
+                    ),
+                    until_type(&mut observer, "StateUpdate")
+                );
                 assert_trap_resolved(&update);
             })
             .await;

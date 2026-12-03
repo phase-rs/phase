@@ -535,6 +535,16 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         );
     }
 
+    add_spec(
+        &mut specs,
+        game_state,
+        "StagedBatchDelivery",
+        None,
+        "destruction_member_index",
+        "Option<HashMap>",
+        Classification::SerdeSkip,
+    );
+
     for (owner, field, shape) in [
         ("PublicStateDirty", "dirty_objects", "HashSet"),
         ("PublicStateDirty", "dirty_players", "HashSet"),

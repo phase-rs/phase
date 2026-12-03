@@ -229,7 +229,8 @@ fn handle_optional_effect_choice_inner(
             // entry is still mid-construction.
             let produced = if accept {
                 super::engine::clear_pending_trigger_optional(state);
-                if let Some(waiting) = super::engine::begin_pending_trigger_target_selection(state)?
+                if let Some(waiting) =
+                    super::engine::begin_pending_trigger_target_selection(state, events)?
                 {
                     waiting
                 } else {
@@ -339,6 +340,25 @@ pub(super) fn handle_opponent_may_choice(
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let events_before = events.len();
+    // CR 117.3c + CR 605.4a + CR 608.2g: capture the announcement's priority
+    // recipient before the inner body mutates any carrier. The readiness flag
+    // only classifies the resumed root.
+    let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
+    // CR 603.3b + CR 608.2g: the terminal marker's `final_cast` names the Ripple
+    // hit the paused external `pending_cast` is paying for. Capture both before
+    // the inner body clears the cast carrier, so the arm below can prove the
+    // resumed cast is the one the terminal batch is still awaiting.
+    let final_cast = state
+        .pending_resolution_completion
+        .as_ref()
+        .and_then(|completion| completion.final_cast);
+    let resolution_cast = final_cast.filter(|id| {
+        state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| pending.object_id == *id)
+    });
+    let resolving_parent = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
     })?;
@@ -354,14 +374,59 @@ pub(super) fn handle_opponent_may_choice(
         // action — that is exactly the gap the settled wrapper closes. Every
         // other owner keeps its queue and returns the frame's wait unchanged.
         let wait = *wait;
-        let wait = if settled_direct_priority_root {
+        // CR 117.3c: a wait produced for the player whose announcement was in
+        // flight settles that announcement: SBAs, then its triggers, then that
+        // player's priority. Any other root keeps its existing convergence.
+        let announcement_owed = match &wait {
+            WaitingFor::Priority { player } if announcement_recipient == Some(*player) => {
+                Some(*player)
+            }
+            _ => None,
+        };
+        let wait = if let Some(owed) = announcement_owed {
+            engine_priority::run_post_action_pipeline_after_announcement(
+                state,
+                events,
+                events_before,
+                &wait,
+                false,
+                false,
+                owed,
+            )?
+        } else if settled_direct_priority_root {
             engine_priority::run_post_action_pipeline_from_settled_priority(
                 state,
                 events,
                 events_before,
                 &wait,
             )?
+        } else if let (Some(cast), Some(completed_resolution)) = (resolution_cast, resolving_parent)
+        {
+            // CR 603.3b + CR 608.2g: a resolution-owned cast whose payment
+            // resumed on the old path is still the terminal Ripple batch's
+            // final cast. This arm replaces the base debug assertion for
+            // resolution casts: the marker above is the recognized owner.
+            if matches!(wait, WaitingFor::Priority { .. }) {
+                engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
+                    state,
+                    events,
+                    events_before,
+                    &wait,
+                    cast,
+                    completed_resolution,
+                )?
+            } else {
+                wait
+            }
         } else {
+            // An announcement was in flight at entry, yet the completion
+            // produced a `Priority` naming someone else. That is the anchor
+            // defect the settlement wrapper exists to catch; "no announcement
+            // in flight" is the only expected way here.
+            debug_assert!(
+                announcement_recipient.is_none() || !matches!(&wait, WaitingFor::Priority { .. }),
+                "an announcement in flight ({announcement_recipient:?}) produced a Priority naming another player: {wait:?}",
+            );
             wait
         };
         state.waiting_for = wait.clone();

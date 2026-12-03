@@ -2421,7 +2421,7 @@ impl FormatTopology {
 ///     externally-tagged `{"Tag":…}` / `{"Resolved":…}` envelope.
 ///
 /// (2) The complete, exhaustive list of places `SelectedFormat::Resolved` is
-///     CONSTRUCTED is exactly one: `validate_name_deck_for_format_full` in
+///     CONSTRUCTED is exactly one: `validate_player_deck_for_format` in
 ///     `game::deck_validation`, trusted Rust that already holds a
 ///     `&FormatConfig` supplied by its caller. After any change touching
 ///     this type, run `grep -rn "SelectedFormat::Resolved" --include=*.rs
@@ -2504,6 +2504,11 @@ impl<'de> Deserialize<'de> for SelectedFormat {
 pub const INDIVIDUAL_POISON_LOSS_THRESHOLD: u8 = 10;
 
 impl GameFormat {
+    /// CR 717.2b and CR 123.2b apply to both Limited construction formats.
+    pub fn uses_limited_construction(self) -> bool {
+        matches!(self, Self::Limited | Self::CommanderDraft)
+    }
+
     /// Which authority decides this format's deck-construction card pool —
     /// the single authority: [`Self::legality_format`] is a projection of
     /// this, not a second list.
