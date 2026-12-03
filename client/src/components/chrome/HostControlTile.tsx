@@ -212,19 +212,23 @@ function SeatRow({
                   </option>
                 ))}
               </SelectField>}
-              <button
-                type="button"
-                onClick={() =>
-                  mutate({
-                    type: "SetKind",
-                    data: { seatIndex: slot.playerId, kind: { type: "WaitingHuman" } },
-                  })
-                }
-                className="rounded border border-white/10 px-2 py-0.5 text-xs text-slate-300"
-              >
-                {t("hostControl.human")}
-              </button>
-              {seatCount > minPlayers && (
+              {/* Both starts refuse a Horde table with no AI run, so the seat
+                  the engine designates as the Horde stays AI and stays put. */}
+              {!isHordeSeat && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    mutate({
+                      type: "SetKind",
+                      data: { seatIndex: slot.playerId, kind: { type: "WaitingHuman" } },
+                    })
+                  }
+                  className="rounded border border-white/10 px-2 py-0.5 text-xs text-slate-300"
+                >
+                  {t("hostControl.human")}
+                </button>
+              )}
+              {!isHordeSeat && seatCount > minPlayers && (
                 <button
                   type="button"
                   onClick={() => mutate({ type: "Remove", data: { seatIndex: slot.playerId } })}

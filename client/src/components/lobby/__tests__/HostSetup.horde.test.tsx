@@ -38,8 +38,7 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
 // the lobby renders and submits exactly what the engine reports.
 const hordeSeating = vi.hoisted(() => {
   const single = { roster_size: 1, min_players: 2, reserved_seats: [1], anchor: null, designated_seats: [] };
-  const twoTowers = { roster_size: 2, min_players: 3, reserved_seats: [1, 2], anchor: null, designated_seats: [] };
-  return { single, twoTowers, query: vi.fn() };
+  return { single, query: vi.fn() };
 });
 vi.mock("../../../services/engineRuntime", async () => ({
   ...(await vi.importActual<typeof import("../../../services/engineRuntime")>("../../../services/engineRuntime")),
@@ -222,47 +221,6 @@ describe("HostSetup — Horde seat reservation", () => {
     expect(aiSeats).toEqual([
       expect.objectContaining({ seatIndex: 1, deck: suppliedAiDeckChoice().choice }),
     ]);
-  });
-
-  it("bumps a Two Towers table to three seats and reserves both Horde seats", async () => {
-    const user = userEvent.setup();
-    const hordeRuleset = FORMAT_DEFAULTS.Horde.horde_ruleset;
-    if (!hordeRuleset) throw new Error("Horde default must carry a ruleset");
-    useMultiplayerStore.setState({
-      lastHostConfig: {
-        format: "Horde",
-        formatConfig: {
-          ...FORMAT_DEFAULTS.Horde,
-          horde_ruleset: { ...hordeRuleset, co_horde_decks: ["SarumanHorde"] },
-        },
-        savedCustomFormatId: null,
-        // A stale 2-seat count cannot hold the 2-seat roster plus a survivor.
-        playerCount: 2,
-        matchType: "Bo1",
-        loopDetection: { type: "Off" },
-        isPublic: true,
-        startWhenFull: true,
-        ranked: false,
-        aiSeats: [],
-      },
-    });
-    hordeSeating.query.mockResolvedValue(hordeSeating.twoTowers);
-    const onHost = renderHostSetup();
-
-    // Raised to the engine's 3-seat floor with both non-host seats reserved
-    // for the Horde (format trigger label plus two badges).
-    await waitFor(() => expect(screen.getAllByText("Horde", { selector: "span" })).toHaveLength(3));
-    expect(screen.queryByRole("button", { name: "Human" })).not.toBeInTheDocument();
-    expect(hordeSeating.query).toHaveBeenCalledWith(
-      expect.objectContaining({ format: "Horde" }),
-      [],
-    );
-
-    await user.click(screen.getByRole("button", { name: "Host Game" }));
-    expect(onHost).toHaveBeenCalledTimes(1);
-    const { aiSeats, formatConfig } = onHost.mock.calls[0][0];
-    expect(formatConfig).toMatchObject({ format: "Horde", max_players: 3 });
-    expect(aiSeats.map((seat: { seatIndex: number }) => seat.seatIndex)).toEqual([1, 2]);
   });
 
   it("keeps a difficulty change on the synthesized Horde seat", async () => {

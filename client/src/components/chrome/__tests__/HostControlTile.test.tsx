@@ -1051,6 +1051,22 @@ describe("HostControlTile", () => {
       expect(within(survivorRow as HTMLElement).queryByText("Horde")).not.toBeInTheDocument();
     });
 
+    it("keeps the Horde seat AI while an ally AI seat can still become human", async () => {
+      hordeSeatingQuery.mockResolvedValue(seating(1, [1]));
+      const ai = (playerId: number, name: string): PlayerSlot => ({
+        playerId,
+        name,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      });
+      renderHordeTile([host, ai(1, "HordeAI"), ai(2, "AllyAI")]);
+
+      // Both AI rows offer the conversion until the engine's answer lands;
+      // then only the ally seat does.
+      await waitFor(() => expect(screen.getAllByText("Horde")).toHaveLength(2));
+      expect(screen.getAllByRole("button", { name: "Human" })).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    });
+
     it("stays quiet outside Horde games", () => {
       useMultiplayerStore.setState({
         hostGameCode: "ABCD1",
