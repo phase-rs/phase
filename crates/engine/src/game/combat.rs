@@ -5960,7 +5960,8 @@ fn attacker_can_attack_target(
             let Some(pw) = state.objects.get(&pw_id) else {
                 return false;
             };
-            if pw.zone != crate::types::zones::Zone::Battlefield
+            // CR 702.26b: A phased-out permanent is treated as though it does not exist.
+            if !pw.is_phased_in_permanent()
                 || !pw
                     .card_types
                     .core_types
@@ -5975,7 +5976,8 @@ fn attacker_can_attack_target(
             let Some(battle) = state.objects.get(&battle_id) else {
                 return false;
             };
-            if battle.zone != crate::types::zones::Zone::Battlefield
+            // CR 702.26b: A phased-out permanent is treated as though it does not exist.
+            if !battle.is_phased_in_permanent()
                 || !battle
                     .card_types
                     .core_types
@@ -10012,11 +10014,12 @@ pub fn get_valid_attack_targets(state: &GameState) -> Vec<AttackTarget> {
         }
     }
 
-    // All planeswalkers controlled by opponents (excluding teammates' and
-    // controllers that are phased out)
+    // CR 702.26b: Phased-out permanents are treated as though they do not exist.
+    // All phased-in planeswalkers controlled by phased-in opponents.
     for &id in &state.battlefield {
         if let Some(obj) = state.objects.get(&id) {
-            if obj.controller != active
+            if obj.is_phased_in()
+                && obj.controller != active
                 && !allies.contains(&obj.controller)
                 && obj
                     .card_types
@@ -10039,10 +10042,12 @@ pub fn get_valid_attack_targets(state: &GameState) -> Vec<AttackTarget> {
     // attack it").
     for &id in &state.battlefield {
         if let Some(obj) = state.objects.get(&id) {
-            if !obj
-                .card_types
-                .core_types
-                .contains(&crate::types::card_type::CoreType::Battle)
+            // CR 702.26b: Phased-out battles do not exist for attack declaration.
+            if !obj.is_phased_in()
+                || !obj
+                    .card_types
+                    .core_types
+                    .contains(&crate::types::card_type::CoreType::Battle)
             {
                 continue;
             }
@@ -25847,6 +25852,51 @@ mod tests {
             "protected PlayerId(1) must remain a valid attack target, got {:?}",
             targets
         );
+    }
+
+    #[test]
+    fn phased_out_permanents_cannot_be_attacked() {
+        use crate::game::{game_object::PhaseOutCause, phasing::phase_out_object};
+
+        let mut state = setup();
+        let active = PlayerId(0);
+        let defender = PlayerId(1);
+        let attacker = create_creature(&mut state, active, "Attacker", 2, 2);
+        let walker = create_planeswalker(&mut state, defender, "Walker");
+        let battle = create_battle(&mut state, active, "Battle", defender);
+        let permanent_targets = [
+            AttackTarget::Planeswalker(walker),
+            AttackTarget::Battle(battle),
+        ];
+        let targets = get_valid_attack_targets(&state);
+        let gates = CombatStaticGates::compute(&state);
+        for target in permanent_targets {
+            assert!(targets.contains(&target));
+            assert!(attacker_can_attack_target(
+                &state,
+                attacker,
+                target,
+                &gates,
+                &[active]
+            ));
+        }
+        for id in [walker, battle] {
+            phase_out_object(&mut state, id, PhaseOutCause::Directly, &mut Vec::new());
+            assert!(!state.objects[&id].is_phased_in());
+        }
+        let targets = get_valid_attack_targets(&state);
+        assert!(targets.contains(&AttackTarget::Player(defender)));
+        let gates = CombatStaticGates::compute(&state);
+        for target in permanent_targets {
+            assert!(!targets.contains(&target));
+            assert!(!attacker_can_attack_target(
+                &state,
+                attacker,
+                target,
+                &gates,
+                &[active]
+            ));
+        }
     }
 
     /// Synthetic sources: The Aetherspark ("The Aetherspark can't be attacked")

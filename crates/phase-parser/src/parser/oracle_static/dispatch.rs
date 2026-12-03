@@ -11,6 +11,7 @@ use super::{
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
 use crate::types::ability::Designation;
 use crate::types::statics::ProhibitionScope;
+use nom::combinator::peek;
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
 /// `normalize_card_name_refs` for "text that refers to the object it's on by
@@ -29,39 +30,34 @@ fn parse_self_reference_subject(input: &str) -> OracleResult<'_, ()> {
     Err(oracle_err(input))
 }
 
-/// CR 508.1b/c + CR 613.1f: Keep the destination restriction and the quoted
-/// ability together when a leading condition gates both.
-fn parse_cant_be_attacked_with_grant(
+/// CR 611.3a: Keep a self-referential restriction and its accompanying
+/// continuous modifications under the same leading condition.
+fn try_parse_inverted_self_restriction(
     split: &InvertedSplit,
     description: &str,
 ) -> Option<StaticDefinition> {
-    let (_, (_, _, _, ability, _, _)) = all_consuming((
-        parse_self_reference_subject,
-        tag_no_case(" can't be attacked"),
-        tag_no_case(" and has \""),
-        take_until("\""),
-        tag("\""),
-        opt(tag(".")),
-    ))
-    .parse(&split.effect_text)
-    .ok()?;
-    let grants = classify_quoted_inner(ability);
-    if grants.is_empty() {
+    let lower = split.effect_text.to_lowercase();
+    let ((), predicate) = nom_on_lower(&split.effect_text, &lower, |input| {
+        terminated(
+            parse_self_reference_subject,
+            (space1, peek(alt((tag("can't "), tag("cannot "))))),
+        )
+        .parse(input)
+    })?;
+    let condition = parse_static_condition(&split.condition_text)?;
+    let modifications = parse_continuous_modifications(predicate);
+    if modifications.len() < 2
+        || !modifications.iter().any(|modification| {
+            matches!(modification, ContinuousModification::AddStaticMode { .. })
+        })
+    {
         return None;
     }
-    let mut modifications = vec![ContinuousModification::AddStaticMode {
-        mode: StaticMode::CantBeAttacked,
-    }];
-    modifications.extend(grants);
+
     let mut def = StaticDefinition::continuous()
         .affected(TargetFilter::SelfRef)
         .modifications(modifications)
         .description(description.to_string());
-    let condition = parse_static_condition(&split.condition_text).unwrap_or_else(|| {
-        StaticCondition::Unrecognized {
-            text: split.condition_text.clone(),
-        }
-    });
     attach_leading_condition(&mut def, condition);
     Some(def)
 }
@@ -1238,7 +1234,7 @@ pub(crate) fn parse_static_line_inner(
     // impossible: the rewrite target cannot begin with "as long as ".
     if matches!(inverted, InvertedAsLongAs::Allow) {
         if let Some(split) = try_split_inverted_as_long_as(&tp) {
-            if let Some(def) = parse_cant_be_attacked_with_grant(&split, &text) {
+            if let Some(def) = try_parse_inverted_self_restriction(&split, &text) {
                 return Some(def);
             }
             if let Some(def) = try_parse_inverted_attached_subject_grant(&split, &text) {

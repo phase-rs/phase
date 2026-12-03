@@ -8445,6 +8445,17 @@ fn build_restriction_clause(
     // phrase the strip already captured is never overridden.
     let duration = duration.or_else(|| embedded_restriction_duration(&lower));
 
+    // CR 508.1b/c: CantBeAttacked is a restriction on a permanent destination.
+    // Player-scoped protection requires its own rule handling.
+    if modes.contains(&StaticMode::CantBeAttacked)
+        && application
+            .target
+            .as_ref()
+            .unwrap_or(&application.affected)
+            .is_player_scope()
+    {
+        return None;
+    }
     let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
@@ -8688,6 +8699,7 @@ pub(crate) fn static_mode_needs_grant_propagation(mode: &StaticMode) -> bool {
             // were 2 greater") must propagate onto the affected creatures so the
             // crew/saddle power summation observes it via active_static_definitions.
             | StaticMode::CrewContribution { .. }
+            | StaticMode::CantBeAttacked
             | StaticMode::CantBeBlocked
             | StaticMode::CantBeBlockedBy { .. }
             | StaticMode::CantBeBlockedExceptBy { .. }
@@ -8765,6 +8777,9 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
             vec![StaticMode::CantBeBlocked],
             (tag("be blocked"), opt(tag(" this turn"))),
         ),
+        // CR 508.1b/c: an attack destination restriction. Qualified forms
+        // leave a remainder and fail the outer all_consuming list.
+        value(vec![StaticMode::CantBeAttacked], tag("be attacked")),
         // CR 701.21: sacrifice prohibition.
         value(
             vec![StaticMode::Other("CantBeSacrificed".to_string())],

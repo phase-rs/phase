@@ -17,6 +17,7 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{RequiredDefender, StaticMode};
@@ -174,6 +175,88 @@ fn loyalty_attachment_excludes_the_aetherspark_from_the_next_attack_prompt() {
     assert!(runner
         .declare_attackers(&[(attacker, spark_target)])
         .is_err());
+}
+
+// CR 702.26b + CR 702.26g: Slip Out the Back phases out the Bear and its Equipment.
+#[test]
+fn phased_out_aetherspark_is_not_a_legal_attack_destination() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_card_to_library_top(P0, "Forest");
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let slip = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Slip Out the Back",
+            true,
+            "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{U}"))
+        .id();
+    let spark = add_aetherspark(&mut scenario, P1);
+    let host = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    start_main(&mut runner, P1);
+
+    runner.activate(spark, 0).target_object(host).resolve();
+    assert_priority_on_empty_stack(&runner);
+    assert_eq!(counters(&runner, host, CounterType::Plus1Plus1), 1);
+    assert_eq!(
+        runner.state().objects[&spark].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+    assert!(runner.state().objects[&spark].is_phased_in());
+
+    for _ in 0..32 {
+        if runner.state().active_player == P0 && runner.state().phase == Phase::BeginCombat {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { player: P1, .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("unexpected prompt before P0's beginning of combat: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert_eq!(runner.state().active_player, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    runner.cast(slip).target_object(host).resolve();
+    assert_priority_on_empty_stack(&runner);
+    assert_eq!(runner.state().objects[&slip].zone, Zone::Graveyard);
+    assert_eq!(counters(&runner, host, CounterType::Plus1Plus1), 2);
+    assert!(!runner.state().objects[&host].is_phased_in());
+    assert!(!runner.state().objects[&spark].is_phased_in());
+
+    runner.advance_to_combat();
+    let WaitingFor::DeclareAttackers {
+        player: P0,
+        valid_attacker_ids,
+        valid_attack_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P0's declare-attackers prompt");
+    };
+    let spark_target = AttackTarget::Planeswalker(spark);
+    let player_target = AttackTarget::Player(P1);
+    assert!(valid_attacker_ids.contains(&attacker));
+    assert!(valid_attack_targets.contains(&player_target));
+    assert!(!valid_attack_targets.contains(&spark_target));
+    assert!(runner
+        .declare_attackers(&[(attacker, spark_target)])
+        .is_err());
+    runner
+        .declare_attackers(&[(attacker, player_target)])
+        .unwrap();
+    assert_attacking(&runner, attacker, player_target);
 }
 
 // CR 506.3 + CR 508.1c: attachment changes the legality of this destination.
