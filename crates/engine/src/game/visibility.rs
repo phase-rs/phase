@@ -10378,7 +10378,7 @@ mod tests {
                 }
                 spell.mana_spent_to_cast_amount = spent;
                 spell.incarnation = incarnation;
-                let event = GameEvent::spell_cast(&state, spell, controller);
+                let event = GameEvent::spell_cast(&state, &state.objects[&object_id], controller);
                 assert_eq!(
                     event,
                     GameEvent::SpellCast {

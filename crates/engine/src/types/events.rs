@@ -2436,7 +2436,7 @@ pub enum GameEvent {
 
 impl GameEvent {
     /// CR 601.2h + CR 601.2i: Capture the completed cast from its stack object.
-    pub fn spell_cast(
+    pub(crate) fn spell_cast(
         state: &super::game_state::GameState,
         spell: &crate::game::game_object::GameObject,
         controller: PlayerId,
@@ -2500,6 +2500,44 @@ pub(crate) fn source_was_not_co_departed_into_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR 601.2i + CR 607.2a: Reconstruct the cast event from its exact
+    /// completed occurrence after the card's exile link has been removed.
+    #[test]
+    fn spell_cast_rebuilds_linked_supplier_from_its_ledger_occurrence() {
+        use crate::game::game_object::{GameObject, LinkedAbilitySource};
+        use crate::game::ledger::record_spell_cast;
+        use crate::game::restrictions::spell_cast_record_for;
+        use crate::types::ability::CharacteristicSetRef;
+        use crate::types::game_state::{CastingVariant, GameState};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let player = PlayerId(0);
+        let mut state = GameState::new_two_player(7);
+        let mut spell = GameObject::new(
+            ObjectId(71),
+            CardId(71),
+            player,
+            "Linked cast".into(),
+            Zone::Stack,
+        );
+        let pair = LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(ObjectId(70), 3),
+            characteristic_set: CharacteristicSetRef::Own,
+        };
+        let mut record = spell_cast_record_for(&spell, Zone::Exile, CastingVariant::Normal, false);
+        record.linked_exile = vec![pair];
+        spell.cast_occurrence =
+            Some(record_spell_cast(&mut state, player, record).expect("record linked cast"));
+        let later = spell_cast_record_for(&spell, Zone::Hand, CastingVariant::Normal, false);
+        record_spell_cast(&mut state, player, later).expect("record a later unlinked cast");
+
+        assert!(state.exile_links.is_empty());
+        assert!(matches!(
+            GameEvent::spell_cast(&state, &spell, player),
+            GameEvent::SpellCast { linked_exile, .. } if linked_exile == [pair]
+        ));
+    }
 
     #[test]
     fn game_started_serializes_as_tagged_union() {

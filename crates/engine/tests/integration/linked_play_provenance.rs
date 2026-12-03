@@ -1,13 +1,15 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::{ExileSupplier, LinkedAbilitySource};
+use engine::game::ledger::apply_resolved_ledger_edit;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
 };
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{ChoiceType, ChosenSubtypeKind, Effect, TargetRef};
 use engine::types::actions::{CastChoice, GameAction};
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization,
@@ -104,7 +106,7 @@ fn assert_cast_pair(event: &GameEvent, expected: &[LinkedAbilitySource]) {
 }
 
 /// CR 601.2a + CR 601.2i + CR 607.2a: The pending cast survives a pause,
-/// commits its exact pair, and can reconstruct the same event after exile.
+/// retains its exact pair in the event and both ledgers after the link is gone.
 #[test]
 fn intrepid_cast_cancels_restores_and_recasts_by_occurrence() {
     let db = shared_card_db().expect("integration fixture");
@@ -169,8 +171,6 @@ fn intrepid_cast_cancels_restores_and_recasts_by_occurrence() {
         .exile_links
         .iter()
         .any(|link| link.exiled_id == dinosaur));
-    let spell = &state.objects[&dinosaur];
-    assert_eq!(GameEvent::spell_cast(state, spell, P0), *published);
     assert_eq!(
         state.spells_cast_this_turn_by_player[&P0]
             .back()
@@ -206,13 +206,15 @@ fn intrepid_cast_cancels_restores_and_recasts_by_occurrence() {
     assert_cast_pair(cast_event(&recast, dinosaur), &[]);
 }
 
-fn raphael_exiles_land(name: &str) -> (GameRunner, ObjectId, LinkedAbilitySource) {
+fn raphael_exiles_top_card(
+    mut scenario: GameScenario,
+    name: &str,
+) -> (GameRunner, ObjectId, LinkedAbilitySource) {
     let db = shared_card_db().expect("integration fixture");
-    let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let raphael = scenario.add_real_card(P0, "Raphael, Most Attitude", Zone::Battlefield, db);
     let creature = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Hand, db);
-    let land = scenario.add_real_card(P0, name, Zone::Library, db);
+    let top_card = scenario.add_real_card(P0, name, Zone::Library, db);
     scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
     scenario.with_mana_pool(P0, mana(ManaType::Green, 6));
@@ -227,7 +229,7 @@ fn raphael_exiles_land(name: &str) -> (GameRunner, ObjectId, LinkedAbilitySource
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("exile the top card with Raphael");
     runner.advance_until_stack_empty();
-    let pair = paired_link(runner.state(), raphael, land);
+    let pair = paired_link(runner.state(), raphael, top_card);
 
     runner.advance_to_combat();
     runner
@@ -253,7 +255,7 @@ fn raphael_exiles_land(name: &str) -> (GameRunner, ObjectId, LinkedAbilitySource
     runner.advance_to_phase(Phase::PostCombatMain);
     assert_eq!(runner.state().phase, Phase::PostCombatMain);
     assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
-    (runner, land, pair)
+    (runner, top_card, pair)
 }
 
 fn land_plays(events: &[GameEvent], land: ObjectId) -> impl Iterator<Item = &GameEvent> {
@@ -262,12 +264,200 @@ fn land_plays(events: &[GameEvent], land: ObjectId) -> impl Iterator<Item = &Gam
     )
 }
 
+/// CR 601.2b + CR 601.2i + CR 607.2a: Announcing a mode and its target
+/// preserves the pair through cast publication and replay of the ledger edit.
+#[test]
+fn raphael_modal_cast_keeps_pair_in_event_and_replayed_ledger() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    let mountains = [
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db),
+    ];
+    let target = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+    let (mut runner, spell, pair) = raphael_exiles_top_card(scenario, "Abrade");
+    for mountain in mountains {
+        let (_, _, actions) = engine::ai_support::legal_actions_full(runner.state());
+        let action = actions[&mountain]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("Mountain can provide red mana")
+            .clone();
+        runner.act(action).expect("tap Mountain");
+    }
+    let mut replay = runner.state().clone();
+    let journal_start = replay.resolved_rules_journal.entries().len();
+    let mut events = cast(&mut runner, spell, CastPaymentMode::Auto);
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ModeChoice { player, pending_cast, unavailable_modes, .. }
+            if *player == P0 && pending_cast.object_id == spell && !unavailable_modes.contains(&0)
+    ));
+    events.extend(
+        runner
+            .act(GameAction::SelectModes { indices: vec![0] })
+            .expect("choose the damage mode")
+            .events,
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { player, .. } if player == P0
+    ));
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("target the creature and commit the cast")
+            .events,
+    );
+    assert_cast_pair(cast_event(&events, spell), &[pair]);
+    let state = runner.state();
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
+    let record = state.spells_cast_this_turn_by_player[&P0]
+        .back()
+        .expect("the cast has a turn ledger record");
+    assert_eq!(record.spell_object_id, Some(spell));
+    assert_eq!(record.from_zone, Zone::Exile);
+    assert_eq!(record.linked_exile, [pair]);
+    let command = state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .skip(journal_start)
+        .find_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::LedgerEdit(command))
+                if matches!(&command.edit, ResolvedLedgerEdit::SpellCast { record, .. }
+                    if record.spell_object_id == Some(spell)) =>
+            {
+                Some(command)
+            }
+            _ => None,
+        })
+        .expect("the cast journaled its ledger edit");
+    apply_resolved_ledger_edit(&mut replay, command).expect("replay the actual cast ledger edit");
+    assert_eq!(
+        replay.spells_cast_this_turn_by_player[&P0].back(),
+        Some(record)
+    );
+    assert_eq!(
+        replay.spells_cast_this_game_by_player[&P0].back(),
+        Some(record)
+    );
+}
+
+/// CR 305.1 + CR 603.2 + CR 614.12a + CR 607.2a: A linked land play
+/// publishes once and collects play and entry observers after the choice.
+#[test]
+fn raphael_as_enters_land_play_publishes_and_collects_once() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    let city = scenario.add_real_card(P0, "City of Traitors", Zone::Battlefield, db);
+    let kudzu = scenario.add_real_card(P0, "Vinelasher Kudzu", Zone::Battlefield, db);
+    let (mut runner, land, pair) = raphael_exiles_top_card(scenario, "Cavern of Souls");
+    runner.state_mut().all_creature_types = vec!["Dinosaur".into()];
+    let card_id = runner.state().objects[&land].card_id;
+    let mut events = runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .expect("play Cavern with Raphael's grant")
+        .events;
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::NamedChoice { player, choice_type: ChoiceType::CreatureType { .. }, options, .. }
+            if *player == P0 && options.iter().any(|option| option == "Dinosaur")
+    ));
+    assert_eq!(runner.state().objects[&land].zone, Zone::Exile);
+    assert_eq!(land_plays(&events, land).count(), 0);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner
+            .state()
+            .deferred_entry_events
+            .iter()
+            .filter(|parked| matches!(
+                &parked.event, GameEvent::LandPlayed { object_id, linked_exile, .. }
+                    if *object_id == land && linked_exile == &[pair]
+            ))
+            .count(),
+        1
+    );
+    events.extend(
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Dinosaur".into(),
+            })
+            .expect("choose Cavern's creature type")
+            .events,
+    );
+    if let WaitingFor::OrderTriggers {
+        player, triggers, ..
+    } = &runner.state().waiting_for
+    {
+        assert_eq!(*player, P0);
+        assert_eq!(triggers.len(), 2);
+        events.extend(
+            runner
+                .act(GameAction::OrderTriggers { order: vec![0, 1] })
+                .expect("order the play and entry triggers")
+                .events,
+        );
+    }
+    let plays: Vec<_> = land_plays(&events, land).collect();
+    assert!(matches!(
+        plays.as_slice(),
+        [GameEvent::LandPlayed { from_zone: Zone::Exile, linked_exile, .. }]
+            if linked_exile == &[pair]
+    ));
+    assert!(!runner
+        .state()
+        .deferred_entry_events
+        .iter()
+        .any(|parked| matches!(
+            &parked.event, GameEvent::LandPlayed { object_id, .. } if *object_id == land
+        )));
+    let cavern = &runner.state().objects[&land];
+    assert_eq!(cavern.zone, Zone::Battlefield);
+    assert_eq!(
+        cavern
+            .chosen_subtype_str(&ChosenSubtypeKind::CreatureType)
+            .as_deref(),
+        Some("Dinosaur")
+    );
+    for source in [city, kudzu] {
+        assert_eq!(
+            runner
+                .state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == source)
+                .count(),
+            1
+        );
+    }
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&city].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&kudzu]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+}
+
 /// CR 305.1 + CR 614.12a + CR 607.2a: Ordinary and parked entry publish the
 /// same linked land play. The parked play survives an authoritative restore.
 #[test]
 fn raphael_land_play_keeps_pair_through_entry_choice() {
     for name in ["Forest", "Breeding Pool"] {
-        let (mut runner, land, pair) = raphael_exiles_land(name);
+        let (mut runner, land, pair) = raphael_exiles_top_card(GameScenario::new(), name);
         let card_id = runner.state().objects[&land].card_id;
         let mut events = runner
             .act(GameAction::PlayLand {
@@ -320,7 +510,7 @@ fn raphael_land_play_keeps_pair_through_entry_choice() {
 }
 
 /// CR 702.60a + CR 601.2i: a terminal Ripple cast of the library hit has
-/// no linked supplier, including when its SpellCast is reconstructed.
+/// no linked supplier on its published SpellCast.
 #[test]
 fn terminal_ripple_cast_has_no_linked_supplier() {
     let db = shared_card_db().expect("integration fixture");
@@ -370,7 +560,6 @@ fn terminal_ripple_cast_has_no_linked_supplier() {
     assert_cast_pair(cast_event(&result.events, hit), &[]);
     let state = initial.state();
     assert_eq!(state.objects[&hit].zone, Zone::Stack);
-    assert_cast_pair(&GameEvent::spell_cast(state, &state.objects[&hit], P0), &[]);
 }
 
 /// CR 707.12: Mizzix casts a new copy of the exiled card.
