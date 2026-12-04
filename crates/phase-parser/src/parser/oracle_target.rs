@@ -11142,20 +11142,24 @@ pub(crate) fn parse_that_clause_suffix<'a>(
 
     // CR 601.2a: a spell's cast-origin stamp records the zone from which it
     // was proposed, independently of its current position on the stack. The
-    // owner's hand is the only origin excluded by Wash Away's base text;
-    // cleave removes this bracketed clause before this parser sees it.
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("wasn't cast from its owner's hand"),
-        tag("wasn’t cast from its owner’s hand"),
-        tag("was not cast from its owner's hand"),
+    // shared cast-origin suffix owns the zone vocabulary; this relative clause
+    // only supplies the negated verb frame. Cleave removes this bracketed
+    // clause before this parser sees it.
+    if let Ok((after_verb, verb_len)) = alt((
+        value("wasn't ".len(), tag::<_, _, OracleError<'_>>("wasn't ")),
+        value("wasn’t ".len(), tag("wasn’t ")),
+        value("was not ".len(), tag("was not ")),
     ))
     .parse(after_that)
     {
-        let prop = FilterProp::Not {
-            prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
-        };
-        let consumed = that_len + after_that.len() - rest.len();
-        return Some((vec![prop], consumed));
+        if let Some((FilterProp::CastFromZone { zone }, suffix_len)) =
+            parse_cast_from_zone_suffix(after_verb)
+        {
+            let prop = FilterProp::Not {
+                prop: Box::new(FilterProp::CastFromZone { zone }),
+            };
+            return Some((vec![prop], that_len + verb_len + suffix_len));
+        }
     }
 
     // --- CR 115.9c: "that targets only [filter]" ---
@@ -19772,6 +19776,33 @@ mod tests {
                 !filter_has_property(&filter, &FilterProp::InZone { zone }),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn parse_that_clause_cast_origin_is_zone_parameterized() {
+        for (text, zone) in [
+            (
+                "target spell that wasn't cast from its owner's hand",
+                Zone::Hand,
+            ),
+            (
+                "target spell that wasn’t cast from a graveyard",
+                Zone::Graveyard,
+            ),
+            (
+                "target spell that was not cast from your library",
+                Zone::Library,
+            ),
+        ] {
+            let (filter, remainder) = parse_target(text);
+            assert_eq!(remainder.trim(), "", "{text}");
+            assert!(filter_has_property(
+                &filter,
+                &FilterProp::Not {
+                    prop: Box::new(FilterProp::CastFromZone { zone }),
+                }
+            ));
         }
     }
 

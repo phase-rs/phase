@@ -196,6 +196,30 @@ fn outside_game_copy_never_matches_cast_from_zone_in_zone_change_history() {
     );
 }
 
+/// CR 601.2a + CR 702.34a: the production casting path, rather than a fixture
+/// stamp, records the non-hand origin used by a later cast-origin filter.
+#[test]
+fn production_flashback_cast_records_graveyard_origin() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Cast Origin Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text("Flashback {0}\nYou gain 1 life.")
+        .id();
+    let mut runner = scenario.build();
+
+    let committed = runner
+        .cast(spell)
+        .casting_variant(CastingVariant::Flashback)
+        .commit();
+    assert_eq!(
+        committed.state().objects[&spell].cast_from_zone,
+        Some(Zone::Graveyard),
+        "the production flashback cast must preserve its graveyard origin"
+    );
+}
+
 #[test]
 fn wash_away_cleave_removes_cast_origin_restriction() {
     let cleaved = wash_away_targets(
