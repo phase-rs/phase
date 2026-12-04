@@ -18,7 +18,7 @@ const gameState = {} as GameState;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
-    vi.mocked(dispatchActionForGameSession).mockClear();
+    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue(true);
     usePreferencesStore.setState({
       phaseStops: [],
       priorityPassingMode: "Standard",
@@ -113,7 +113,7 @@ describe("useGameplayPreferencesSync", () => {
     // A mode change is still being sent when the game is rewound.
     let finishSend!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finishSend = resolve; }),
+      () => new Promise<boolean>((resolve) => { finishSend = () => resolve(true); }),
     );
     act(() => usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows"));
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
@@ -134,7 +134,7 @@ describe("useGameplayPreferencesSync", () => {
   it("retries rejected sends without duplicating successful preferences", async () => {
     vi.mocked(dispatchActionForGameSession)
       .mockRejectedValueOnce(new Error("transient"))
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
 

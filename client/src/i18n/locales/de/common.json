@@ -148,6 +148,8 @@
     "startGame": "Spiel starten",
     "startNow": "Jetzt starten",
     "fillWithAi": "Mit KI auffüllen",
+    "hordeNeedsAiSeat": "Es ist kein KI-Platz für die Horde übrig, daher schlägt Start fehl. Ersetze einen Spieler durch KI oder hoste erneut mit einem zusätzlichen Platz für die KI.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Beitrittslink kopiert",
     "copyJoinLink": "Beitrittslink kopieren: {{joinShare}}"
   },

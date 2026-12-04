@@ -1022,13 +1022,18 @@ pub(crate) fn resolve_token_batch(
     enters_attacking: bool,
     destination: &TokenAttackDestination,
 ) -> (u32, bool, TokenAttackRequest) {
-    // CR 508.4: "or a planeswalker they control" also allows that player's
-    // planeswalker. No such choice is offered, so the tokens attack the
-    // player, as effects/myriad.rs does.
     let (count, named) = match destination {
         TokenAttackDestination::ControllerChooses => {
             let count = resolve_quantity_with_targets(state, count, ability).max(0) as u32;
-            return (count, enters_attacking, TokenAttackRequest::Unspecified);
+            // CR 508.4 + CR 802.2: Each entrant's controller chooses a defending
+            // player, their planeswalker, or a battle they protect. In multiplayer,
+            // every opponent of the attacking player is a defending player.
+            let request = if enters_attacking {
+                TokenAttackRequest::ChooseDefender
+            } else {
+                TokenAttackRequest::Unspecified
+            };
+            return (count, enters_attacking, request);
         }
         TokenAttackDestination::Player { player, scope: _ } => (
             resolve_quantity_with_targets(state, count, ability).max(0) as u32,
@@ -1036,6 +1041,9 @@ pub(crate) fn resolve_token_batch(
                 state, ability, player,
             )),
         ),
+        // CR 508.4: a `PlayerOrPlaneswalker` scope ("that player or a planeswalker
+        // they control") still seats the entrant at the player; the per-entrant
+        // planeswalker choice is not offered yet (as in effects/myriad.rs).
         TokenAttackDestination::EachPlayer { filter, scope: _ } => {
             // CR 608.2c + CR 608.2h: the players are enumerated once;
             // TokenAttackRequest::for_entrant seats each created token by its creation ordinal.
@@ -6820,6 +6828,17 @@ mod tests {
             PlayerId(0),
         );
         resolve(&mut state, &twin, &mut events).unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            crate::types::game_state::WaitingFor::EntryAttackTargetChoice { .. }
+        ));
+        crate::game::engine::apply_as_current_for_simulation(
+            &mut state,
+            crate::types::actions::GameAction::ChooseEntryAttackTarget {
+                target: crate::game::combat::AttackTarget::Player(PlayerId(1)),
+            },
+        )
+        .expect("choose the unnamed token's defender");
         let twin_token = state.last_created_token_ids[0];
 
         let attackers: Vec<ObjectId> = state
