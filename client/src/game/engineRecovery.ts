@@ -211,7 +211,8 @@ async function restoreSavedGame(
     return true;
   } catch (err) {
     // A request that failed after a takeover is the replaced game's failure.
-    if (!currentSession()) return true;
+    // The claim alone says so: this recovery's own commit moves the generation.
+    if (currentEngineClaim() !== claim) return true;
     debugLog(
       `engine-recovery: restoreState threw: ${err instanceof Error ? err.message : String(err)}`,
       "error",
