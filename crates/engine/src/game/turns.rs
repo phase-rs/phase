@@ -4583,8 +4583,9 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
     }
 }
 
-/// One functioning hand-size definition that applies to a player, with the
-/// composition key CR 613.11 orders it by (timestamp, source id, written index).
+/// One functioning hand-size definition that applies to a player, with its
+/// composition key (timestamp, source id, written index). CR 613.11 orders by
+/// timestamp; the source id and written index are engine tie-breaks.
 type HandSizeDefinition<'a> = (
     (u64, u64, usize),
     &'a crate::game::game_object::GameObject,
@@ -4673,7 +4674,7 @@ pub(crate) fn validate_legacy_hand_size_order(
 }
 
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
-/// timestamp, then source identity and written definition order for ties.
+/// timestamp. Ties fall back to the engine's source id and written order.
 pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
     let definitions = hand_size_definitions(state, player);
     let setter = definitions
