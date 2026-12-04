@@ -1217,9 +1217,13 @@ export async function restoreGameState(
   if (options.preserveCheckpoints && (!checkpoint?.scope || checkpoint.scope !== localPosition?.scope)) {
     return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   }
+  const restoreFailure = (error: string) => i18n.t("game:gameProvider.resumeReset.restoreFailed", { error });
+  if (!checkpoint && !isAuthorityRemote(store.gameMode) && store.pendingUndoId !== null) {
+    return restoreFailure(i18n.t("common:help.prompt.starting"));
+  }
   const session = { adapter, generation: store.gameSessionGeneration };
   const binding = getLocalGameBinding();
-  const provisional = !checkpoint && binding ? claimLocalImport(binding) : undefined;
+  const provisional = checkpoint ? undefined : claimLocalImport(adapter);
   const admit = checkpoint ? undefined : provisional?.admit ?? claimLocalInstallation(adapter);
   const stillOwnsRestore = () => isBoundGameSessionCurrent(session)
     && (!admit || admit()) && (!checkpoint || !binding || isLocalGameBindingCurrent(binding));
@@ -1254,15 +1258,28 @@ export async function restoreGameState(
     if (!stillOwnsRestore()) return null;
     abandonPendingDispatches();
     provisional?.accept();
-    if (!stillOwnsRestore()) return null;
+    const previousInstallation = localPosition?.installation ?? binding?.installation;
     let snapshot: EngineSnapshot;
-    try {
-      snapshot = await adapter.getSnapshot();
-    } catch (error) {
+    for (let read = 0; ; read++) {
       if (!stillOwnsRestore()) return null;
-      throw error;
+      try {
+        snapshot = await adapter.getSnapshot();
+        if (!stillOwnsRestore()) return null;
+        const position = snapshot.localPosition;
+        if (provisional && (!position?.position || !position.installation || position.installation === previousInstallation)) {
+          throw new Error("Installed game snapshot has no replacement local position");
+        }
+        break;
+      } catch (error) {
+        if (!stillOwnsRestore()) return null;
+        if (!provisional) throw error;
+        // The old binding is retired. Retry only the coherent read of the installed game.
+        if (read === 0) continue;
+        if (isEnginePanic(error)) notifyEngineLost("restore-getSnapshot-panic", error.panic);
+        else notifyEngineLost("restore-getSnapshot");
+        return restoreFailure(error instanceof Error ? error.message : String(error));
+      }
     }
-    if (!stillOwnsRestore()) return null;
     if (checkpoint && binding && snapshot.localPosition?.installation !== binding.installation) return null;
     const preservedCheckpoints = checkpoint
       ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === snapshot.localPosition?.scope)

@@ -995,18 +995,26 @@ export function claimLocalInstallation(adapter: EngineAdapter, setup?: object): 
   return () => currentLocalInstall === attempt;
 }
 
-/** Keep the published owner suspended until the incoming restore has a disposition. */
-export function claimLocalImport(binding: LocalGameBinding) {
+/** Keep the original published owner suspended across competing explicit imports. */
+export function claimLocalImport(adapter: EngineAdapter) {
+  const previous = currentLocalInstall;
+  if (previous?.adapter !== adapter || !adapter.mutateLocal || isAuthorityRemote(useGameStore.getState().gameMode)) {
+    return undefined;
+  }
+  const source = previous.importing ? previous.retained : getLocalGameBinding();
+  const retained = source && retainsLocalGameBinding(source) ? source : undefined;
+  if (!retained) retireLocalGameBinding();
   const attempt: LocalInstallAttempt = {
-    adapter: binding.adapter, setup: binding.claim.setup, importing: true, retained: binding,
+    adapter, setup: previous.setup, importing: true, retained,
   };
   currentLocalInstall = attempt;
   const admit = () => currentLocalInstall === attempt
-    && (attempt.retained === undefined || retainsLocalGameBinding(binding));
+    && (!attempt.retained || retainsLocalGameBinding(attempt.retained));
   const accept = () => {
     if (!admit()) return;
+    const binding = attempt.retained;
     attempt.retained = undefined;
-    retireLocalGameBinding(binding);
+    if (binding) retireLocalGameBinding(binding);
     // Wake continuations even if the accepted installation's pair cannot be read.
     useGameStore.setState({});
   };
@@ -1015,8 +1023,10 @@ export function claimLocalImport(binding: LocalGameBinding) {
     accept,
     async reject(): Promise<boolean> {
       if (!admit()) return false;
+      const binding = attempt.retained;
+      if (!binding) return true;
       const expected = binding.position;
-      const snapshot = await binding.adapter.getSnapshot().catch(() => undefined);
+      const snapshot = await adapter.getSnapshot().catch(() => undefined);
       if (!admit()) return false;
       const position = snapshot?.localPosition;
       if (!snapshot || position?.installation !== binding.installation) {
