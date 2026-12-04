@@ -17084,6 +17084,10 @@ fn apply_non_priority_pass_action(
                 casting_costs::abandon_stale_resolution_sacrifice_cursor(state, &mut events)
             {
                 waiting_for
+            } else if let Some(waiting_for) =
+                engine_replacement::refresh_legacy_damage_replacement_order(state, &mut events)?
+            {
+                waiting_for
             } else {
                 let index = replacement::remember_replacement_choice(state, choice);
                 engine_replacement::handle_replacement_choice(state, index, &mut events)?

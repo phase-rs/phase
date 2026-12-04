@@ -27,8 +27,8 @@ use super::ability::{
     CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
     CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
     CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
-    CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind,
-    DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
+    CounterCostSelection, DamageContextSnapshot, DamageInstructionResult, DelayedTriggerCondition,
+    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
     EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
     LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
@@ -28828,6 +28828,9 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
+    /// CR 615.12: selected counter removals that still follow this batch's damage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -32543,6 +32546,10 @@ pub struct HeldBatchRider {
     pub authority: crate::types::player::PlayerId,
     pub timing: RiderTiming,
     pub drain: PostReplacementDrain,
+    /// CR 400.7 + CR 615.12: a selected self-removal belongs to this
+    /// incarnation of the host named by `drain.source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_incarnation: Option<u64>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
@@ -40148,6 +40155,11 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// `ContinuationPortion` identifies an already-started legacy instruction
+    /// finishing its work under the replacement policy it started with.
+    pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
     /// CR 614.9 + CR 120.4b: portions a capped redirect split off while the batch settles its
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
@@ -58052,6 +58064,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
+            unpreventable_counter_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,

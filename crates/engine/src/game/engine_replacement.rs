@@ -5,8 +5,8 @@ use crate::ai_support::copy_target_mana_value_ceiling;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
-    Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr, ResolvedAbility,
-    TargetFilter, TargetRef, TokenAttackDestination,
+    DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -659,7 +659,12 @@ pub(super) fn handle_replacement_choice_resume(
         return Ok(waiting_for);
     }
     match resume {
-        ReplacementResume::Index(index) => validate_replacement_choice_index(state, index)?,
+        ReplacementResume::Index(index) => {
+            validate_replacement_choice_index(state, index)?;
+            if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
+                return Ok(waiting);
+            }
+        }
         ReplacementResume::TokenSubstitute(answer) => {
             validate_token_substitute_answer(state, &answer)?
         }
@@ -683,6 +688,91 @@ fn validate_replacement_choice_index(state: &GameState, index: usize) -> Result<
         )));
     }
     Ok(())
+}
+
+/// CR 616.1 + CR 101.4: a saved damage question may predate the batch that
+/// owns its outstanding choices. Accept its answer only if that batch still
+/// asks the same question first, including before a response is remembered.
+pub(super) fn refresh_legacy_damage_replacement_order(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(None);
+    };
+    let player = *player;
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return Ok(None);
+    };
+    let Some(owner) = pending.damage_delivery_owner else {
+        return Ok(None);
+    };
+    if pending.is_optional
+        || !matches!(
+            pending.proposed,
+            ProposedEvent::Damage {
+                is_combat: false,
+                ..
+            }
+        )
+        || super::replacement::pending_replacement_chooser(state, pending) != player
+        || super::players::apnap_order(state).first() == Some(&player)
+    {
+        return Ok(None);
+    }
+    let adopted = effects::resume_damage_delivery(
+        state,
+        Some(owner),
+        effects::deal_damage::adopt_legacy_damage_batch,
+    );
+    if adopted != Some(owner) {
+        return Ok(None);
+    }
+    let original = state
+        .pending_replacement
+        .clone()
+        .expect("adoption retained the open damage question");
+    let Some(waiting) = resume_earlier_damage_choice(state, player, events)? else {
+        return Ok(None);
+    };
+    let same_order = matches!(
+        &waiting,
+        WaitingFor::ReplacementChoice {
+            player: current_player,
+            kind: ReplacementChoiceKind::Order,
+            ..
+        } if *current_player == player
+    ) && state.pending_replacement.as_ref().is_some_and(|current| {
+        super::replacement::pending_replacement_chooser(state, current) == player
+            && current.damage_delivery_owner == Some(owner)
+            && current.proposed == original.proposed
+            && current.candidates == original.candidates
+            && current.is_optional == original.is_optional
+            && current.ordering_peers == original.ordering_peers
+            && current.depth == original.depth
+            && current.settled_damage_guards == original.settled_damage_guards
+    });
+    Ok((!same_order).then_some(waiting))
+}
+
+fn resume_earlier_damage_choice(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    if !effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
+        return Ok(None);
+    }
+    state.waiting_for = WaitingFor::Priority {
+        player: state.active_player,
+    };
+    super::engine::resume_pending_continuation_if_priority(state, events)?;
+    Ok(Some(state.waiting_for.clone()))
 }
 
 /// CR 616.1: settle the parked replacement through `operation`: the chooser's
@@ -2235,6 +2325,7 @@ fn handle_replacement_choice_inner(
             // board's re-scan can hold riders.
             None => (
                 effects::resume_damage_delivery(state, parked_damage_owner, |state| {
+                    let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
                     effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
                         operation(state, events)
                     })
@@ -3406,12 +3497,8 @@ fn handle_replacement_choice_inner(
                     }
                 }
             }
-            if super::effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
-                state.waiting_for = WaitingFor::Priority {
-                    player: state.active_player,
-                };
-                super::engine::resume_pending_continuation_if_priority(state, events)?;
-                return Ok(state.waiting_for.clone());
+            if let Some(waiting) = resume_earlier_damage_choice(state, player, events)? {
+                return Ok(waiting);
             }
             // CR 616.1 + CR 603.6d: render an as-enters roll's next prompt
             // from the same pre-entry board its re-scan used.
@@ -4014,19 +4101,30 @@ fn handle_replacement_choice_inner(
     }
 }
 
-/// CR 120.4b + CR 603.2: is the active continuation the rest of a damage
-/// effect (the kinds `effects/deal_damage.rs` marks with
-/// `mark_pending_continuation_parent`)? Read BEFORE a drain, which takes the
-/// frame. Fight is deliberately not included (its re-pausing continuations
-/// keep their pre-existing collection).
-fn damage_parent_continuation_pending(state: &GameState) -> bool {
+/// CR 120.4b + CR 603.2: read the active damage continuation before the drain
+/// takes it. A flagged batch can finish dealing before a printed follow-up
+/// opens another choice, so the batch's own pause collector cannot see it.
+fn damage_parent_continuation_pending(state: &GameState) -> DamagePauseObservers {
     let Some(frame) = state.active_ability_continuation_frame() else {
-        return false;
+        return DamagePauseObservers::None;
     };
-    // The re-parked remainder of a damage chain (a later recipient's `DealDamage` node that
-    // paused again) no longer carries its parent kind: the drain that resumed it already
-    // re-emitted the parent event. It is still the rest of the same damage effect.
-    matches!(
+    let chain = &frame.pending.chain;
+    let pause_observers = chain
+        .context
+        .parked_damage_batch
+        .as_deref()
+        .map_or(DamagePauseObservers::None, |batch| {
+            batch.schedule.pause_observers
+        });
+    if matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+        && chain.context.damage_delivery_owner.is_some()
+        && pause_observers != DamagePauseObservers::None
+    {
+        return pause_observers;
+    }
+    // A later old `DealDamage` leg can re-park after the drain that emitted
+    // its original parent kind. Retain the old ordinary collection for it.
+    if matches!(
         frame.pending.parent_kind,
         Some(
             EffectKind::DamageAll
@@ -4034,7 +4132,12 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
                 | EffectKind::EachDealsDamageEqualToPower
                 | EffectKind::EachSourceDealsDamage
         )
-    ) || matches!(frame.pending.chain.effect, Effect::DealDamage { .. })
+    ) || matches!(chain.effect, Effect::DealDamage { .. })
+    {
+        DamagePauseObservers::Ordinary
+    } else {
+        DamagePauseObservers::None
+    }
 }
 
 /// CR 120.4b + CR 603.2 + CR 603.3b: a damage effect's continuation drained in
@@ -4045,18 +4148,24 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
 /// start is used (the filter skips occurrences another collector claimed,
 /// CR 603.2c). Only damage-parent continuations defer here (see
 /// [`damage_parent_continuation_pending`]).
-fn defer_damage_chain_observers_at_pause(
+pub(super) fn defer_damage_chain_observers_at_pause(
     state: &mut GameState,
-    damage_chain: bool,
+    damage_chain: DamagePauseObservers,
     events: &mut Vec<GameEvent>,
     action_event_start: usize,
 ) {
-    if damage_chain {
-        super::triggers::defer_observer_triggers_for_paused_choice(
-            state,
-            events,
-            action_event_start,
-        );
+    match damage_chain {
+        DamagePauseObservers::None => {}
+        DamagePauseObservers::Ordinary => {
+            super::triggers::defer_observer_triggers_for_paused_choice(
+                state,
+                events,
+                action_event_start,
+            )
+        }
+        DamagePauseObservers::All => {
+            super::triggers::park_observer_triggers_if_paused(state, events, action_event_start)
+        }
     }
 }
 
