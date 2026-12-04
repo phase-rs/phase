@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 
 import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
+import { stackNameTagFontPx, stackNameTitleFontPx } from "../stackLayout.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -330,46 +331,66 @@ describe("stack count and fan", () => {
     expect(Number.parseFloat(next.style.top)).toBeGreaterThanOrEqual(tagBottom);
   });
 
-  it("draws the controller tag as a 16px pill inside a transparent 44px hit area that ends a gutter above the fan step", () => {
+  it.each([1, 2])("draws a readable controller pill inside a transparent hit area that ends a gutter above the fan step (stack scale %s)", (scale) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1700 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    usePreferencesStore.setState((state) => ({ flexLayout: {
+      ...state.flexLayout, scales: { ...state.flexLayout.scales, stack: scale },
+    } }));
     seedPanel();
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const covered = screen.getByRole("group", { name: "Opt" });
     const next = screen.getByRole("group", { name: "Shock" });
     const tag = within(covered).getByTestId("stack-controller-name");
     const pill = within(tag).getByTestId("stack-controller-name-pill");
-    // The visible tag is the flat pill, not a 44px disc.
-    expect(Number.parseFloat(pill.style.height)).toBe(16);
+    const cardHeight = [covered, ...covered.querySelectorAll<HTMLElement>("[style]")]
+      .map((element) => Number.parseFloat(element.style.height)).find((height) => height > 100) ?? Number.NaN;
+    // A flat pill, not a 44px disc: proportional to the card (1.6 times its 3.6%-of-card text), never below 18px.
+    const pillHeight = Number.parseFloat(pill.style.height);
+    expect(pillHeight).toBe(Math.max(18, Math.round(1.6 * Math.max(11, Math.round(cardHeight * 0.036)))));
+    expect(pillHeight).toBeGreaterThanOrEqual(18);
     expect(pill).toHaveClass("rounded-full", "truncate");
+    // Readable text: at least 11px, 3.6% of the card's height as it grows.
+    expect(Number.parseFloat(pill.style.fontSize)).toBeGreaterThanOrEqual(11);
+    expect(Number.parseFloat(pill.style.fontSize)).toBe(Math.max(11, Math.round(cardHeight * 0.036)));
+    expect(Number.parseFloat(pill.style.minWidth)).toBe(pillHeight);
+    expect(Number.parseFloat(pill.style.paddingInline)).toBeGreaterThanOrEqual(7);
     expect(tag.className).not.toMatch(/rounded|bg-(?!transparent)/);
-    // The button keeps the 44px touch and keyboard target.
-    expect(Number.parseFloat(tag.style.height)).toBe(44);
-    expect(Number.parseFloat(tag.style.minWidth)).toBe(44);
+    // The button keeps a 44px (or taller) touch and keyboard target.
+    const hitHeight = Math.max(44, pillHeight);
+    expect(Number.parseFloat(tag.style.height)).toBe(hitHeight);
+    expect(Number.parseFloat(tag.style.minWidth)).toBe(hitHeight);
     // The pill sits inside it, and it never reaches the next card.
     const hitTop = Number.parseFloat(tag.style.top);
     const pillTop = hitTop + Number.parseFloat(tag.style.paddingTop);
     expect(pillTop).toBeGreaterThanOrEqual(hitTop);
-    expect(pillTop + 16).toBeLessThanOrEqual(hitTop + 44);
-    // It stays inside its own card's exposed strip, so no other card covers any of it.
+    expect(pillTop + pillHeight).toBeLessThanOrEqual(hitTop + hitHeight);
     expect(hitTop).toBeGreaterThanOrEqual(0);
-    expect(Number.parseFloat(covered.style.top) + hitTop + 44).toBeLessThanOrEqual(Number.parseFloat(next.style.top));
-    // The visible fan is the pill plus its 2px clearance, not the touch target.
-    // (stackFanStepPx rounds up to a whole pixel.)
+    expect(Number.parseFloat(covered.style.top) + hitTop + hitHeight).toBeLessThanOrEqual(Number.parseFloat(next.style.top));
+    // A gutter separates the hit box from the next card, so adjacent boxes never touch,
+    // and the whole pill stays exposed above the next card.
     const step = Number.parseFloat(next.style.top) - Number.parseFloat(covered.style.top);
-    expect(step).toBeGreaterThanOrEqual(pillTop + 16 + 3);
-    // A 4px gutter separates the hit box from the next card, so adjacent boxes never touch.
-    expect(step).toBe(hitTop + 44 + 4);
-    expect(step).toBeGreaterThanOrEqual(48);
+    expect(step).toBeGreaterThanOrEqual(pillTop + pillHeight + 3);
+    expect(step).toBe(hitTop + hitHeight + 4);
+    expect(step).toBe(Math.ceil(Math.max((9 + Math.ceil((Number.parseFloat(pill.style.fontSize) + 1) * 1.25) + 1) + pillHeight + 4, hitHeight + 4)));
+  });
+
+  it("keeps the card title text larger than the player name at every card size", () => {
+    for (let height = 100; height <= 700; height += 7) {
+      expect(stackNameTitleFontPx(height)).toBeGreaterThan(stackNameTagFontPx(height));
+      expect(stackNameTagFontPx(height)).toBeGreaterThanOrEqual(11);
+    }
   });
 
   it("keeps a long controller name on one truncated pill with the full name for assistive tech", () => {
     seedPanel();
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const tag = within(screen.getByRole("group", { name: "Opt" })).getByTestId("stack-controller-name");
-    expect(tag.className).toContain("max-w-[min(80px,65%)]");
+    const pill = within(tag).getByTestId("stack-controller-name-pill");
+    // The cap is applied inline so it grows with the pill: 80px at the base size, never more than 65% of the card.
+    expect(tag.style.maxWidth).toBe("min(80px, 65%)");
     expect(tag).toHaveAttribute("title", tag.getAttribute("aria-label"));
-    expect(within(tag).getByTestId("stack-controller-name-pill")).toHaveClass("truncate");
+    expect(pill).toHaveClass("truncate", "max-w-full");
   });
 
   it("keeps header activation local while preserving other global shortcuts", () => {

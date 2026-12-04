@@ -26,8 +26,9 @@ import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import {
-  STACK_ABILITY_RAIL_WIDTH_PX, STACK_NAME_TAG_HEIGHT_PX, STACK_NAME_TAG_HIT_PX, stackFanStepPx, stackNameTagHitTopPx,
-  stackNameTagTopPx,
+  STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
+  stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagTopPx,
+  stackNameTitleFontPx,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -392,6 +393,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           // still coming. Name the source instead.
           <CardArtFallback
             name={displaySourceName}
+            nameFontPx={stackNameTitleFontPx(cardSize.height)}
             className="h-full w-full rounded-lg border border-gray-600"
           />
         ) : (
@@ -720,8 +722,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </PopoverMenu>
       )}
 
-      {/* The button is a transparent 44px touch/keyboard target that ends at the
-          fan step; the visible tag is the flat pill inside it. Player names
+      {/* The button is a transparent 44px-or-taller touch/keyboard target that ends
+          a gutter above the fan step; the visible tag is the flat pill inside it. Player names
           remain engine/lobby data. */}
       <button
         type="button"
@@ -737,18 +739,26 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           setShowControllerName((shown) => !shown);
         }}
         onBlur={() => setShowControllerName(false)}
-        className="group absolute left-[7px] z-20 flex max-w-[min(80px,65%)] items-start bg-transparent p-0 outline-none"
+        className="group absolute left-[7px] z-20 flex items-start bg-transparent p-0 outline-none"
         style={{
           top: stackNameTagHitTopPx(cardSize.height, isSpell),
-          height: STACK_NAME_TAG_HIT_PX,
-          minWidth: STACK_NAME_TAG_HIT_PX,
+          height: stackNameTagHitHeightPx(cardSize.height),
+          minWidth: stackNameTagHitHeightPx(cardSize.height),
+          maxWidth: `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`,
           paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell),
         }}
       >
         <span
           data-testid="stack-controller-name-pill"
-          className="block min-w-4 max-w-full truncate rounded-full px-[5px] text-center text-[10px] font-bold leading-4 text-black shadow group-focus-visible:ring-2 group-focus-visible:ring-white"
-          style={{ height: STACK_NAME_TAG_HEIGHT_PX, backgroundColor: seatColor }}
+          className="block max-w-full truncate rounded-full text-center font-bold text-black shadow group-focus-visible:ring-2 group-focus-visible:ring-white"
+          style={{
+            height: stackNameTagPillHeightPx(cardSize.height),
+            minWidth: stackNameTagPillHeightPx(cardSize.height),
+            paddingInline: stackNameTagPadXPx(cardSize.height),
+            fontSize: stackNameTagFontPx(cardSize.height),
+            lineHeight: `${stackNameTagPillHeightPx(cardSize.height)}px`,
+            backgroundColor: seatColor,
+          }}
         >
           {controllerName}
         </span>

@@ -179,10 +179,12 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       expect(right + railWidth + padding * 2 + 2).toBeLessThanOrEqual(panel.width + 0.05);
       if (index === rows.length - 1) continue;
       const nextTop = Number.parseFloat(rows[index + 1].style.top);
-      // The parent-produced fan exposes the visible 16px name pill (the 44px
-      // touch target is transparent and ends at this step), and a covered
-      // spell gets no more than that: the fan is the pill and its 44px hit box.
-      const pillStep = Math.ceil(Math.max(Math.max(19, height * 0.12) + 16 + 4, 44 + 4));
+      // The parent-produced fan exposes the visible name pill (18px up to the
+      // desktop scale-1 card, growing with the card above that) and its 44px-or-larger transparent
+      // hit box, and a covered spell gets no more than that.
+      const pillHeight = Math.max(18, Math.round(1.6 * Math.max(11, Math.round(height * 0.036))));
+      const hitHeight = Math.max(44, pillHeight);
+      const pillStep = Math.ceil(Math.max(9 + Math.ceil((Math.max(11, Math.round(height * 0.036)) + 1) * 1.25) + 1 + pillHeight + 4, hitHeight + 4));
       expect(nextTop - top).toBeGreaterThanOrEqual(pillStep);
       if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(pillStep);
       if (row.dataset.kind !== "Spell") expect(nextTop - top).toBeGreaterThanOrEqual(144);
