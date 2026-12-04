@@ -41146,6 +41146,7 @@ impl GameState {
                 | ManaAbilityResume::UnlessPayment { .. }
                 | ManaAbilityResume::CombatTaxPayment { .. }
                 | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::OptionalEffectPayment { .. }
                 | ManaAbilityResume::PhyrexianCastPayment { .. }
                 | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
             }
