@@ -2,6 +2,11 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState } from "../../../adapter/types.ts";
+import type { GameEvent } from "../../../adapter/types.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import type {
   InteractionChoiceId,
   InteractionId,
@@ -3298,4 +3303,138 @@ describe("PermanentCard", () => {
       expect(permanentNode()!.style.visibility).toBe("hidden");
     });
   });
+
+  describe("optional activation confirmation", () => {
+    beforeEach(() => usePreferencesStore.setState({ confirmActivations: false }));
+
+    afterEach(() => {
+      usePreferencesStore.setState({ confirmActivations: false });
+      act(() => useUiStore.setState({ pendingAbilityChoice: null }));
+    });
+
+    function seedPrintedActivation(mana = false): GameAction {
+      const gameState = makeState();
+      gameState.objects[1] = buildGameObject(mana ? {
+        id: 1, zone: "Battlefield", name: "Sol Ring",
+        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: [], generic: 1 },
+        abilities: [{
+          kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+          description: "{T}: Add {C}{C}.",
+          effect: { type: "Mana", produced: { type: "Fixed", colors: ["Colorless", "Colorless"] } },
+        }],
+      } : {
+        id: 1, zone: "Battlefield", name: "Prodigal Pyromancer",
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 2 },
+        color: ["Red"], base_color: ["Red"],
+        power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+        entered_battlefield_turn: null,
+        abilities: [{
+          kind: "Activated", cost: { type: "Tap" },
+          description: "{T}: This creature deals 1 damage to any target.",
+          effect: { type: "DealDamage", amount: { type: "Fixed", value: 1 }, target: { type: "Any" } },
+        }],
+      });
+      gameState.battlefield = [1];
+      const action: GameAction = {
+        type: "ActivateAbility", data: { source_id: 1, ability_index: 0 },
+      };
+      useGameStore.setState({
+        gameState, waitingFor: gameState.waiting_for,
+        legalActions: [action], legalActionsByObject: { "1": [action] }, spellCosts: {},
+      });
+      return action;
+    }
+
+    it.each([false, true])("routes a lone printed activation with confirmation %s", (confirmActivations) => {
+      const action = seedPrintedActivation();
+      usePreferencesStore.setState({ confirmActivations });
+      renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+      fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+
+      if (confirmActivations) {
+        expect(dispatchAction).not.toHaveBeenCalled();
+        expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: 1, actions: [action] });
+      } else {
+        expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+        expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      }
+    });
+
+    it("keeps Sol Ring's mana activation immediate with confirmation enabled", () => {
+      const action = seedPrintedActivation(true);
+      usePreferencesStore.setState({ confirmActivations: true });
+      renderPermanent(new Set(), new Set(), new Set(), new Set(), new Set(), new Set([1]));
+      fireEvent.click(screen.getByLabelText("Sol Ring"));
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    });
+
+  });
+});
+
+describe("PermanentCard running P/T occurrence ownership", () => {
+  // Giant Growth: "Target creature gets +3/+3 until end of turn."
+  // Grizzly Bears is textless; only engine-supplied occurrence stamps are matched.
+  const bear = (id: number, incarnation = 0) => Object.assign(
+    gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears").withId(id).build(), { incarnation },
+  );
+  const growth = (id: number, incarnation = 0): GameEvent => JSON.parse(JSON.stringify({
+    type: "PowerToughnessChanged", data: { object_id: id, incarnation, kind: "BoundaryPresentation",
+      power: 5, toughness: 5, power_delta: 3, toughness_delta: 3 },
+  })) as GameEvent;
+  let handles: { card: HTMLElement; animation: Animation }[];
+  let prior: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    handles = [];
+    usePreferencesStore.setState({ vfxQuality: "full", cardAnimationStyle: "classic", animationSpeedMultiplier: 1 });
+    prior = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: function(this: HTMLElement) {
+      const animation = { onfinish: null, oncancel: null, cancel: vi.fn() } as unknown as Animation;
+      handles.push({ card: this, animation }); return animation;
+    } });
+  });
+  afterEach(() => {
+    cleanup(); useAnimationStore.getState().clearQueue(); useGameStore.getState().reset(); vi.restoreAllMocks();
+    if (prior) Object.defineProperty(HTMLElement.prototype, "animate", prior);
+    else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+  });
+  it.each(["full", "minimal"].flatMap(quality => ["member", "tokens", "directStamp", "root", "unmount"].map(reason => [quality, reason] as const)))(
+    "retires a live %s/%s binding without another event, leaving the unrelated creature alive", async (quality, reason) => {
+      usePreferencesStore.setState({ vfxQuality: quality as "full" | "minimal" });
+      const grouped = reason === "member" || reason === "tokens";
+      act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
+      const surface = (covered = [80, 81], rootKey = "initial", visible = true) => <>{visible && <PermanentCard key={rootKey} objectId={80} coveredIds={grouped ? covered : undefined} />}
+        <PermanentCard objectId={82} /><AnimationOverlay containerRef={{ current: null }} /></>;
+      const view = render(surface());
+      act(() => useAnimationStore.getState().enqueueSteps(normalizeEvents([growth(grouped ? 81 : 80, grouped ? 2 : 0), growth(82)]), 1));
+      expect(handles).toHaveLength(4);
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+      // A same-occurrence update is not a new presentation and must retain both.
+      act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
+      expect(handles[0].animation.cancel).not.toHaveBeenCalled();
+      const root = document.querySelector<HTMLElement>('[data-permanent-card][data-object-id="80"]')!;
+      if (reason === "member") act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 3), bear(82)).build() }));
+      if (reason === "tokens") view.rerender(surface([80]));
+      if (reason === "directStamp") root.dataset.objectIncarnation = "1";
+      if (reason === "root") view.rerender(surface([80, 81], "replacement"));
+      if (reason === "unmount") view.rerender(surface([80, 81], "initial", false));
+      await act(async () => { await Promise.resolve(); });
+      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(1);
+      expect(handles[1].animation.cancel).toHaveBeenCalledTimes(1);
+      expect(handles[2].animation.cancel).not.toHaveBeenCalled();
+      expect(handles[3].animation.cancel).not.toHaveBeenCalled();
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+      expect(handles, "identity changes retire work, never restart it").toHaveLength(4);
+      view.rerender(surface([80, 81], "fresh"));
+      act(() => {
+        useAnimationStore.getState().clearQueue();
+        useAnimationStore.getState().enqueueSteps(normalizeEvents([
+          growth(grouped ? 81 : 80, reason === "member" ? 3 : grouped ? 2 : 0),
+        ]), 2);
+      });
+      expect(handles, "a fresh valid presentation on the new representative is eligible").toHaveLength(6);
+    },
+  );
 });

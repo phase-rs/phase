@@ -27,15 +27,19 @@ vi.mock("../../components/chrome/AppShell", async () => {
 });
 vi.mock("../MenuPage", () => ({ MenuPage: () => <p>Replay left</p> }));
 
-const forest = {
-  name: "Forest", oracle: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6",
-  id: "3279314f-d639-4489-b2ab-3621bb3ca64b", path: "3/2", set: "m21", collector: "272", query: "1783930641",
+const island = {
+  name: "Island", oracle: "b2c6aa39-2d2a-459c-a555-fb48ba993373",
+  id: "95ef40f4-7d88-4fb6-bfdd-8d07c96e4ff8", path: "9/5", set: "fic", collector: "479", query: "1783904644",
 };
 const pearl = {
   name: "Pearl Medallion", oracle: "19015380-1332-4960-8cc6-0732009525a2",
   id: "33eec8c7-0391-4d9d-a388-d4bbd11abf03", path: "3/3", set: "cmm", collector: "612", query: "1783915522",
 };
-const url = (card: typeof forest) =>
+const plains = {
+  name: "Plains", oracle: "bc71ebf6-2056-41f7-be35-b2e5c34afa99",
+  id: "4be96696-aff8-4ef9-97dc-8221ef745de9", path: "4/b", set: "m21", collector: "260", query: "1783930647",
+};
+const url = (card: typeof island) =>
   `https://cards.scryfall.io/normal/front/${card.path}/${card.id}.jpg?${card.query}`;
 
 let initialized = false;
@@ -51,25 +55,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("shares the route clock across finished battlefield faces reached through the replay worker", async () => {
+it("preserves retained finishes through the replay worker and shares the route clock", async () => {
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   const module = await WebAssembly.compile(bytes);
   expect((await init({ module_or_path: module })).memory).toBeInstanceOf(WebAssembly.Memory);
   initialized = true;
   const exported = JSON.parse(await readFile(resolve(__dirname, "../../../public/card-data.json"), "utf8"));
-  const database = Object.fromEntries(["forest", "plains", "pearl medallion", "eternal witness"].map((name) => [name, exported[name]]));
+  const database = Object.fromEntries(["island", "plains", "pearl medallion", "eternal witness"].map((name) => [name, exported[name]]));
   expect(load_card_database(JSON.stringify(database))).toBe(4);
   expect(exported["pearl medallion"].oracle_text).toContain("White spells you cast cost");
   const name = "Eternal Witness";
   const rows = [
-    ...[forest, pearl].map((card) => ({ name: card.name, count: 1, section: "main_deck" as const,
+    ...[island, pearl].map((card) => ({ name: card.name, count: 1, section: "main_deck" as const,
       printing: { set_code: card.set, collector_number: card.collector } })),
     ...[["cmm", "286"], ["cmr", "425"], ["uma", "163"], ["2x2", "145"]].map(([set_code, collector_number]) => ({ name, count: 1, section: "main_deck" as const,
       printing: { set_code, collector_number } })),
   ];
   const decks = {
     player: {
-      main_deck: ["Forest", pearl.name, name, name, name, name, ...Array<string>(5).fill("Plains")],
+      main_deck: [island.name, pearl.name, name, name, name, name, ...Array<string>(5).fill("Plains")],
       sideboard: [], printings: rows,
     },
     opponent: { main_deck: Array<string>(16).fill("Plains"), sideboard: [] },
@@ -110,7 +114,7 @@ it("shares the route clock across finished battlefield faces reached through the
     const player = waiting.data.player;
     const legal: GameAction[] = get_legal_actions_for_viewer_js(player).actions;
     const lands = player === 0 ? legal.filter((action) => action.type === "PlayLand") : [];
-    const play = lands.find((action) => state.objects[action.data.object_id]?.name === forest.name) ?? lands[0];
+    const play = lands.find((action) => state.objects[action.data.object_id]?.name === island.name) ?? lands[0];
     const cast = player === 0 ? legal.find((action: GameAction) => action.type === "CastSpell"
       && state.objects[action.data.object_id]?.name === pearl.name) : undefined;
     const action = cast ?? play ?? legal.find((move) => move.type === "PassPriority");
@@ -118,16 +122,16 @@ it("shares the route clock across finished battlefield faces reached through the
     expect(submit_action(player, action).error).toBeUndefined();
   }
   const reached = battlefield();
-  const forestId = reached.find((obj) => obj.name === forest.name)?.id;
+  const islandId = reached.find((obj) => obj.name === island.name)?.id;
   const pearlId = reached.find((obj) => obj.name === pearl.name)?.id;
   const controlId = reached.find((obj) => obj.name === "Plains")?.id;
-  expect([forestId, pearlId, controlId].every((id) => id !== undefined)).toBe(true);
+  expect([islandId, pearlId, controlId].every((id) => id !== undefined)).toBe(true);
 
   const recorded = JSON.parse(export_replay_log());
   const live = export_game_state_json();
-  const finishes = [{ foil: "future-treatment" }, "etched", { foil: "standard" },
+  const finishes = [{ foil: "chocobo_track" }, "etched", { foil: "standard" },
     { foil: "future-witness-treatment" }, { foil: 7 }, undefined] as const;
-  const resolved = [{ foil: "standard" }, "etched", { foil: "standard" },
+  const resolved = [{ foil: "chocobo_track" }, "etched", { foil: "standard" },
     { foil: "standard" }, "nonfoil", undefined] as const;
   expect(recorded.header.deck_data.player.printings).toEqual(rows);
   rows.forEach((row, index) => {
@@ -136,6 +140,10 @@ it("shares the route clock across finished battlefield faces reached through the
     if (row.name === name) input.printing = { set_code: "cmm", collector_number: "286" };
     if (finishes[index] !== undefined) input.printing.finish = finishes[index];
   });
+
+  const retainedRows = structuredClone(recorded.header.deck_data.player.printings);
+  recorded.header.deck_data.player.printings[0].printing.resolved_finish = "etched";
+  recorded.header.deck_data.player.printings[3].printing.resolved_finish = { foil: "chocobo_track" };
 
   const originalPost = self.postMessage;
   const originalHandler = self.onmessage;
@@ -157,8 +165,8 @@ it("shares the route clock across finished battlefield faces reached through the
     terminate() {}
   });
 
-  const art = [forest, pearl];
-  const faces = (card: typeof forest) => [{ normal: url(card) }];
+  const art = [island, pearl, plains];
+  const faces = (card: typeof island) => [{ normal: url(card) }];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.includes("card-data.json")) return Response.json(database);
@@ -192,20 +200,20 @@ it("shares the route clock across finished battlefield faces reached through the
       expect(useReplayStore.getState().totalActions).toBeGreaterThan(2);
     });
     expect(requests).toEqual(expect.arrayContaining(["loadReplayForPlayback", "replayHeader", "replaySeek"]));
-    expect(useReplayStore.getState().header?.deck_data?.player.printings).toEqual(recorded.header.deck_data.player.printings);
+    expect(useReplayStore.getState().header?.deck_data?.player.printings).toEqual(retainedRows);
     const seek = useReplayStore.getState().totalActions;
     fireEvent.change(screen.getByRole("slider"), { target: { value: String(seek) } });
     await waitFor(() => expect(useReplayStore.getState().currentIndex).toBe(seek));
     const state = useGameStore.getState().gameState!;
-    expect(state.battlefield).toEqual(expect.arrayContaining([forestId, pearlId, controlId]));
+    expect(state.battlefield).toEqual(expect.arrayContaining([islandId, pearlId, controlId]));
     rows.forEach((row, index) => {
       const object = state.objects[rowIds[index]];
-      const input = recorded.header.deck_data.player.printings[index].printing;
+      const input = retainedRows[index].printing;
       expect(object).toMatchObject({ id: rowIds[index], owner: 0, name: row.name, printing: input });
       expect(Object.hasOwn(object.printing!, "finish")).toBe(finishes[index] !== undefined);
       expect(Object.hasOwn(object.printing!, "resolved_finish")).toBe(resolved[index] !== undefined);
       expect(object.printing?.resolved_finish).toEqual(resolved[index]);
-      expect(displayFinish(object.printing)).toBe(["standard", "etched", "standard", "standard", undefined, undefined][index]);
+      expect(displayFinish(object.printing)).toBe(["chocobo_track", "etched", "standard", "standard", undefined, undefined][index]);
     });
     const witnessIds = rowIds.slice(2);
     const witnesses = witnessIds.map((id) => state.objects[id]);
@@ -214,15 +222,16 @@ it("shares the route clock across finished battlefield faces reached through the
     expect(groups(true)).toEqual([witnessIds.slice(0, 2), witnessIds.slice(2)]);
     expect(groups(false)).toEqual([witnessIds]);
 
-    const smallUrl = (card: typeof forest) => url(card).replace("/normal/", "/small/");
+    const smallUrl = (card: typeof island) => url(card).replace("/normal/", "/small/");
     const node = (id: number | undefined) => container.querySelector<HTMLImageElement>(`[data-object-id="${id}"] img`);
     await waitFor(() => {
-      expect(node(forestId)).toHaveAttribute("src", smallUrl(forest));
+      expect(node(islandId)).toHaveAttribute("src", smallUrl(island));
       expect(node(pearlId)).toHaveAttribute("src", smallUrl(pearl));
+      expect(node(controlId)).toHaveAttribute("src", smallUrl(plains));
     }, { timeout: 5000 });
-    expect(node(forestId)).not.toBe(node(pearlId));
+    expect(node(islandId)).not.toBe(node(pearlId));
     expect(container.querySelector("[data-card-foil]")).toBeNull();
-    const complete = async (id: number | undefined, card: typeof forest) => {
+    const complete = async (id: number | undefined, card: typeof island) => {
       const image = node(id)!;
       Object.defineProperties(image, {
         currentSrc: { value: url(card) }, complete: { value: true },
@@ -230,12 +239,15 @@ it("shares the route clock across finished battlefield faces reached through the
       });
       await act(async () => { fireEvent.load(image); });
     };
-    await complete(forestId, forest);
-    expect(node(forestId)?.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    await complete(islandId, island);
+    expect(node(islandId)?.nextElementSibling).toHaveAttribute("data-card-foil", "chocobo_track");
     expect(node(pearlId)?.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
     await complete(pearlId, pearl);
     expect(node(pearlId)?.nextElementSibling).toHaveAttribute("data-card-foil", "etched");
-    expect(container.querySelector(`[data-object-id="${controlId}"] [data-card-foil]`)).toBeNull();
+    await complete(controlId, plains);
+    expect(node(controlId)).toBeVisible();
+    const plain = container.querySelector(`[data-object-id="${controlId}"]`);
+    expect(plain?.querySelector("[data-card-foil]")).toBeNull();
     const clock = () => document.documentElement.style.getPropertyValue("--card-foil-time");
     await waitFor(() => expect(Number(clock())).toBeGreaterThan(0));
     const time = Number(clock());

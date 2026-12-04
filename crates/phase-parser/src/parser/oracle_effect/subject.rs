@@ -167,34 +167,86 @@ fn subject_phrase_ast(application: Option<SubjectApplication>) -> SubjectPhraseA
     }
 }
 
-/// CR 121.1 + CR 608.2c: the may-axis player-action verb for a `target opponent
-/// may <verb>` clause whose actor is the announced target opponent. Pinned to the
-/// corpus-proven `draw` (five cards: Tataru Taru, Kuroki, Thief of Talents,
-/// Phelddagrif, Questing Phelddagrif, Soldevi Heretic). The axis is deliberately
-/// draw-only. The other corpus `target opponent may <verb>` shapes (`may have you …`,
-/// `may sacrifice …`, `may choose …`, `may pay …`, `may exile …`, …) keep the base
-/// `player_scope: Opponent` fan-out (they are the same announced-actor class but are
-/// NOT part of this change; two of them, Gravestorm and Rakdos, Patron of Chaos, still
-/// fan the "may" out to every opponent). Widening the axis requires a real card AND a
-/// verified subject-path lowering for its actor.
+/// CR 121.1 + CR 701.21a + CR 608.2c: the may-axis player-action verbs for a
+/// `target opponent may <verb>` clause whose actor is the announced target
+/// opponent. The axis is the corpus-proven `draw` (Tataru Taru, Kuroki, Thief of
+/// Talents, Phelddagrif, Questing Phelddagrif, Soldevi Heretic) and `sacrifice`
+/// (Braids's Frightful Return; Rakdos, Patron of Chaos), both of which lower on
+/// the subject path to the announced actor: `Sacrifice` carries
+/// `ControllerRef::TargetOpponent` (CR 701.21a), and `Draw` keeps its announced
+/// `Typed { controller: Opponent }` player target. The causative
+/// `may have <you | ~> …` is routed by the classifier's causative arm
+/// (`parse_causative_head`), not by this axis. The remaining corpus
+/// `target opponent may <verb>` shapes (`may choose …`, `may pay …`,
+/// `may exile …`, …) keep the base `player_scope: Opponent` fan-out (Gravestorm
+/// still fans its `may exile` out to every opponent). Widening the axis further
+/// requires a real card AND a verified subject-path lowering for its actor. Its
+/// other reader, the bare-`and` splitter in `sequence.rs`
+/// (`starts_targeted_opponent_predicate_clause_lower`), splits on the same
+/// announced-actor verbs.
 pub(crate) fn parse_player_action_verb(input: &str) -> OracleResult<'_, ()> {
-    value((), tag("draw")).parse(input)
+    value(
+        (),
+        alt((tag::<_, _, OracleError<'_>>("draw"), tag("sacrifice"))),
+    )
+    .parse(input)
 }
 
-/// CR 608.2d + CR 115.1: true when `lower` begins with the
-/// `"target opponent may <player-action verb>"` shape whose actor is the announced
-/// target opponent. The single authority for the clause-shell peel discriminator
-/// (`clause_shell::try_peel_opponent_may_prefix`), the subject witness in
-/// `try_parse_subject_predicate_ast`, and the
-/// `optional_player = TargetFilter::DeclaredPlayer { group }` stamp in
-/// `assembly::assemble_effect_chain` — so the three cannot drift.
-pub(crate) fn targeted_opponent_may_player_action(lower: &str) -> bool {
+/// CR 608.2d + CR 115.1: the two "target opponent may …" forms whose decider is
+/// the announced target opponent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetedOpponentMay {
+    /// "target opponent may draw / sacrifice …": the targeted opponent decides
+    /// and acts.
+    AnnouncedActor,
+    /// "target opponent may have <you | ~> <predicate>": the targeted opponent
+    /// decides; the causee (the controller or the source) acts.
+    Causative,
+}
+
+/// CR 608.2d + CR 109.5: the causative head "have <causee> ": the causee is the
+/// controller ("you", CR 109.5) or the source's self-reference. The bare "it" is
+/// excluded: in "may have it …" it can name another object.
+pub(crate) fn parse_causative_head(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("have "),
+            alt((
+                value((), tag("you")),
+                crate::parser::oracle_nom::duration::parse_self_reference_subject,
+            )),
+            tag(" "),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 608.2d + CR 115.1: classify a lowercase clause that begins with a
+/// "target opponent may …" form whose decider is the announced target opponent,
+/// or `None` for every other clause (including shape 3, "target opponent may
+/// exile / pay / choose …", which keeps its `player_scope` fan-out). The
+/// single authority for its four readers, so they cannot drift:
+/// - the clause-shell peel (`clause_shell::try_peel_opponent_may_prefix`),
+/// - the subject witness in `try_parse_subject_predicate_ast`,
+/// - the causative lowering in `lower_subject_predicate_ast_body`,
+/// - the `optional_player` stamp in `assembly::assemble_effect_chain`
+///   (`DeclaredPlayer { group }` when the clause declares one, else `Opponent`,
+///   which the prompt resolver reads back as the announced target).
+pub(crate) fn classify_targeted_opponent_may(lower: &str) -> Option<TargetedOpponentMay> {
     preceded(
         tag::<_, _, OracleError<'_>>("target opponent may "),
-        parse_player_action_verb,
+        alt((
+            value(
+                TargetedOpponentMay::AnnouncedActor,
+                parse_player_action_verb,
+            ),
+            value(TargetedOpponentMay::Causative, parse_causative_head),
+        )),
     )
     .parse(lower)
-    .is_ok()
+    .ok()
+    .map(|(_, form)| form)
 }
 
 pub(super) fn try_parse_subject_predicate_ast(
@@ -431,16 +483,16 @@ pub(super) fn try_parse_subject_predicate_ast(
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
         let mut application = parse_subject_application(&subject_text, ctx);
-        // CR 608.2d + CR 115.1: "target opponent may <action>" names the
-        // announced target opponent as the actor, so this clause is optional for
-        // THAT player (CR 608.2d). The subject text alone cannot separate it from
-        // the causative "target opponent may have you …" (both present the
-        // identical subject `"target opponent may"` to `parse_subject_application`),
-        // so the witness reads the WHOLE printed clause through the shared
-        // `targeted_opponent_may_player_action` authority. `is_optional` is only
-        // ever raised here, never cleared, so a pre-existing optional subject
-        // stays optional.
-        if targeted_opponent_may_player_action(&text.to_lowercase()) {
+        // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
+        // "target opponent may have <you | ~> …" both make this clause optional
+        // for the announced target opponent (CR 608.2d). The subject text alone
+        // cannot tell either from shape 3 ("target opponent may exile …"),
+        // since all present the identical subject `"target opponent may"` to
+        // `parse_subject_application`, so the witness reads the WHOLE printed
+        // clause through the shared `classify_targeted_opponent_may` authority.
+        // `is_optional` is only ever raised here, never cleared, so a
+        // pre-existing optional subject stays optional.
+        if classify_targeted_opponent_may(&text.to_lowercase()).is_some() {
             if let Some(application) = application.as_mut() {
                 application.is_optional = true;
             }
@@ -529,6 +581,9 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
     if let Some(clause) = try_parse_contracted_subject_additive_type_clause(text, ctx) {
         return Some(clause);
     }
+    if let Some(clause) = try_parse_plural_arrival_additive_type_clause(text, ctx) {
+        return Some(clause);
+    }
 
     let lower = text.to_lowercase();
     let (subject_lower, predicate_lower) = nom_primitives::scan_split_at_phrase(&lower, |i| {
@@ -557,6 +612,39 @@ fn try_parse_subject_additive_type_clause(text: &str, ctx: &mut ParseContext) ->
             sub_ability: clause.sub_ability,
             // CR 611.2e: the copula "is/are … in addition" applies with the entry.
             onset: predicate_onset(predicate_lower),
+        }),
+    })
+}
+
+fn try_parse_plural_arrival_additive_type_clause(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<ClauseAst> {
+    let affected = ctx.prior_battlefield_arrivals.clone()?;
+    let lower = text.to_lowercase();
+    let (_, descriptor) = nom_on_lower(text, &lower, |input| {
+        value(
+            (),
+            (
+                tag("they"),
+                nom_condition::parse_apostrophe,
+                tag("re "),
+                not(alt((tag("a "), tag("an ")))),
+            ),
+        )
+        .parse(input)
+    })?;
+    let application = subject_filter_application(affected, false)?;
+    let clause = build_additive_type_continuous_clause(&application, &format!("are {descriptor}"))?;
+
+    Some(ClauseAst::SubjectPredicate {
+        subject: Box::new(subject_phrase_ast(Some(application))),
+        predicate: Box::new(PredicateAst::Continuous {
+            effect: clause.effect,
+            duration: clause.duration,
+            sub_ability: clause.sub_ability,
+            // CR 611.2e: the contraction expresses the characteristic with entry.
+            onset: ContinuousEffectOnset::WithEntry,
         }),
     })
 }
@@ -5410,6 +5498,34 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
     }
 }
 
+/// CR 608.2c: True when the trigger subject names a player rather than an
+/// object — bare `Player` ("Whenever a player attacks you") or a typed filter
+/// with no type filters but a controller ref ("Whenever an opponent …"). A
+/// player anaphor in that trigger's body names the triggering player. Single
+/// authority shared by the "they" pronoun, the "that player's library" filter,
+/// and the attach-recipient anaphor.
+pub(super) fn trigger_subject_is_player(ctx: &ParseContext) -> bool {
+    match &ctx.subject {
+        Some(TargetFilter::Typed(tf)) => tf.type_filters.is_empty() && tf.controller.is_some(),
+        Some(TargetFilter::Player) => true,
+        _ => false,
+    }
+}
+
+/// CR 608.2c + CR 702.5d: The player an attach recipient "that player" names
+/// ("Whenever a player attacks you, you may attach this Aura to that player",
+/// Archnemesis). The relative-player scope binding comes first; otherwise a
+/// player trigger subject names the triggering player.
+///
+/// Returns only `TriggeringPlayer`, the one player host the attach resolver
+/// reads from the resolving trigger; every other binding yields `None` so the
+/// caller keeps its established recipient parse.
+pub(super) fn attach_player_anaphor(ctx: &ParseContext) -> Option<TargetFilter> {
+    let anaphor = relative_player_scope_anaphor_filter(ctx)
+        .or_else(|| trigger_subject_is_player(ctx).then_some(TargetFilter::TriggeringPlayer))?;
+    matches!(anaphor, TargetFilter::TriggeringPlayer).then_some(anaphor)
+}
+
 fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> TargetFilter {
     // CR 608.2c + CR 611.2c: an iterated-player frame (a fan-out vote body, an
     // each-player or each-upkeep scope) is the referent of a bare "they" unless
@@ -5451,10 +5567,7 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
     }
     match &ctx.subject {
         // Player-type trigger subject: no type_filters, has controller ref
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
+        _ if trigger_subject_is_player(ctx) => TargetFilter::TriggeringPlayer,
         // Object-type trigger subject: the trigger's SOURCE is "they" only when no
         // nearer antecedent exists.
         //
@@ -8368,6 +8481,20 @@ fn build_restriction_clause(
     // phrase the strip already captured is never overridden.
     let duration = duration.or_else(|| embedded_restriction_duration(&lower));
 
+    // CR 508.1b/c: CantBeAttacked is a restriction on a permanent destination.
+    // Player-scoped protection ("you", or the bare "Players" subject's
+    // unscoped `Typed(empty)` form) requires its own rule handling.
+    if modes.contains(&StaticMode::CantBeAttacked) {
+        let subject = application.target.as_ref().unwrap_or(&application.affected);
+        let bare_players = matches!(
+            subject,
+            TargetFilter::Typed(t)
+                if t.type_filters.is_empty() && t.controller.is_none() && t.properties.is_empty()
+        );
+        if bare_players || subject.is_player_scope() {
+            return None;
+        }
+    }
     let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
@@ -8611,6 +8738,7 @@ pub(crate) fn static_mode_needs_grant_propagation(mode: &StaticMode) -> bool {
             // were 2 greater") must propagate onto the affected creatures so the
             // crew/saddle power summation observes it via active_static_definitions.
             | StaticMode::CrewContribution { .. }
+            | StaticMode::CantBeAttacked
             | StaticMode::CantBeBlocked
             | StaticMode::CantBeBlockedBy { .. }
             | StaticMode::CantBeBlockedExceptBy { .. }
@@ -8688,6 +8816,9 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
             vec![StaticMode::CantBeBlocked],
             (tag("be blocked"), opt(tag(" this turn"))),
         ),
+        // CR 508.1b/c: an attack destination restriction. Qualified forms
+        // leave a remainder and fail the outer all_consuming list.
+        value(vec![StaticMode::CantBeAttacked], tag("be attacked")),
         // CR 701.21: sacrifice prohibition.
         value(
             vec![StaticMode::Other("CantBeSacrificed".to_string())],

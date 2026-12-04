@@ -59,11 +59,18 @@ CORPUS_FIXTURE_DIR = REPO_ROOT / "crates/engine/tests/fixtures/bracket_corpus"
 MTGJSON_CORPUS_PATH = REPO_ROOT / "data/mtgjson/AtomicCards.json"
 PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 
-# This fixture must exercise Witherbloom Apprentice and Sakashima of a
-# Thousand Faces through the raw-MTGJSON parser, not a hand-maintained
-# card-data export entry. Keep the set narrow: every other referenced card is
-# selected from the production export below.
-PARSER_BACKED_FIXTURE_CARDS = {"witherbloom apprentice", "sakashima of a thousand faces"}
+# These tests exercise printed cards through the raw-MTGJSON parser. Every
+# other referenced card is selected from the production export below.
+PARSER_BACKED_FIXTURE_CARDS = {
+    "colfenor's urn",
+    "dawnhand dissident",
+    "momentary blink",
+    "prowl, stoic strategist",
+    "rona, disciple of gix",
+    "sakashima of a thousand faces",
+    "voltaic visionary",
+    "witherbloom apprentice",
+}
 
 # A few non-test-named source files contain test-only card references or corpus
 # rows consumed by tests that load the curated fixture.

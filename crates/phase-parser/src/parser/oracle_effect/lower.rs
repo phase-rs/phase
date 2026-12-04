@@ -3958,10 +3958,20 @@ pub(super) fn rewire_result_anchored_subchain(def: &mut AbilityDefinition) {
             && rebind_attach_attachment_to_forwarded_source_if_anaphor_names_moved_card(
                 &mut sub.effect,
             );
-        if parent_moves_to_battlefield
-            && (sub_is_attach_with_zone_changed_cond
-                || attach_anaphor_names_moved_card
-                || sub_targets_moved_card(sub))
+        let mass_move_feeds_entry_rider = matches!(
+            *def.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ) && sub.entry_onset == ContinuousEffectOnset::WithEntry
+            && matches!(&*sub.effect, Effect::GenericEffect { target: None, .. })
+            && super::effect_is_parent_target_carrier(&sub.effect);
+        if mass_move_feeds_entry_rider
+            || (parent_moves_to_battlefield
+                && (sub_is_attach_with_zone_changed_cond
+                    || attach_anaphor_names_moved_card
+                    || sub_targets_moved_card(sub)))
         {
             def.forward_result = true;
         }
@@ -4500,16 +4510,37 @@ pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
         {
             continue;
         }
-        let Some(nearest_creator) = defs[..i]
-            .iter()
-            .rev()
-            .find(|d| is_token_creating_effect(&d.effect))
-        else {
+        let Some(nearest_creator) = defs[..i].iter().rev().find_map(|d| {
+            if is_token_creating_effect(&d.effect) {
+                return Some(d.effect.as_ref());
+            }
+            chosen_card_copy(&d.effect, d.sub_ability.as_deref())
+        }) else {
             continue;
         };
-        let token_is_attachable = token_creator_is_attachable(&nearest_creator.effect);
+        let token_is_attachable = token_creator_is_attachable(nearest_creator);
         rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable);
     }
+}
+
+/// A resolution choice immediately consumed by a token copy leaves the token
+/// as the referent for the next instruction (CR 608.2c).
+pub(super) fn chosen_card_copy<'a>(
+    effect: &Effect,
+    next: Option<&'a AbilityDefinition>,
+) -> Option<&'a Effect> {
+    if !matches!(effect, Effect::ChooseFromZone { .. }) {
+        return None;
+    }
+    next.map(|d| d.effect.as_ref()).filter(|e| {
+        matches!(
+            e,
+            Effect::CopyTokenOf {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    })
 }
 
 /// CR 603.7c + CR 608.2c: Resolve the count-less plural sacrifice only
@@ -6730,8 +6761,13 @@ pub(super) fn probe_each_player_target_fanout(
     scratch.head_window = HeadWindowProbe::Armed;
     let (_, target_remainder) =
         parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
-    let clause = parse_effect_clause(&stripped, &mut scratch);
     let population = PlayerFilter::All;
+    let clause = parse_per_player_target_fanout_body(
+        &stripped,
+        &population,
+        &mut scratch,
+        super::DamageTargetContext::InheritedTargets,
+    );
     (is_per_player_target_fanout_clause(&clause, &population)
         && fully_parsed_fanout_target(target_remainder, &clause))
     .then_some(EachPlayerTargetFanoutAdmission {
@@ -6820,31 +6856,91 @@ fn parse_per_player_target_fanout_clause(
     let mut scoped_ctx = ctx.clone();
     scoped_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
     let clause =
-        super::parse_effect_clause_with_damage_context(text, &mut scoped_ctx, damage_context);
+        parse_per_player_target_fanout_body(text, population, &mut scoped_ctx, damage_context);
     is_per_player_target_fanout_clause(&clause, population).then_some((clause, scoped_ctx))
+}
+
+fn parse_per_player_target_fanout_body(
+    text: &str,
+    population: &PlayerFilter,
+    ctx: &mut ParseContext,
+    damage_context: super::DamageTargetContext,
+) -> ParsedEffectClause {
+    if *population == PlayerFilter::All {
+        if let Some(target) = parse_per_player_graveyard_declaration(text, ctx) {
+            ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Stack);
+            return parsed_clause(Effect::TargetOnly { target });
+        }
+    }
+    super::parse_effect_clause_with_damage_context(text, ctx, damage_context)
+}
+
+/// CR 115.1a + CR 108.3: a printed choice in the paired player's graveyard
+/// announces a card target. Read the object restrictions through the shared
+/// target parser and bind the possessive zone suffix to its fanout seat.
+fn parse_per_player_graveyard_declaration(text: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    let ((), body) = nom_on_lower(text, &text.to_ascii_lowercase(), |input| {
+        value((), tag("choose ")).parse(input)
+    })?;
+    let (target_phrase, _) = strip_optional_target_prefix(body);
+    let lower = target_phrase.to_ascii_lowercase();
+    peek(parse_declared_target_prefix)
+        .parse(lower.as_str())
+        .ok()?;
+    let (object_phrase, (), _) = nom_primitives::scan_preceded(&lower, |input| {
+        all_consuming(value(
+            (),
+            (
+                alt((tag("in "), tag("from "))),
+                super::parse_paired_player_graveyard,
+                opt(tag(".")),
+                multispace0,
+            ),
+        ))
+        .parse(input)
+    })?;
+    let (mut target, remainder) = parse_target_with_ctx(
+        target_phrase[..object_phrase.len()].trim_end(),
+        &mut ctx.clone_throwaway(),
+    );
+    if !super::imperative::terminal_punctuation_only(remainder) {
+        return None;
+    }
+    super::add_target_filter_properties(
+        &mut target,
+        &[
+            FilterProp::Owned {
+                controller: ControllerRef::TargetPlayer,
+            },
+            FilterProp::InZone {
+                zone: Zone::Graveyard,
+            },
+        ],
+        Some(ControllerRef::TargetPlayer),
+    );
+    target_filter_is_explicit_target_player_graveyard_card(&target).then_some(target)
 }
 
 fn is_per_player_target_fanout_clause(
     clause: &ParsedEffectClause,
     population: &PlayerFilter,
 ) -> bool {
-    if matches!(
-        clause.effect,
-        Effect::Choose { .. } | Effect::ChooseCard { .. } | Effect::TargetOnly { .. }
-    ) {
-        return false;
-    }
+    let declaration_only = match clause.effect {
+        Effect::Choose { .. } | Effect::ChooseCard { .. } => return false,
+        Effect::TargetOnly { .. } if *population != PlayerFilter::All => return false,
+        Effect::TargetOnly { .. } => true,
+        _ => false,
+    };
     clause.effect.target_filter().is_some_and(|filter| {
         target_filter_controller_ref(filter) == Some(ControllerRef::TargetPlayer)
             && (target_filter_is_single_object_target(filter)
-                || (*population == PlayerFilter::Opponent
+                || ((*population == PlayerFilter::Opponent || declaration_only)
                     && target_filter_is_explicit_target_player_graveyard_card(filter)))
     })
 }
 
-/// CR 115.1a + CR 108.3: The per-opponent fanout normally targets battlefield
-/// objects. This is the sole nonbattlefield exception: an explicit typed card
-/// target in a paired opponent's graveyard. An `Or` is allowed only when every
+/// CR 115.1a + CR 108.3: Fanout can name a card in the paired player's
+/// graveyard through an explicit typed card filter. An `Or` is allowed only when every
 /// branch independently carries that complete binding; it must not inherit the
 /// controller, ownership, or zone restriction from a sibling. This keeps "that
 /// player's graveyard" tied to the immediately preceding player target instead
@@ -7797,9 +7893,33 @@ pub(super) fn rebind_decline_body_recipient(effect: &mut Effect) {
     }
 }
 
-/// CR 109.5: Walk a decline-body chain (`effect` + every `sub_ability`
-/// descendant) and apply `rebind` to each node's `effect`. Single shared
-/// walker; the per-quadrant mapping is supplied as the leaf rebinder.
+/// CR 608.2c + CR 608.2e: the continuation steps of one gated instruction —
+/// `head` and each following `ContinuationStep` descendant. Stops at the next
+/// printed instruction (`SequentialSibling`) and at a descendant with its own
+/// `player_scope` (a separate multi-player action whose subjects bind in its own
+/// iteration — the Valiant Batrider rule in `rewrite_player_scope_refs`).
+pub(super) fn for_each_continuation_step_mut(
+    head: Option<&mut AbilityDefinition>,
+    mut visit: impl FnMut(&mut AbilityDefinition),
+) {
+    let mut cursor = head;
+    while let Some(node) = cursor {
+        match node.sub_link {
+            SubAbilityLink::ContinuationStep => {}
+            SubAbilityLink::SequentialSibling => break,
+        }
+        if node.player_scope.is_some() {
+            break;
+        }
+        visit(node);
+        cursor = node.sub_ability.as_deref_mut();
+    }
+}
+
+/// CR 109.5: Walk a decline-body chain (`effect` + its continuation steps, per
+/// [`for_each_continuation_step_mut`]) and apply `rebind` to each node's
+/// `effect`. Single shared walker; the per-quadrant mapping is supplied as the
+/// leaf rebinder.
 ///
 /// Used by both the prepositional decline path
 /// (`rebind_decline_body_recipient`: `Controller → OriginalController`) and
@@ -7812,11 +7932,9 @@ pub(super) fn rebind_clause_recipients_with(
     rebind: impl Fn(&mut Effect),
 ) {
     rebind(&mut clause.effect);
-    let mut cursor = clause.sub_ability.as_deref_mut();
-    while let Some(node) = cursor {
-        rebind(&mut node.effect);
-        cursor = node.sub_ability.as_deref_mut();
-    }
+    for_each_continuation_step_mut(clause.sub_ability.as_deref_mut(), |node| {
+        rebind(&mut node.effect)
+    });
 }
 
 /// CR 109.5 + CR 101.3: Inside a subject-only "each <scope> who can't, <body>"
@@ -13818,13 +13936,23 @@ fn is_that_card_mana_value_where_x(expression_lower: &str) -> bool {
 /// [`is_that_card_mana_value_where_x`], with the same literal-`card`-only and
 /// mana-value-only restrictions.
 pub(super) fn is_mana_value_of_that_card_where_x(expression_lower: &str) -> bool {
-    all_consuming((
-        tag::<_, _, OracleError<'_>>("the "),
-        alt((tag("mana value"), tag("converted mana cost"))),
-        tag(" of that card"),
-    ))
-    .parse(expression_lower)
-    .is_ok()
+    all_consuming(parse_mana_value_of_that_card)
+        .parse(expression_lower)
+        .is_ok()
+}
+
+/// The property and demonstrative referent shared by resolution quantities
+/// and the printed X definition on a linked exile reader.
+pub(in crate::parser) fn parse_mana_value_of_that_card(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("the "),
+            alt((tag("mana value"), tag("converted mana cost"))),
+            tag(" of that card"),
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 107.3f + CR 113.7: Printed-name possessive in a where-X binding
@@ -15067,7 +15195,7 @@ fn apply_where_x_to_ability_cost(
         AbilityCost::PayLife { amount }
         | AbilityCost::PaySpeed { amount }
         | AbilityCost::PayEnergy { amount }
-        | AbilityCost::ManaDynamic { quantity: amount } => {
+        | AbilityCost::ManaDynamic { quantity: amount, .. } => {
             bind_where_x_quantity(amount, where_x, unbound);
         }
         // CR 701.9 / CR 701.20a: discard/reveal counts are QuantityExpr and
@@ -16005,6 +16133,60 @@ mod tests {
     };
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::context::ParseContext;
+
+    #[test]
+    fn mimic_vat_chooses_and_copies_during_its_paid_activation() {
+        use crate::types::ability::{
+            AbilityCost, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+        };
+        use crate::types::mana::parse_mtgjson_mana_cost;
+
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Imprint — Whenever a nontoken creature dies, you may exile that card. If you do, return each other card exiled with this artifact to its owner's graveyard.\n{3}, {T}: Create a token that's a copy of a card exiled with this artifact. It gains haste. Exile it at the beginning of the next end step.",
+            "Mimic Vat", &[], &["Artifact".into()], &[],
+        );
+        let activation = &parsed.abilities[0];
+        assert_eq!(
+            activation.cost,
+            Some(AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Mana {
+                        cost: parse_mtgjson_mana_cost("{3}")
+                    },
+                    AbilityCost::Tap,
+                ]
+            })
+        );
+        assert!(activation.multi_target.is_none());
+        assert!(
+            matches!(activation.effect.as_ref(), Effect::ChooseFromZone {
+            zone: Zone::Exile, zone_owner: ZoneOwner::AllOwners, chooser: ZoneChoiceChooser::Controller,
+            count: 1, up_to: false, candidate_source: ZoneChoiceCandidateSource::Direct,
+            filter: Some(TargetFilter::And { filters }), ..
+        } if filters.iter().any(|f| f == &TargetFilter::ExiledBySource))
+        );
+        let copy = activation.sub_ability.as_deref().expect("chosen donor");
+        assert!(matches!(
+            copy.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        let haste = copy.sub_ability.as_deref().expect("haste grant");
+        assert!(matches!(
+            haste.effect.as_ref(),
+            Effect::GenericEffect {
+                target: Some(TargetFilter::LastCreated),
+                ..
+            }
+        ));
+        let delayed = haste.sub_ability.as_deref().expect("end-step trigger");
+        assert!(
+            matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { effect, .. }
+            if matches!(effect.effect.as_ref(), Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::LastCreated, .. }))
+        );
+    }
 
     #[test]
     fn each_damage_population_subtracts_after_folding_object_legs() {
@@ -20036,6 +20218,8 @@ mod where_x_tests {
                                 enter_tapped: false,
                                 enters_attacking: false,
                                 source: DigSource::Library,
+                                enter_with_counters: vec![],
+                                second_keep: None,
                             },
                         ),
                     )),

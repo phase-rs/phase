@@ -75,6 +75,9 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  /** Index of the engine LifeChanged in its batch, retained through regrouping.
+   *  Presentation metadata only; never part of the event payload. */
+  sourceEventOrder?: number;
   /** This effect's combat strike band, decided once by `normalizeEvents` from
    *  the pre-event state. Absent for non-combat damage and for calls with no
    *  pre-event state (today's fixed slam). */
@@ -116,7 +119,11 @@ export const MELD_FORGE_PHASES = {
   flipped: 0.8,
 } as const;
 
+export const PT_GLOW_MS = 700;
+export const PT_GLOW_STEP_MS = 150;
+
 export const EVENT_DURATIONS: Record<string, number> = {
+  PowerToughnessChanged: PT_GLOW_STEP_MS,
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,

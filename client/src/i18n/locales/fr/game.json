@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Choix précédents",
+    "declined": "A décliné",
+    "object": "Objet n° {{id}}"
+  },
   "playerLatency": {
     "host": "Hôte",
     "waiting": "En attente",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Adv {{seat}}",
+    "seat": "Siège {{seat}}",
     "cardsInHand": "Cartes en main",
     "hand": "Main",
     "creaturesAbbr": "Cré",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vie d'équipe partagée",
     "libraryLabel": "CARTES",
     "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
     "creaturesLeft_one": "{{count}} créature restante",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Retour au Draft",
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Voir le plateau",
+      "showResults": "Voir les résultats",
+      "reviewBanner": "Partie terminée : consultation du plateau",
+      "finalBoardUnavailable": "Plateau final indisponible"
     },
     "abilityChoice": {
       "subtitleSneak": "Choisissez quel attaquant renvoyer (coût de Sneak)",
@@ -1850,7 +1861,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordonner les copies",
-      "subtitle": "Choisissez le sort dont la copie va ensuite sur la pile"
+      "subtitle": "Choisissez le sort ou la capacité dont la copie va ensuite sur la pile",
+      "unknownEntry": "Sort ou capacité"
     },
     "memberOrder": {
       "title": "Ordonnez les cartes",
@@ -2242,7 +2254,7 @@
     "title": "Choisir un adversaire",
     "subtitle": "Choisissez quel adversaire fait le choix.",
     "orderTitle": "Choisir le joueur suivant",
-    "orderSubtitle": "Choisissez pour qui faire la prochaine sélection.",
+    "orderSubtitle": "Choisissez à qui revient la prochaine sélection.",
     "substituteTitle": "Choisir un joueur",
     "substituteSubtitle": "Choisissez qui fait ce choix."
   },

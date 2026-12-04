@@ -7,7 +7,7 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AdditionalCostOrigin,
-    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute,
+    AttachmentReferent, CardTypeSetSource, CastManaSpentMetric, ChosenAttribute, CoAttackerScope,
     CommanderOwnership, Comparator, ControllerRef, CopyRetargetPermission, DamageAmountScope,
     DamageAmountThreshold, DamageReceivedGrouping, DelayedAbilityOrigin, DelayedTriggerCondition,
     DurationEvent, Effect, EffectOutcomeSignal, FilterProp, IndicatedActionLimit, ModalChoice,
@@ -253,6 +253,13 @@ pub struct ConsumedTriggerEventOccurrence {
     pub occurrence: usize,
     #[serde(default)]
     pub scope: ConsumedTriggerEventScope,
+}
+
+/// CR 603.7b: delayed watchers offered a departure before its final claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelayedDepartureHandoff {
+    PinnedOnly,
+    AllWatchers,
 }
 
 /// Which trigger collectors have already handled an event occurrence.
@@ -2332,6 +2339,14 @@ fn occurrence_trigger_events(
             )),
             _ => Some(Vec::new()),
         },
+        // CR 603.2c + CR 508.3a: the attack half of "enters or attacks" is an attack
+        // trigger — one declaration naming several attackers fires once per admitted
+        // attacker, each firing narrowed so an event anaphor ("it") binds that attacker.
+        // CR 603.6a: the enters half fires once on its own zone-change event (`None`).
+        TriggerMode::EntersOrAttacks => match event {
+            GameEvent::AttackersDeclared { .. } => return attack_occurrences(),
+            _ => None,
+        },
         TriggerMode::YouAttack if ability.has_event_source_force_block_recursive() => {
             let matching = m::matching_you_attack_pairs(event, trig_def, source_context, state);
             Some(match event {
@@ -3698,8 +3713,38 @@ pub(crate) enum LogicalZoneTriggerCollection<'a> {
     /// `trigger_observation_time` places it in this state, so each
     /// (definition, event) pair is matched by exactly one of the two passes.
     Observed(TriggerObservationTime),
-    Segment(&'a LogicalZoneChangeGroup),
+    Segment(&'a LogicalZoneChangeGroup, SegmentObservation),
     Settlement(&'a LogicalZoneChangeGroup),
+}
+
+/// CR 603.6a: entry replacements can split physical delivery across answers.
+#[derive(Clone, Copy)]
+pub(crate) enum SegmentObservation {
+    BeforePlayerDeparture,
+    Delivery,
+    CompletedEntries(TriggerObservationTime),
+}
+
+fn announced_joint_entry(
+    group: &LogicalZoneChangeGroup,
+    event: &GameEvent,
+) -> Option<ObjectIncarnationRef> {
+    let GameEvent::ZoneChanged {
+        from: Some(_),
+        to: Zone::Battlefield,
+        record,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let prior = record.trigger_source_context()?.identity.reference;
+    (group.prospective_entrants.len() > 1
+        && group
+            .prospective_entrants
+            .iter()
+            .any(|member| member.identity == prior))
+    .then_some(prior)
 }
 
 #[derive(Clone, Copy)]
@@ -3756,7 +3801,7 @@ impl LogicalZoneTriggerCollection<'_> {
             // introduce a new member identity: every same-id successor here is
             // the announced member's post-move object and must wait for the
             // record-owned settlement context.
-            Self::Segment(group) => {
+            Self::Segment(group, _) => {
                 matches!(visit, TriggerSourceVisit::EventSubject)
                     || !group.prospective_battlefield_members.iter().any(|member| {
                         member.identity.object_id == source.object_id
@@ -3773,7 +3818,7 @@ impl LogicalZoneTriggerCollection<'_> {
     }
 
     fn skips_batched_definitions(self) -> bool {
-        matches!(self, Self::Segment(_) | Self::Settlement(_))
+        matches!(self, Self::Segment(..) | Self::Settlement(_))
     }
 
     fn omits_member_event_subject(self, source: ObjectIncarnationRef, event: &GameEvent) -> bool {
@@ -3783,7 +3828,7 @@ impl LogicalZoneTriggerCollection<'_> {
                 .iter()
                 .find(|occurrence| occurrence.event == *event)
                 .is_some_and(|occurrence| group.is_member_own_occurrence(source, occurrence)),
-            Self::Ordinary | Self::Observed(_) | Self::Segment(_) => false,
+            Self::Ordinary | Self::Observed(_) | Self::Segment(..) => false,
         }
     }
 
@@ -3792,6 +3837,10 @@ impl LogicalZoneTriggerCollection<'_> {
     /// zone changes (an unattach, a phase-out, a sacrifice), are read only in
     /// the look-back pass: their classification is by event kind.
     fn admits_observation(self, trigger: &TriggerDefinition, event: &GameEvent) -> bool {
+        if let Self::Segment(_, SegmentObservation::CompletedEntries(time)) = self {
+            return observes_from_immediately_after(trigger, event)
+                == (time == TriggerObservationTime::ImmediatelyAfter);
+        }
         let Self::Observed(time) = self else {
             return true;
         };
@@ -4093,6 +4142,21 @@ fn collect_matching_triggers_inner(
     if collection.omits_member_event_subject(source_context.identity.reference, event) {
         return Vec::new();
     }
+    // CR 603.6c + CR 603.10a: a co-departed observer's record supplies
+    // look-back abilities only, not its from-anywhere graveyard abilities.
+    // The same stamp governs logical settlement and ordinary co-departure scans.
+    let co_departed_observer = matches!(
+        (&source, visit, event),
+        (
+            TriggerSource::Context(_),
+            TriggerSourceVisit::Observer { .. },
+            GameEvent::ZoneChanged {
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            }
+        ) if record.co_departed.contains(&source_context.identity.reference.object_id)
+    );
     // CR 603.10 + CR 603.10a: the game immediately after an event has no
     // observer that left the battlefield in it; only look-back abilities read
     // such an object's last-known information.
@@ -4424,7 +4488,11 @@ fn collect_matching_triggers_inner(
         if collection.skips_batched_definitions() && fires_once_per_batch(trig_def) {
             continue;
         }
-        if !collection.admits_observation(trig_def, event) {
+        if !collection.admits_observation(trig_def, event)
+            || (co_departed_observer
+                && trigger_observation_time(trig_def, event)
+                    != TriggerObservationTime::ImmediatelyBefore)
+        {
             continue;
         }
         // The exemption of the dying source's after-read covers only a trigger that
@@ -4500,6 +4568,16 @@ fn collect_matching_triggers_inner(
                     trig_def,
                     &match_context,
                     state,
+                )
+            } else if trig_def.play_origin_qualifier.is_some()
+                && trig_def.mode == TriggerMode::PlayCard
+            {
+                super::trigger_matchers::match_play_card(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    linked_play_reader(definition_ref.as_ref()),
                 )
             } else {
                 matcher(event, trig_def, &match_context, state)
@@ -6789,7 +6867,7 @@ pub(crate) fn collect_logical_zone_trigger_segment(
     collect_pending_triggers_with_collection(
         state,
         events,
-        LogicalZoneTriggerCollection::Segment(group),
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::BeforePlayerDeparture),
         &mut session,
     )
 }
@@ -6920,6 +6998,9 @@ pub(crate) fn append_and_collect_logical_zone_trigger_segment_for(
     collector: EntryOccurrenceCollector,
 ) -> Result<(), String> {
     append_logical_zone_trigger_segment(state, group, events)?;
+    if collector == EntryOccurrenceCollector::RetainOnly {
+        return Ok(());
+    }
     collect_owner_logical_zone_trigger_segment(state, group, events, collector)
 }
 
@@ -6960,7 +7041,13 @@ fn collect_owner_logical_zone_trigger_segment(
         })
         .cloned()
         .collect();
-    let pending = collect_logical_zone_trigger_segment(state, group, &owner_collected_events);
+    let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+    let pending = collect_pending_triggers_with_collection(
+        state,
+        &owner_collected_events,
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::Delivery),
+        &mut session,
+    );
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::DeferPending { contexts: pending },
@@ -6993,6 +7080,8 @@ pub(crate) enum EntryOccurrenceCollector {
     /// ordinary instruction-aware collector checks those entries while the owner retains
     /// collection of the announced departures.
     AfterSimultaneousEntryEffects,
+    /// CR 603.2c + CR 704.3: retain until final iteration stamping.
+    RetainOnly,
 }
 
 impl EntryOccurrenceCollector {
@@ -7039,7 +7128,7 @@ impl EntryOccurrenceCollector {
         delivered_by_this_action: impl Fn(&GameEvent) -> bool,
     ) -> Self {
         match self {
-            Self::Owner => Self::Owner,
+            Self::Owner | Self::RetainOnly => self,
             Self::AfterSimultaneousEntryEffects => {
                 let hands_off_whole_group = group
                     .all_origin_occurrences
@@ -7060,6 +7149,16 @@ impl EntryOccurrenceCollector {
     }
 }
 
+/// CR 603.2c: collect event-subject triggers of previously retained segments.
+pub(crate) fn collect_retained_logical_zone_trigger_segment_for(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    events: &[GameEvent],
+    collector: EntryOccurrenceCollector,
+) -> Result<(), String> {
+    collect_owner_logical_zone_trigger_segment(state, group, events, collector)
+}
+
 /// CR 603.10 + CR 611.2e: does the logical owner itself check `event`'s ordinary triggers?
 /// Only moves to the battlefield are handed off, including their leaves-the-graveyard half.
 /// ChangeZone selects this policy through [`EntryOccurrenceCollector::for_group`] /
@@ -7069,6 +7168,7 @@ impl EntryOccurrenceCollector {
 fn owner_collects_occurrence(collector: EntryOccurrenceCollector, event: &GameEvent) -> bool {
     match collector {
         EntryOccurrenceCollector::Owner => true,
+        EntryOccurrenceCollector::RetainOnly => false,
         EntryOccurrenceCollector::AfterSimultaneousEntryEffects => !matches!(
             event,
             GameEvent::ZoneChanged {
@@ -7135,6 +7235,60 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
     // so a restore binds every copy to its occurrence.
     mirror_logical_zone_change_entry_stamps(state, group);
     collect_owner_logical_zone_trigger_segment(state, group, final_events, collector)?;
+    if collector == EntryOccurrenceCollector::Owner && group.prospective_entrants.len() > 1 {
+        let entries: Vec<_> = group
+            .all_origin_occurrences
+            .iter()
+            .skip(group.first_unobserved_entry_ordinal)
+            .map(|occurrence| &occurrence.event)
+            .filter(|event| {
+                announced_joint_entry(group, event).is_some()
+                    && crate::types::game_state::CollectedZoneChange::of(event)
+                        .is_none_or(|key| !group.collected_before_departure.contains(&key))
+            })
+            .cloned()
+            .collect();
+        let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+        let mut pending = Vec::new();
+        // CR 603.10a: among battlefield arrivals, only leaving a graveyard looks back.
+        let graveyard_entries: Vec<_> = entries
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        from: Some(Zone::Graveyard),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect();
+        for (time, events) in [
+            (
+                TriggerObservationTime::ImmediatelyBefore,
+                graveyard_entries.as_slice(),
+            ),
+            (TriggerObservationTime::ImmediatelyAfter, entries.as_slice()),
+        ] {
+            if !events.is_empty() {
+                pending.extend(collect_pending_triggers_with_collection(
+                    state,
+                    events,
+                    LogicalZoneTriggerCollection::Segment(
+                        group,
+                        SegmentObservation::CompletedEntries(time),
+                    ),
+                    &mut session,
+                ));
+            }
+        }
+        resolve_and_apply_trigger_collection(
+            state,
+            ResolvedTriggerCollection::DeferPending { contexts: pending },
+        )
+        .map_err(|error| error.to_string())?;
+    }
     latch_logical_zone_change_group_immediately_after(state, group);
 
     let post_event_members: Vec<_> = group
@@ -7207,6 +7361,108 @@ pub(crate) fn sync_logical_zone_change_simultaneity_stamps(
     }
 }
 
+/// CR 603.2c + CR 603.10a + CR 608.2c: a final simultaneity stamp changes
+/// metadata, not occurrence identity or its immediately-before witness.
+pub(crate) fn restamp_collected_occurrence_copies(state: &mut GameState, events: &[GameEvent]) {
+    let departures: Vec<&GameEvent> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Battlefield),
+                    ..
+                }
+            )
+        })
+        .collect();
+    if departures.is_empty() {
+        return;
+    }
+    for claim in &mut state.consumed_before_priority_trigger_events {
+        if let Some(stamped) = departures
+            .iter()
+            .copied()
+            .find(|stamped| same_zone_change_occurrence(stamped, &claim.event))
+        {
+            claim.event = stamped.clone();
+        }
+    }
+    for context in &mut state.deferred_triggers {
+        for event in context
+            .trigger_events
+            .iter_mut()
+            .chain(context.pending.trigger_event.iter_mut())
+            .chain(context.causes.iter_mut())
+        {
+            restamp_occurrence_copy(event, &departures);
+        }
+    }
+}
+
+fn same_zone_change_occurrence(left: &GameEvent, right: &GameEvent) -> bool {
+    match (left, right) {
+        (
+            GameEvent::ZoneChanged {
+                object_id: left_id,
+                from: left_from,
+                to: left_to,
+                record: left_record,
+            },
+            GameEvent::ZoneChanged {
+                object_id: right_id,
+                from: right_from,
+                to: right_to,
+                record: right_record,
+            },
+        ) => {
+            left_id == right_id
+                && left_from == right_from
+                && left_to == right_to
+                && left_record
+                    .trigger_source_context()
+                    .map(|context| context.identity.reference)
+                    == right_record
+                        .trigger_source_context()
+                        .map(|context| context.identity.reference)
+        }
+        _ => false,
+    }
+}
+
+/// CR 603.2c: delayed claims survive final co-departure restamping.
+pub(crate) fn claimed_for_delayed_watchers(
+    event: &GameEvent,
+    consumed: &[ConsumedTriggerEventOccurrence],
+) -> bool {
+    consumed.iter().any(|claim| {
+        claim.scope.consumes(TriggerCollectionRequester::Delayed)
+            && match (event, &claim.event) {
+                (GameEvent::ZoneChanged { .. }, GameEvent::ZoneChanged { .. }) => {
+                    same_zone_change_occurrence(event, &claim.event)
+                }
+                _ => claim.event == *event,
+            }
+    })
+}
+
+fn restamp_occurrence_copy(event: &mut GameEvent, departures: &[&GameEvent]) {
+    if let GameEvent::AbilityTriggered { causes, .. } = event {
+        for cause in causes {
+            restamp_occurrence_copy(cause, departures);
+        }
+        return;
+    }
+    if let Some(restamped) = departures
+        .iter()
+        .copied()
+        .find(|stamped| same_zone_change_occurrence(stamped, &*event))
+        .cloned()
+    {
+        *event = restamped;
+    }
+}
+
 /// The record of the group's retained occurrence that `event` is a copy of: the same object
 /// moved between the same zones under the same source-context reference. `None` for any other
 /// event.
@@ -7214,38 +7470,13 @@ fn retained_occurrence_record<'g>(
     group: &'g LogicalZoneChangeGroup,
     event: &GameEvent,
 ) -> Option<&'g crate::types::game_state::ZoneChangeRecord> {
-    let GameEvent::ZoneChanged {
-        object_id,
-        from,
-        to,
-        record,
-    } = event
-    else {
-        return None;
-    };
     group.all_origin_occurrences.iter().find_map(|occurrence| {
-        let GameEvent::ZoneChanged {
-            object_id: retained_id,
-            from: retained_from,
-            to: retained_to,
-            record: retained_record,
-        } = &occurrence.event
-        else {
+        if !same_zone_change_occurrence(&occurrence.event, event) {
             return None;
-        };
-        if retained_id == object_id
-            && retained_from == from
-            && retained_to == to
-            && retained_record
-                .trigger_source_context()
-                .map(|context| context.identity.reference)
-                == record
-                    .trigger_source_context()
-                    .map(|context| context.identity.reference)
-        {
-            Some(retained_record.as_ref())
-        } else {
-            None
+        }
+        match &occurrence.event {
+            GameEvent::ZoneChanged { record, .. } => Some(record.as_ref()),
+            _ => None,
         }
     })
 }
@@ -7342,6 +7573,7 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority(
         events,
         EntryOccurrenceCollector::Owner,
         scope,
+        DelayedDepartureHandoff::PinnedOnly,
     );
 }
 
@@ -7355,9 +7587,16 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority_for(
     events: &[GameEvent],
     collector: EntryOccurrenceCollector,
     scope: ConsumedTriggerEventScope,
+    delayed_handoff: DelayedDepartureHandoff,
 ) {
     mark_logical_zone_events_consumed_before_priority_from(
-        state, group, events, 0, collector, scope,
+        state,
+        group,
+        events,
+        0,
+        collector,
+        scope,
+        delayed_handoff,
     );
 }
 
@@ -7372,6 +7611,7 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
     event_start: usize,
     collector: EntryOccurrenceCollector,
     scope: ConsumedTriggerEventScope,
+    delayed_handoff: DelayedDepartureHandoff,
 ) {
     let mut unclaimed_owned_zone_events: Vec<_> = group
         .all_origin_occurrences
@@ -7407,54 +7647,90 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
                 .contains(claim)
         })
         .collect();
-    // CR 603.2c + CR 603.7b: an owner that closes the occurrence for both
-    // collectors delivers its recorded deaths directly to incarnation-pinned
-    // watchers. Keep the complete claim for all other watchers.
     if scope == ConsumedTriggerEventScope::AllCollectors {
-        let mut deaths = Vec::new();
-        let mut pins = HashSet::new();
-        for claim in &occurrences {
-            if matches!(
-                claim.event,
-                GameEvent::ZoneChanged {
-                    to: Zone::Graveyard,
-                    ..
+        // CR 603.7b + CR 603.10a: preserve the shared pinned-only seam;
+        // sole-collector SBA/merged owners offer every installed watcher.
+        match delayed_handoff {
+            DelayedDepartureHandoff::PinnedOnly => {
+                let mut deaths = Vec::new();
+                let mut pins = HashSet::new();
+                for claim in &occurrences {
+                    if matches!(
+                        claim.event,
+                        GameEvent::ZoneChanged {
+                            to: Zone::Graveyard,
+                            ..
+                        }
+                    ) {
+                        if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
+                            pins.insert(pin);
+                            deaths.push(claim.event.clone());
+                        }
+                    }
                 }
-            ) {
-                if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
-                    pins.insert(pin);
-                    deaths.push(claim.event.clone());
+                if !deaths.is_empty() {
+                    let (_, suppressors) = group
+                        .immediately_before_latches()
+                        .expect("completed departure owner must have an immediately-before latch");
+                    let matched = collect_matching_delayed_triggers_with(
+                        state,
+                        &deaths,
+                        DelayedTriggerEventScope::Any,
+                        AsEntersRollScan::Held,
+                        Some(suppressors),
+                        Some(&|delayed| {
+                            delayed
+                                .ability
+                                .context
+                                .delayed_watch_incarnation
+                                .is_some_and(|pin| pins.contains(&pin))
+                        }),
+                        None,
+                    );
+                    resolve_and_apply_trigger_collection(
+                        state,
+                        ResolvedTriggerCollection::DeferPending {
+                            contexts: matched.contexts,
+                        },
+                    )
+                    .expect("logical departure trigger collection must have a live cause");
                 }
             }
-        }
-        if !deaths.is_empty() {
-            // CR 603.10a: the owner observed the death before delivering the
-            // move, when a departing permanent's suppressor could still apply.
-            let (_, suppressors) = group
-                .immediately_before_latches()
-                .expect("completed departure owner must have an immediately-before latch");
-            let matched = collect_matching_delayed_triggers_with(
-                state,
-                &deaths,
-                DelayedTriggerEventScope::Any,
-                AsEntersRollScan::Held,
-                Some(suppressors),
-                Some(&|delayed| {
-                    delayed
-                        .ability
-                        .context
-                        .delayed_watch_incarnation
-                        .is_some_and(|pin| pins.contains(&pin))
-                }),
-                None,
-            );
-            resolve_and_apply_trigger_collection(
-                state,
-                ResolvedTriggerCollection::DeferPending {
-                    contexts: matched.contexts,
-                },
-            )
-            .expect("logical departure trigger collection must have a live cause");
+            DelayedDepartureHandoff::AllWatchers => {
+                // CR 603.2c: offer each occurrence once. Origin-agnostic
+                // watchers still see individual merged-component arrivals.
+                let zone_changes: Vec<_> = occurrences
+                    .iter()
+                    .map(|claim| claim.event.clone())
+                    .filter(|event| {
+                        !claimed_for_delayed_watchers(
+                            event,
+                            &state.consumed_before_priority_trigger_events,
+                        )
+                    })
+                    .collect();
+                if !zone_changes.is_empty() {
+                    let (_, suppressors) = group
+                        .immediately_before_latches()
+                        .expect("completed departure owner must have an immediately-before latch");
+                    let matched = collect_matching_delayed_triggers_with(
+                        state,
+                        &zone_changes,
+                        DelayedTriggerEventScope::Any,
+                        AsEntersRollScan::Held,
+                        Some(suppressors),
+                        None,
+                        None,
+                    );
+                    resolve_and_apply_trigger_collection(
+                        state,
+                        ResolvedTriggerCollection::DeferPending {
+                            contexts: matched.contexts,
+                        },
+                    )
+                    .expect("logical departure trigger collection must have a live cause");
+                }
+            }
         }
     }
     resolve_and_apply_trigger_collection(
@@ -7853,15 +8129,11 @@ struct TriggerObservationBoard {
 }
 
 impl TriggerObservationBoard {
-    fn prepare(state: &GameState, payment_entrant: Option<ObjectId>) -> Self {
-        let pre_entry = payment_entrant.and_then(|entrant| {
-            let mut absent = super::effects::token_copy::entering_token_co_entrants(state, entrant);
-            absent.push(entrant);
-            match super::filter::pre_entry_board(state, &absent) {
-                Cow::Borrowed(_) => None,
-                Cow::Owned(board) => Some(Box::new(board)),
-            }
-        });
+    fn prepare(state: &GameState, absent: &[ObjectId]) -> Self {
+        let pre_entry = match super::filter::pre_entry_board(state, absent) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(board) => Some(Box::new(board)),
+        };
         Self { pre_entry }
     }
 
@@ -7908,7 +8180,46 @@ fn collect_pending_triggers_with_collection(
     // occurrence-count == 1 for the placement that just fired. Same chokepoint as
     // the tap ledger, so effect, ETB, and ability counter placements all count.
     session.prepare(state, events);
-    let mut observation = TriggerObservationBoard::prepare(state, session.payment_entrant);
+    let absent = if let LogicalZoneTriggerCollection::Segment(
+        group,
+        SegmentObservation::CompletedEntries(TriggerObservationTime::ImmediatelyBefore),
+    ) = collection
+    {
+        // CR 603.10a + CR 614.12a: the residents that survived payment observe the
+        // graveyard departures before any successful co-entrant supplies static effects.
+        group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let prior = announced_joint_entry(group, &occurrence.event)?;
+                let successor =
+                    super::merge::departure_successor(prior.object_id, prior.incarnation);
+                state
+                    .objects
+                    .get(&prior.object_id)
+                    .filter(|obj| {
+                        obj.zone == Zone::Battlefield
+                            && ObjectIncarnationRef::from_object(obj) == successor
+                    })
+                    .map(|_| prior.object_id)
+            })
+            .collect()
+    } else if let Some(entrant) = session.payment_entrant {
+        let mut absent = super::zone_pipeline::simultaneous_entrants_of(state, entrant);
+        absent.push(entrant);
+        absent
+    } else {
+        Vec::new()
+    };
+    let mut observation = TriggerObservationBoard::prepare(state, &absent);
+    let admits_own_entry_keywords = !matches!(
+        collection,
+        LogicalZoneTriggerCollection::Observed(TriggerObservationTime::ImmediatelyBefore)
+            | LogicalZoneTriggerCollection::Segment(
+                _,
+                SegmentObservation::CompletedEntries(TriggerObservationTime::ImmediatelyBefore)
+            )
+    );
     let mut pending: Vec<PendingTriggerContext> = Vec::new();
     // CR 603.2c: Track which batched triggers (source_id, trig_idx) have already
     // fired in this pass so "one or more" triggers fire at most once per batch.
@@ -7951,7 +8262,7 @@ fn collect_pending_triggers_with_collection(
     // belong to the ordinary live-board scan (CR 603.6a).
     if let Some(entrant) = session.payment_entrant {
         battlefield_entry_observations.treat_as_not_yet_entered(
-            super::effects::token_copy::entering_token_co_entrants(state, entrant)
+            super::zone_pipeline::simultaneous_entrants_of(state, entrant)
                 .into_iter()
                 .chain(std::iter::once(entrant)),
             events.len(),
@@ -7973,7 +8284,7 @@ fn collect_pending_triggers_with_collection(
             .admitted_observers(state),
         LogicalZoneTriggerCollection::Ordinary
         | LogicalZoneTriggerCollection::Observed(_)
-        | LogicalZoneTriggerCollection::Segment(_)
+        | LogicalZoneTriggerCollection::Segment(..)
         | LogicalZoneTriggerCollection::Settlement(_) => Vec::new(),
     };
     // CR 603.2c: the departure-window arm's own "one or more" ledger, one set
@@ -7986,6 +8297,13 @@ fn collect_pending_triggers_with_collection(
         .collect();
 
     for (event_idx, event) in events.iter().enumerate() {
+        // CR 603.2c + CR 603.6a: the completed owner reads the whole joint entry once
+        // in each observation state. Keep its events in this slice for the batch indices.
+        if matches!(collection, LogicalZoneTriggerCollection::Segment(group, SegmentObservation::Delivery)
+            if announced_joint_entry(group, event).is_some())
+        {
+            continue;
+        }
         // CR 603.2 + CR 603.2c: an `AbilityTriggered` occurrence is collected
         // exactly once, by the dispatch window that produced it
         // (`collect_dispatch_side_effects_into_deferred`). Every other pass
@@ -8116,9 +8434,8 @@ fn collect_pending_triggers_with_collection(
                     } else {
                         0
                     },
-                    matches!(event, GameEvent::ZoneChanged { .. })
-                        && obj.has_keyword(&Keyword::Exploit),
-                    obj.has_keyword(&Keyword::Ravenous),
+                    admits_own_entry_keywords && obj.has_keyword(&Keyword::Exploit),
+                    admits_own_entry_keywords && obj.has_keyword(&Keyword::Ravenous),
                     fb_amount,
                     wards,
                     obj.has_keyword(&Keyword::Decayed),
@@ -8720,7 +9037,7 @@ fn collect_pending_triggers_with_collection(
                 // own; no other path visits the card for its own entry.
                 let mut registered_by_card = HashSet::new();
                 let matched_triggers = collect_matching_triggers_from_context(
-                    state,
+                    observation.read(state),
                     event,
                     events,
                     source_context,
@@ -10555,7 +10872,7 @@ fn ring_level_four_ability(source_id: ObjectId, controller: PlayerId) -> Resolve
 /// Process events and place triggered abilities on the stack in APNAP order.
 /// CR 603.3b: Process triggered abilities waiting to be put on the stack.
 pub fn process_triggers(state: &mut GameState, events: &[GameEvent]) {
-    process_triggers_observing(state, events, None);
+    process_triggers_observing(state, events, None, &mut Vec::new());
 }
 
 /// [`process_triggers`] with the action's battlefield departures discovered
@@ -10565,22 +10882,20 @@ pub(crate) fn process_triggers_observing(
     state: &mut GameState,
     events: &[GameEvent],
     action_departures: Option<ActionDepartures>,
+    events_out: &mut Vec<GameEvent>,
 ) {
-    // CR 603.3 + CR 603.3b + CR 608.2n: while an instant or sorcery owes its final
-    // part, what triggers waits in the queue for the resolution's batch instead
-    // of being put on the stack now.
+    // CR 603.3b + CR 608.2n: unfinished completion holds the resolution's batch.
     // CR 603.3 + CR 117.2e: likewise while a choose-all-then-act unless poll holds
     // its resolution open (Rottenmouth Viper): no player receives priority until it
     // is delivered.
-    if super::stack::resolving_spell_owes_final_part(state)
+    if super::stack::resolution_holds_trigger_placement(state)
         || super::effects::simultaneous_unless::holds_resolution(state)
     {
         collect_triggers_into_deferred_observing(state, events, action_departures);
         return;
     }
     let pending = collect_pending_triggers_observing(state, events, action_departures);
-    let mut events_out = Vec::new();
-    process_collected_triggers_with_delayed_phase_events(state, pending, &[], &mut events_out);
+    process_collected_triggers_with_delayed_phase_events(state, pending, &[], events_out);
 }
 
 /// CR 700.13 + CR 601.2c + CR 603.3b: Target-lock events (`BecomesTarget`,
@@ -10611,6 +10926,9 @@ fn collect_target_lock_side_effects(state: &mut GameState, events_out: &[GameEve
 /// CR 601.2c + CR 603.3d + CR 700.13: which collector owns the target-lock span
 /// (`BecomesTarget`, `CrimeCommitted`) a triggered ability's construction finisher
 /// emits. Each caller of the finisher passes it statically; it is never stored.
+/// The mode-choice park of a targeted modal trigger (`queue_mode_choice_span`)
+/// takes the same owner: it always joins the placement process under way, but
+/// only a `Finisher` collects the dilemma event there (CR 603.2 + CR 603.3b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConstructionSpanOwner {
     /// The finisher runs at an action seam (`SelectTargets`, `ChooseTarget`,
@@ -10639,7 +10957,7 @@ fn ability_resolution_is_placing_its_first_ability(state: &GameState) -> bool {
 /// CR 603.3b + CR 603.12: an ability's resolution is under way and has put at
 /// least one ability on the stack, so what is queued may include contexts it
 /// joined to a placement process (a legacy save cannot say which).
-fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
+pub(super) fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
     abilities_put_on_the_stack_by_resolution(state) >= 1
 }
 
@@ -10757,11 +11075,44 @@ pub(crate) fn queue_construction_span(
         ConstructionSpanOwner::Finisher => {
             // CR 603.3b + CR 603.12: the abilities that triggered earlier in the resolution this finisher's ability was put on the stack in are queued by now; they belong to its process, not to what its own targeting triggers. Only the first ability a resolution puts on the stack does this.
             join_mid_resolution_triggers_to_process(state);
-            let contexts = collect_pending_triggers(state, &events[start.min(events.len())..]);
-            claim_events_for_ordinary_collection(state, events, start);
-            queue_parked_trigger_contexts(state, contexts, DeferredTriggerBatchOrigin::Ordinary);
+            collect_claim_and_queue_span(state, events, start);
         }
     }
+}
+
+/// CR 603.2 + CR 603.2c: match `events[start..]`, claim the range for the ordinary collectors so no later collection takes it again, and queue what it triggered as Ordinary contexts.
+fn collect_claim_and_queue_span(state: &mut GameState, events: &[GameEvent], start: usize) {
+    let contexts = collect_pending_triggers(state, &events[start.min(events.len())..]);
+    claim_events_for_ordinary_collection(state, events, start);
+    queue_parked_trigger_contexts(state, contexts, DeferredTriggerBatchOrigin::Ordinary);
+}
+
+/// CR 603.2 + CR 603.3b: the mode choice of a modal triggered ability whose
+/// target prompt is still open is the dilemma. The placement process under
+/// way is joined here for both owners, so the observer queued here stays
+/// Fresh and waits for the next repetition of the process. Only a `Finisher`
+/// collects and queues the event; for an `EnclosingWindow` the dispatch window
+/// collects it from the buffer, as it does for the no-target random path.
+pub(crate) fn queue_mode_choice_span(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+    owner: ConstructionSpanOwner,
+) {
+    join_mid_resolution_triggers_to_process(state);
+    match owner {
+        ConstructionSpanOwner::EnclosingWindow => {}
+        ConstructionSpanOwner::Finisher => collect_claim_and_queue_span(state, events, start),
+    }
+}
+
+/// CR 603.2 + CR 603.2c + CR 603.3b: the finisher span of a trigger whose dilemma observers were already matched, and the placement process already joined, at its mode choice (`queue_mode_choice_span`). It collects and queues the finisher's own events and does not join again: a second join would mark the observer queued at the mode choice as a member of the process under way.
+pub(crate) fn queue_resumed_construction_span(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+) {
+    collect_claim_and_queue_span(state, events, start);
 }
 
 /// CR 603.2 + CR 603.2c: the one collection that admits
@@ -10798,24 +11149,28 @@ fn collect_dispatch_side_effects_into_deferred(state: &mut GameState, events: &[
 /// they reach the stack once the active `pending_trigger` is resolved by
 /// its dispatcher. Without this, every queued trigger after the first
 /// input-requiring one would be silently dropped (issue #416).
-fn dispatch_collected_triggers(state: &mut GameState, pending: Vec<PendingTriggerContext>) {
-    let mut events_out = Vec::new();
-    let mut iter = pending.into_iter();
-    while let Some(trigger_context) = iter.next() {
-        let events_before = events_out.len();
-        if dispatch_pending_trigger_context_with_origin(state, trigger_context, &mut events_out)
-            .paused()
-        {
-            collect_target_lock_side_effects(state, &events_out, events_before);
-            // Active trigger paused on player input. Stash the remaining
-            // contexts to be drained by `drain_deferred_trigger_queue` after
-            // the active trigger is finalized.
-            state.deferred_triggers.extend(iter);
-            return;
+fn dispatch_collected_triggers(
+    state: &mut GameState,
+    pending: Vec<PendingTriggerContext>,
+    events: &mut Vec<GameEvent>,
+) {
+    drain_on_action_buffer(state, events, |state, events| {
+        let mut iter = pending.into_iter();
+        while let Some(trigger_context) = iter.next() {
+            let events_before = events.len();
+            if dispatch_pending_trigger_context_with_origin(state, trigger_context, events).paused()
+            {
+                collect_target_lock_side_effects(state, events, events_before);
+                // Active trigger paused on player input. Stash the remaining
+                // contexts to be drained by `drain_deferred_trigger_queue` after
+                // the active trigger is finalized.
+                state.deferred_triggers.extend(iter);
+                return;
+            }
+            collect_target_lock_side_effects(state, events, events_before);
         }
-        collect_target_lock_side_effects(state, &events_out, events_before);
-    }
-    let _ = drain_deferred_triggers_after_trigger_construction(state, &mut events_out);
+        let _ = drain_deferred_triggers_after_trigger_construction(state, events);
+    });
 }
 
 /// Clear the transient `mana_spent_to_cast` boolean on all objects after
@@ -12082,6 +12437,7 @@ pub(crate) fn is_valid_permutation(order: &[usize], len: usize) -> bool {
 pub(crate) fn handle_order_triggers(
     state: &mut GameState,
     order: Vec<usize>,
+    events: &mut Vec<GameEvent>,
 ) -> Result<crate::types::game_state::WaitingFor, super::engine::EngineError> {
     use crate::types::game_state::WaitingFor;
 
@@ -12173,7 +12529,7 @@ pub(crate) fn handle_order_triggers(
         .into_iter()
         .flat_map(|g| g.triggers)
         .collect();
-    dispatch_collected_triggers(state, pending);
+    dispatch_collected_triggers(state, pending, events);
 
     // After dispatch, `state.pending_trigger` and/or `state.waiting_for` may
     // have been set by `dispatch_pending_trigger_context` (target-selection,
@@ -12185,7 +12541,7 @@ pub(crate) fn handle_order_triggers(
             WaitingFor::DistributeAmong { .. } | WaitingFor::TriggerTargetSelection { .. }
         )
     {
-        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state)? {
+        if let Some(wf) = super::engine::begin_pending_trigger_target_selection(state, events)? {
             return Ok(wf);
         }
     }
@@ -12398,6 +12754,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -13702,6 +14059,31 @@ pub(super) fn collect_answer_ordinary_observers_matching(
     );
 }
 
+/// CR 603.10a + CR 614.12a: complete the ordinary observation of the sacrifice
+/// while its owner and its own event span are both present. Delayed observers
+/// retain their ordinary post-action claim.
+pub(super) fn collect_sacrifice_answer_observers(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    source: ObjectId,
+    span: std::ops::Range<usize>,
+) {
+    let collection = if super::engine_replacement::entrant_entry_is_pending(state, source) {
+        ObserverCollection::EntryPayment(source)
+    } else {
+        ObserverCollection::ThroughEntryGate
+    };
+    let owned = super::announcement_triggers::take_inline_trigger_span(state, events, span.start);
+    collect_observers_matching(
+        state,
+        &events[..span.end.min(owned.end)],
+        owned.start,
+        |_, _| true,
+        collection,
+        DelayedObservers::Skip,
+    );
+}
+
 /// CR 603.2c + CR 603.7: the delayed half of every paused exit: the delayed
 /// triggers of `events[event_start..]` that no collector has claimed and no
 /// live owner retains.
@@ -13742,6 +14124,8 @@ fn paused_exit_retained_events(state: &GameState) -> Vec<GameEvent> {
 pub(crate) enum ObserverCollection {
     /// Matched now, as every paused exit inside a payment is.
     Direct,
+    /// CR 614.12a: the sacrifice belongs to this object's still-pending entry.
+    EntryPayment(ObjectId),
     /// CR 603.6a: battlefield entries pass [`settle_entry_batch_scan`] first, so an entry
     /// whose entering instruction is still suspended is held, not matched.
     ThroughEntryGate,
@@ -13792,6 +14176,9 @@ fn collect_unclaimed_ordinary_observers_matching(
         .collect();
     match collection {
         ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
+        ObserverCollection::EntryPayment(entrant) => {
+            collect_entry_payment_triggers_into_deferred(state, &ordinary.events, entrant)
+        }
         ObserverCollection::ThroughEntryGate => {
             let scan = ordinary.settle_entry_batch(state);
             let departures = ActionDepartures::from_positions(
@@ -14783,6 +15170,13 @@ fn emit_ability_triggered(
     });
 }
 
+/// CR 603.3d: live placement and required-target removal share one identity allocator.
+pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
+    let id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
+    id
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -14835,8 +15229,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     );
     seed_event_referent_pins(state, &mut ability, trigger_event.as_ref(), 0);
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
+    let entry_id = allocate_trigger_entry(state);
     if trigger_events.len() > 1 {
         state
             .stack_trigger_event_batches
@@ -15270,23 +15663,12 @@ enum PreparedTriggerTargets {
 }
 
 fn prepare_trigger_targets(state: &GameState, trigger: &PendingTrigger) -> PreparedTriggerTargets {
-    let mut target_slots = match super::ability_utils::build_target_slots(state, &trigger.ability) {
-        Ok(target_slots) => target_slots,
-        Err(_) => {
-            return if matches!(
-                super::ability_utils::simple_legal_target_assignment_exists_for_ability(
-                    state,
-                    &trigger.ability,
-                    &trigger.target_constraints,
-                ),
-                Some(false)
-            ) {
-                PreparedTriggerTargets::NoLegalRequiredTarget
-            } else {
-                PreparedTriggerTargets::NeedsFallbackPush
-            };
-        }
-    };
+    let mut target_slots =
+        match super::ability_utils::build_trigger_target_slots(state, &trigger.ability) {
+            Ok(Some(target_slots)) => target_slots,
+            Ok(None) => return PreparedTriggerTargets::NoLegalRequiredTarget,
+            Err(_) => return PreparedTriggerTargets::NeedsFallbackPush,
+        };
     // CR 603.3d: putting a triggered ability on the stack follows the spell
     // process of CR 601.2c–d for choosing targets and dividing an effect, so a
     // triggered divided effect ("deals N damage divided as you choose among any
@@ -15710,78 +16092,38 @@ fn dispatch_pending_trigger_context_core(
                 );
                 return TriggerDispatchDisposition::DroppedNoLegalMode;
             }
-            // CR 603.3c + CR 603.3d: a triggered modal's mode choice is announced as
-            // the ability is put on the stack, by the same process as casting a spell
-            // (CR 601.2c-d). The triggering event must be live for the ENTIRE choice,
-            // including the "choose up to X" dynamic cap resolved by
-            // modal_choice_for_player -- push the event window BEFORE cap resolution,
-            // not just around target-legality filtering, so event-context quantity
-            // refs (e.g. EventContextSourceModesChosen, Riku of Many Paths) resolve
-            // against the triggering spell rather than an unset event.
-            let context_snapshot = push_trigger_event_context(
-                state,
-                trigger.trigger_event.as_ref(),
-                &trigger_events,
-                trigger.subject_match_count,
-            );
-            let modal_for_player = super::ability_utils::modal_choice_for_player(
-                state,
-                trigger.controller,
-                trigger.source_id,
-                modal_ref,
-                &crate::types::ability::SpellContext::default(),
-            );
-            let mut unavailable_modes = super::ability_utils::compute_unavailable_modes(
-                state,
-                trigger.modal_history_source(state),
-                &modal_for_player,
-            );
-            super::ability_utils::filter_modes_by_target_legality(
-                state,
-                trigger.source_id,
-                trigger.controller,
-                &trigger.mode_abilities,
-                &modal_for_player,
-                &mut unavailable_modes,
-            );
-            restore_trigger_event_context(state, context_snapshot);
-            let Some(modal_for_player) =
-                super::ability_utils::modal_choice_with_target_assignment_limit(
+            let (modal_for_player, unavailable_modes) =
+                match super::ability_utils::prepare_trigger_modal(
                     state,
-                    trigger.source_id,
-                    trigger.controller,
-                    &modal_for_player,
-                    &trigger.mode_abilities,
-                    &unavailable_modes,
-                )
-            else {
-                // CR 603.2 + CR 603.3c + CR 700.2b: no mode can be chosen, so the
-                // ability is removed before its push; it triggered, so it emits.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            };
-            if unavailable_modes.len() >= modal_for_player.mode_count {
-                // CR 603.3c: No legal mode; drop the trigger entirely.
-                // CR 603.2 + CR 700.2b: it triggered, so it emits before the drop.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            }
+                    &trigger,
+                    &trigger_events,
+                    modal_ref,
+                ) {
+                    Ok(offer) => offer,
+                    Err(reason) => {
+                        // CR 603.2 + CR 603.3c: it triggered even when no mode can be chosen.
+                        emit_ability_triggered(
+                            state,
+                            events_out,
+                            None,
+                            trigger.source_id,
+                            trigger.controller,
+                            firing,
+                            causes,
+                        );
+                        return match reason {
+                            super::ability_utils::ModalPlacementFailure::NoLegalTarget => {
+                                super::stack::report_unplaced_trigger_without_legal_target(
+                                    state, events_out,
+                                );
+                                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                            }
+                            super::ability_utils::ModalPlacementFailure::NoLegalMode => {
+                                TriggerDispatchDisposition::DroppedNoLegalMode
+                            }
+                        };
+                    }
+                };
             let mode_abilities = trigger.mode_abilities.clone();
             let controller = trigger.controller;
             let source_id = trigger.source_id;
@@ -15800,9 +16142,10 @@ fn dispatch_pending_trigger_context_core(
             state.pending_trigger_firing = Some(firing);
             state.pending_trigger_entry = Some(entry_id);
 
-            // CR 700.2b (override) + CR 701.9b (analogous): "choose ... at random"
-            // (Cult of Skaro). The game — not `chooser` — picks the mode(s), so
-            // resolve them immediately via `state.rng` instead of pausing on
+            // Ruling 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you
+            // choose a mode at random", so the controller is the mode chooser
+            // and the draw faces a dilemma. Draw it
+            // immediately via `state.rng` instead of pausing on
             // `AbilityModeChoice`. Mirrors the `TargetSelectionMode::Random`
             // short-circuit used for targets below.
             if modal_for_player.selection.is_random() {
@@ -16033,8 +16376,8 @@ fn dispatch_pending_trigger_context_core(
         }
         PreparedTriggerTargets::NoLegalRequiredTarget => {
             restore_trigger_event_context(state, context_snapshot);
-            // CR 603.2 + CR 603.3d: no legal choice for a required target, so
-            // the ability is removed during placement; it triggered, so it emits.
+            // CR 603.3d: allocate removal identity without an actionable push.
+            // Occurrence publication still requires real causes and an observer.
             emit_ability_triggered(
                 state,
                 events_out,
@@ -16044,6 +16387,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            super::stack::report_unplaced_trigger_without_legal_target(state, events_out);
             TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
         }
         PreparedTriggerTargets::NeedsFallbackPush => {
@@ -16758,7 +17102,9 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // only waiting-state-agnostic entries are
     // concession/elimination and debug actions, which is why `elimination.rs`
     // clears that recipient alongside the construction cursors it already
-    // clears.
+    // clears — and, when the drop's own settled-batch drain surfaces another
+    // censused construction prompt from the same queue, re-installs the owed
+    // seat only for that prompt.
     if state.pending_triggered_mana_resume.is_some() {
         return false;
     }
@@ -16774,6 +17120,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // prompts; it stays the resolving object until the poll is delivered.
     if state.resolving_stack_entry.is_some()
         && (super::engine_resolution_choices::handles(&state.waiting_for)
+            || super::effects::waits_for_instruction_choice(&state.waiting_for)
             || matches!(state.waiting_for, WaitingFor::CopyRetarget { .. })
             || super::effects::simultaneous_unless::holds_resolution(state))
     {
@@ -16882,7 +17229,7 @@ pub(super) fn can_drain_deferred_triggers(
     // stack before that part runs, so the whole batch is placed together afterwards.
     // Not part of `resolution_completion_can_settle`: that predicate feeds
     // `engine::resolution_instructions_are_done`, which gates the final part itself.
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolution_holds_trigger_placement(state) {
         return false;
     }
     // CR 405.5 + CR 608.1: a spell waiting below has not begun to resolve, so it
@@ -16966,24 +17313,26 @@ pub(crate) fn drain_deferred_triggers_after_stack_object_announcement(
     // it here blocks the exact drain this helper exists to perform: the
     // additional-sacrifice cast that pauses on `TargetSelection` (whose
     // `CostResume::Spell` carries the cast inline) still holds that stale wait
-    // when `casting_targets` finalizes the announcement and calls in, so the
-    // cost-sacrifice observers stay parked behind the announced spell forever.
+    // when its action's settlement pass runs, so the cost-sacrifice observers
+    // would stay parked behind the announced spell forever.
     //
     // Every post-announcement boundary already excludes an inline carrier
     // STRUCTURALLY, which is why dropping the read loses no protection:
     //
-    //   * the `casting_costs`/`casting_targets` wrapper returns early unless the
-    //     wait it is ABOUT to install is `Priority`, and a `Priority` wait
-    //     carries no cast by construction;
-    //   * `engine_priority`'s post-action call sits behind
-    //     `settle_pending_resolution_completion`, which itself requires
-    //     `state.waiting_for` to be `Priority`;
+    //   * the settlement pass
+    //     (`engine_priority::run_post_action_pipeline_after_announcement` and
+    //     the ordinary/settled wrappers beside it) runs only from the reducer's
+    //     `Priority` block or a direct-return arm whose produced wait is
+    //     `Priority`, and a `Priority` wait carries no cast by construction;
+    //     completion itself no longer drains (CR 603.3b + 117.3c);
     //   * the copy-announcement callers (`engine.rs` copy-target choice,
     //     `effects/copy_spell.rs`) drain for a COPY, which is put on the stack
     //     without being cast, so no announcement is in flight;
     //   * `drain_deferred_triggers_after_trigger_construction` runs after a
     //     TRIGGER finished construction; a cast paused around it lives in the
-    //     external `pending_cast` carrier this function does read.
+    //     external `pending_cast` carrier this function does read;
+    //   * `elimination::drain_or_clear_deferred_triggers_after_elimination`
+    //     runs only after the departed player's carriers were abandoned.
     //
     // The live discriminator for this placement is
     // `casting_costs::tests::cost_paid_multi_sacrifice_kicker_paused_under_observes`:
@@ -17054,10 +17403,11 @@ pub(crate) fn drain_deferred_triggers_after_trigger_construction(
 /// player is not the active player. CR 117.3b + CR 117.5: likewise record the
 /// active player a resolution completed in the same pass hands priority to.
 ///
-/// The recipient is installed only from the settled-Priority convergence core's
-/// own exhaustively validated `WaitingFor::Priority { player }`, or from the
+/// The recipient is installed from the settled-Priority convergence core's own
+/// exhaustively validated `WaitingFor::Priority { player }`, from the
 /// synchronized wait of an exact carrier that core just retired (past a player
-/// who has since left the game, CR 800.4j), before any
+/// who has since left the game, CR 800.4j), or for the ordinary pass of a
+/// priority-window action taken by a non-active player (CR 117.3c), before any
 /// ordered or singleton construction step can pause. Reinstalling the same
 /// player is idempotent; observing a *different* player while the field is live
 /// is an internal invariant error. The one carved-out rewrite is
@@ -17074,6 +17424,31 @@ pub(crate) fn preserve_trigger_construction_priority_recipient(
         "a second settled batch installed a different construction priority recipient",
     );
     state.pending_trigger_construction_priority_recipient = Some(player);
+}
+
+/// CR 117.3c + CR 603.3b: an inline ordering prompt preempted a completed
+/// announcement's own Priority. Install the announcer as the construction
+/// recipient before returning the prompt, so the ordering answer's finisher
+/// drains the announcement's deferred tail and hands the announcer priority.
+/// No-op when the stashed resume is not that announcer's Priority (the
+/// announcement is still mid-payment, or this prompt is not a completion's).
+pub(crate) fn retain_announcement_recipient_across_order_prompt(
+    state: &mut GameState,
+    announcer: Option<PlayerId>,
+    resume: &crate::types::game_state::WaitingFor,
+) {
+    let (
+        Some(player),
+        crate::types::game_state::WaitingFor::Priority {
+            player: resume_player,
+        },
+    ) = (announcer, resume)
+    else {
+        return;
+    };
+    if *resume_player == player {
+        preserve_trigger_construction_priority_recipient(state, player);
+    }
 }
 
 /// The closed census of trigger-construction prompts that may be returned to a
@@ -17103,6 +17478,91 @@ pub(super) fn is_trigger_construction_prompt(
     )
 }
 
+/// CR 117.3c: whether this wait is a protocol prompt the settlement pass
+/// substituted for the `Priority` it was about to hand out: the finite pre-cast
+/// shortcut offer, a miracle reveal, or a paradigm remaining-offer window.
+/// Each is a priority window for the player it names, so the construction
+/// recipient must not outlive the action. Named narrowing (CR 117.3c): the
+/// owed seat is dropped at these prompts; the answer resumes the prompt's own
+/// player, which need not be the announcer. This is the only class the finisher
+/// consumes: the window is the hand-out for a named player, and retaining the
+/// seat would collide with the differ-player invariant.
+///
+/// `RespondToPrecastCopyShortcut` is deliberately absent: it is produced only by the offer's own answer, never by the pass's terminal
+/// flush, so it cannot reach a finisher seam.
+fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::CastOffer { .. }
+    )
+}
+
+/// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
+/// pass itself opened — a state-based action's paused choice
+/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
+/// replacement's ordering choice (`ReplacementChoice`).
+///
+/// CR 117.5 runs state-based actions before triggers are placed, so at a
+/// state-based-action pause the announcement's batch is NOT yet placed: it is
+/// parked as a `StateBasedActionChoice` and placed by the answering action's
+/// pass. A `ReplacementChoice` pause does not park under that origin (the
+/// batch classifier excludes it); its batch is owned by the pending
+/// replacement or parked under another origin. Either way the pause is the
+/// settlement continuing, not the priority it owes (CR 117.3c), so the owed
+/// seat is RETAINED across it and handed back by the answering action's
+/// settlement (`engine_priority::run_post_action_pipeline_after_settlement_answer`).
+pub(super) fn is_settlement_pass_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ReplacementChoice { .. }
+    )
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: whether `waiting_for` is a pause of the
+/// settlement that owes a priority seat — its own state-based-action or
+/// replacement choice, or a trigger-construction prompt that continues the same
+/// batch. The answering action's settlement is where the seat is handed back.
+pub(super) fn is_settlement_continuation_prompt(
+    waiting_for: &crate::types::game_state::WaitingFor,
+) -> bool {
+    is_trigger_construction_prompt(waiting_for) || is_settlement_pass_prompt(waiting_for)
+}
+
+/// CR 117.3c + CR 117.5 + CR 704.3: settle the seat a departure left behind.
+/// The seat survives every live pause of the same settlement: a bystander's
+/// concession, or the owed player's departure while another player is the
+/// chooser, leaves the prompt (and the re-pointed seat) untouched, and the
+/// answering action's settlement hands it back. Only when the pause is gone
+/// does this act: a `Priority` hand-out receives the re-pointed seat; any other
+/// wait (the pause was replaced by something else) clears the carrier so it
+/// cannot outlive the hand-out. `GameOver` is left to
+/// `retire_finished_game_triggers`. The re-point itself is the engine's CR
+/// 117.3c continuation (`priority_recipient_after_departure`); CR 800.4a
+/// supplies the removal of the leaver's objects and the priority handoff when
+/// the leaver *held* priority, whereas this carrier covers a grant still *owed*
+/// to the leaver.
+pub(crate) fn finish_departed_settlement_seat(state: &mut GameState) {
+    let Some(recipient) = state.pending_trigger_construction_priority_recipient else {
+        return;
+    };
+    if is_settlement_continuation_prompt(&state.waiting_for)
+        || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    {
+        return;
+    }
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.waiting_for = WaitingFor::Priority { player: recipient };
+    }
+    state.pending_trigger_construction_priority_recipient = None;
+}
+
 /// Close out one reducer action that may have been a trigger-construction step.
 ///
 /// This is the single authority that decides whether a construction wait is
@@ -17127,7 +17587,20 @@ pub(super) fn is_trigger_construction_prompt(
 ///    recipient retained, and otherwise consume the recipient and return
 ///    `Priority { player }` — never leaving a durable recipient installed across
 ///    an action that returns ordinary priority.
-/// 4. With a recipient and any other wait shape, this is an invariant error: do
+/// 4. With a recipient and a prompt that IS the priority hand-out this pass was
+///    about to make — the settled `Priority` was replaced by a protocol prompt
+///    (`PrecastCopyShortcutOffer`, `MiracleReveal`, `CastOffer`) — consume the
+///    recipient and return the prompt (the window is the hand-out for a named
+///    player).
+/// 5. With a recipient and a pause of the settlement itself — a state-based
+///    action or replacement choice (`CommanderZoneChoice`, `ChooseLegend`,
+///    `BattleProtectorChoice`, `ReplacementChoice`) — RETAIN the recipient and
+///    return the prompt unchanged (CR 117.3c + CR 117.5 + CR 704.3: the pause
+///    is the settlement continuing). At a state-based-action pause the batch
+///    is not yet placed (parked as `StateBasedActionChoice`); a
+///    `ReplacementChoice` pause does not park under that origin. The answering
+///    action's settlement consumes the seat.
+/// 6. With a recipient and any other wait shape, this is an invariant error: do
 ///    not coerce, do not consume, do not invent a recipient.
 ///
 /// Applied exactly once per reducer action, at the outermost handler return of
@@ -17150,6 +17623,21 @@ pub(crate) fn finish_trigger_construction_action(
     };
 
     if is_trigger_construction_prompt(&produced) {
+        return produced;
+    }
+
+    if is_priority_intercept_prompt(&produced) {
+        state.pending_trigger_construction_priority_recipient = None;
+        return produced;
+    }
+
+    // CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: a state-based-action
+    // or replacement pause is the settlement continuing, not the priority it
+    // owes. CR 117.5 runs state-based actions before the announcement's triggers
+    // are placed, so the seat is still owed; the answering action's settlement is
+    // the next finisher for it. Consuming here handed a non-active caster's seat
+    // to the active player.
+    if is_settlement_pass_prompt(&produced) {
         return produced;
     }
 
@@ -17254,7 +17742,7 @@ fn dispatch_deferred_triggers_in_order(
             ) {
                 return Some(state.waiting_for.clone());
             }
-            return super::engine::begin_pending_trigger_target_selection(state)
+            return super::engine::begin_pending_trigger_target_selection(state, events_out)
                 .ok()
                 .flatten();
         }
@@ -21342,6 +21830,19 @@ fn collect_matching_delayed_triggers_with(
             if !scope.accepts(&trigger_event) {
                 continue;
             }
+            // CR 603.2g + CR 603.10a: a co-departing suppressor still governs
+            // delayed watchers under the owner's immediately-before latch.
+            if let Some(immediately_before) = immediately_before_suppressors {
+                let latched = latched_suppress_trigger_statics(immediately_before, &trigger_event);
+                if event_is_suppressed_by_static_triggers_cached(
+                    state,
+                    &trigger_event,
+                    delayed.ability.trigger_source.as_ref(),
+                    &latched,
+                ) {
+                    continue;
+                }
+            }
             // CR 603.4 (first half): "When the trigger event occurs, the ability
             // checks whether the stated condition is true. The ability triggers
             // only if it is; otherwise it does nothing." The delayed body's
@@ -22741,6 +23242,90 @@ pub fn hypothetical_trigger_fireable(
     super::ability_utils::execute_targets_satisfiable(state, source, execute)
 }
 
+/// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
+/// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
+/// entered the battlefield now, under its spell's controller (the `controller` of its own
+/// `StackEntryKind::Spell` entry), with the face it enters with (CR 712.8c + CR 712.13: a
+/// spell cast transformed enters back face up; the engine keeps it front face up on the
+/// stack, so the face comes from its paid facts, as resolution reads it). Read-only: the
+/// entry is placed on a detached scratch
+/// ([`super::filter::BattlefieldEntrantProjection::realized_entry_board`]), where an
+/// ability-removing effect that already exists strips the ability as it enters (Dress
+/// Down, Humility), and the live trigger collection then runs on the entry's own events,
+/// so every enters-trigger suppression applies with its own source and trigger-source
+/// filters (Torpor Orb; an opponent's Elesh Norn, Mother of Machines, but not its
+/// controller's own). One definition per instance that triggers.
+///
+/// Conservative by construction (CR 603.4 + CR 400.7d): the scratch entry does not carry
+/// the facts of the spell that became it (kicked, cast from where, escaped, mana spent),
+/// which resolution restores onto the permanent. So a triggered ability whose definition
+/// has a trigger-level `condition` is never reported, as [`hypothetical_trigger_fireable`]
+/// treats one. That covers printed intervening-if clauses (Phage the Untouchable, a kicked
+/// Citanul Woodreaders) and a resolution clause the parser hoists into that condition
+/// (Kroxa, Titan of Death's Hunger's "sacrifice it unless it escaped"). The answer can be
+/// "does not trigger" for such an ability, never a wrong "triggers".
+/// Not applied on the scratch: entry replacement effects (CR 614.1c + CR 614.12), so an
+/// entrant that would enter as a copy (Mystic Reflection) is read as itself.
+/// Not applied either, each documented gap of this read: a copy of a permanent spell
+/// becoming a token (CR 707.10f), so a trigger of its own that filters on token status
+/// can be misread; counters it enters with (loyalty, defense, Impending's time counters:
+/// CR 614.1c replacements), so a trigger on counters being put on it (CR 122.6) is not
+/// reported; a bestow revert (CR 702.103e) and an Aura's attachment (CR 608.3c); a Room's
+/// cast-half unlock (CR 709.5d), so a door's trigger is not reported; and a cast fact read
+/// through a filter property (`WasKicked`, `WasPlayed`) rather than a condition. The
+/// answer presumes the spell enters: a mutating creature spell with a legal target merges
+/// instead (CR 702.140c), and a spell whose every target is illegal doesn't resolve (CR
+/// 608.2b). Outside the intervening-if exclusion, a gap can make the answer a wrong
+/// "triggers". The definitions are returned unbuilt:
+/// a condition inside the effect ("If X is greater than or equal to …"; Josu Vess, Lich
+/// Knight's kicker gate as parsed) is checked as the ability resolves and is not
+/// evaluated here. Empty when `entrant` is not a permanent spell on the stack, or can't
+/// be placed.
+pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<TriggerDefinition> {
+    let Some(controller) = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == entrant && matches!(entry.kind, StackEntryKind::Spell { .. }))
+        .map(|entry| entry.controller)
+    else {
+        return Vec::new();
+    };
+    // CR 712.8c + CR 712.13 + CR 310.12b: the face it enters with, from the finalized
+    // paid facts `stack::resolve_top` reads to set `enter_transformed`.
+    let cast_transformed = state
+        .stack_paid_facts
+        .get(&entrant)
+        .is_some_and(|facts| facts.cast_transformed);
+    let Some((mut board, events)) =
+        super::filter::BattlefieldEntrantProjection::realized_entry_board(
+            state,
+            entrant,
+            controller,
+            cast_transformed,
+        )
+    else {
+        return Vec::new();
+    };
+    let fired: Vec<TriggerDefinitionRef> = collect_pending_triggers(&mut board, &events)
+        .into_iter()
+        .filter(|context| context.pending.source_id == entrant)
+        .filter_map(|context| context.pending.ability.trigger_definition_ref.clone())
+        .collect();
+    let Some(object) = board.objects.get(&entrant) else {
+        return Vec::new();
+    };
+    fired
+        .iter()
+        .filter_map(|fired| {
+            super::functioning_abilities::active_trigger_definitions(&board, object)
+                .find(|active| &active.definition_ref == fired)
+        })
+        // CR 603.4: an intervening-if is not established on this scratch.
+        .filter(|active| active.definition.condition.is_none())
+        .map(|active| active.definition.clone())
+        .collect()
+}
+
 /// Evaluates the cast-payment facts carried either by the event subject or by
 /// the exact trigger source. Keeping this value-level avoids a source-id
 /// fallback that could bind a later incarnation during an intervening-if
@@ -23076,6 +23661,55 @@ fn check_trigger_condition_at(
     )
 }
 
+/// CR 506.5 + CR 506.6 + CR 508.1b: Resolve the attacking creature excluded
+/// from `TriggerCondition::MinCoAttackers` — the narrowed `AttackersDeclared`
+/// event's single attacker for observer triggers, falling back to `source_id`
+/// for self-creature triggers (Training / Battalion).
+fn min_co_attackers_excluded_attacker(
+    source_id: Option<ObjectId>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<ObjectId> {
+    match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacker_ids, .. }) if attacker_ids.len() == 1 => {
+            attacker_ids.first().copied()
+        }
+        _ => source_id,
+    }
+}
+
+/// CR 506.6 + CR 508.1b: Single authority resolving `(combat, excluded_attacker,
+/// excluded_target)` for `CoAttackerScope::SameAttackTarget`. Shared by
+/// `trigger_condition_anchors_resolvable` (polarity-safe fail-closed boundary)
+/// and `evaluate_trigger_condition_with_source` so anchor checking and leaf
+/// evaluation never diverge.
+fn resolve_same_attack_target_anchor<'a>(
+    state: &'a GameState,
+    source_context: Option<&TriggerSourceContext>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<(
+    &'a crate::game::combat::CombatState,
+    ObjectId,
+    crate::game::combat::AttackTarget,
+)> {
+    let combat = state.combat.as_ref()?;
+    let source_id = source_context.map(|source| source.identity.reference.object_id);
+    let excluded_attacker = min_co_attackers_excluded_attacker(source_id, trigger_event)?;
+    let target = match trigger_event {
+        Some(GameEvent::AttackersDeclared { attacks, .. }) => attacks
+            .iter()
+            .find_map(|&(id, t)| (id == excluded_attacker).then_some(t)),
+        _ => None,
+    }
+    .or_else(|| {
+        combat
+            .attackers
+            .iter()
+            .find(|a| a.object_id == excluded_attacker)
+            .map(|a| a.attack_target)
+    })?;
+    Some((combat, excluded_attacker, target))
+}
+
 /// CR 603.4 + CR 109.4 + CR 607.1c: boundary predicate — does every anchored
 /// leaf in this tree have a resolvable anchor?
 ///
@@ -23141,6 +23775,13 @@ fn trigger_condition_anchors_resolvable(
                     ..
                 })
             );
+        }
+        // CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+        // needs active combat and a resolvable `AttackTarget` for the excluded
+        // attacker, or the leaf is unanswerable (never false under `Not`).
+        Some(TriggerConditionAnchor::SameAttackTargetCoAttacker) => {
+            return resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                .is_some();
         }
         None => {}
     }
@@ -23246,46 +23887,73 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
-        // CR 506.5 + CR 508.1m + CR 603.2c: Count co-attackers excluding the
-        // matched attacking creature. Attack matchers narrow ordinary Attacks
-        // trigger events to one attacker; observer triggers (HYDRA
-        // Infiltration) use that event attacker, while source-creature triggers
-        // (Training) fall back to the trigger source.
+        // CR 506.5 + CR 506.6 + CR 508.1m + CR 603.2c: Count co-attackers
+        // excluding the matched attacking creature. Attack matchers narrow
+        // ordinary Attacks trigger events to one attacker; observer triggers
+        // (HYDRA Infiltration, Yuriko, Jiang Yanggu) use that event attacker,
+        // while source-creature triggers (Training) fall back to the trigger
+        // source.
         // CR 702.149a: when `filter` is present, only co-attackers matching it
         // count (e.g. Training's "another creature with power greater than this
         // creature's power"); the filter is resolved with the trigger source as
         // its source object so source-relative comparisons read the source, not
         // the excluded attacker.
-        TriggerCondition::MinCoAttackers { minimum, filter } => {
-            state.combat.as_ref().is_some_and(|combat| {
-                let excluded_attacker = match trigger_event {
-                    Some(GameEvent::AttackersDeclared { attacker_ids, .. })
-                        if attacker_ids.len() == 1 =>
-                    {
-                        attacker_ids.first().copied()
-                    }
-                    _ => source_id,
+        TriggerCondition::MinCoAttackers {
+            minimum,
+            filter,
+            scope,
+        } => {
+            let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
+                FilterContext::from_trigger_source_with_controller(source, controller)
+            });
+            match scope {
+                // CR 506.5 + CR 702.83a + CR 702.149a: Same-controller co-attackers
+                // anywhere in combat.
+                CoAttackerScope::Any => state.combat.as_ref().is_some_and(|combat| {
+                    let excluded_attacker =
+                        min_co_attackers_excluded_attacker(source_id, trigger_event)
+                            .unwrap_or(ObjectId(0));
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && state
+                                    .objects
+                                    .get(&a.object_id)
+                                    .is_some_and(|obj| obj.controller == controller)
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
+                }),
+                // CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+                // attacking the exact same `AttackTarget` (Player vs Planeswalker
+                // vs Battle — never collapsed via `defending_player`), regardless
+                // of controller. Missing combat or target anchor is already
+                // rejected polarity-safely by `trigger_condition_anchors_resolvable`.
+                CoAttackerScope::SameAttackTarget => {
+                    let Some((combat, excluded_attacker, excluded_target)) =
+                        resolve_same_attack_target_anchor(state, source_context, trigger_event)
+                    else {
+                        return false;
+                    };
+                    let co_attacker_count = combat
+                        .attackers
+                        .iter()
+                        .filter(|a| {
+                            a.object_id != excluded_attacker
+                                && a.attack_target == excluded_target
+                                && filter.as_ref().is_none_or(|f| {
+                                    matches_target_filter(state, a.object_id, f, &filter_context)
+                                })
+                        })
+                        .count();
+                    co_attacker_count >= *minimum as usize
                 }
-                .unwrap_or(ObjectId(0));
-                let filter_context = source_context.map_or_else(FilterContext::neutral, |source| {
-                    FilterContext::from_trigger_source_with_controller(source, controller)
-                });
-                let co_attacker_count = combat
-                    .attackers
-                    .iter()
-                    .filter(|a| {
-                        a.object_id != excluded_attacker
-                            && state
-                                .objects
-                                .get(&a.object_id)
-                                .is_some_and(|obj| obj.controller == controller)
-                            && filter.as_ref().is_none_or(|f| {
-                                matches_target_filter(state, a.object_id, f, &filter_context)
-                            })
-                    })
-                    .count();
-                co_attacker_count >= *minimum as usize
-            })
+            }
         }
         // CR 508.1a + CR 508.1b + CR 603.4: Compare the scoped declaration count.
         TriggerCondition::AttackersDeclaredCount {
@@ -24981,6 +25649,10 @@ fn condition_is_attack_event_only(
     condition: &TriggerCondition,
 ) -> bool {
     match condition {
+        // CR 506.5 + CR 506.6 + CR 603.4: Both global "attacks alone" (`Any`)
+        // and "attacks a player alone" (`SameAttackTarget`) are attack-declaration
+        // event qualifiers (not intervening-if clauses) and are stripped before
+        // stack placement so combat mutations before resolution never cancel them.
         TriggerCondition::MinCoAttackers { .. } => matches!(trigger.mode, TriggerMode::Attacks),
         TriggerCondition::Not { condition } => {
             matches!(condition.as_ref(), TriggerCondition::MinCoAttackers { .. })
@@ -25358,6 +26030,25 @@ fn record_trigger_fired(
         Some(&definition_ref),
         event,
     );
+}
+
+/// CR 607.2a: Bind the reader to the occurrence of the characteristic
+/// ability that is matching, including its incarnation and copiable set.
+pub(super) fn linked_play_reader(
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> Option<super::game_object::LinkedAbilitySource> {
+    use crate::types::ability::AbilityProvenance;
+
+    let definition_ref = definition_ref?;
+    match definition_ref.occurrence.provenance()? {
+        AbilityProvenance::Characteristic(characteristic_set) => {
+            Some(super::game_object::LinkedAbilitySource {
+                creator: definition_ref.source,
+                characteristic_set,
+            })
+        }
+        AbilityProvenance::Granted => None,
+    }
 }
 
 /// CR 201.5a + CR 603.2 + CR 603.4: the source context a trigger definition is
@@ -29439,6 +30130,7 @@ pub mod tests {
         TriggerCondition::MinCoAttackers {
             minimum: 1,
             filter: None,
+            scope: CoAttackerScope::Any,
         }
     }
 
@@ -29583,6 +30275,281 @@ pub mod tests {
         assert_eq!(
             stack_condition_for_trigger(&non_attacks, &negated),
             Some(negated)
+        );
+    }
+
+    #[test]
+    fn stack_condition_strips_same_attack_target_min_co_attackers_only_for_attacks() {
+        let attacks = make_trigger(TriggerMode::Attacks);
+        let non_attacks = make_trigger(TriggerMode::SpellCast);
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(condition.clone()),
+        };
+
+        // CR 506.6 + CR 603.4: "attacks a player alone" is an attack-declaration
+        // qualifier, never an intervening-if recheck on resolution.
+        assert_eq!(stack_condition_for_trigger(&attacks, &condition), None);
+        assert_eq!(stack_condition_for_trigger(&attacks, &negated), None);
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &condition),
+            Some(condition.clone())
+        );
+        assert_eq!(
+            stack_condition_for_trigger(&non_attacks, &negated),
+            Some(negated)
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 805.10b: `CoAttackerScope::SameAttackTarget`
+    /// compares full `AttackTarget` equality (player vs planeswalker vs battle,
+    /// never collapsing via `defending_player`) and counts co-attackers
+    /// regardless of controller (2HG combined attack declarations and
+    /// opponent-controlled observers).
+    #[test]
+    fn min_co_attackers_same_attack_target_distinguishes_targets_and_multi_controller_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let (mut state, p0_observer) = monarch_setup();
+        let p0_attacker = make_creature(&mut state, PlayerId(0), "P0 Attacker", 2, 2);
+        let p2_attacker = make_creature(&mut state, PlayerId(2), "P2 Teammate Attacker", 2, 2);
+        let p0_other = make_creature(&mut state, PlayerId(0), "P0 Second Attacker", 2, 2);
+        let p1_observer = make_creature(&mut state, PlayerId(1), "P1 Observer", 2, 2);
+        let p1_pw = ObjectId(9001);
+        let p1_battle = ObjectId(9002);
+
+        let condition = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let event_p0_on_p1 = GameEvent::AttackersDeclared {
+            attacker_ids: vec![p0_attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(p0_attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+
+        // 2HG CR 805.10b: P0's creature and P2's creature both attack P1 ->
+        // co-attacker exists regardless of differing controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6 + CR 805.10b: a co-attacker controlled by P2 attacking the same player P1 must count"
+        );
+
+        // Opponent-controlled observer (P1) watching P0's two creatures both
+        // attack P1 -> co-attacker still counts even though observer's controller
+        // differs from both attackers' controllers.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(1),
+                Some(p1_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: opponent-controlled observer must count P0's co-attacker attacking P1"
+        );
+
+        // Distinct AttackTargets with the SAME defending_player (P1's planeswalker
+        // and P1's battle) and another player (P2) must NOT count as co-attackers
+        // of P0's attacker attacking Player(P1).
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Planeswalker(p1_pw), PlayerId(1)),
+                AttackerInfo::new(p2_attacker, AttackTarget::Battle(p1_battle), PlayerId(1)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: attackers targeting P1's planeswalker or battle must not count as co-attackers of Player(P1)"
+        );
+
+        // Distinct player target (P2) also does not count.
+        state.combat = Some(CombatState {
+            attackers: vec![
+                AttackerInfo::new(p0_attacker, AttackTarget::Player(PlayerId(1)), PlayerId(1)),
+                AttackerInfo::new(p0_other, AttackTarget::Player(PlayerId(2)), PlayerId(2)),
+            ],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &condition,
+                PlayerId(0),
+                Some(p0_observer),
+                Some(&event_p0_on_p1),
+            ),
+            "CR 506.6: an attacker targeting P2 must not count as a co-attacker of Player(P1)"
+        );
+    }
+
+    /// CR 506.6 + CR 508.1b + CR 603.4: an unresolvable same-attack-target
+    /// anchor (missing `state.combat` OR missing `AttackTarget` for the excluded
+    /// attacker) is UNANSWERABLE — it must return `false` in BOTH bare and
+    /// `TriggerCondition::Not` polarities.
+    ///
+    /// Revert-failing: removing `TriggerConditionAnchor::SameAttackTargetCoAttacker`
+    /// causes `Not(MinCoAttackers { scope: SameAttackTarget })` below to invert
+    /// the leaf's `false` into `true` and fail open.
+    #[test]
+    fn unresolvable_same_attack_target_anchor_is_false_in_both_polarities_cr_506_6() {
+        use crate::game::combat::{AttackTarget, AttackerInfo, CombatState};
+
+        let mut state = setup();
+        let observer = make_creature(&mut state, PlayerId(0), "Observer", 2, 2);
+        let attacker = make_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let co_attacker = make_creature(&mut state, PlayerId(0), "Co-Attacker", 2, 2);
+
+        let bare = TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        };
+        let negated = TriggerCondition::Not {
+            condition: Box::new(bare.clone()),
+        };
+        let event_with_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: vec![(attacker, AttackTarget::Player(PlayerId(1)))],
+            declaration_records: Vec::new(),
+        };
+        let event_without_target = GameEvent::AttackersDeclared {
+            attacker_ids: vec![attacker],
+            defending_player: PlayerId(1),
+            attacks: Vec::new(),
+            declaration_records: Vec::new(),
+        };
+
+        // Case 1: `state.combat` is None -> unanswerable in BOTH polarities.
+        state.combat = None;
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target)
+            ),
+            "bare SameAttackTarget must be false when state.combat is None"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when state.combat is None"
+        );
+
+        // Case 2: `state.combat` is Some, but excluded attacker's target is
+        // absent from both `event.attacks` and `combat.attackers` -> unanswerable
+        // in BOTH polarities.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &bare,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "bare SameAttackTarget must be false when excluded attacker target is missing"
+        );
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_without_target),
+            ),
+            "NEGATED SameAttackTarget must also be false when excluded attacker target is missing"
+        );
+
+        // Paired positive reach-guard: once active combat AND the excluded
+        // attacker's target are present, `Not(MinCoAttackers)` answers `true`
+        // when solo and `false` when a co-attacker attacks the same player.
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::new(
+                attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            )],
+            ..CombatState::default()
+        });
+        assert!(
+            check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: solo attacker with resolvable anchor must satisfy Not(SameAttackTarget)"
+        );
+        state
+            .combat
+            .as_mut()
+            .unwrap()
+            .attackers
+            .push(AttackerInfo::new(
+                co_attacker,
+                AttackTarget::Player(PlayerId(1)),
+                PlayerId(1),
+            ));
+        assert!(
+            !check_trigger_condition(
+                &state,
+                &negated,
+                PlayerId(0),
+                Some(observer),
+                Some(&event_with_target),
+            ),
+            "reach-guard: second attacker on same player P1 must falsify Not(SameAttackTarget)"
         );
     }
 
@@ -30096,6 +31063,7 @@ pub mod tests {
             filter: Some(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::PowerGTSource]),
             )),
+            scope: CoAttackerScope::Any,
         };
         let event = GameEvent::AttackersDeclared {
             attacker_ids: vec![matched_attacker],
@@ -30445,9 +31413,13 @@ pub mod tests {
                 declaration_records: Vec::new(),
             };
             process_triggers(&mut state, &[singleton_event]);
-            let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-                .expect("target selection setup must succeed")
-                .expect("Tolsimir trigger must request its target");
+            let mut selection_events = Vec::new();
+            let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+                &mut state,
+                &mut selection_events,
+            )
+            .expect("target selection setup must succeed")
+            .expect("Tolsimir trigger must request its target");
             let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
                 panic!("expected trigger target selection, got {waiting:?}");
             };
@@ -32010,6 +32982,7 @@ pub mod tests {
         });
 
         let prior_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Sorcery],
             supertypes: Vec::new(),
@@ -32027,6 +33000,7 @@ pub mod tests {
             prepared_copy_source: None,
         };
         let current_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: Vec::new(),
@@ -32060,6 +33034,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -33561,6 +34536,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -33617,6 +34593,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -33673,6 +34650,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34241,9 +35219,13 @@ pub mod tests {
             )],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let mut selection_events = Vec::new();
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = &waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -34432,12 +35414,14 @@ pub mod tests {
             provenance: None,
         };
 
+        let mut dispatch_events = Vec::new();
         dispatch_collected_triggers(
             runner.state_mut(),
             vec![
                 PendingTriggerContext::single(desert_pending),
                 PendingTriggerContext::single(draw_pending),
             ],
+            &mut dispatch_events,
         );
 
         assert_eq!(
@@ -35057,6 +36041,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -35186,6 +36171,7 @@ pub mod tests {
                 object_id: land,
                 player_id: player,
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -35476,6 +36462,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -38443,6 +39430,104 @@ pub mod tests {
         );
     }
 
+    // Infrastructure duration watcher matching Death Frenzy's printed
+    // "Whenever a creature dies this turn, you gain 1 life." No parser claim.
+    fn handoff_fixture() -> (
+        GameState,
+        ObjectId,
+        ObjectId,
+        LogicalZoneChangeGroup,
+        Vec<GameEvent>,
+    ) {
+        let mut state = setup();
+        let controller = PlayerId(0);
+        let source = create_object(
+            &mut state,
+            CardId(0x0603_2C02),
+            controller,
+            "Death Frenzy duration watcher".into(),
+            Zone::Battlefield,
+        );
+        state.delayed_triggers.push(DelayedTrigger::new(
+            DelayedTriggerCondition::WhenDies {
+                filter: TargetFilter::Any,
+            },
+            Box::new(ResolvedAbility::new(
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+                vec![],
+                source,
+                controller,
+            )),
+            controller,
+            source,
+            false,
+        ));
+        let a = make_creature(&mut state, controller, "Grizzly Bears", 2, 2);
+        let b = make_creature(&mut state, controller, "Runeclaw Bear", 2, 2);
+        let mut group = allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[a, b], Zone::Graveyard),
+        );
+        let mut events = vec![];
+        crate::game::zones::move_to_zone(&mut state, a, Zone::Graveyard, &mut events);
+        crate::game::zones::move_to_zone(&mut state, b, Zone::Graveyard, &mut events);
+        group.append_delivery_events(&events).unwrap();
+        (state, a, b, group, events)
+    }
+
+    /// CR 603.2c + CR 603.7b: offer only previously unclaimed occurrences.
+    #[test]
+    fn all_collectors_handoff_skips_a_claimed_departure_and_fires_the_fresh_one() {
+        let (mut state, a, b, group, events) = handoff_fixture();
+        let index = events
+            .iter()
+            .position(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == a))
+            .unwrap();
+        state
+            .consumed_before_priority_trigger_events
+            .push(ConsumedTriggerEventOccurrence {
+                event: events[index].clone(),
+                occurrence: trigger_event_occurrence(&events, index),
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            });
+        mark_logical_zone_events_consumed_before_priority_for(
+            &mut state,
+            &group,
+            &events,
+            EntryOccurrenceCollector::Owner,
+            ConsumedTriggerEventScope::AllCollectors,
+            DelayedDepartureHandoff::AllWatchers,
+        );
+        assert_eq!(state.deferred_triggers.len(), 1);
+        let context = &state.deferred_triggers[0];
+        let event = context
+            .pending
+            .trigger_event
+            .as_ref()
+            .or_else(|| context.trigger_events.first())
+            .unwrap();
+        assert!(matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == b));
+    }
+
+    /// CR 603.7b: the shared seam does not collect an unpinned duration watcher.
+    #[test]
+    fn shared_all_collectors_handoff_does_not_fire_an_unpinned_watcher() {
+        let (mut state, _, _, group, events) = handoff_fixture();
+        mark_logical_zone_events_consumed_before_priority_for(
+            &mut state,
+            &group,
+            &events,
+            EntryOccurrenceCollector::Owner,
+            ConsumedTriggerEventScope::AllCollectors,
+            DelayedDepartureHandoff::PinnedOnly,
+        );
+        assert!(state.deferred_triggers.is_empty());
+        assert_eq!(state.delayed_triggers.len(), 1);
+    }
+
     #[test]
     fn consumed_trigger_event_occurrence_defaults_scope_for_historical_json() {
         let occurrence = ConsumedTriggerEventOccurrence {
@@ -39601,14 +40686,9 @@ pub mod tests {
         );
     }
 
-    /// Builds and dispatches a "choose one — deal 3 to target creature; or deal
-    /// 3 to target creature" modal trigger from `source`, returning the live
-    /// dispatch disposition.
-    fn dispatch_two_mode_creature_target_modal(
-        state: &mut GameState,
-        source: ObjectId,
-        controller: PlayerId,
-    ) -> TriggerDispatchDisposition {
+    /// Builds a "choose one — deal 3 to target creature; or deal
+    /// 3 to target creature" modal trigger from `source`.
+    fn two_mode_creature_target_trigger(source: ObjectId, controller: PlayerId) -> PendingTrigger {
         let mode = || {
             AbilityDefinition::new(
                 AbilityKind::Database,
@@ -39622,7 +40702,7 @@ pub mod tests {
                 },
             )
         };
-        let pending = PendingTrigger {
+        PendingTrigger {
             source_id: source,
             controller,
             condition: None,
@@ -39645,6 +40725,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -39658,16 +40739,12 @@ pub mod tests {
             subject_match_count: None,
             die_result: None,
             provenance: None,
-        };
-        let context = PendingTriggerContext::single(pending);
-        let mut events_out = Vec::new();
-        dispatch_pending_trigger_context(state, context, &mut events_out)
+        }
     }
 
     /// CR 603.3c: a required modal trigger whose every mode needs a target and
     /// none is available on an empty board is dropped at dispatch
-    /// (`DroppedNoLegalMode`) — the live contract the AI payoff preflight
-    /// (`execute_targets_satisfiable`) mirrors.
+    /// as a required-target removal. The AI payoff preflight also treats it as nonactionable.
     #[test]
     fn modal_trigger_all_target_required_modes_no_targets_is_dropped() {
         let mut state = GameState::new_two_player(42);
@@ -39679,9 +40756,16 @@ pub mod tests {
             "Modal Engine".to_string(),
             Zone::Battlefield,
         );
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
+        );
         assert!(
-            matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
+            matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+            ),
             "all-target-required modal with no legal target must drop, got {disposition:?}"
         );
     }
@@ -39701,11 +40785,292 @@ pub mod tests {
             Zone::Battlefield,
         );
         let _creature = make_creature(&mut state, PlayerId(1), "Bear", 2, 2);
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
-        assert!(
-            !matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
-            "a legal target makes a mode choosable — must not drop, got {disposition:?}"
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
         );
+        assert!(
+            matches!(disposition, TriggerDispatchDisposition::Paused),
+            "a legal target makes a mode choosable, so the trigger waits for its mode, got {disposition:?}"
+        );
+    }
+
+    /// CR 603.3c-d: choosing zero and lacking a binding for X are different
+    /// from a proven absence of required targets. The latter two invariants
+    /// vary the existing two-mode fixture at the ordinary placement dispatcher.
+    #[test]
+    fn optional_and_indeterminate_modal_drops_have_no_target_receipt() {
+        for (minimum, unresolved_modes) in [(0, 0), (1, 1), (1, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            pending.modal.as_mut().unwrap().min_choices = minimum;
+            for mode in pending.mode_abilities.iter_mut().take(unresolved_modes) {
+                mode.multi_target = Some(crate::types::ability::MultiTargetSpec::up_to(
+                    QuantityExpr::Ref {
+                        qty: crate::types::ability::QuantityRef::Variable { name: "X".into() },
+                    },
+                ));
+                let ability =
+                    super::super::ability_utils::build_resolved_from_def(mode, source, player);
+                assert!(
+                    super::super::ability_utils::build_trigger_target_slots(&state, &ability)
+                        .is_err()
+                );
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            assert!(matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalMode
+            ));
+            assert!(state.pending_trigger_entry.is_none());
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::StackResolved { .. } | GameEvent::StackPushed { .. }
+            )));
+        }
+    }
+
+    /// CR 700.2f: Vindictive Lich allows one or more opponent-targeted modes,
+    /// each targeting a different player. The stricter two-mode minimum here
+    /// exercises combined absence at placement; the printed duel cap is one.
+    #[test]
+    fn modal_placement_distinguishes_combined_target_absence_from_exhausted_history() {
+        use crate::types::ability::ModalSelectionConstraint;
+        for (players, history) in [(2, false), (3, false), (3, true)] {
+            let mut state =
+                GameState::new(crate::types::format::FormatConfig::commander(), players, 42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            let pin = pending.modal_history_source(&state);
+            let modal = pending.modal.as_mut().unwrap();
+            modal.min_choices = 2;
+            modal.max_choices = 2;
+            modal.mode_count = 3;
+            modal.constraints = vec![
+                ModalSelectionConstraint::DifferentTargetPlayers,
+                ModalSelectionConstraint::NoRepeatThisGame,
+            ];
+            pending.mode_abilities = vec![
+                AbilityDefinition::new(
+                    AbilityKind::Database,
+                    Effect::LoseLife {
+                        amount: QuantityExpr::Fixed { value: 5 },
+                        target: Some(TargetFilter::Typed(
+                            TypedFilter::default().controller(ControllerRef::Opponent)
+                        ))
+                    }
+                );
+                3
+            ];
+            if history {
+                for index in 0..3 {
+                    state.modal_modes_chosen_this_game.insert((pin, index));
+                }
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { outcome, .. } => Some(*outcome),
+                    _ => None,
+                })
+                .collect();
+            if players == 2 {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                ));
+                assert_eq!(
+                    reports,
+                    [crate::types::events::StackResolutionOutcome::NoLegalTarget]
+                );
+            } else if history {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalMode
+                ));
+                assert!(reports.is_empty());
+            } else {
+                assert!(disposition.paused());
+                let offer = super::super::engine::begin_pending_trigger_target_selection(
+                    &mut state,
+                    &mut events,
+                )
+                .unwrap()
+                .expect("the pushed trigger must offer its legal modes");
+                assert!(
+                    matches!(offer, WaitingFor::AbilityModeChoice { modal, unavailable_modes, .. } if modal.max_choices == 2 && unavailable_modes.is_empty())
+                );
+                assert!(reports.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn modal_trigger_keeps_its_occurrence_for_filtering_and_the_outer_cap_window() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::ModalSelectionConstraint;
+        // Internal context invariant: the per-mode filter sees the triggering
+        // player, while the existing constrained-cap evaluator sees its caller.
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let mut pending = two_mode_creature_target_trigger(source, P0);
+        let mut state = scenario.build().state().clone();
+        pending.trigger_event = Some(GameEvent::CrimeCommitted { player_id: P0 });
+        let modal = pending.modal.as_mut().unwrap();
+        modal.max_choices = 2;
+        modal
+            .constraints
+            .push(ModalSelectionConstraint::DifferentTargetPlayers);
+        pending.mode_abilities[1] = AbilityDefinition::new(
+            AbilityKind::Database,
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::TriggeringPlayer),
+                ),
+                cant_regenerate: false,
+            },
+        );
+        for (outer, expected_cap) in [(P0, 2), (P1, 1)] {
+            let event = GameEvent::CrimeCommitted { player_id: outer };
+            state.current_trigger_event = Some(event.clone());
+            state.current_trigger_events = vec![event.clone()];
+            let (offer, disabled) = super::super::ability_utils::prepare_trigger_modal(
+                &mut state,
+                &pending,
+                &[],
+                pending.modal.as_ref().unwrap(),
+            )
+            .unwrap_or_else(|_| panic!("at least the first creature target is legal"));
+            assert_eq!(offer.max_choices, expected_cap);
+            assert!(
+                disabled.is_empty(),
+                "both modes were individually legal for P0"
+            );
+            assert_eq!(state.current_trigger_event, Some(event.clone()));
+            assert_eq!(state.current_trigger_events, vec![event]);
+        }
+    }
+
+    // Revalidation is an internal placement boundary, not a priority window.
+    #[test]
+    fn modal_trigger_revalidation_only_reports_an_entry_it_actually_pops() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        let source = scenario.add_creature_to_hand_from_oracle(
+            P0, "Damage Control Crew", 3, 3,
+            "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."
+        ).id();
+        let artifact = scenario
+            .add_artifact_from_oracle(P1, "Darksteel Relic", "Indestructible")
+            .id();
+        let mut state = scenario.build().state().clone();
+        let mut input = Vec::new();
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+        let mut output = Vec::new();
+        process_triggers_observing(&mut state, &input, None, &mut output);
+        let entry = state
+            .pending_trigger_entry
+            .expect("legal Impound pushed this modal trigger");
+        assert!(output
+            .iter()
+            .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
+        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // construction without a failed-target decision. Neither owns that receipt.
+        for departing in [Some(P0), Some(PlayerId(2)), None] {
+            let mut cleanup = state.clone();
+            let mut suffix = Vec::new();
+            if let Some(seat) = departing {
+                let _ = crate::game::elimination::concede(&mut cleanup, seat, &mut suffix);
+            } else {
+                let end = ResolvedAbility::new(Effect::EndTheTurn, vec![], ObjectId(99_999), P1);
+                crate::game::effects::end_the_turn::resolve(&mut cleanup, &end, &mut suffix)
+                    .unwrap();
+            }
+            if departing == Some(PlayerId(2)) {
+                assert_eq!(
+                    cleanup.pending_trigger_entry,
+                    Some(entry),
+                    "unaffected trigger remains"
+                );
+            } else {
+                assert!(cleanup.pending_trigger_entry.is_none());
+                assert!(
+                    super::super::engine::remove_mid_construction_pending_trigger(&mut cleanup)
+                        .is_none()
+                );
+            }
+            assert!(!suffix.iter().any(|event| matches!(event,
+                GameEvent::StackResolved { object_id, .. } if *object_id == entry)));
+        }
+        move_to_zone(&mut state, artifact, Zone::Exile, &mut Vec::new());
+        for mismatched in [false, true] {
+            let mut state = state.clone();
+            if mismatched {
+                // A different construction cursor has no authority over this top.
+                state.pending_trigger_entry = Some(ObjectId(state.next_object_id));
+            }
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                assert!(
+                    super::super::engine::begin_pending_trigger_target_selection(
+                        &mut state,
+                        &mut events
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+            assert!(state.pending_trigger_entry.is_none());
+            assert_eq!(
+                state.stack.back().map(|e| e.id),
+                mismatched.then_some(entry)
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+                    _ => None,
+                })
+                .collect();
+            if mismatched {
+                assert!(reports.is_empty());
+            } else {
+                assert_eq!(
+                    reports,
+                    [(
+                        entry,
+                        crate::types::events::StackResolutionOutcome::NoLegalTarget
+                    )]
+                );
+            }
+        }
     }
 
     /// CR 603.3c + CR 603.3d: a random-modal trigger whose construction fails
@@ -39752,6 +41117,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -39784,6 +41150,9 @@ pub mod tests {
             &mut events_out,
         );
 
+        assert!(!events_out
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
         // Reach guard: the entry was pushed before construction failed.
         assert!(
             events_out
@@ -40167,9 +41536,13 @@ pub mod tests {
                 Vec::new(),
             )],
         );
-        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin target selection")
-            .expect("any-number trigger must prompt when targets exist");
+        let mut selection_events = Vec::new();
+        let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin target selection")
+        .expect("any-number trigger must prompt when targets exist");
         state.waiting_for = waiting_for;
 
         let result = crate::game::engine::apply(
@@ -40244,9 +41617,13 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         let result = crate::game::engine::apply(
@@ -40384,9 +41761,13 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin trigger target selection")
-            .expect("target selection required");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin trigger target selection")
+        .expect("target selection required");
         state.waiting_for = wf;
 
         // Slot order is effect-first then sub_ability: [dmg0, dmg1, tap].
@@ -40791,9 +42172,13 @@ pub mod tests {
             }],
         );
 
-        let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("target selection should build")
-            .expect("trigger should require target selection");
+        let mut selection_events = Vec::new();
+        let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("target selection should build")
+        .expect("trigger should require target selection");
         let WaitingFor::TriggerTargetSelection { target_slots, .. } = waiting else {
             panic!("expected trigger target selection, got {waiting:?}");
         };
@@ -40986,9 +42371,13 @@ pub mod tests {
         process_triggers(&mut state, &events);
 
         // Advance pending trigger → TriggerTargetSelection.
-        let wf = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-            .expect("begin selection")
-            .expect("selection needed");
+        let mut selection_events = Vec::new();
+        let wf = crate::game::engine::begin_pending_trigger_target_selection(
+            &mut state,
+            &mut selection_events,
+        )
+        .expect("begin selection")
+        .expect("selection needed");
         state.waiting_for = wf;
 
         // Three ChooseTarget actions, one per slot.
@@ -41696,6 +43085,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -41713,6 +43103,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Creature],
                     supertypes: vec![],
@@ -41739,6 +43130,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -48233,6 +49625,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // 2 mana spent: 2 > 3 false, 2 > 4 false — trigger does NOT fire.
@@ -48337,6 +49730,7 @@ pub mod tests {
             cast_mana_value: Some(4),
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         assert!(
@@ -48408,6 +49802,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         state
@@ -48469,12 +49864,14 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Case A: first qualifying spell — record has exactly one X-cost cast.
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Sorcery],
                 supertypes: vec![],
@@ -48501,6 +49898,7 @@ pub mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -48528,6 +49926,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48545,6 +49944,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48575,6 +49975,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48592,6 +49993,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -48620,6 +50022,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48637,6 +50040,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -48654,6 +50058,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -48682,6 +50087,7 @@ pub mod tests {
     fn nth_spell_you_trigger_matches_source_controller_spell_only() {
         fn spell_record() -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -48750,6 +50156,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
         assert!(
@@ -48777,6 +50184,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51450,6 +52858,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51498,6 +52907,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51563,6 +52973,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51609,6 +53020,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51694,6 +53106,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51753,6 +53166,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51796,6 +53210,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51837,6 +53252,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -51920,6 +53336,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52014,6 +53431,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52100,6 +53518,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -54191,7 +55610,7 @@ pub mod tests {
             player: PlayerId(1),
             repeat: None,
             cost: unless_cost,
-            pending_effect: Box::new(pending_effect),
+            pending_effect: Box::new(pending_effect.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -54560,6 +55979,111 @@ pub mod tests {
         );
     }
 
+    /// CR 117.3c: a protocol prompt the settlement pass substituted for the
+    /// `Priority` it was about to hand out (the finite pre-cast shortcut offer,
+    /// a miracle reveal, a paradigm remaining-offer window) is terminal for the
+    /// settlement: the durable recipient must be consumed, not left installed
+    /// across the answering action. Named narrowing (CR 117.3c): the owed seat
+    /// is dropped here; the answer resumes the prompt's own player.
+    #[test]
+    fn construction_finisher_consumes_the_recipient_at_a_priority_window_intercept() {
+        for produced in [
+            WaitingFor::PrecastCopyShortcutOffer {
+                proposer: PlayerId(1),
+                epoch: 7,
+                route_count: 1,
+            },
+            WaitingFor::MiracleReveal {
+                player: PlayerId(1),
+                object_id: ObjectId(1),
+                cost: crate::types::mana::ManaCost::zero(),
+            },
+            WaitingFor::CastOffer {
+                player: PlayerId(1),
+                kind: crate::types::game_state::CastOfferKind::Paradigm { offers: Vec::new() },
+            },
+        ] {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(
+                returned, produced,
+                "the priority-window prompt is surfaced unchanged"
+            );
+            assert!(
+                state
+                    .pending_trigger_construction_priority_recipient
+                    .is_none(),
+                "no durable recipient may outlive the settlement at {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the settlement pass placed its batch before the intercept"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 603.3b: the inline order-prompt carry installs the
+    /// announcer only when the stashed resume is that announcer's own
+    /// `Priority`; a mid-payment resume or another player's seat installs
+    /// nothing, and reinstalling the same player is idempotent.
+    #[test]
+    fn order_prompt_carry_installs_only_the_announcers_priority() {
+        let own_seat = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(
+            &mut state,
+            Some(PlayerId(1)),
+            &WaitingFor::ManaPayment {
+                player: PlayerId(1),
+                convoke_mode: None,
+            },
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        retain_announcement_recipient_across_order_prompt(&mut state, None, &own_seat);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        let mut state = setup();
+        preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+        retain_announcement_recipient_across_order_prompt(&mut state, Some(PlayerId(1)), &own_seat);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1)),
+            "reinstalling the same player is idempotent"
+        );
+    }
+
     /// Round-20 closure map, "Exact preserve/finish contract" clause 1: with no
     /// recipient installed, the finisher returns `produced` byte-for-byte and
     /// performs no drain.
@@ -54619,6 +56143,239 @@ pub mod tests {
                 "an intermediate prompt does not drain the tail"
             );
         }
+    }
+
+    /// One instance of every pause the settlement pass itself can open, in the
+    /// census order of `is_settlement_pass_prompt`.
+    fn settlement_pass_prompts() -> Vec<WaitingFor> {
+        vec![
+            WaitingFor::CommanderZoneChoice {
+                player: PlayerId(1),
+                commander_id: ObjectId(1),
+                current_zone: Zone::Graveyard,
+            },
+            WaitingFor::ChooseLegend {
+                player: PlayerId(1),
+                legend_name: "Legend".to_string(),
+                candidates: vec![ObjectId(1), ObjectId(2)],
+            },
+            WaitingFor::BattleProtectorChoice {
+                player: PlayerId(1),
+                battle_id: ObjectId(1),
+                candidates: vec![PlayerId(0), PlayerId(2)],
+            },
+            WaitingFor::ReplacementChoice {
+                player: PlayerId(1),
+                candidate_count: 2,
+                candidates: Vec::new(),
+                kind: Default::default(),
+                last_applied_decides: false,
+                remember_identity: None,
+            },
+        ]
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 903.9a + CR 616.1: the settlement's
+    /// own state-based-action or replacement pause is the settlement
+    /// continuing, so the finisher surfaces it unchanged and RETAINS the owed
+    /// seat for the answering action's settlement (it is not the priority the
+    /// seat is owed).
+    #[test]
+    fn construction_finisher_retains_the_owed_seat_across_every_settlement_pause() {
+        for produced in settlement_pass_prompts() {
+            let mut state = drain_policy_fixture(false);
+            state.trigger_construction_finisher_ran_this_action = false;
+            preserve_trigger_construction_priority_recipient(&mut state, PlayerId(1));
+            let mut events = Vec::new();
+            let returned =
+                finish_trigger_construction_action(&mut state, &mut events, produced.clone());
+            assert_eq!(returned, produced, "the pause is surfaced unchanged");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(1)),
+                "the owed seat survives {produced:?}"
+            );
+            assert_eq!(
+                state.deferred_triggers.len(),
+                2,
+                "the parked batch is not drained behind a pause"
+            );
+        }
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3 + CR 800.4a: a departure settles the
+    /// seat it left behind only when the pause is gone. A `Priority` receives
+    /// the re-pointed seat; every live pause of the settlement (and the
+    /// `GameOver` wait) is left untouched; any other wait just loses the
+    /// carrier.
+    #[test]
+    fn finish_departed_settlement_seat_settles_only_a_lost_pause() {
+        let fixture = |waiting_for: WaitingFor| {
+            let mut state = GameState::new(
+                crate::types::format::FormatConfig::free_for_all(),
+                3,
+                0x5A20,
+            );
+            state.waiting_for = waiting_for;
+            state.pending_trigger_construction_priority_recipient = Some(PlayerId(2));
+            state
+        };
+
+        // (i) the pause is gone: the re-pointed seat receives priority.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) every live pause keeps its prompt and its seat.
+        for waiting_for in settlement_pass_prompts()
+            .into_iter()
+            .chain(approved_construction_prompts())
+        {
+            let mut state = fixture(waiting_for.clone());
+            finish_departed_settlement_seat(&mut state);
+            assert_eq!(state.waiting_for, waiting_for, "the live pause survives");
+            assert_eq!(
+                state.pending_trigger_construction_priority_recipient,
+                Some(PlayerId(2)),
+                "the owed seat survives {waiting_for:?}"
+            );
+        }
+
+        // (iii) a finished game is left to the terminal retire.
+        let mut state = fixture(WaitingFor::GameOver { winner: None });
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(2))
+        );
+
+        // (iv) another wait loses the carrier but is never rewritten.
+        let other = WaitingFor::MiracleReveal {
+            player: PlayerId(1),
+            object_id: ObjectId(1),
+            cost: crate::types::mana::ManaCost::zero(),
+        };
+        let mut state = fixture(other.clone());
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(state.waiting_for, other);
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // No carrier: nothing changes.
+        let mut state = fixture(WaitingFor::Priority {
+            player: PlayerId(0),
+        });
+        state.pending_trigger_construction_priority_recipient = None;
+        finish_departed_settlement_seat(&mut state);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+    }
+
+    /// CR 117.3c + CR 117.5: the answer to a settlement pause hands the owed
+    /// seat back — with no batch behind the pause, and with a targetless
+    /// parked observer that the answer's pass places first.
+    #[test]
+    fn settlement_answer_hands_the_owed_seat_back() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        // (i) no batch, no growth.
+        let mut state = setup();
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+
+        // (ii) a targetless parked observer is placed, then the seat is handed back.
+        let mut state = setup();
+        let parked = make_draw_pending_trigger(&mut state, "Watcher A", PlayerId(0));
+        state.deferred_triggers = vec![parked];
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert_eq!(
+            returned,
+            WaitingFor::Priority {
+                player: PlayerId(1)
+            }
+        );
+        assert!(state.deferred_triggers.is_empty(), "the batch was placed");
+        assert_eq!(state.stack.len(), 1, "the observer was placed on the stack");
+        assert!(state
+            .pending_trigger_construction_priority_recipient
+            .is_none());
+    }
+
+    /// CR 117.3c + CR 603.3b: when the answer's batch opens a construction
+    /// prompt, the seat is retained across it for that prompt's own finisher.
+    #[test]
+    fn settlement_answer_retains_the_seat_across_the_prompt_its_batch_opens() {
+        use crate::game::engine_priority::run_post_action_pipeline_after_settlement_answer;
+
+        let mut state = drain_policy_fixture(false);
+        let default_wf = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.waiting_for = default_wf.clone();
+        let mut events = Vec::new();
+        let returned = run_post_action_pipeline_after_settlement_answer(
+            &mut state,
+            &mut events,
+            &default_wf,
+            false,
+            false,
+            PlayerId(1),
+        )
+        .expect("the answer's pass settles");
+        assert!(
+            matches!(returned, WaitingFor::OrderTriggers { .. }),
+            "the parked same-controller batch raises its ordering prompt: {returned:?}"
+        );
+        assert_eq!(
+            state.pending_trigger_construction_priority_recipient,
+            Some(PlayerId(1))
+        );
     }
 
     /// Clause 3: a `Priority` produced by a successful announcement, a dangling
@@ -54736,9 +56493,13 @@ pub mod tests {
     }
 
     /// Round-20 audit class (b), "Finisher branch: carrier live, non-`Priority`,
-    /// non-approved wait." The six approved prompts are the closed census of
-    /// what the seven seams can produce, so anything else means a seam was added
-    /// below dispatch. Do not coerce, do not consume, do not invent a recipient.
+    /// non-approved wait." The approved waits are the six construction prompts,
+    /// the three priority-intercept prompts, and the settlement pass's own
+    /// state-based-action/replacement pauses (`is_settlement_pass_prompt`).
+    /// `GameOver` is none of them: production retires the recipient with the
+    /// finished game's trigger scaffolding (`retire_finished_game_triggers`), so
+    /// a `GameOver` reaching a live recipient means a seam was added below
+    /// dispatch. Do not coerce, do not consume, do not invent a recipient.
     #[test]
     #[should_panic(expected = "outside the closed")]
     fn construction_finisher_rejects_a_wait_outside_the_closed_census() {
@@ -60990,6 +62751,65 @@ pub mod tests {
         );
     }
 
+    /// CR 603.6a + CR 603.10a: the arriving Warden could see the Giant only
+    /// after entry. Konrad looks back at the graveyard for all three returns.
+    #[test]
+    fn migrated_entry_prefix_is_excluded_from_both_completed_observations() {
+        use crate::game::{
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        let db = crate::test_support::shared_card_db();
+        for historical in [false, true] {
+            let mut scenario = GameScenario::new();
+            let konrad = scenario.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+            let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, db);
+            let warden = scenario.add_real_card(P0, "Soul Warden", Zone::Graveyard, db);
+            let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+            let mut state = scenario.state;
+            let mut group = allocate_logical_zone_change_group(
+                &mut state,
+                &ZoneChangeAnnouncement::all(&[giant, warden, bears], Zone::Battlefield),
+            );
+            let mut prefix = Vec::new();
+            crate::game::zones::move_to_zone(&mut state, giant, Zone::Battlefield, &mut prefix);
+            append_and_collect_logical_zone_trigger_segment(&mut state, &mut group, &prefix)
+                .unwrap();
+            assert_eq!(group.all_origin_occurrences.len(), 1);
+            assert!(state.deferred_triggers.is_empty());
+            let mut wire = serde_json::to_value(group).unwrap();
+            if historical {
+                wire.as_object_mut()
+                    .unwrap()
+                    .remove("first_unobserved_entry_ordinal");
+            }
+            let mut group = serde_json::from_value(wire).unwrap();
+            let mut suffix = Vec::new();
+            for id in [warden, bears] {
+                crate::game::zones::move_to_zone(&mut state, id, Zone::Battlefield, &mut suffix);
+            }
+            complete_logical_zone_trigger_collection(&mut state, &mut group, &mut suffix).unwrap();
+            for (source, subjects) in [(konrad, vec![warden, bears]), (warden, vec![bears])] {
+                let mut expected = subjects;
+                if !historical {
+                    expected.push(giant);
+                }
+                let mut actual: Vec<_> = state
+                    .deferred_triggers
+                    .iter()
+                    .filter(|c| c.pending.source_id == source)
+                    .map(|c| match &c.pending.trigger_event {
+                        Some(GameEvent::ZoneChanged { object_id, .. }) => *object_id,
+                        other => panic!("unexpected trigger event {other:?}"),
+                    })
+                    .collect();
+                expected.sort();
+                actual.sort();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
     // PRODUCER-BLOCKED (P04-1d lead adjudication): no production ZoneChange replacement can yield ApplyResult::Prevented today; the production-carrier prevented-member row activates when a zone-change prevention producer ships. Settlement classification is covered by the direct-group tests below.
     #[test]
     fn logical_zone_completion_owns_exact_moved_prevented_and_remained_outcomes() {
@@ -65924,6 +67744,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Attacking: the copy trigger lands on the stack.
@@ -66663,6 +68484,102 @@ pub mod tests {
         );
     }
 
+    /// A resolving ability carrier with one newer ability on the stack (the
+    /// half-built entry of a modal trigger), so the join predicate holds, and two
+    /// Fresh queued contexts: `earlier` (triggered earlier in the resolution) and
+    /// `observer` (what the mode-choice park queued).
+    fn carrier_with_first_ability() -> (GameState, PendingTriggerContext, PendingTriggerContext) {
+        let mut state = setup();
+        let carrier = activated_ability_entry(&mut state);
+        state.resolving_stack_entry = Some(carrier);
+        let half_built = activated_ability_entry(&mut state);
+        state.stack.push_back(half_built);
+        assert!(
+            ability_resolution_is_placing_its_first_ability(&state),
+            "reach: an ability's resolution is placing its first ability"
+        );
+        let earlier = auto_inert_gate_context(&state, false);
+        let observer = auto_inert_gate_context(&state, false);
+        assert_eq!(earlier.placement_process, TriggerPlacementProcess::Fresh);
+        assert_eq!(observer.placement_process, TriggerPlacementProcess::Fresh);
+        (state, earlier, observer)
+    }
+
+    fn queued_processes(state: &GameState) -> Vec<TriggerPlacementProcess> {
+        state
+            .deferred_triggers
+            .iter()
+            .map(|context| context.placement_process)
+            .collect()
+    }
+
+    /// CR 603.3b: the finisher span joins what is queued to the process under
+    /// way; the resumed span (observers already matched at the mode choice) must
+    /// not, or it would mark the observer queued at the mode choice as a member.
+    #[test]
+    fn finisher_span_join_marks_the_observer_underway_and_resumed_span_does_not() {
+        use TriggerPlacementProcess::{Fresh, UnderWay};
+        let (mut state, earlier, observer) = carrier_with_first_ability();
+        state.deferred_triggers = vec![earlier, observer];
+        queue_construction_span(&mut state, &[], 0, ConstructionSpanOwner::Finisher);
+        assert_eq!(queued_processes(&state), vec![UnderWay, UnderWay]);
+
+        let (mut state, earlier, observer) = carrier_with_first_ability();
+        state.deferred_triggers = vec![earlier, observer];
+        queue_resumed_construction_span(&mut state, &[], 0);
+        assert_eq!(queued_processes(&state), vec![Fresh, Fresh]);
+    }
+
+    /// CR 603.3b: the mode-choice park
+    /// joins the contexts queued earlier in the resolution for both span owners;
+    /// the observer queued afterwards stays Fresh through the join-free resumed
+    /// finisher span.
+    #[test]
+    fn mode_choice_park_joins_earlier_contexts_for_both_owners_and_leaves_the_observer_fresh() {
+        use TriggerPlacementProcess::{Fresh, UnderWay};
+        for owner in [
+            ConstructionSpanOwner::Finisher,
+            ConstructionSpanOwner::EnclosingWindow,
+        ] {
+            let (mut state, earlier, observer) = carrier_with_first_ability();
+            state.deferred_triggers = vec![earlier];
+            queue_mode_choice_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![UnderWay], "{owner:?}");
+            state.deferred_triggers.push(observer);
+            queue_resumed_construction_span(&mut state, &[], 0);
+            assert_eq!(queued_processes(&state), vec![UnderWay, Fresh], "{owner:?}");
+        }
+    }
+
+    /// CR 603.3b + CR 608.2n: while a spell is resolving, no span function joins;
+    /// the join is scoped to an ability's resolution.
+    #[test]
+    fn mode_choice_park_does_not_join_when_a_spell_is_resolving() {
+        use TriggerPlacementProcess::Fresh;
+        let mut state = setup();
+        install_resolving_sorcery_carrier(&mut state);
+        let above = activated_ability_entry(&mut state);
+        state.stack.push_back(above);
+        assert!(
+            !ability_resolution_is_placing_its_first_ability(&state),
+            "reach: a spell carrier is not an ability's resolution"
+        );
+        let context = auto_inert_gate_context(&state, false);
+        assert_eq!(context.placement_process, Fresh);
+        for owner in [
+            ConstructionSpanOwner::Finisher,
+            ConstructionSpanOwner::EnclosingWindow,
+        ] {
+            state.deferred_triggers = vec![context.clone()];
+            queue_mode_choice_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![Fresh], "park {owner:?}");
+            queue_construction_span(&mut state, &[], 0, owner);
+            assert_eq!(queued_processes(&state), vec![Fresh], "span {owner:?}");
+        }
+        queue_resumed_construction_span(&mut state, &[], 0);
+        assert_eq!(queued_processes(&state), vec![Fresh], "resumed");
+    }
+
     /// CR 603.3b: the restore step reads the predicate only for a save flagged
     /// as written before the placement-process mark existed, and consumes the
     /// flag either way.
@@ -66801,6 +68718,79 @@ pub mod tests {
             "reach-guard: Player remains compatible with itself"
         );
     }
+    #[test]
+    fn ordered_placement_removal_reaches_the_answer_buffer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        for (name, power, toughness, oracle) in [
+            ("Manic Vandal", 2, 2, "When this creature enters, destroy target artifact."),
+            ("Damage Control Crew", 3, 3, "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."),
+        ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let kavu = s
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Flametongue Kavu",
+                4,
+                2,
+                "When this creature enters, it deals 4 damage to target creature.",
+            )
+            .id();
+        let removed_source = s.add_creature_to_hand_from_oracle(P0, name, power, toughness, oracle).id();
+        let angel = s.add_creature(P1, "Serra Angel", 4, 4).id();
+        let mut r = s.build();
+        let mut input = Vec::new();
+        for entrant in [kavu, removed_source] {
+            move_to_zone(r.state_mut(), entrant, Zone::Battlefield, &mut input);
+        }
+        let mut output = Vec::new();
+        process_triggers_observing(r.state_mut(), &input, None, &mut output);
+        let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for else {
+            panic!(
+                "both real ETBs must reach ordering: {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(triggers.len(), 2);
+        assert!(!output
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+        let answer = r
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+        let removed: Vec<_> = answer
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+                } => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed.len(), 1);
+        assert_ne!(removed[0], removed_source);
+        assert!(matches!(
+            answer.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        assert_eq!(r.state().stack.back().unwrap().source_id, kavu);
+        let entry = r.state().stack.back().unwrap().id;
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(angel)),
+        })
+        .unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        let done = r.act(GameAction::PassPriority).unwrap();
+        assert!(done.events.iter().any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 4, .. } if *source_id == kavu && *id == angel)));
+        assert_eq!(done.events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+        assert!(!done.events.iter().any(|event| matches!(event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == removed[0])));
+        }
+    }
 }
 
 /// Regression tests for the foundational trigger double-fire defect
@@ -66903,6 +68893,7 @@ mod pending_trigger_pin_reassignment_tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 }),
                 description: None,
                 source_name: String::new(),

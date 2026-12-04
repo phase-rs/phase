@@ -28,12 +28,15 @@ use engine::game::preview::{
     preview_action_with_rejection, preview_auto_payment_sources_with_rejection,
 };
 use engine::game::takeback::{
-    RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome, TakebackResolution,
-    TakebackVote,
+    admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
+    TakebackResolution, TakebackVote,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
-use engine::game::deck_validation::{draft_set_concessions_for, evaluate_deck_format_gate};
+use engine::game::deck_validation::{
+    draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
+    validate_supplied_horde_seat_supplementary_decks,
+};
 use engine::game::visibility::HandDisclosure;
 use engine::game::CardDbRehydrationFinalization;
 use engine::game::{
@@ -43,10 +46,9 @@ use engine::game::{
     is_card_commander_eligible_for_format as engine_is_card_commander_eligible_for_format,
     is_commander_eligible, load_and_hydrate_decks, max_deck_copies,
     rehydrate_game_from_card_db_with_finalization, resolve_deck_list,
-    signature_spell_selection_policy, start_game, start_game_with_starting_player,
-    validate_name_deck_for_format_full, BracketEstimate, BracketEstimateRequest,
-    CommanderDeckComposition, CommanderInferenceRow, DeckCompatibilityRequest, DeckList,
-    PlayerDeckList, ReplayPlayer,
+    signature_spell_selection_policy, start_game, start_game_with_starting_player, BracketEstimate,
+    BracketEstimateRequest, CommanderDeckComposition, CommanderInferenceRow,
+    DeckCompatibilityRequest, DeckList, PlayerDeckList, ReplayPlayer,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
 use engine::types::card_printing::{
@@ -2613,31 +2615,27 @@ fn validate_deck_list_seats(
     match_type: Option<MatchType>,
     player_count: usize,
 ) -> Option<Vec<String>> {
-    // Horde seats run the engine-supplied challenge library, never a
-    // player-built deck: the local path submits an empty seat for them, which
-    // must not face the survivor deck-shape check (an empty submission is
-    // only exempt for non-`PlayerBuilt` supplies, and Horde is `PlayerBuilt`
-    // for its survivors). Skip the designated Horde seats; every survivor
-    // seat is still validated. Empty for non-Horde formats — a no-op there.
+    // Horde seats receive the engine-supplied challenge library and only
+    // check submitted supplementary decks. Survivors use the regular format gate.
     let horde_seats = format_config.horde_designated_seats();
     for (seat_idx, (seat, deck)) in labelled_seats(deck_list).enumerate() {
-        if horde_seats.contains(&PlayerId(seat_idx as u8)) {
-            continue;
-        }
-        if let Err(reasons) = validate_name_deck_for_format_full(
-            db,
-            &deck.main_deck,
-            &deck.sideboard,
-            &deck.commander,
-            &deck.companion,
-            &deck.planar_deck,
-            &deck.scheme_deck,
-            &deck.signature_spell,
-            &deck_list.draft_set_codes,
-            format_config,
-            match_type,
-            player_count,
-        ) {
+        let validation = if horde_seats.contains(&PlayerId(seat_idx as u8)) {
+            validate_supplied_horde_seat_supplementary_decks(
+                &deck.attraction_deck,
+                &deck.contraption_deck,
+                &deck.sticker_sheets,
+            )
+        } else {
+            validate_player_deck_for_format(
+                db,
+                deck.clone(),
+                &deck_list.draft_set_codes,
+                format_config,
+                match_type,
+                player_count,
+            )
+        };
+        if let Err(reasons) = validation {
             return Some(
                 reasons
                     .into_iter()
@@ -4899,6 +4897,48 @@ fn restore_local_game_state(
     Ok(())
 }
 
+/// What an undo did to the installed game. A refusal is an answer, not an
+/// error: the client keeps the work it has in flight.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum UndoOutcome {
+    /// The checkpoint replaced the installed game, as [`restore_game_state`] does.
+    Restored,
+    /// The installed game has ended and was left as it is, its replay recording included.
+    GameEnded,
+}
+
+/// Undo: put a checkpoint back over the installed game, unless that game has
+/// ended. Admission is the engine's `admit_rewind`, the rule
+/// `TakebackLedger::request` shares. It reads the game this call would
+/// replace, in the same call, so an action that ends the game cannot land
+/// between the check and the restore, whatever board the client is still
+/// presenting.
+///
+/// Import, recovery and the debug panel's deliberate restore use
+/// [`restore_game_state`], which admits any game.
+#[wasm_bindgen]
+pub fn undo_to_checkpoint(json_str: &str) -> Result<JsValue, JsValue> {
+    undo_to_checkpoint_inner(json_str)
+        .map(|outcome| to_js(&outcome))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// The natively-callable body of [`undo_to_checkpoint`], split for the reason
+/// given on `restore_game_state_inner`.
+fn undo_to_checkpoint_inner(json_str: &str) -> Result<UndoOutcome, String> {
+    // The engine's rewind admission (`admit_rewind`, CR 104.1) reads the game
+    // this call would replace, in the same call as the restore. A worker
+    // holding no game has no game that ended; the restore installs one.
+    match with_installed_state(admit_rewind).unwrap_or(Ok(())) {
+        Ok(()) => {
+            restore_game_state_inner(json_str)?;
+            Ok(UndoOutcome::Restored)
+        }
+        Err(RewindRefusal::GameEnded) => Ok(UndoOutcome::GameEnded),
+    }
+}
+
 /// Explicitly drive any persisted stack automation after a successful restore.
 ///
 /// [`restore_game_state`] deliberately remains an undo/decode boundary: it
@@ -5235,6 +5275,96 @@ mod restored_card_db_requirements_tests {
                 decoded_revision
             );
         }
+        clear_game_state();
+    }
+
+    /// Records a replay for `state` and installs it, as `initialize_game` does.
+    fn install_recorded_game(state: GameState) {
+        let header = ReplayHeader {
+            format_config: state.format_config.clone(),
+            match_config: state.match_config,
+            player_count: state.players.len() as u8,
+            first_player: Some(state.active_player.0),
+            seed: state.rng_seed,
+            deck_data: None,
+        };
+        REPLAY_LOG.with(|cell| cell.set(Some(ReplayLog::new(header))));
+        GAME_STATE.with(|cell| cell.set(Some(state)));
+    }
+
+    #[test]
+    fn undo_leaves_an_ended_game_and_its_replay_alone() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let checkpoint = serde_json::to_string(&GameState::new_two_player(17)).unwrap();
+        let mut ended = GameState::new_two_player(17);
+        ended.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        ended.state_revision = 41;
+        install_recorded_game(ended);
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::GameEnded)
+        );
+        assert_eq!(
+            with_state(|state| (state.waiting_for.clone(), state.state_revision)).unwrap(),
+            (
+                WaitingFor::GameOver {
+                    winner: Some(PlayerId(0))
+                },
+                41
+            )
+        );
+        assert!(has_replay_recording(), "the ended game's replay survives");
+        clear_game_state();
+        REPLAY_LOG.with(|cell| cell.set(None));
+    }
+
+    #[test]
+    fn undo_restores_the_checkpoint_of_a_game_in_progress() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.turn_number = 4;
+        live.state_revision = 41;
+        install_recorded_game(live);
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(
+            with_state(|state| (state.turn_number, state.state_revision)).unwrap(),
+            (3, 42)
+        );
+        assert!(
+            !has_replay_recording(),
+            "the rewound game's replay no longer matches it"
+        );
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_installs_its_checkpoint_when_no_game_is_installed() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(with_state(|state| state.turn_number).unwrap(), 3);
         clear_game_state();
     }
 
@@ -13884,6 +14014,7 @@ mod engine_claim_guard_tests {
 mod deck_list_seat_validation_tests {
     use super::*;
     use engine::database::CardDatabase;
+    use engine::game::deck_loading::momir_fixed_deck_names;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType, Supertype};
     use engine::types::custom_format::CustomFormatId;
@@ -14027,6 +14158,23 @@ mod deck_list_seat_validation_tests {
         );
     }
 
+    #[test]
+    fn supplementary_gate_labels_the_registered_seat() {
+        let db = test_db();
+        let mut seats = three_seat_list(&["CMM"]);
+        seats.player.sticker_sheets = vec!["Notorious Sliver War".into()];
+        seats.ai_decks[0].sticker_sheets = vec!["Playable Delusionary Hydra".into(); 3];
+        let rules = FormatConfig::commander_draft();
+        assert_eq!(validate_deck_list_seats(&db, &seats, &rules, None, 4), None);
+        seats.ai_decks[0].sticker_sheets[1] = "Unknown sheet".into();
+        assert_eq!(
+            validate_deck_list_seats(&db, &seats, &rules, None, 4),
+            Some(vec![
+                "AI player 2 deck: Sticker sheets: unknown sheet Unknown sheet".into()
+            ])
+        );
+    }
+
     fn plains_seat(n: usize) -> PlayerDeckList {
         PlayerDeckList {
             main_deck: n_plains(n),
@@ -14136,6 +14284,58 @@ mod deck_list_seat_validation_tests {
     }
 
     #[test]
+    fn horde_initializer_rejects_each_supplementary_registration_on_the_supplied_seat() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        clear_game_state();
+        let mut format = FormatConfig::horde(ChallengeDeck::SauronHorde.default_ruleset());
+        format.archenemy_player = Some(PlayerId(1));
+        let survivor = PlayerDeckList {
+            main_deck: n_plains(99),
+            commander: vec!["Isamaru, Hound of Konda".into()],
+            ..Default::default()
+        };
+        let initialize = |opponent| {
+            initialize_game_inner(
+                Some(Ok(two_seat_list(survivor.clone(), opponent))),
+                42,
+                Some(Ok(serde_json::to_value(&format).unwrap())),
+                MatchConfig::default(),
+                2,
+                Some(0),
+                None,
+                InitSessionKind::Local,
+            )
+        };
+        for opponent in [
+            PlayerDeckList {
+                attraction_deck: vec!["Clown Extruder".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                contraption_deck: vec!["Hard Hat Area".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            },
+        ] {
+            let error = initialize(opponent).expect_err("supplied Horde seat rejects registration");
+            let reason = error["reasons"][0].as_str().unwrap();
+            assert!(
+                reason.starts_with("AI opponent deck: Horde challenge seats"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+        }
+        initialize(PlayerDeckList::default()).expect("empty Horde seat gets its supplied library");
+        assert!(with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap());
+        clear_game_state();
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
+    }
+
+    #[test]
     fn momir_admits_empty_seats_and_validates_a_submitted_deck() {
         let db = test_db();
         let momir = FormatConfig::momir();
@@ -14156,6 +14356,52 @@ mod deck_list_seat_validation_tests {
             refused[0].starts_with("Player deck: Momir's Madness"),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn fixed_deck_initializers_reject_supplementary_submissions_and_start_empty_seats() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        for (format, main_deck) in [
+            (FormatConfig::dandan(), n_plains(80)),
+            (FormatConfig::momir(), momir_fixed_deck_names()),
+        ] {
+            clear_game_state();
+            let initialize = |player| {
+                initialize_game_inner(
+                    Some(Ok(two_seat_list(player, PlayerDeckList::default()))),
+                    42,
+                    Some(Ok(serde_json::to_value(&format).unwrap())),
+                    MatchConfig::default(),
+                    2,
+                    Some(0),
+                    None,
+                    InitSessionKind::Local,
+                )
+            };
+            initialize(PlayerDeckList::default())
+                .expect("empty seats start with their supplied library");
+            assert!(
+                with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap()
+            );
+            clear_game_state();
+            let error = initialize(PlayerDeckList {
+                main_deck,
+                attraction_deck: vec!["Clown Extruder".into()],
+                contraption_deck: vec!["Hard Hat Area".into()],
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            })
+            .expect_err("supplementary submissions are rejected before game installation");
+            assert!(error["reasons"].as_array().unwrap().iter().any(|reason| {
+                reason.as_str().is_some_and(|text| {
+                    text.starts_with("Player deck:")
+                        && text.contains("does not use Attraction decks, Contraption decks, or sticker sheets")
+                })
+            }), "{error}");
+            assert!(!game_state_present());
+        }
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
     }
 
     #[test]

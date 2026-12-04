@@ -26,6 +26,8 @@ import type {
 import { buildObjectMap } from "./gameObjectFactory.ts";
 
 type PriorityWaitingFor = Extract<WaitingFor, { type: "Priority" }>;
+type GameOverWaitingFor = Extract<WaitingFor, { type: "GameOver" }>;
+type DeclareAttackersWaitingFor = Extract<WaitingFor, { type: "DeclareAttackers" }>;
 type ManaPaymentWaitingFor = Extract<WaitingFor, { type: "ManaPayment" }>;
 type TargetSelectionWaitingFor = Extract<WaitingFor, { type: "TargetSelection" }>;
 type TriggerTargetSelectionWaitingFor = Extract<
@@ -205,6 +207,27 @@ export const buildPriorityWaitingFor = (
 ): PriorityWaitingFor => {
   return priorityWaitingForFactory.withData(overrides.data ?? {}).build();
 };
+
+/** `GameOver` has no prompting player; `winner: null` is a draw. */
+export class GameOverWaitingForFactory extends WaitingForFactory<GameOverWaitingFor> {
+  withWinner(winner: PlayerId | null) {
+    return this.withData({ winner });
+  }
+}
+
+export const gameOverWaitingForFactory = GameOverWaitingForFactory.define((): GameOverWaitingFor => ({
+  type: "GameOver",
+  data: { winner: 0 },
+}));
+
+export class DeclareAttackersWaitingForFactory extends PlayerWaitingForFactory<DeclareAttackersWaitingFor> {}
+
+export const declareAttackersWaitingForFactory = DeclareAttackersWaitingForFactory.define(
+  (): DeclareAttackersWaitingFor => ({
+    type: "DeclareAttackers",
+    data: { player: 0, valid_attacker_ids: [] },
+  }),
+);
 
 export class ManaPaymentWaitingForFactory extends PlayerWaitingForFactory<ManaPaymentWaitingFor> {}
 
@@ -888,8 +911,16 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(priorityWaitingForFactory.forPlayer(player).build());
   }
 
+  gameOver(winner: PlayerId | null = 0) {
+    return this.variant(gameOverWaitingForFactory.withWinner(winner).build());
+  }
+
   manaPayment(player: PlayerId = 0) {
     return this.variant(manaPaymentWaitingForFactory.forPlayer(player).build());
+  }
+
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.variant(declareAttackersWaitingForFactory.withData(data).build());
   }
 
   resolutionOptionalPayment(
@@ -1227,8 +1258,16 @@ export class GameStateFactory extends Factory<GameState> {
     return this.waitingFor(waitingForFactory.priority(player).build());
   }
 
+  gameOver(winner: PlayerId | null = 0) {
+    return this.waitingFor(waitingForFactory.gameOver(winner).build());
+  }
+
   manaPayment(player: PlayerId = 0) {
     return this.waitingFor(waitingForFactory.manaPayment(player).build());
+  }
+
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.declareAttackers(data).build());
   }
 
   resolutionOptionalPayment(

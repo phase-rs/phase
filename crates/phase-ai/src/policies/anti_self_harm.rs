@@ -2275,6 +2275,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: legal_targets,
+                repair: None,
             },
         };
         let decision = AiDecisionContext {
@@ -4552,12 +4553,19 @@ mod tests {
                     Some("anti_self_harm_wrong_player_target")
                 );
             }
+            // CR 115.1 + CR 601.2c: slot 0 is already announced, so a flat list
+            // is rejected at the one-slot-at-a-time gate before the target count
+            // is ever checked. The fresh-prompt count rejection for the same
+            // incomplete list is covered by
+            // `exact_unavailable_cases_keep_legacy_player_verdicts_for_both_action_forms`.
             let error = engine::game::apply_as_current(&mut state.clone(), bulk)
-                .expect_err("one bulk target cannot satisfy two required target slots");
-            assert!(
-                matches!(error, engine::game::EngineError::InvalidAction(ref message)
-                    if message == "Expected between 2 and 2 targets, got 1"),
-                "the real reducer must reject an incomplete bulk declaration: {error:?}"
+                .expect_err("bulk input cannot answer an in-progress announcement");
+            let engine::game::EngineError::InvalidAction(message) = error else {
+                panic!("the real reducer must reject the bulk declaration as an invalid action");
+            };
+            assert_eq!(
+                message, "An in-progress target announcement must be answered one slot at a time",
+                "the real reducer must reject bulk input while an earlier slot is answered"
             );
         }
     }

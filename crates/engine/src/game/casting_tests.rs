@@ -4991,6 +4991,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
     state.spells_cast_this_turn_by_player.insert(
         player,
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -5818,11 +5819,16 @@ fn mana_spend_trigger_shares_creature_type_with_commander() {
 #[test]
 fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
     let mut state = setup_game_at_main_phase();
+    // Synthetic, deliberately fictional names: the Orb stands in for any source
+    // whose mana carries a spend trigger and the spell for any Dragon creature
+    // spell; neither is the printed card (the printed Orb taps for the mana
+    // itself, and the printed Whelp has flying and an activated ability). The
+    // unit seeds the spend-trigger mana directly.
     let orb = create_object(
         &mut state,
         CardId(300),
         PlayerId(0),
-        "Lapis Orb of Dragonkind".to_string(),
+        "Synthetic Spend-Trigger Source".to_string(),
         Zone::Battlefield,
     );
     state
@@ -5837,7 +5843,7 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
         &mut state,
         CardId(301),
         PlayerId(0),
-        "Dragon Whelp".to_string(),
+        "Synthetic Dragon Spell".to_string(),
         Zone::Hand,
     );
     {
@@ -5883,12 +5889,22 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
             expiry: None,
         });
 
-    let mut events = Vec::new();
-    let waiting_for =
-        handle_cast_spell(&mut state, PlayerId(0), dragon_id, CardId(301), &mut events)
-            .expect("Dragon spell should cast with Orb mana");
+    // CR 601.2i + CR 603.3b: drive the production cast action. The spell is
+    // announced and its mana-spend trigger fires during payment, but placement
+    // belongs to the action's settlement pass (state-based actions, then the
+    // trigger batch) — the completion function itself no longer places it.
+    let result = apply_as_current(
+        &mut state,
+        GameAction::CastSpell {
+            object_id: dragon_id,
+            card_id: CardId(301),
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("Dragon spell should cast with Orb mana");
 
-    assert!(matches!(waiting_for, WaitingFor::Priority { .. }));
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.stack.len(), 2);
     assert_eq!(state.stack.front().unwrap().source_id, dragon_id);
     let trigger_entry = state.stack.back().unwrap();
@@ -5898,14 +5914,16 @@ fn mana_spend_trigger_cast_pipeline_places_trigger_after_spell_is_cast() {
     ));
     assert_eq!(trigger_entry.source_id, orb);
 
-    let spell_cast_pos = events
-            .iter()
-            .position(|event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == dragon_id))
-            .expect("casting pipeline must emit SpellCast");
-    let trigger_push_pos = events
-            .iter()
-            .position(|event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == trigger_entry.id))
-            .expect("trigger must be pushed after cast completion");
+    let spell_cast_pos = result
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == dragon_id))
+        .expect("casting pipeline must emit SpellCast");
+    let trigger_push_pos = result
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::StackPushed { object_id } if *object_id == trigger_entry.id))
+        .expect("trigger must be pushed after cast completion");
     assert!(
         trigger_push_pos > spell_cast_pos,
         "mana-spend trigger must not be pushed before the spell is cast"
@@ -13143,6 +13161,7 @@ fn self_cost_reduction_applies_from_graveyard() {
         PlayerId(0),
         crate::im::Vector::from(vec![
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Shock".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -13160,6 +13179,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 prepared_copy_source: None,
             },
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Opt".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -21482,6 +21502,7 @@ fn graveyard_cast_this_way_enters_with_type_grant_rider() {
                     subtype: "Vampire".to_string(),
                 }],
                 cast_filter: None,
+                duration: None,
             },
         },
         vec![],
@@ -21930,6 +21951,7 @@ fn exact_permission_does_not_inherit_sibling_permanent_modification() {
                     enters_with_modifications: crate::types::ability::PendingEntersModifications {
                         modifications: enters_with_modifications,
                         cast_filter: None,
+                        duration: None,
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
@@ -22028,6 +22050,7 @@ fn resolution_cast_request_mods_apply_exactly_once() {
                 enters_with_modifications: crate::types::ability::PendingEntersModifications {
                     modifications: mods,
                     cast_filter: None,
+                    duration: None,
                 },
                 cost: ResolutionCastCost::Free,
             },
@@ -22163,6 +22186,7 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
                     enters_with_modifications: crate::types::ability::PendingEntersModifications {
                         modifications: vec![ContinuousModification::AddKeyword { keyword }],
                         cast_filter: None,
+                        duration: None,
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
@@ -26340,8 +26364,15 @@ fn modal_escalate_pays_tap_creature_cost_for_extra_mode() {
     let mut events = Vec::new();
     state.waiting_for =
         handle_cast_spell(&mut state, PlayerId(0), obj_id, CardId(50), &mut events).unwrap();
-    state.waiting_for =
-        handle_select_modes(&mut state, PlayerId(0), vec![1, 2], &mut events).unwrap();
+    // CR 601.2b: the mode choice goes through the action boundary, which
+    // owns the announcement's trigger carrier (the faced dilemma, CR 603.2).
+    crate::game::engine::apply_as_current(
+        &mut state,
+        GameAction::SelectModes {
+            indices: vec![1, 2],
+        },
+    )
+    .unwrap();
 
     match &state.waiting_for {
         WaitingFor::PayCost {
@@ -27262,8 +27293,15 @@ fn modal_x_target_legality_chooses_x_before_targets() {
     let mut events = Vec::new();
     state.waiting_for =
         handle_cast_spell(&mut state, PlayerId(0), spell_id, CardId(61), &mut events).unwrap();
-    state.waiting_for =
-        handle_select_modes(&mut state, PlayerId(0), vec![0, 1], &mut events).unwrap();
+    // CR 601.2b: the mode choice goes through the action boundary, which
+    // owns the announcement's trigger carrier (the faced dilemma, CR 603.2).
+    crate::game::engine::apply_as_current(
+        &mut state,
+        GameAction::SelectModes {
+            indices: vec![0, 1],
+        },
+    )
+    .unwrap();
     assert!(
         matches!(state.waiting_for, WaitingFor::ChooseXValue { .. }),
         "X must be chosen before building target slots whose legality depends on X"
@@ -27460,8 +27498,15 @@ fn modal_x_target_selection_carries_per_mode_labels() {
     let mut events = Vec::new();
     state.waiting_for =
         handle_cast_spell(&mut state, PlayerId(0), spell_id, CardId(81), &mut events).unwrap();
-    state.waiting_for =
-        handle_select_modes(&mut state, PlayerId(0), vec![0, 1], &mut events).unwrap();
+    // CR 601.2b: the mode choice goes through the action boundary, which
+    // owns the announcement's trigger carrier (the faced dilemma, CR 603.2).
+    crate::game::engine::apply_as_current(
+        &mut state,
+        GameAction::SelectModes {
+            indices: vec![0, 1],
+        },
+    )
+    .unwrap();
     assert!(
         matches!(state.waiting_for, WaitingFor::ChooseXValue { .. }),
         "X must be chosen before building target slots whose legality depends on X"
@@ -32016,6 +32061,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -32137,6 +32183,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier X Spell".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![],
@@ -32218,6 +32265,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(1),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier Instant".to_string(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -43274,6 +43322,7 @@ mod top_of_library_cast_permission_runtime {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         })
         .affected(TargetFilter::Typed(TypedFilter {
             type_filters: vec![
@@ -43447,6 +43496,7 @@ mod top_of_library_cast_permission_runtime {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::OncePerTurn,
             alt_cost: None,
+            enters_modifications: Default::default(),
         })
         .affected(TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
@@ -54254,6 +54304,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         vec![SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Already Cast Legend".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![Supertype::Legendary],
@@ -56172,6 +56223,7 @@ fn resolve_graveyard_paid_grant_with_gains_rider(
                         keyword: Keyword::Haste,
                     }],
                     cast_filter,
+                    duration: None,
                 },
             },
             vec![],
@@ -62963,6 +63015,7 @@ fn activation_totals_survive_saturated_reduction_amounts() {
         minimum_mana,
     };
     let snapshot = ActivationCostSnapshot {
+        defined_x: None,
         base_cost: AbilityCost::Mana {
             cost: ManaCost::generic(5),
         },
@@ -63033,6 +63086,7 @@ fn activation_cost_visitor_finds_a_non_empty_witness_and_stops_at_its_budget() {
         P0,
         src,
         0,
+        None,
         &base,
         &independent,
         &mut unlimited,
@@ -63052,6 +63106,7 @@ fn activation_cost_visitor_finds_a_non_empty_witness_and_stops_at_its_budget() {
         P0,
         src,
         0,
+        None,
         &base,
         &independent,
         &mut tiny,
@@ -63085,6 +63140,7 @@ fn the_x_lock_passes_through_a_carrier_deferred_to_another_point() {
             Zone::Battlefield,
         );
         let snapshot = ActivationCostSnapshot {
+            defined_x: None,
             base_cost: AbilityCost::Mana {
                 cost: x_leg.clone(),
             },
@@ -63194,6 +63250,7 @@ fn an_open_lock_round_trips_its_point() {
 fn activation_cost_snapshot_round_trips_every_target_settlement_value() {
     use crate::types::casting_costs::{ActivationCostLockPoint, ManaCarrier, SettledTail};
     let base = ActivationCostSnapshot {
+        defined_x: None,
         base_cost: AbilityCost::Mana {
             cost: ManaCost::generic(3),
         },
@@ -63238,7 +63295,25 @@ fn activation_cost_snapshot_round_trips_every_target_settlement_value() {
     }
     // The defaults are omitted, so a pre-#9248 carrier is byte-identical.
     let json = serde_json::to_value(base.clone()).unwrap();
-    for absent in ["mana_carrier", "settlement_tail"] {
+    for x in [0, 2] {
+        let snapshot = ActivationCostSnapshot {
+            defined_x: Some(x),
+            ..base.clone()
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["defined_x"], x);
+        assert_eq!(
+            serde_json::from_value::<ActivationCostSnapshot>(value).unwrap(),
+            snapshot
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<ActivationCostSnapshot>(json.clone())
+            .unwrap()
+            .defined_x,
+        None
+    );
+    for absent in ["mana_carrier", "settlement_tail", "defined_x"] {
         assert!(
             json.get(absent).is_none(),
             "{absent} omitted when default: {json}"
@@ -63954,6 +64029,103 @@ fn grant_digest_covers_the_enters_tapped_rider() {
     assert_ne!(
         grant_digest(&grant(EtbTapState::Tapped)),
         grant_digest(&grant(EtbTapState::Unspecified))
+    );
+}
+
+/// CR 608.2g: the cast-during-resolution discriminator is the permission's
+/// `resolution_cleanup` marker, never carrier presence. A standing alt-cost
+/// grant (a permanent "you may cast …" permission) is a genuine priority-window
+/// cast and must not suppress the caster's owed seat.
+#[test]
+fn resolution_cast_is_in_flight_reads_only_the_cleanup_permission() {
+    use crate::types::ability::{
+        ExileGrantCostProvenance, ResolutionCastCleanup, ResolutionCastFacePolicy,
+        ResolutionCastSuccessAction, ResolutionMvRejectAction,
+    };
+    use crate::types::game_state::CastingPermissionIndex;
+    let p0 = PlayerId(0);
+    let mut state = GameState::new_two_player(42);
+    let object = create_object(
+        &mut state,
+        CardId(900),
+        p0,
+        "Test Spell".to_string(),
+        Zone::Hand,
+    );
+    let ability = ResolvedAbility::new(Effect::NoOp, vec![], object, p0);
+    let mut pending = PendingCast::new(object, CardId(900), ability, ManaCost::zero());
+    assert!(
+        !resolution_cast_is_in_flight(&state, &pending),
+        "no permission at all is a priority-window cast"
+    );
+
+    let grant = |resolution_cleanup| CastingPermission::ExileWithAltCost {
+        source_id: None,
+        cost_provenance: ExileGrantCostProvenance::Alternative,
+        cost: ManaCost::zero(),
+        cast_transformed: false,
+        constraint: None,
+        granted_to: Some(p0),
+        resolution_cleanup,
+        duration: None,
+        graveyard_replacement: None,
+        mana_spend_permission: None,
+        enters_with_counter: None,
+        enters_with_modifications: Default::default(),
+        cast_cost_modifier: None,
+        single_use_group: None,
+        alt_ability_cost: None,
+    };
+    let cleanup = ResolutionCastCleanup {
+        source_id: object,
+        offer_id: None,
+        face_policy: ResolutionCastFacePolicy::new(TargetFilter::Any, object, p0, None),
+        exiled_misses: Vec::new(),
+        reject_action: ResolutionMvRejectAction::BottomWithMisses,
+        success_action: ResolutionCastSuccessAction::BottomMisses,
+        delayed_trigger_receipts: Vec::new(),
+        indicated_action: None,
+    };
+    let standing_index = state
+        .objects
+        .get(&object)
+        .expect("object present")
+        .casting_permissions
+        .len();
+    state
+        .objects
+        .get_mut(&object)
+        .expect("object present")
+        .casting_permissions
+        .push(grant(None));
+    let resolution_index = state
+        .objects
+        .get(&object)
+        .expect("object present")
+        .casting_permissions
+        .len();
+    state
+        .objects
+        .get_mut(&object)
+        .expect("object present")
+        .casting_permissions
+        .push(grant(Some(cleanup)));
+
+    // A pre-index legacy pending walks the grants: only the cleanup one counts.
+    assert!(
+        resolution_cast_is_in_flight(&state, &pending),
+        "legacy index None finds the resolution grant for this caster"
+    );
+
+    pending.casting_permission_index = Some(CastingPermissionIndex(standing_index));
+    assert!(
+        !resolution_cast_is_in_flight(&state, &pending),
+        "an indexed standing grant is a priority-window cast"
+    );
+    pending.casting_permission_index = Some(CastingPermissionIndex(resolution_index));
+    assert!(
+        resolution_cast_is_in_flight(&state, &pending),
+        "the indexed cleanup grant is a resolution cast"
     );
 }
 

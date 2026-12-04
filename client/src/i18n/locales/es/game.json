@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Elecciones anteriores",
+    "declined": "No eligió ninguno",
+    "object": "Objeto n.º {{id}}"
+  },
   "playerLatency": {
     "host": "Anfitrión",
     "waiting": "Esperando",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Op {{seat}}",
+    "seat": "Asiento {{seat}}",
     "cardsInHand": "Cartas en la mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartida del equipo",
     "libraryLabel": "CARTAS",
     "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
     "creaturesLeft_one": "{{count}} criatura restante",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Volver al Draft",
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
-      "rematch": "Revancha"
+      "rematch": "Revancha",
+      "viewBoard": "Ver el tablero",
+      "showResults": "Ver resultados",
+      "reviewBanner": "Fin de la partida: revisando el tablero",
+      "finalBoardUnavailable": "Tablero final no disponible"
     },
     "abilityChoice": {
       "subtitleSneak": "Elige qué atacante devolver (coste de sigilo)",
@@ -1850,7 +1861,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar las copias",
-      "subtitle": "Elige el hechizo cuya copia se pone a continuación en la pila"
+      "subtitle": "Elige el hechizo o la habilidad cuya copia se pone a continuación en la pila",
+      "unknownEntry": "Hechizo o habilidad"
     },
     "memberOrder": {
       "title": "Ordena las cartas",
@@ -2242,7 +2254,7 @@
     "title": "Elegir oponente",
     "subtitle": "Elige qué oponente hace la elección.",
     "orderTitle": "Elegir siguiente jugador",
-    "orderSubtitle": "Elige para quién harás la siguiente selección.",
+    "orderSubtitle": "Elige a quién le corresponde la siguiente selección.",
     "substituteTitle": "Elegir jugador",
     "substituteSubtitle": "Elige quién hace esta elección."
   },

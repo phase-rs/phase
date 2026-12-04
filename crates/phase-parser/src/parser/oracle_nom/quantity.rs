@@ -3364,12 +3364,8 @@ fn target_player_possessive_zone_preserves_opponent_vs_player_scope() {
     );
 }
 
-/// CR 303.4m + CR 613.4c: Parse recipient-relative hand counts such as
-/// "card in its controller's hand". In layer-evaluated Aura/Equipment statics,
-/// "its" refers to the affected object ("enchanted creature"), not the Aura
-/// source controller.
-fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, QuantityRef> {
-    let (rest, _) = alt((
+fn parse_recipient_controller_possessive(input: &str) -> OracleResult<'_, &str> {
+    alt((
         tag("its controller's "),
         tag("their controller's "),
         tag("enchanted creature's controller's "),
@@ -3377,11 +3373,34 @@ fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, Quanti
         tag("that creature's controller's "),
         tag("that permanent's controller's "),
     ))
-    .parse(input)?;
+    .parse(input)
+}
+
+/// CR 303.4m + CR 613.4c: Parse recipient-relative hand counts such as
+/// "card in its controller's hand". In layer-evaluated Aura/Equipment statics,
+/// "its" refers to the affected object ("enchanted creature"), not the Aura
+/// source controller.
+fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (rest, _) = parse_recipient_controller_possessive(input)?;
     let (rest, _) = tag("hand").parse(rest)?;
     Ok((
         rest,
         QuantityRef::HandSize {
+            player: PlayerScope::RecipientController,
+        },
+    ))
+}
+
+/// CR 108.4a + CR 109.4: Read the graveyard of the object referent's controller.
+pub(crate) fn parse_recipient_controller_graveyard_count(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, _) = tag("the number of cards in ").parse(input)?;
+    let (rest, _) = parse_recipient_controller_possessive(rest)?;
+    let (rest, _) = tag("graveyard").parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::GraveyardSize {
             player: PlayerScope::RecipientController,
         },
     ))
@@ -6357,6 +6376,25 @@ pub fn parse_for_each_clause_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     )
 }
 
+/// "Dilemma you've faced this turn"
+/// (after "for each ") — the controller's faced dilemmas this turn, one per
+/// spell or ability whose modes were chosen. "This turn" is the count's own
+/// window, so it is consumed here.
+fn parse_for_each_dilemma_faced_this_turn(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::PlayerActionsThisTurn {
+            player: PlayerScope::Controller,
+            action: crate::types::event_kinds::PlayerActionKind::FaceDilemma,
+        },
+        (
+            tag("dilemma "),
+            alt((tag("you've"), tag("you have"))),
+            tag(" faced this turn"),
+        ),
+    )
+    .parse(input)
+}
+
 /// Parse "for each differently named <type>" patterns.
 /// Used for patterns like "for each differently named dungeon you've completed".
 /// CR 201.2: Distinct-by-name population count.
@@ -6847,7 +6885,11 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         parse_event_context_opponent_dealt_damage,
         parse_for_each_card_drawn_this_way,
         parse_for_each_recipient_attack_count,
-        parse_for_each_spells_before_triggering_spell,
+        // Nested to keep the outer `alt` within nom's tuple arity.
+        alt((
+            parse_for_each_spells_before_triggering_spell,
+            parse_for_each_dilemma_faced_this_turn,
+        )),
         alt((
             alt((
                 parse_for_each_one_life_changed_this_turn,

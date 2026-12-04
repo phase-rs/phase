@@ -1184,6 +1184,7 @@ fn classify_parked_cost_move_root(state: &GameState) -> PaymentContinuationState
         // no mana-ability cursor — the game picks the cards with no player
         // input — so like its counter-addition sibling it affiliates with no
         // payment-continuation root.
+        | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
         | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
         | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
         | PendingCostMoveResume::LoyaltyActivation { .. }
@@ -1479,6 +1480,7 @@ fn pending_cost_move_contains_root(
         | Some(PendingCostMoveResume::UnlessBouncePayment { .. })
         | Some(PendingCostMoveResume::CounterAdditionUnlessPayment { .. })
         // CR 701.9b: holds no pending cast, so it can contain no root.
+        | Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(..))
         | Some(PendingCostMoveResume::RandomDiscardUnlessPayment(..))
         | Some(PendingCostMoveResume::PlayerScopeUnlessSettlement(..))
         | Some(PendingCostMoveResume::LoyaltyActivation { .. })

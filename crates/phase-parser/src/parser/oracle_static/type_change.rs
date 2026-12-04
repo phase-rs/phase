@@ -1965,13 +1965,8 @@ pub(super) fn maybe_replace_card_types(
     {
         return modifications;
     }
-    let core_types: Vec<_> = modifications
-        .iter()
-        .filter_map(|modification| match modification {
-            ContinuousModification::AddType { core_type } => Some(*core_type),
-            _ => None,
-        })
-        .collect();
+    let core_types: Vec<_> =
+        super::oracle_effect::animation::added_card_types(&modifications).collect();
     if core_types.is_empty()
         || (core_types.contains(&CoreType::Artifact) && core_types.contains(&CoreType::Creature))
     {
@@ -1994,13 +1989,7 @@ pub(super) fn maybe_replace_card_types(
     {
         return modifications;
     }
-    std::iter::once(ContinuousModification::SetCardTypes { core_types })
-        .chain(
-            modifications.into_iter().filter(|modification| {
-                !matches!(modification, ContinuousModification::AddType { .. })
-            }),
-        )
-        .collect()
+    super::oracle_effect::animation::replace_added_card_types(modifications, 0)
 }
 
 /// CR 205.2 + CR 613.1d + CR 613.4b + CR 611.3a: "Each noncreature <T> [you control]

@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Escolhas anteriores",
+    "declined": "Não escolheu nenhum",
+    "object": "Objeto nº {{id}}"
+  },
   "playerLatency": {
     "host": "Anfitrião",
     "waiting": "Aguardando",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Op {{seat}}",
+    "seat": "Assento {{seat}}",
     "cardsInHand": "Cartas na mão",
     "hand": "Mão",
     "creaturesAbbr": "Crt",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartilhada da equipe",
     "libraryLabel": "CARTAS",
     "libraryTooltip": "A Horda não tem total de vida — o dano faz com que ela moa seu grimório. A Horda perde quando seus grimórios estão vazios e ela não controla criaturas (este deck: {{library}} cartas, {{creatures}} criaturas).",
     "creaturesLeft_one": "{{count}} criatura restante",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Voltar ao Draft",
       "continueRun": "Continuar Run",
       "backToLobby": "Voltar ao Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Ver o tabuleiro",
+      "showResults": "Ver resultados",
+      "reviewBanner": "Fim de jogo: revisando o tabuleiro",
+      "finalBoardUnavailable": "Tabuleiro final indisponível"
     },
     "abilityChoice": {
       "subtitleSneak": "Escolha qual atacante retornar (custo de Sneak)",
@@ -1850,7 +1861,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar as cópias",
-      "subtitle": "Escolha a mágica cuja cópia vai para a pilha em seguida"
+      "subtitle": "Escolha a mágica ou habilidade cuja cópia vai para a pilha em seguida",
+      "unknownEntry": "Mágica ou habilidade"
     },
     "memberOrder": {
       "title": "Ordene os cards",
@@ -2242,7 +2254,7 @@
     "title": "Escolher oponente",
     "subtitle": "Escolha qual oponente faz a escolha.",
     "orderTitle": "Escolher próximo jogador",
-    "orderSubtitle": "Escolha para quem fazer a próxima seleção.",
+    "orderSubtitle": "Escolha de quem será a próxima seleção.",
     "substituteTitle": "Escolher jogador",
     "substituteSubtitle": "Escolha quem faz esta escolha."
   },

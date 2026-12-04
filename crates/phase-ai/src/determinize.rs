@@ -474,6 +474,8 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,

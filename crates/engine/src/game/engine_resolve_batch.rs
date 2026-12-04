@@ -152,13 +152,7 @@ impl RestoredStackAutomationResume {
             RestoredStackAutomationResult::Noop(_) => (RestoredStackAutomationOutcome::Noop, 0),
             RestoredStackAutomationResult::Progressed(action_result) => (
                 RestoredStackAutomationOutcome::Progressed,
-                action_result
-                    .events
-                    .iter()
-                    .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-                    .count()
-                    .try_into()
-                    .unwrap_or(u32::MAX),
+                stack_resolved_count(&action_result.events),
             ),
             RestoredStackAutomationResult::ZeroResolutionRepair(_) => {
                 (RestoredStackAutomationOutcome::ZeroResolutionRepair, 0)
@@ -349,6 +343,7 @@ fn resolve_all_ready_prefix_with_inner(
         events.extend(boundary.events);
         log_entries.extend(boundary.log_entries);
         recorded_actions.append(&mut actions);
+        super::engine::emit_power_toughness_presentation(state, &proof, &mut events);
         *state = proof;
     }
 
@@ -799,7 +794,7 @@ fn materialize_one_consented_resolution(
         actor,
         player,
         GameAction::PassPriority,
-        PublicFinalizeMode::DeferredDisplay,
+        PublicFinalizeMode::RulesOnly,
         Some(1),
     ) {
         Ok(boundary) => boundary,
@@ -1110,10 +1105,13 @@ where
     PriorityCycleFastForward::Seeded
 }
 
-fn stack_resolved_count(events: &[GameEvent]) -> u32 {
+pub(super) fn stack_resolved_count(events: &[GameEvent]) -> u32 {
     events
         .iter()
-        .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
+        .filter(|event| {
+            matches!(event, GameEvent::StackResolved { outcome, .. }
+            if outcome.counts_as_resolution_attempt())
+        })
         .count() as u32
 }
 
@@ -1392,12 +1390,33 @@ mod tests {
                 matches!(
                     event,
                     GameEvent::StackResolved {
-                        object_id: ObjectId(1)
+                        object_id: ObjectId(1),
+                        ..
                     }
                 )
             }),
             "net-flat resolution must count StackResolved even when stack depth remains unchanged"
         );
+    }
+
+    #[test]
+    fn completed_attempt_count_excludes_placement_removals() {
+        use crate::types::events::StackResolutionOutcome::*;
+        let events: Vec<_> = [
+            Resolved,
+            AllTargetsIllegal,
+            InterveningIfFalse,
+            NoLegalTarget,
+            Countered,
+        ]
+        .into_iter()
+        .map(|outcome| GameEvent::StackResolved {
+            object_id: ObjectId(1),
+            outcome,
+        })
+        .collect();
+        assert_eq!(stack_resolved_count(&events), 3);
+        assert_eq!(stack_resolved_count(&events[3..]), 0);
     }
 
     #[test]

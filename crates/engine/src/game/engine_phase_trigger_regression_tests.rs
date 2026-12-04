@@ -1183,7 +1183,7 @@ fn issue_1243_end_step_may_pay_trigger_decline_places_no_counter() {
 }
 
 #[test]
-fn spell_cast_trigger_syncs_priority_to_active_player() {
+fn spell_cast_trigger_returns_priority_to_the_caster() {
     let mut state = new_game(42);
     state.turn_number = 2;
     state.phase = Phase::PreCombatMain;
@@ -1241,11 +1241,14 @@ fn spell_cast_trigger_syncs_priority_to_active_player() {
             );
     }
 
+    // Synthetic, deliberately fictional: a targetless instant standing in for
+    // "any instant P1 casts". It is not the printed Searing Spear (which has a
+    // target), so the cast announces no target prompt.
     let searing_spear = create_object(
         &mut state,
         CardId(302),
         PlayerId(1),
-        "Searing Spear".to_string(),
+        "Synthetic Targetless Instant".to_string(),
         Zone::Hand,
     );
     state
@@ -1268,25 +1271,30 @@ fn spell_cast_trigger_syncs_priority_to_active_player() {
     )
     .unwrap();
 
+    // CR 117.3c + CR 601.2i: P1 had priority when casting the instant, so the
+    // completion hands P1 priority even though P1's own targetless `SpellCast`
+    // trigger grew the stack in the settlement pass.
     assert!(matches!(
         result.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     ));
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(0)
+            player: PlayerId(1)
         }
     ));
-    assert_eq!(state.priority_player, PlayerId(0));
+    assert_eq!(state.priority_player, PlayerId(1));
 
+    // CR 117.3d: after P1 passes, the next holder in turn order is the active
+    // player P0.
     let pass_result = apply_as_current(&mut state, GameAction::PassPriority).unwrap();
     assert!(matches!(
         pass_result.waiting_for,
         WaitingFor::Priority {
-            player: PlayerId(1)
+            player: PlayerId(0)
         }
     ));
 }
@@ -1339,6 +1347,7 @@ fn setup_esper_sentinel_unless_payment(pay_mana: bool) -> GameState {
             });
         trigger.unless_pay = Some(UnlessPayModifier {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
@@ -2233,7 +2242,7 @@ fn unless_payment_decline_preserves_nested_effect_zone_choice_continuation() {
         cost: AbilityCost::PayLife {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(ability),
+        pending_effect: Box::new(ability.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2314,7 +2323,7 @@ fn static_prison_unless_pay_sacrifice_returns_exiled_permanent() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 1 },
         },
-        pending_effect: Box::new(sacrifice),
+        pending_effect: Box::new(sacrifice.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2386,7 +2395,7 @@ fn unless_pay_success_runs_if_a_player_does_sub_ability() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(primary),
+        pending_effect: Box::new(primary.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2477,7 +2486,7 @@ fn unless_pay_success_sub_ability_fires_triggers_from_events() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(primary),
+        pending_effect: Box::new(primary.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2576,15 +2585,18 @@ fn unless_pay_resolution_choice_defers_branch_triggers() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(ResolvedAbility::new(
-            Effect::Scry {
-                count: QuantityExpr::Fixed { value: 2 },
-                target: TargetFilter::Controller,
-            },
-            vec![],
-            source_id,
-            PlayerId(0),
-        )),
+        pending_effect: Box::new(
+            ResolvedAbility::new(
+                Effect::Scry {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Controller,
+                },
+                vec![],
+                source_id,
+                PlayerId(0),
+            )
+            .into(),
+        ),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2667,7 +2679,7 @@ fn unless_pay_decline_runs_primary_not_if_a_player_does_sub() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(primary),
+        pending_effect: Box::new(primary.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2713,7 +2725,7 @@ fn unless_pay_success_with_no_sub_ability_is_inert() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(primary),
+        pending_effect: Box::new(primary.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2775,7 +2787,7 @@ fn unless_pay_success_clears_stale_cost_payment_failed_flag() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(primary),
+        pending_effect: Box::new(primary.into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2810,15 +2822,18 @@ fn unless_energy_payment_deducts_energy_and_skips_effect() {
         cost: AbilityCost::PayEnergy {
             amount: QuantityExpr::Fixed { value: 2 },
         },
-        pending_effect: Box::new(ResolvedAbility::new(
-            Effect::GainLife {
-                amount: QuantityExpr::Fixed { value: 1 },
-                player: crate::types::ability::TargetFilter::Controller,
-            },
-            vec![],
-            source_id,
-            PlayerId(0),
-        )),
+        pending_effect: Box::new(
+            ResolvedAbility::new(
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: crate::types::ability::TargetFilter::Controller,
+                },
+                vec![],
+                source_id,
+                PlayerId(0),
+            )
+            .into(),
+        ),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -2882,7 +2897,7 @@ fn unless_discard_payment_filters_eligible_hand_cards() {
             selection: crate::types::ability::CardSelectionMode::Chosen,
             self_scope: crate::types::ability::DiscardSelfScope::FromHand,
         },
-        pending_effect: Box::new(draw_that_many(source_id, PlayerId(0))),
+        pending_effect: Box::new(draw_that_many(source_id, PlayerId(0)).into()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
