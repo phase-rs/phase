@@ -1,4 +1,5 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { motion, useReducedMotion, type Easing } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -459,6 +460,9 @@ export const PermanentCard = memo(function PermanentCard({
     : [];
 
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
+  // The open chooser's ring replaces the "you can act on this" glow, which is
+  // the same cyan and would hide the ring's own colour behind it.
+  const choosing = useAbilityChoiceRing(objectId, coveredIds);
   const setAttachmentFanHost = useUiStore((s) => s.setAttachmentFanHost);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -1293,7 +1297,9 @@ export const PermanentCard = memo(function PermanentCard({
         </div>
       )}
 
-      {glowClass && (
+      <AbilityChoiceRing objectId={objectId} coveredIds={coveredIds} radiusClass={highlightRadiusClass} />
+
+      {glowClass && !choosing && (
         <div
           aria-hidden
           data-card-affordance-highlight="true"

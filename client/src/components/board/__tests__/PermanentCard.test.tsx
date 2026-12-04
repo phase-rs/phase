@@ -3371,6 +3371,56 @@ describe("PermanentCard", () => {
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     });
 
+    describe("activation-confirm ring", () => {
+      const RING = "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]";
+      const ringOf = (container: HTMLElement) =>
+        container.querySelector<HTMLElement>('[data-ability-choice-ring="true"]');
+
+      it("draws the approved ring on Prodigal Pyromancer exactly while its chooser is open", () => {
+        seedPrintedActivation();
+        usePreferencesStore.setState({ confirmActivations: true });
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        expect(ringOf(container)).toBeNull();
+        // The "you can act on this" glow is the same cyan; it gives way to the ring.
+        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+
+        fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+        expect(affordanceHighlightClass(container)).toBeUndefined();
+        const ring = ringOf(container);
+        expect(ring).not.toBeNull();
+        expect(ring).toHaveClass(RING, "pointer-events-none", "absolute", "inset-0");
+        expect(ring).toHaveAttribute("aria-hidden", "true");
+        expect(container.querySelector('[data-permanent-card="1"]')).toContainElement(ring);
+
+        act(() => useUiStore.getState().setPendingAbilityChoice(null));
+        expect(ringOf(container)).toBeNull();
+        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+      });
+
+      it("keeps the ring while the chooser is peeked away and follows a replaced prompt", () => {
+        seedPrintedActivation();
+        usePreferencesStore.setState({ confirmActivations: true });
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+
+        act(() => useUiStore.getState().setAbilityChoicePeeked(true));
+        expect(ringOf(container)).not.toBeNull();
+
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 99, actions: [] }));
+        expect(ringOf(container)).toBeNull();
+        act(() => useUiStore.setState({ abilityChoicePeeked: false }));
+      });
+
+      it("rings the pile's shown card when the chooser names another member of the pile", () => {
+        seedPrintedActivation();
+        const { container } = render(<PermanentCard objectId={1} coveredIds={[1, 7, 8]} />);
+        expect(ringOf(container)).toBeNull();
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 8, actions: [] }));
+        expect(ringOf(container)).not.toBeNull();
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 9, actions: [] }));
+        expect(ringOf(container)).toBeNull();
+      });
+    });
   });
 });
 
