@@ -203,6 +203,23 @@ describe("LifeTotal", () => {
     expect(screen.getByTitle("Shared team life")).toBeInTheDocument();
   });
 
+  it("marks only the seats inside the pool when another seat has its own life", () => {
+    // CR 904.13b: the archenemy (seat 0) has its own life total; the opposing team shares one.
+    useGameStore.setState({
+      gameState: buildGameState({
+        derived: { shared_life: [{ current: 60, starting: 60, members: [1, 2, 3] }] },
+      }),
+    });
+
+    const { unmount } = render(<LifeTotal playerId={1} />);
+    expect(screen.getByTitle("Shared team life")).toBeInTheDocument();
+    unmount();
+
+    render(<LifeTotal playerId={0} />);
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(screen.queryByTitle("Shared team life")).not.toBeInTheDocument();
+  });
+
   it("leaves a seat without a shared total unmarked", () => {
     render(<LifeTotal playerId={0} />);
 
