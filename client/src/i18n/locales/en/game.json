@@ -505,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "Shared team life",
     "libraryLabel": "CARDS",
     "libraryTooltip": "The Horde has no life total — damage mills its library instead. The Horde loses when its libraries are empty and it controls no creatures (this deck: {{library}} cards, {{creatures}} creatures).",
     "creaturesLeft_one": "{{count}} creature left",
