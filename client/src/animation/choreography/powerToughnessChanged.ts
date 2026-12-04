@@ -52,7 +52,7 @@ interface Glow {
   readonly label: string;
   readonly parent: AbortSignal | undefined;
   readonly step: unknown;
-  /** Row on the card, so different readings of one step (a collapsed stack) never share a position. */
+  /** Row on the card, so numbers shown together on it never share a position. */
   readonly slot: number;
   readonly occurrences: Set<string>;
   retire(): void;
@@ -142,10 +142,10 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   const rect = stepIndex?.step === context.stepEffects
     ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
     : card.getBoundingClientRect();
-  // A card already showing a different number in this step: take the first free row below it.
+  // A card already showing a number, from this step or an earlier one: take the first free row below it.
   const taken = new Set<number>();
   for (const sibling of glows) {
-    if (sibling.card === card && sibling.step === context.stepEffects) taken.add(sibling.slot);
+    if (sibling.card === card) taken.add(sibling.slot);
   }
   let slot = 0;
   while (taken.has(slot)) slot++;
