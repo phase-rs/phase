@@ -83,10 +83,10 @@ use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
-    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_word_bounded, resolve_pronoun_target, resolve_singular_exiled_card_target,
-    starts_with_type_word, TargetSyntax,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -3064,7 +3064,7 @@ pub(super) fn parse_targeted_action_ast(
                         QuantityExpr::Fixed { value: 0 },
                     )
                 } else {
-                    let (target, _rem, syntax) = parse_target_with_syntax(target_text, ctx);
+                    let (target, _rem, syntax) = parse_return_target_with_syntax(target_text, ctx);
                     #[cfg(debug_assertions)]
                     assert_no_compound_remainder(_rem, text);
                     (target, syntax, QuantityExpr::Fixed { value: 0 })
@@ -3084,7 +3084,7 @@ pub(super) fn parse_targeted_action_ast(
                 .map(|(_, constraint)| constraint.clone())
         } else {
             if aggregate_return.is_some() {
-                target = parse_target_with_syntax(original_target_text, ctx).0;
+                target = parse_return_target_with_syntax(original_target_text, ctx).0;
             }
             None
         };

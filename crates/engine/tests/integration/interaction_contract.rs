@@ -2758,7 +2758,7 @@ fn sequential_ward_projection_submits_one_object_and_rotates_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -2829,7 +2829,7 @@ fn aggregate_ward_projects_and_submits_a_multi_object_power_witness() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2873,7 +2873,7 @@ fn aggregate_ward_threshold_zero_still_rejects_an_empty_selection() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![zero],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(0),
         trigger_event: None,
@@ -2915,7 +2915,7 @@ fn aggregate_ward_counts_negative_power_and_keeps_a_valid_positive_sibling() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![positive, negative],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2980,7 +2980,7 @@ fn aggregate_ward_does_not_publish_a_witness_larger_than_the_contract_cap() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents,
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(threshold),
         trigger_event: None,
@@ -3080,7 +3080,7 @@ fn sequential_unless_bounce_projection_submits_one_object_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::UnlessBounceChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
     };
     bind(runner.state_mut(), "bounce-sequential");

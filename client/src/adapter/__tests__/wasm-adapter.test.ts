@@ -867,6 +867,19 @@ describe("WasmAdapter", () => {
       );
     });
 
+    it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+      "preserves StackResolved outcome %s without inferring legacy success", async (outcome) => {
+        await adapter.initialize();
+        const events: GameEvent[] = [{
+          type: "StackResolved",
+          data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+        }];
+        mockWorkerClient.submitAction.mockResolvedValueOnce({ events, log_entries: [] });
+        const result = await adapter.submitAction({ type: "PassPriority" }, 0);
+        expect(result.events).toEqual(events);
+      },
+    );
+
     it("submits a zero-count debug create without loading the card database", async () => {
       await adapter.initialize();
 

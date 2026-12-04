@@ -3364,12 +3364,8 @@ fn target_player_possessive_zone_preserves_opponent_vs_player_scope() {
     );
 }
 
-/// CR 303.4m + CR 613.4c: Parse recipient-relative hand counts such as
-/// "card in its controller's hand". In layer-evaluated Aura/Equipment statics,
-/// "its" refers to the affected object ("enchanted creature"), not the Aura
-/// source controller.
-fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, QuantityRef> {
-    let (rest, _) = alt((
+fn parse_recipient_controller_possessive(input: &str) -> OracleResult<'_, &str> {
+    alt((
         tag("its controller's "),
         tag("their controller's "),
         tag("enchanted creature's controller's "),
@@ -3377,11 +3373,34 @@ fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, Quanti
         tag("that creature's controller's "),
         tag("that permanent's controller's "),
     ))
-    .parse(input)?;
+    .parse(input)
+}
+
+/// CR 303.4m + CR 613.4c: Parse recipient-relative hand counts such as
+/// "card in its controller's hand". In layer-evaluated Aura/Equipment statics,
+/// "its" refers to the affected object ("enchanted creature"), not the Aura
+/// source controller.
+fn parse_recipient_controller_hand_count(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (rest, _) = parse_recipient_controller_possessive(input)?;
     let (rest, _) = tag("hand").parse(rest)?;
     Ok((
         rest,
         QuantityRef::HandSize {
+            player: PlayerScope::RecipientController,
+        },
+    ))
+}
+
+/// CR 108.4a + CR 109.4: Read the graveyard of the object referent's controller.
+pub(crate) fn parse_recipient_controller_graveyard_count(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, _) = tag("the number of cards in ").parse(input)?;
+    let (rest, _) = parse_recipient_controller_possessive(rest)?;
+    let (rest, _) = tag("graveyard").parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::GraveyardSize {
             player: PlayerScope::RecipientController,
         },
     ))

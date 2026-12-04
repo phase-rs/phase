@@ -204,6 +204,8 @@ export function PreferencesModal({
   const setPriorityAlertTitle = usePreferencesStore((s) => s.setPriorityAlertTitle);
   const unCardActionsEnabled = usePreferencesStore((s) => s.unCardActionsEnabled);
   const setUnCardActionsEnabled = usePreferencesStore((s) => s.setUnCardActionsEnabled);
+  const confirmActivations = usePreferencesStore((s) => s.confirmActivations);
+  const setConfirmActivations = usePreferencesStore((s) => s.setConfirmActivations);
   const experimentalTournamentsEnabled = usePreferencesStore((s) => s.experimentalTournamentsEnabled);
   const boardBackground = usePreferencesStore((s) => s.boardBackground);
   const vfxQuality = usePreferencesStore((s) => s.vfxQuality);
@@ -489,6 +491,17 @@ export function PreferencesModal({
                     />
                     <p className="mt-2 text-xs leading-relaxed text-slate-400">
                       {t("gameplay.unCardActionsDescription")}
+                    </p>
+                  </SettingGroup>
+
+                  <SettingGroup label={t("gameplay.confirmActivations")}>
+                    <ToggleChip
+                      pressed={confirmActivations}
+                      onToggle={setConfirmActivations}
+                      label={t("gameplay.confirmActivationsToggle")}
+                    />
+                    <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                      {t("gameplay.confirmActivationsDescription")}
                     </p>
                   </SettingGroup>
 

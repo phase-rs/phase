@@ -1254,15 +1254,18 @@ mod tests {
             waiting_for: WaitingFor::WardSacrificeChoice {
                 player: PlayerId(0),
                 permanents: vec![land, artifact],
-                pending_effect: Box::new(ResolvedAbility::new(
-                    Effect::Draw {
-                        count: QuantityExpr::Fixed { value: 1 },
-                        target: engine::types::ability::TargetFilter::Controller,
-                    },
-                    Vec::new(),
-                    ObjectId(200),
-                    PlayerId(1),
-                )),
+                pending_effect: Box::new(
+                    ResolvedAbility::new(
+                        Effect::Draw {
+                            count: QuantityExpr::Fixed { value: 1 },
+                            target: engine::types::ability::TargetFilter::Controller,
+                        },
+                        Vec::new(),
+                        ObjectId(200),
+                        PlayerId(1),
+                    )
+                    .into(),
+                ),
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,
