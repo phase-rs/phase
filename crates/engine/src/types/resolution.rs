@@ -13077,7 +13077,7 @@ mod tests {
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(
             &mut per_player,
-            &[],
+            None,
             &mut Vec::new(),
         );
         assert!(per_player.active_per_player_zone_choice().is_none());

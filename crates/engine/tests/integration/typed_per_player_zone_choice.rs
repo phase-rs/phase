@@ -765,6 +765,39 @@ fn returned_borrowed_permanent_can_be_picked_again_and_is_published_once() {
 }
 
 #[test]
+fn automatic_resume_preserves_previous_answers_and_explicit_decline_appends() {
+    let mut scene = scenario();
+    let graves = four_graves(&mut scene);
+    let source = ability_source(
+        &mut scene,
+        vec![choice(PerPlayerScope::AllPlayers, Zone::Graveyard, true)],
+    );
+    let mut runner = scene.build();
+    let before = runner.life(P0);
+    activate(&mut runner, source);
+    let state = runner.state_mut();
+    prompt(state, P0, vec![graves[0]]);
+    pick(state, P0, &[graves[0]]);
+    let set = state.chain_tracked_set_id.unwrap();
+    let first = answer(P0, graves[0], Some("Grave of 0"));
+    prompt(state, P1, vec![graves[1]]);
+    assert_public_history(state, std::slice::from_ref(&first));
+
+    // Model the priority boundary after a child exposes the parked frame.
+    // Advancing it has no SelectCards response from P1.
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    state.priority_player = P0;
+    apply(state, P0, GameAction::PassPriority).unwrap();
+    prompt(state, P2, vec![graves[2]]);
+    assert_public_history(state, std::slice::from_ref(&first));
+    pick(state, P2, &[]);
+    prompt(state, P3, vec![graves[3]]);
+    assert_public_history(state, &[first, decline(P2)]);
+    pick(state, P3, &[graves[3]]);
+    expect_complete(state, before, set, &[graves[0], graves[3]]);
+}
+
+#[test]
 fn public_answers_record_only_accepted_choices_and_skip_empty_pools() {
     let mut scene = scenario();
     let zero = grave(&mut scene, P0, "May decline");

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
@@ -73,7 +73,7 @@ describe("ChooseFromZone modal", () => {
     confirm(cards.map((card) => card.id));
   });
 
-  it.each([false, true])("matches identical candidates by their public IDs (face down: %s)", (faceDown) => {
+  it.each([false, true])("matches identical candidates by their public IDs (face down: %s)", async (faceDown) => {
     const cards = [41, 73].map((id) => gameObjectFactory.creature().onBattlefield()
       .withId(id).named(faceDown ? "Private face" : "Same creature")
       .params({ face_down: faceDown }).build());
@@ -97,7 +97,7 @@ describe("ChooseFromZone modal", () => {
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
     for (const id of [41, 73]) {
       const button = screen.getByRole("button", { name: new RegExp(`Object #${id}`) });
-      expect(within(button).getByText(`Object #${id}`)).toBeVisible();
+      await waitFor(() => expect(within(button).getByText(`Object #${id}`)).toBeVisible());
     }
     const match = screen.getByRole("button", { name: new RegExp(label) });
     fireEvent.click(match);
@@ -106,10 +106,10 @@ describe("ChooseFromZone modal", () => {
     expect(dispatchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([undefined, []])("omits empty history and candidate IDs", (priorChoices) => {
+  it.each([undefined, []])("omits empty history and candidate IDs", async (priorChoices) => {
     seed([artifactCreature(41, 1)], { priorChoices });
     render(<CardChoiceModal />);
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm" })).toBeVisible());
     expect(screen.queryByRole("list", { name: "Previous choices" })).toBeNull();
     expect(screen.queryByText("Object #41")).toBeNull();
   });

@@ -1566,8 +1566,7 @@ pub(crate) fn validate_public_answer(
 /// through its typed frame.
 pub(crate) fn drain_active_per_player_zone_choice(
     state: &mut GameState,
-    player: PlayerId,
-    chosen: &[ObjectId],
+    answer: Option<(PlayerId, &[ObjectId])>,
     events: &mut Vec<GameEvent>,
 ) {
     let Some(pending) = state
@@ -1577,13 +1576,16 @@ pub(crate) fn drain_active_per_player_zone_choice(
         return;
     };
     let (ability, mut cursor) = PerPlayerCursor::of(pending);
-    if matches!(
-        &ability.effect,
+    // Resuming an exposed frame without a player answer advances the iteration
+    // without adding a decline to its public history.
+    if let (
+        Some((player, chosen)),
         Effect::ChooseFromZone {
             chooser: ZoneChoiceChooser::Each(_),
             ..
-        }
-    ) {
+        },
+    ) = (answer, &ability.effect)
+    {
         // CR 101.4b: later players know each earlier public choice. Snapshot
         // the public face now, since the object can change or leave the game.
         let chosen = chosen.first().map(|&id| PublicZoneObject {
@@ -1614,6 +1616,7 @@ pub(crate) fn drain_active_per_player_zone_choice(
     // players' chosen cards unify under one "those cards" reference. The Cyberman /
     // impulse "milled this way" path is unaffected — it never uses this per-player
     // drain.
+    let chosen = answer.map(|(_, cards)| cards).unwrap_or_default();
     if cursor.accumulated {
         if !chosen.is_empty() {
             super::publish_tracked_set(state, chosen.to_vec());
@@ -6225,7 +6228,7 @@ mod tests {
         let mut events = Vec::new();
         install_test_carrier(&mut state, ObjectId(100), PlayerId(0));
         // The first player DECLINES — an empty "up to one" pick.
-        drain_active_per_player_zone_choice(&mut state, PlayerId(1), &[], &mut events);
+        drain_active_per_player_zone_choice(&mut state, Some((PlayerId(1), &[])), &mut events);
         assert!(events.iter().any(|event| matches!(
             event,
             GameEvent::EffectResolved {
