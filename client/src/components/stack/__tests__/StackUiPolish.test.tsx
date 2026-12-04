@@ -320,6 +320,46 @@ describe("stack count and fan", () => {
     expect(Number.parseFloat(next.style.top)).toBeGreaterThanOrEqual(tagBottom);
   });
 
+  it("draws the controller tag as a 16px pill inside a transparent 44px hit area that ends at the fan step", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1700 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    seedPanel();
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const covered = screen.getByRole("group", { name: "Opt" });
+    const next = screen.getByRole("group", { name: "Shock" });
+    const tag = within(covered).getByTestId("stack-controller-name");
+    const pill = within(tag).getByTestId("stack-controller-name-pill");
+    // The visible tag is the flat pill, not a 44px disc.
+    expect(Number.parseFloat(pill.style.height)).toBe(16);
+    expect(pill).toHaveClass("rounded-full", "truncate");
+    expect(tag.className).not.toMatch(/rounded|bg-(?!transparent)/);
+    // The button keeps the 44px touch and keyboard target.
+    expect(Number.parseFloat(tag.style.height)).toBe(44);
+    expect(Number.parseFloat(tag.style.minWidth)).toBe(44);
+    // The pill sits inside it, and it never reaches the next card.
+    const hitTop = Number.parseFloat(tag.style.top);
+    const pillTop = hitTop + Number.parseFloat(tag.style.paddingTop);
+    expect(pillTop).toBeGreaterThanOrEqual(hitTop);
+    expect(pillTop + 16).toBeLessThanOrEqual(hitTop + 44);
+    // It may rise a few px above the card, never past the Next badge row.
+    expect(hitTop).toBeGreaterThanOrEqual(-8);
+    expect(Number.parseFloat(covered.style.top) + hitTop + 44).toBeLessThanOrEqual(Number.parseFloat(next.style.top));
+    // The visible fan is the pill plus its 2px clearance, not the touch target.
+    // (stackFanStepPx rounds up to a whole pixel.)
+    const step = Number.parseFloat(next.style.top) - Number.parseFloat(covered.style.top);
+    expect(step).toBeGreaterThanOrEqual(pillTop + 16 + 3);
+    expect(step).toBeLessThan(pillTop + 16 + 3 + 1);
+  });
+
+  it("keeps a long controller name on one truncated pill with the full name for assistive tech", () => {
+    seedPanel();
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const tag = within(screen.getByRole("group", { name: "Opt" })).getByTestId("stack-controller-name");
+    expect(tag.className).toContain("max-w-[min(80px,65%)]");
+    expect(tag).toHaveAttribute("title", tag.getAttribute("aria-label"));
+    expect(within(tag).getByTestId("stack-controller-name-pill")).toHaveClass("truncate");
+  });
+
   it("keeps header activation local while preserving other global shortcuts", () => {
     function Board() { useKeyboardShortcuts(); return <StackDisplay effectiveMultiplayerBoardLayout="focused" />; }
     const state = seedPanel();

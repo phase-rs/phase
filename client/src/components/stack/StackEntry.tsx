@@ -25,7 +25,10 @@ import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
-import { STACK_ABILITY_RAIL_WIDTH_PX, STACK_NAME_TAG_HEIGHT_PX, stackFanStepPx, stackNameTagTopPx } from "./stackLayout.ts";
+import {
+  STACK_ABILITY_RAIL_WIDTH_PX, STACK_NAME_TAG_HEIGHT_PX, STACK_NAME_TAG_HIT_PX, stackFanStepPx, stackNameTagHitTopPx,
+  stackNameTagTopPx,
+} from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -424,15 +427,15 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
       {groupCount > 1 && (
-        <span className="absolute -left-1.5 -top-2 rounded-full bg-purple-600 px-2 py-0.5 text-[11px] font-bold leading-none text-white shadow-md">
+        <span className="absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[11px] font-bold leading-none text-white shadow-md">
           ×{groupCount}
         </span>
       )}
 
-      {/* Chosen X sits below the repeat count, clear of Next and the name tag. */}
+      {/* Chosen X sits on the right edge below Next, clear of the repeat count and the name tag. */}
       {xValue !== undefined && (
         <span
-          className="absolute -left-1.5 top-[10px] z-10 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md"
+          className="absolute -right-1.5 top-[10px] z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md"
           title={t("stack.paidXValue", { value: xValue })}
         >
           X={xValue}
@@ -717,8 +720,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </PopoverMenu>
       )}
 
-      {/* The fan step reserves the entire touch target, not just its label.
-          Player names remain engine/lobby data. */}
+      {/* The button is a transparent 44px touch/keyboard target that ends at the
+          fan step; the visible tag is the flat pill inside it. Player names
+          remain engine/lobby data. */}
       <button
         type="button"
         data-testid="stack-controller-name"
@@ -733,10 +737,21 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           setShowControllerName((shown) => !shown);
         }}
         onBlur={() => setShowControllerName(false)}
-        className="absolute left-[7px] z-20 flex min-w-11 max-w-[65%] items-center rounded-full px-1.5 text-[10px] font-bold text-black shadow"
-        style={{ top: stackNameTagTopPx(cardSize.height), height: STACK_NAME_TAG_HEIGHT_PX, backgroundColor: seatColor }}
+        className="group absolute left-[7px] z-20 flex max-w-[min(80px,65%)] items-start bg-transparent p-0 outline-none"
+        style={{
+          top: stackNameTagHitTopPx(cardSize.height),
+          height: STACK_NAME_TAG_HIT_PX,
+          minWidth: STACK_NAME_TAG_HIT_PX,
+          paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height),
+        }}
       >
-        <span className="truncate leading-4">{controllerName}</span>
+        <span
+          data-testid="stack-controller-name-pill"
+          className="block min-w-4 max-w-full truncate rounded-full px-[5px] text-center text-[10px] font-bold leading-4 text-black shadow group-focus-visible:ring-2 group-focus-visible:ring-white"
+          style={{ height: STACK_NAME_TAG_HEIGHT_PX, backgroundColor: seatColor }}
+        >
+          {controllerName}
+        </span>
       </button>
       {showControllerName && (
         <span role="tooltip" className="pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
