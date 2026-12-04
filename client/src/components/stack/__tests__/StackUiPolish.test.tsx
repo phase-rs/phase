@@ -103,6 +103,16 @@ function seedPanel() {
 }
 
 describe("stack target overflow", () => {
+  it("draws the overflow control as a 10px chip inside its 44px hit area", () => {
+    mountEntry();
+    const more = screen.getByRole("button", { name: "+2 more" });
+    // The button is the transparent 44px target; the visible control is the chip.
+    expect(more).toHaveClass("h-11", "w-11", "bg-transparent");
+    expect(more.className).not.toContain("ring-");
+    const chip = within(more).getByTestId("stack-targets-chip");
+    expect(chip).toHaveClass("text-[10px]", "min-h-5", "rounded");
+    expect(chip.className).not.toContain("text-[8px]");
+  });
   it("opens all engine-provided targets without selecting the eligible entry, and restores focus", () => {
     const row = mountEntry();
     // Positive reach control: this is a selectable entry, not an inert fixture.

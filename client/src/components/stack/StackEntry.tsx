@@ -427,7 +427,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
       {groupCount > 1 && (
-        <span className="absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[11px] font-bold leading-none text-white shadow-md">
+        <span className="absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md">
           ×{groupCount}
         </span>
       )}
@@ -463,7 +463,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           <RichLabel
             text={abilityLabel}
             size="xs"
-            className="block truncate text-[10px] font-semibold text-purple-300"
+            className="block truncate text-[11px] font-semibold text-purple-300"
           />
           {triggerDescription && (
             <RichLabel
@@ -542,10 +542,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               aria-label={t("stack.selectedModes")}
               className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
             >
-              <span className="block break-words text-[9px] font-semibold uppercase tracking-wide text-purple-300">
+              <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
                 {t("stack.selectedModes")}
               </span>
-              <ul className="mt-0.5 list-inside list-disc break-words text-[8px] leading-tight text-gray-300">
+              <ul className="mt-0.5 list-inside list-disc break-words text-[10px] leading-tight text-gray-300">
                 {selectedModeLabels.map((label, index) => (
                   <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
                 ))}
@@ -570,10 +570,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               title={t("stack.titleTargets", { targets: targetLabels.join(", ") })}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={toggle}
-              className={`absolute z-30 flex h-11 w-11 items-center justify-center rounded bg-cyan-800/95 px-1 text-[8px] font-semibold text-cyan-50 shadow ring-1 ring-cyan-400/60 hover:bg-cyan-700 ${isSpell ? "bottom-1 left-1" : ""}`}
+              className={`group absolute z-30 flex h-11 w-11 items-center justify-center bg-transparent p-0 outline-none ${isSpell ? "bottom-1 left-1" : ""}`}
               style={isSpell ? undefined : { left: cardSize.width + 4, top: 4 + STACK_ABILITY_RAIL_WIDTH_PX }}
             >
-              <span className="truncate">{targetsControlLabel}</span>
+              <span data-testid="stack-targets-chip" className="min-h-5 max-w-full truncate rounded bg-cyan-800/95 px-1.5 text-[10px] font-semibold leading-5 text-cyan-50 shadow ring-1 ring-cyan-400/60 group-hover:bg-cyan-700 group-focus-visible:ring-2 group-focus-visible:ring-white">{targetsControlLabel}</span>
             </button>
           )}
         >
