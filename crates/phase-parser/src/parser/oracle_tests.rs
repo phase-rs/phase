@@ -19723,6 +19723,34 @@ fn self_changezone_derivation_visits_sub_else_and_mode_branches() {
     }
 }
 
+#[test]
+fn mandatory_self_exile_cost_requires_exactly_one_source() {
+    // Lost Isle Calling supplies the implicit case. Hand and graveyard origins
+    // also occur in the parser's Suspend and Renew cost forms.
+    for zone in [None, Some(Zone::Hand), Some(Zone::Graveyard)] {
+        for count in [0, 1, 2] {
+            let cost = AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Exile {
+                        zone,
+                        count,
+                        filter: Some(TargetFilter::SelfRef),
+                    },
+                ],
+            };
+            assert_eq!(
+                find_mandatory_cost(&cost, mandatory_self_exile_zone).copied(),
+                (count == 1).then_some(zone),
+            );
+            assert_eq!(
+                activation_zone_from_self_cost(&cost),
+                if count == 1 { zone } else { None },
+            );
+        }
+    }
+}
+
 /// V7 — cost-shape NEAR-MISSES must not short-circuit to the wrong zone.
 /// Phantasmagorian's cost discards *other* cards (`self_scope` is not
 /// `SourceCard`), and Salvage Titan's cost exiles *other* artifact cards from
@@ -41516,6 +41544,7 @@ fn attachment_relative_clause_qualified_body_preserves_predicate_remainder() {
             )),
         );
     }
+    // Synthetic: no printed card has this qualifier; Archon of the Wild Rose is the closest.
     assert!(parse_suffix(" that are enchanted by legendary auras", None).is_none());
 }
 
