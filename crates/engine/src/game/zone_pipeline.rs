@@ -8729,10 +8729,12 @@ pub(crate) fn aura_enchant_filter_of(obj: &GameObject) -> Option<TargetFilter> {
 /// host is chosen "as the Aura enters", so it is judged on the board before
 /// the entry: a permanent entering at the same time (a member of the same
 /// logical zone-change group, or a token of the same batch) did not exist then,
-/// none of its continuous effects applies, and it is never a host, in any zone
-/// the enchant ability reaches (Replenish ruling: "Auras can only be placed on
-/// permanents that were on the battlefield before this effect started to
-/// resolve.").
+/// none of its continuous effects applies to the hosts, and it is never a host,
+/// in any zone the enchant ability reaches (Replenish ruling: "Auras can only be
+/// placed on permanents that were on the battlefield before this effect started
+/// to resolve."). Known gap: a token Aura's own characteristics (colors, types,
+/// enchant ability) are still read from its live object, where an earlier token
+/// of the same batch can apply a static.
 struct AuraHostBoard<'a> {
     /// The board the enumeration and the attach gates read.
     board: Cow<'a, GameState>,
@@ -8748,7 +8750,10 @@ impl<'a> AuraHostBoard<'a> {
     /// battlefield as the incarnation the event announced, or, CR 614.17d, a
     /// card a "can't enter the battlefield" effect keeps where it is (a card
     /// Grafdigger's Cage keeps in the graveyard never enters, so it is not
-    /// entering at the same time).
+    /// entering at the same time). That prohibition is judged on the pre-entry
+    /// board (CR 303.4f + CR 614.12), so a member delivered earlier that
+    /// switches the Cage off (Song of the Dryads) does not make the card a
+    /// co-entrant for the host judgment.
     fn for_entry(
         state: &'a GameState,
         entrant: ObjectId,
@@ -8762,7 +8767,7 @@ impl<'a> AuraHostBoard<'a> {
                 co_entrants
                     .as_slice()
                     .iter()
-                    .filter(|member| !Self::left_in_place(state, member))
+                    .filter(|member| !Self::left_in_place(state, &board, member))
                     .map(|member| member.object_id)
                     .collect()
             })
@@ -8782,13 +8787,22 @@ impl<'a> AuraHostBoard<'a> {
     }
 
     /// Whether the entry event leaves `member` where it was (see [`Self::for_entry`]).
-    fn left_in_place(state: &GameState, member: &ObjectIncarnationRef) -> bool {
+    /// Whether a member already sits on the battlefield is read on the live
+    /// `state`, where the event has delivered it; whether a "can't enter the
+    /// battlefield" effect keeps it in place is read on the pre-entry `board`.
+    fn left_in_place(state: &GameState, board: &GameState, member: &ObjectIncarnationRef) -> bool {
         state.objects.get(&member.object_id).is_some_and(|obj| {
             if obj.zone == Zone::Battlefield {
                 ObjectIncarnationRef::from_object(obj) == *member
             } else {
-                // CR 614.17d: a card that can't enter the battlefield stays where it is.
-                zones::is_blocked_from_entering_battlefield(state, obj)
+                // CR 614.17d + CR 614.12: a card that can't enter the battlefield
+                // stays where it is, judged on the board before the entry, so a
+                // member delivered earlier (an Aura that switches the prohibition
+                // source off) does not change the verdict.
+                board
+                    .objects
+                    .get(&member.object_id)
+                    .is_some_and(|obj| zones::is_blocked_from_entering_battlefield(board, obj))
             }
         })
     }
@@ -9505,7 +9519,9 @@ impl EnteringAuraEntrant {
 /// Decide half of [`resolve_entering_aura_attachment`] — pure with respect to
 /// the game state. `co_entrants` are the tokens entering in the same batch
 /// (CR 614.12 + CR 111.1), which are never hosts and whose continuous effects
-/// do not apply to the host judgment.
+/// do not apply to the hosts. Known gap: the entering token Aura's own
+/// characteristics (colors, types, enchant ability) are still read from its live
+/// object, where an earlier token of the same batch can apply a static.
 pub(crate) fn entering_aura_hosts(
     state: &GameState,
     object_id: ObjectId,
@@ -9777,7 +9793,7 @@ pub(crate) fn attach_chosen_entering_aura_host(
     // parks nothing for it and keeps the live attach.
     if let Some(entrant) = parked.as_deref() {
         if let Some(judged_on) = paused_entry_judged_on(state, aura_id) {
-            let attached = crate::game::effects::attach::attach_entering_aura_judged_on(
+            return crate::game::effects::attach::attach_entering_aura_judged_on(
                 state,
                 &judged_on,
                 aura_id,
@@ -9785,11 +9801,6 @@ pub(crate) fn attach_chosen_entering_aura_host(
                 crate::game::effects::attach::AttachmentAuthority::Projected(entrant),
                 events,
             );
-            debug_assert!(
-                attached,
-                "a host offered on the pre-entry board is attachable on that board"
-            );
-            return attached;
         }
     }
     let entrant = parked.map_or(EnteringAuraEntrant::Stored, EnteringAuraEntrant::Projected);

@@ -4514,6 +4514,7 @@ pub(super) fn resolve_all_with_arrivals(
         effect_library_position,
         library_shuffle,
         random_order,
+        host_restriction,
     ) = match &ability.effect {
         Effect::ChangeZoneAll {
             actor: _,
@@ -4529,8 +4530,7 @@ pub(super) fn resolve_all_with_arrivals(
             library_position,
             library_shuffle,
             random_order,
-            // CR 303.4f: derived into the members' carrier below.
-            host_restriction: _,
+            host_restriction,
         } => {
             let scan_zones =
                 change_zone_all_origin_zones_for_reader(state, *origin, target, Some(ability));
@@ -4558,6 +4558,16 @@ pub(super) fn resolve_all_with_arrivals(
                 library_position.clone(),
                 *library_shuffle,
                 *random_order,
+                // CR 303.4f: the instruction's restriction on what an Aura it puts onto the
+                // battlefield may be attached to, bound once here to this instruction's source
+                // and controller and carried by every member's move and its pauses.
+                host_restriction.as_ref().map(|filter| {
+                    Box::new(crate::types::proposed_event::EntryHostRestriction {
+                        filter: filter.clone(),
+                        source_id: ability.source_id,
+                        controller: ability.controller,
+                    })
+                }),
             )
         }
         _ => return Err(EffectError::MissingParam("ChangeZoneAll".to_string())),
@@ -4662,24 +4672,6 @@ pub(super) fn resolve_all_with_arrivals(
     // CR 611.2e + CR 614.12: derived once at the instruction's resolver entry and carried by
     // every member's move and its pauses.
     let with_entry_effect = crate::game::effects::with_entry_effect(state, ability);
-    // CR 303.4f: the instruction's restriction on what an Aura it puts onto the
-    // battlefield may be attached to, bound once here to this instruction's source
-    // and controller and carried by every member's move and its pauses.
-    let host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>> =
-        match &ability.effect {
-            Effect::ChangeZoneAll {
-                host_restriction: Some(filter),
-                ..
-            } => Some(Box::new(
-                crate::types::proposed_event::EntryHostRestriction {
-                    filter: filter.clone(),
-                    source_id: ability.source_id,
-                    controller: ability.controller,
-                },
-            )),
-            _ => None,
-        };
-
     // Collect matching object IDs from the origin zone.
     // Explicit filter-controller override (e.g., "creature that player controls")
     // — use `from_ability_with_controller` so target-inheriting predicates like

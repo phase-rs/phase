@@ -1,10 +1,13 @@
 //! CR 303.4f + CR 614.12: an Aura put onto the battlefield in the same event as
 //! other permanents chooses its host on the board before that event. A permanent
 //! entering at the same time is never a host, none of its continuous effects
-//! applies to the choice, and the host so chosen is the one the Aura is attached
+//! applies to the hosts, and the host so chosen is the one the Aura is attached
 //! to (Retether ruling 2007-02-01; Replenish ruling 2005-08-01: "Auras can only be
 //! placed on permanents that were on the battlefield before this effect started to
 //! resolve."). CR 303.4g: with no such host the Aura stays where it was.
+//! Known gap: a token Aura's own characteristics (colors, types, enchant ability)
+//! are still read from its live object, where an earlier token of the same batch
+//! can apply a static.
 //!
 //! The engine moves the members of one event one at a time, in a deterministic
 //! order that is not creation order, so every test asserts the order it observed.
@@ -17,7 +20,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -40,6 +43,10 @@ const GRAFDIGGERS_CAGE: &str = "Creature cards in graveyards and libraries can't
 const ORB_OF_DREAMS: &str = "Permanents enter tapped.";
 const ARCHELOS: &str = "As long as Archelos is tapped, other permanents enter tapped.\nAs long as Archelos is untapped, other permanents enter untapped.";
 const GRIM_GUARDIAN: &str = "Constellation — Whenever this creature or another enchantment you control enters, each opponent loses 1 life.";
+const SONG_OF_THE_DRYADS: &str =
+    "Enchant permanent\nEnchanted permanent is a colorless Forest land.";
+const YENNA: &str = "{2}, {T}: Choose target enchantment you control that doesn't have the same name as another permanent you control. Create a token that's a copy of it, except it isn't legendary. If the token is an Aura, untap Yenna, then scry 2. Activate only as a sorcery.";
+const PARALLEL_LIVES: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
 
 const ORB_NAME: &str = "Orb of Dreams";
 const ARCHELOS_NAME: &str = "Archelos, Lagoon Mystic";
@@ -149,6 +156,7 @@ struct Log {
     replacement_prompts: Vec<Vec<String>>,
     named_prompts: usize,
     dig_prompts: usize,
+    scry_prompts: usize,
     /// Host and replacement-ordering prompts, in the order they were asked.
     prompt_sequence: Vec<Prompt>,
 }
@@ -257,6 +265,12 @@ fn drive(runner: &mut GameRunner, log: &mut Log, answers: &Answers<'_>) {
                 log.dig_prompts += 1;
                 GameAction::SelectCards {
                     cards: selectable_cards.clone(),
+                }
+            }
+            WaitingFor::ScryChoice { cards, .. } => {
+                log.scry_prompts += 1;
+                GameAction::SelectCards {
+                    cards: cards.clone(),
                 }
             }
             // CR 101.4c: the player picks the order; this driver takes the first one offered.
@@ -772,6 +786,98 @@ fn a_returned_card_a_cant_enter_effect_keeps_in_place_stays_a_host() {
     assert_eq!(zone(&runner, animate), Zone::Graveyard, "CR 704.5m");
 }
 
+/// T9b: CR 614.17d + CR 614.12. Whether Grafdigger's Cage keeps a returned card
+/// in place is judged on the board before the event, so an Aura returned with it
+/// that switches the Cage off (Song of the Dryads makes it a colorless Forest land)
+/// does not take Animate Dead's host away. Fang is processed first and stays,
+/// Song enchants the Cage, and Animate Dead enters attached to Fang; its trigger
+/// then resolves with the Cage switched off, so Fang returns and Animate Dead is
+/// attached to it.
+#[test]
+fn a_cage_switched_off_by_a_returned_aura_still_kept_its_card_in_place() {
+    let mut scenario = scenario();
+    let cage = scenario
+        .add_artifact_from_oracle(P0, "Grafdigger's Cage", GRAFDIGGERS_CAGE)
+        .id();
+    // Creation order chosen so the engine processes Fang, Song, Animate Dead
+    // (pinned below).
+    let animate = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Animate Dead",
+        ANIMATE_DEAD,
+        cost(vec![ManaCostShard::Black], 1),
+    );
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let song = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Song of the Dryads",
+        SONG_OF_THE_DRYADS,
+        cost(vec![ManaCostShard::Green], 2),
+    );
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    make_enchantment_creature(&mut runner, fang);
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![song, animate, fang], "observed order");
+    // Order pin: Fang enters only after Replenish has resolved, through Animate
+    // Dead's trigger. Processed after Song, the live Cage would no longer stop it
+    // and Fang would enter during Replenish.
+    let position = |wanted: &dyn Fn(&GameEvent) -> bool| {
+        log.events
+            .iter()
+            .position(wanted)
+            .expect("the event was observed")
+    };
+    let replenish_resolved = position(
+        &|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == replenish),
+    );
+    let fang_entered = position(&|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == fang
+        )
+    });
+    assert!(
+        replenish_resolved < fang_entered,
+        "Fang stayed in the graveyard through Replenish"
+    );
+    assert_eq!(log.attached(song), vec![TargetRef::Object(cage)]);
+    assert_eq!(
+        log.attached(animate).first(),
+        Some(&TargetRef::Object(fang)),
+        "the card the Cage kept in the graveyard is Animate Dead's host"
+    );
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, cage), Zone::Battlefield);
+    assert!(
+        runner.state().objects[&cage]
+            .card_types
+            .core_types
+            .contains(&CoreType::Land),
+        "reach: Song made the Cage a land"
+    );
+    assert_eq!(host(&runner, song), Some(TargetRef::Object(cage)));
+    assert_eq!(zone(&runner, fang), Zone::Battlefield);
+    assert_eq!(zone(&runner, animate), Zone::Battlefield);
+    assert_eq!(host(&runner, animate), Some(TargetRef::Object(fang)));
+}
+
 /// T10: a dig producer delivered outside a staged batch (Genesis Wave).
 #[test]
 fn genesis_wave_host_prompt_excludes_a_permanent_put_with_the_aura() {
@@ -922,6 +1028,133 @@ fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
         Some(TargetRef::Object(soldiers[0]))
     );
     assert_eq!(host(&runner, role), Some(TargetRef::Object(bear)));
+}
+
+/// T11b: CR 303.4f + CR 614.12 through a real host prompt. Parallel Lives
+/// doubles Yenna's copy of Tattoo Ward, and both copies choose the same Bear. The
+/// first copy gives the Bear protection from enchantments, so the second attaches
+/// only because the answer is judged on the board before the batch. Each copy then
+/// gives the Bear protection from the other, so CR 704.5m takes both.
+#[test]
+fn yenna_doubled_tattoo_ward_copies_both_attach_to_the_chosen_creature() {
+    let mut scenario = scenario();
+    // {2} generic for Yenna's activation cost.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    let yenna = scenario
+        .add_creature_from_oracle(P0, "Yenna, Redtooth Regent", 4, 4, YENNA)
+        .id();
+    let lives = scenario
+        .add_enchantment_from_oracle(P0, "Parallel Lives", PARALLEL_LIVES)
+        .id();
+    let anchor = scenario.add_creature(P0, "Anchor", 2, 2).id();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ward = aura_card(
+        &mut scenario,
+        Zone::Hand,
+        "Tattoo Ward",
+        TATTOO_WARD,
+        ManaCost::zero(),
+    );
+    // Scry 2 has two cards to look at.
+    scenario.add_card_to_library_top(P0, "Library One");
+    scenario.add_card_to_library_top(P0, "Library Two");
+    let mut runner = scenario.build();
+    runner.cast(ward).target_object(anchor).resolve();
+    assert_eq!(
+        host(&runner, ward),
+        Some(TargetRef::Object(anchor)),
+        "reach: Tattoo Ward is on the Anchor"
+    );
+
+    let outcome = runner.activate(yenna, 0).target_object(ward).resolve();
+    let mut log = Log {
+        events: outcome.events().to_vec(),
+        ..Log::default()
+    };
+    let choose_bear = |_: ObjectId, offered: &[TargetRef]| {
+        assert!(
+            offered.contains(&TargetRef::Object(bear)),
+            "the Bear is offered: {offered:?}"
+        );
+        TargetRef::Object(bear)
+    };
+    drive(
+        &mut runner,
+        &mut log,
+        &Answers {
+            host: &choose_bear,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let copies: Vec<ObjectId> = log
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } if name == "Tattoo Ward" => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), 2, "reach: Parallel Lives made two copies");
+    let (copy1, copy2) = (copies[0], copies[1]);
+    assert_eq!(
+        log.host_prompts
+            .iter()
+            .map(|(aura, _)| *aura)
+            .collect::<Vec<_>>(),
+        vec![copy1, copy2],
+        "reach: one host prompt per copy"
+    );
+    let offered = &log.host_prompts[0].1;
+    assert_eq!(
+        &log.host_prompts[1].1, offered,
+        "the second copy is offered the hosts the first was"
+    );
+    assert!(offered.contains(&TargetRef::Object(yenna)));
+    assert!(
+        !offered.contains(&TargetRef::Object(anchor)),
+        "the Anchor has protection from enchantments"
+    );
+    assert_eq!(log.attached(copy1), vec![TargetRef::Object(bear)]);
+    assert_eq!(
+        log.attached(copy2),
+        vec![TargetRef::Object(bear)],
+        "the chosen host is judged without the first copy's protection"
+    );
+    assert_eq!(log.scry_prompts, 1, "the scry 2 rider survived the prompts");
+    assert_settled(&runner);
+    for copy in [copy1, copy2] {
+        assert!(
+            log.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Battlefield),
+                    to: Zone::Graveyard,
+                    ..
+                } if *object_id == copy
+            )),
+            "CR 704.5m: copy {copy:?} left for the graveyard"
+        );
+        assert!(!runner.state().battlefield.contains(&copy));
+    }
+    assert_eq!(host(&runner, ward), Some(TargetRef::Object(anchor)));
+    for permanent in [bear, yenna, lives] {
+        assert_eq!(zone(&runner, permanent), Zone::Battlefield);
+    }
+    assert!(
+        !runner.state().objects[&yenna].tapped,
+        "the untap rider survived the prompts"
+    );
 }
 
 /// T16: a lone Aura return paused for replacement ordering outside a staged
