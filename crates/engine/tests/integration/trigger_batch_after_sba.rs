@@ -2337,8 +2337,10 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
     let db = shared_card_db().expect("card db");
     let mut sc = GameScenario::new_n_player(3, 42);
     sc.at_phase(Phase::End);
+    // The chooser's discards must not be creature cards: Syr Konrad, the Grim (commander
+    // variant) would observe a creature card put into a graveyard from a hand.
     for _ in 0..8 {
-        sc.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
+        sc.add_real_card(P1, "Island", Zone::Hand, db);
     }
     for seat in [P0, P1, PlayerId(2)] {
         for _ in 0..6 {
