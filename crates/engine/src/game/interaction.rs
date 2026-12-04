@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ai_support::{
-    ActionMetadata, CandidateAction, FilterPipeline, TacticalClass,
-    validated_candidate_actions_for_semantic_owner,
+    validated_candidate_actions_for_semantic_owner, ActionMetadata, CandidateAction,
+    FilterPipeline, TacticalClass,
 };
 use crate::analysis::decision_template::{
-    AnnouncementSubject, DecisionGroupKey, DecisionKind, DecisionTemplate, IterationCount,
-    PinnedDecision, Ranking, ReplayMode, TargetPin, TargetSchedule, declaration_conforms,
-    recorded_answer,
+    declaration_conforms, recorded_answer, AnnouncementSubject, DecisionGroupKey, DecisionKind,
+    DecisionTemplate, IterationCount, PinnedDecision, Ranking, ReplayMode, TargetPin,
+    TargetSchedule,
 };
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
@@ -56,9 +56,8 @@ use crate::types::interaction::{
     InteractionShortcutPointKind, InteractionShortcutPreview, InteractionShortcutPreviewEntry,
     InteractionShortcutPreviewFamily, InteractionShortcutReply, InteractionShortcutResponseCode,
     InteractionSlotKind, InteractionSubmission, InteractionSummaryCode, InteractionWaitingForCode,
-    InteractionWaitingForKind, InteractionZoneCode, MAX_INTERACTION_LIST_LEN,
-    MAX_SHORTCUT_PREVIEW_ELEMENTS, SelectionConstraint, SimultaneousDecisionKind,
-    ViewerInteraction,
+    InteractionWaitingForKind, InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind,
+    ViewerInteraction, MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
@@ -70,11 +69,11 @@ use crate::types::zones::Zone;
 
 use super::combat::AttackTarget;
 use super::combat_damage::normal_assignment_total;
-use super::derived_views::{UnboundedFamily, family_of, payload_seat};
+use super::derived_views::{family_of, payload_seat, UnboundedFamily};
 use super::dungeon::DungeonId;
 use super::engine::{
-    EngineError, MAX_SHORTCUT_CYCLES, action_rejection_for_engine_error, apply_interaction,
-    apply_interaction_for_simulation, apply_interaction_with_rejection,
+    action_rejection_for_engine_error, apply_interaction, apply_interaction_for_simulation,
+    apply_interaction_with_rejection, EngineError, MAX_SHORTCUT_CYCLES,
 };
 use super::game_object::{AttachTarget, RoomDoor};
 use super::merge::MergeSide;
@@ -12220,7 +12219,7 @@ fn preview_action_outcome(
     action: GameAction,
     interaction_id: &InteractionId,
 ) -> Result<InteractionOutcomeCode, EngineError> {
-    use crate::game::engine::{ShortcutEvidence, ShortcutStep, shortcut_step};
+    use crate::game::engine::{shortcut_step, ShortcutEvidence, ShortcutStep};
     if let Some(step) = shortcut_step(state, &action, ShortcutEvidence::Measured) {
         return step.map(|step| match (step, &state.waiting_for) {
             (ShortcutStep::Polls { .. }, WaitingFor::RespondToShortcut { .. }) => {
