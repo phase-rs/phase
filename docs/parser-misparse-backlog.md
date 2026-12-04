@@ -145,7 +145,6 @@ per-player target announcement.
 - Arashin Sunshield
 - Arc Spitter
 - Arcade Gannon
-- Archon of the Wild Rose
 - Argivian Blacksmith
 - Arrogant Bloodlord
 - Ashiok's Erasure
@@ -435,7 +434,6 @@ per-player target announcement.
 - Joven's Ferrets
 - Jungle Creeper
 - Junkyard Scrapper
-- Kaima, the Fractured Calm
 - Kamachal, Ship's Mascot
 - Karona, False God Avatar
 - Karplusan Strider
