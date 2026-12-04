@@ -1875,4 +1875,70 @@ mod tests {
             .expect("resuming from the window checkpoint replays");
         assert_eq!(replayed, &live);
     }
+    #[test]
+    fn saved_pump_checkpoint_replays_recorded_passes_for_the_same_bear_occurrence() {
+        use crate::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::{game_state::PersistedGameState, mana::ManaColor};
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
+        s.add_basic_land(P0, ManaColor::Green);
+        let mut runner = s.build();
+        runner.cast(growth).target_object(bear).commit();
+        let bytes =
+            serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let checkpoint = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let epoch = checkpoint.objects[&bear].incarnation;
+        let mut log = ReplayLog::new(two_player_header(42));
+        let mut live = checkpoint.clone();
+        let mut events = Vec::new();
+        for actor in [P0, P1] {
+            log.push_action(actor, GameAction::PassPriority);
+            events.extend(
+                apply(&mut live, actor, GameAction::PassPriority)
+                    .unwrap()
+                    .events,
+            );
+        }
+        let glows = |events: &[GameEvent]| {
+            events
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            glows(&events),
+            vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+                "object_id":bear,"incarnation":epoch,"kind":"BoundaryPresentation",
+                "power":5,"toughness":5,"power_delta":3,"toughness_delta":3
+            }})]
+        );
+        let mut replay = ReplayPlayer::load(log, None, &ComboTable::default()).unwrap();
+        replay.checkpoints.insert(0, checkpoint);
+        let action = replay.action_at(1).unwrap().clone();
+        let mut before = replay.seek(1).unwrap().clone();
+        let batch = apply(&mut before, action.actor, action.action).unwrap();
+        assert_eq!(glows(&batch.events), glows(&events));
+        let after = replay.seek(2).unwrap();
+        assert_eq!(
+            (
+                after.objects[&bear].incarnation,
+                after.objects[&bear].power,
+                after.objects[&bear].toughness
+            ),
+            (epoch, Some(5), Some(5))
+        );
+        assert!(after.stack.is_empty());
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
+    }
 }

@@ -16,7 +16,10 @@ import type {
   GameState,
   GameRestoreSource,
   LocalCaptureWire,
-  LocalResumeWireResult,
+  LocalMutationRequest,
+  LocalMutationWire,
+  LocalRecoveryIntent,
+  LocalResumeWireReply,
   LocalSnapshotPair,
   LegalActionsResult,
   LlmClockReading,
@@ -27,6 +30,7 @@ import type {
   SubmitResult,
   TakebackReply,
   TakebackVote,
+  UndoOutcome,
   ViewerSnapshot,
   ViewerTransitionSnapshot,
 } from "./types";
@@ -196,6 +200,7 @@ export class EngineWorkerClient {
     timeoutMs?: number,
     timeoutBehavior: RequestTimeoutBehavior = "notify",
     transfer?: Transferable[],
+    posted?: () => void,
   ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -225,6 +230,7 @@ export class EngineWorkerClient {
       try {
         if (transfer) this.worker.postMessage({ ...message, id }, transfer);
         else this.worker.postMessage({ ...message, id });
+        posted?.();
       } catch (error) {
         // A synchronous postMessage throw must not leave a pending entry with
         // a live timer: the caller's promise is the only failure signal.
@@ -663,8 +669,22 @@ export class EngineWorkerClient {
     return this.request<LocalCaptureWire>({ type: "captureLocalCheckpoint", expectedPosition });
   }
 
-  async resumeLocalGame(stateJson: string, checkpoints: string[], viewerId: number): Promise<LocalResumeWireResult> {
-    return this.request<LocalResumeWireResult>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId });
+  async resumeLocalGame(
+    stateJson: string | null, checkpoints: string[], viewerId: number, recovery?: LocalRecoveryIntent,
+  ): Promise<LocalResumeWireReply> {
+    return this.request<LocalResumeWireReply>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery });
+  }
+
+  mutateLocal(
+    request: LocalMutationRequest,
+    viewerId: number,
+    posted: () => void,
+  ): Promise<LocalMutationWire> {
+    return this.request({ type: "mutateLocal", request, viewerId }, undefined, "notify", undefined, posted);
+  }
+
+  async undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome> {
+    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson, scope });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

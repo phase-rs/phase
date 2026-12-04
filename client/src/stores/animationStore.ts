@@ -42,6 +42,7 @@ interface AnimationStoreState {
   queue: QueuedStep[];
   activeStep: QueuedStep | null;
   activeGeneration: number;
+  presentationCancellationGeneration: number;
   isPlaying: boolean;
   positionRegistry: Map<number, DOMRect>;
   animationNewState: GameState | null;
@@ -87,6 +88,7 @@ interface AnimationStoreState {
 interface AnimationStoreActions {
   enqueueSteps: (steps: readonly AnimationStep[], snapshotSeq: number, runId?: number) => void;
   advanceStep: () => void;
+  cancelPresentation: () => void;
   /** Set the one applied pace; null restores the speed preference. */
   setPace: (pace: number | null) => void;
   captureSnapshot: () => PositionSnapshot;
@@ -123,6 +125,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   queue: [],
   activeStep: null,
   activeGeneration: 0,
+  presentationCancellationGeneration: 0,
   isPlaying: false,
   positionRegistry: new Map(),
   animationNewState: null,
@@ -180,6 +183,10 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
       }));
     }
   },
+
+  cancelPresentation: () => set((state) => ({
+    presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
+  })),
 
   setPace: (pace) => set({ pace }),
 
@@ -262,6 +269,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     queue: [],
     activeStep: null,
     activeGeneration: state.activeGeneration + 1,
+    presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
     isPlaying: false,
     animationNewState: null,
     displayedLife: null,

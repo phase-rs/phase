@@ -9,7 +9,9 @@ const wasm = vi.hoisted(() => ({
   loadReplayForPlayback: vi.fn(),
   importGameState: vi.fn(),
   restoreGameState: vi.fn(),
-  restoreGameCheckpoint: vi.fn(),
+  undoToCheckpoint: vi.fn(),
+  submitAction: vi.fn(),
+  driveContest: vi.fn(),
   resumeRestoredGameState: vi.fn(),
   gameState: vi.fn(),
   legalActions: vi.fn(),
@@ -23,7 +25,6 @@ vi.mock("@wasm/engine", () => {
   const unusedNames = [
     "ping",
     "take_last_panic_message",
-    "submit_action",
     "submit_interaction_js",
     "get_filtered_game_state",
     "get_ai_action_proposal",
@@ -71,7 +72,9 @@ vi.mock("@wasm/engine", () => {
     load_replay_for_playback: wasm.loadReplayForPlayback,
     import_game_state: wasm.importGameState,
     restore_game_state: wasm.restoreGameState,
-    restore_game_checkpoint: wasm.restoreGameCheckpoint,
+    undo_to_checkpoint: wasm.undoToCheckpoint,
+    submit_action: wasm.submitAction,
+    drive_contest_js: wasm.driveContest,
     resume_restored_game_state: wasm.resumeRestoredGameState,
     get_game_state: wasm.gameState,
     get_legal_actions_for_viewer_js: wasm.legalActions,
@@ -174,12 +177,87 @@ describe("engine worker local checkpoints", () => {
     const scope = installWorkerScope();
     await loadWorker(scope);
     wasm.captureCheckpoint.mockReturnValueOnce({ kind: "stale" });
-    await dispatch(scope, { type: "restoreState", id: 10, stateJson: "{}", source: { kind: "checkpoint", scope: "scope" } });
+    wasm.undoToCheckpoint.mockReturnValueOnce({ status: "gameEnded" });
+    await dispatch(scope, { type: "undoToCheckpoint", id: 10, stateJson: "{}", scope: "scope" });
     await dispatch(scope, { type: "captureLocalCheckpoint", id: 11, expectedPosition: "finished" });
-    expect(wasm.restoreGameCheckpoint).toHaveBeenCalledExactlyOnceWith("{}", "scope");
+    expect(wasm.undoToCheckpoint).toHaveBeenCalledExactlyOnceWith("{}", "scope");
+    expect(scope.postMessage).toHaveBeenCalledWith({ type: "result", id: 10, data: { status: "gameEnded" } });
     expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith("finished");
     expect(scope.postMessage).toHaveBeenCalledWith({ type: "result", id: 11, data: { kind: "stale" } });
   });
+  it.each(["changed", "equal", "unavailable"] as const)("preserves the rejection and its actual %s after-position", async (disposition) => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    const rejection = { code: "invalid_interaction_response", disposition: "invalid", message: "No priority", related_object_ids: [] };
+    const after = disposition === "changed" ? { ...context, position: "repaired" } : context;
+    wasm.localPosition.mockReturnValueOnce(context).mockImplementationOnce(() => {
+      if (disposition === "unavailable") throw new Error("position stopped answering");
+      return after;
+    });
+    wasm.submitAction.mockReturnValueOnce({ status: "rejected", rejection });
+    await dispatch(scope, {
+      type: "mutateLocal", id: 12, viewerId: 0,
+      request: { command: { kind: "action", actor: 0, action: { type: "PassPriority" } }, installation: context.installation, captureBefore: false },
+    });
+    expect(wasm.submitAction).toHaveBeenCalledExactlyOnceWith(0, { type: "PassPriority" });
+    expect(wasm.localPosition).toHaveBeenCalledTimes(2);
+    expect(wasm.gameState).not.toHaveBeenCalled();
+    expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "result", id: 12,
+      data: expect.objectContaining({
+        kind: "completed", before: context, after: disposition === "unavailable" ? null : after,
+        outcome: { status: "rejected", rejection },
+      }),
+    }));
+  });
+
+  it("reads the actual contest position without a full pair on an Unchanged tick", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    const after = { ...context, position: "advanced-clock" };
+    wasm.localPosition.mockReturnValueOnce(context).mockReturnValueOnce(after);
+    const tick = { step: "Unchanged", events: [], log_entries: [], contest: { id: 1, players: [0, 1] } };
+    wasm.driveContest.mockReturnValueOnce(tick);
+    await dispatch(scope, {
+      type: "mutateLocal", id: 15, viewerId: 0,
+      request: {
+        command: { kind: "contest", nowMs: 100, aiPlayers: [1], awayPlayers: [], clicks: [] },
+        installation: context.installation, captureBefore: false,
+      },
+    });
+    expect(wasm.driveContest).toHaveBeenCalledExactlyOnceWith(100, Uint8Array.of(1), Uint8Array.of(), []);
+    expect(wasm.gameState).not.toHaveBeenCalled();
+    expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      id: 15, data: expect.objectContaining({ before: context, after, outcome: { status: "contest", result: tick } }),
+    }));
+  });
+
+  it("recovery distinguishes a healthy installation from a missing engine and pairs the installed version", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    const message = { type: "resumeLocalGame", id: 13, viewerId: 0, stateJson: "{}", checkpoints: [], recovery: { installation: context.installation } };
+    wasm.localPosition.mockReturnValueOnce(context);
+    await dispatch(scope, message);
+    expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      id: 13, data: expect.objectContaining({ kind: "current" }),
+    }));
+    expect(wasm.restoreGameState).not.toHaveBeenCalled();
+    expect(wasm.resumeRestoredGameState).not.toHaveBeenCalled();
+
+    const restored = { ...context, installation: "new-install" };
+    const advanced = { ...restored, position: "advanced" };
+    wasm.localPosition.mockImplementationOnce(() => { throw "NOT_INITIALIZED: no state"; })
+      .mockReturnValueOnce(restored).mockReturnValueOnce(advanced);
+    wasm.captureCheckpoint.mockReturnValueOnce({ kind: "captured", context: advanced, json: "{}" });
+    await dispatch(scope, { ...message, id: 14 });
+    expect(wasm.restoreGameState).toHaveBeenCalledOnce();
+    expect(wasm.resumeRestoredGameState).toHaveBeenCalledOnce();
+    expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith(advanced.position);
+    expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      id: 14, data: expect.objectContaining({ positionUnchanged: false, snapshot: expect.objectContaining({ localPosition: advanced }) }),
+    }));
+  });
+
 });
 
 describe("engine worker combo-table ordering", () => {

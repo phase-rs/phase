@@ -28,8 +28,8 @@ use engine::game::preview::{
     preview_action_with_rejection, preview_auto_payment_sources_with_rejection,
 };
 use engine::game::takeback::{
-    RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome, TakebackResolution,
-    TakebackVote,
+    admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
+    TakebackResolution, TakebackVote,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
@@ -4965,36 +4965,6 @@ pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
     restore_game_state_inner(json_str).map_err(|error| JsValue::from_str(&error))
 }
 
-/// Restore a local checkpoint while its game is still the active playable game.
-#[wasm_bindgen]
-pub fn restore_game_checkpoint(json_str: &str, expected_scope: &str) -> Result<(), JsValue> {
-    restore_game_checkpoint_inner(json_str, expected_scope)
-        .map_err(|error| JsValue::from_str(&error))
-}
-
-const STALE_GAME_CHECKPOINT: &str =
-    "restore_game_checkpoint refused: checkpoint is outside the active game";
-
-fn restore_game_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<(), String> {
-    if is_multiplayer_mode() {
-        return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
-    }
-    let Some(context) = local_game_position_inner().ok().flatten() else {
-        return Err(STALE_GAME_CHECKPOINT.into());
-    };
-    if context.scope.as_deref() != Some(expected_scope) {
-        return Err(STALE_GAME_CHECKPOINT.into());
-    }
-    restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
-        let boundary = checkpoint.local_checkpoint_boundary();
-        if boundary.playable && boundary.game_number == context.game_number {
-            Ok(())
-        } else {
-            Err(STALE_GAME_CHECKPOINT.into())
-        }
-    })
-}
-
 /// Restore user-provided saved state after checking retained printing finishes.
 #[wasm_bindgen]
 pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
@@ -5057,6 +5027,62 @@ fn restore_local_game_state_with_intent(
     invalidate_ai_proposals();
     clear_llm_memories();
     Ok(())
+}
+
+/// What an undo did to the installed game. A refusal is an answer, not an
+/// error: the client keeps the work it has in flight.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum UndoOutcome {
+    /// The checkpoint replaced the installed game, as [`restore_game_state`] does.
+    Restored,
+    /// The installed game has ended and was left as it is, its replay recording included.
+    GameEnded,
+}
+
+/// Undo: put a checkpoint back over the installed game, unless that game has
+/// ended. Admission is the engine's `admit_rewind`, the rule
+/// `TakebackLedger::request` shares. It reads the game this call would
+/// replace, in the same call, so an action that ends the game cannot land
+/// between the check and the restore, whatever board the client is still
+/// presenting.
+///
+/// Import, recovery and the debug panel's deliberate import use
+/// [`restore_game_state`], which admits any game.
+#[wasm_bindgen]
+pub fn undo_to_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
+    undo_to_checkpoint_inner(json_str, expected_scope)
+        .map(|outcome| to_js(&outcome))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+const STALE_GAME_CHECKPOINT: &str =
+    "undo_to_checkpoint refused: checkpoint is outside the active game";
+
+fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<UndoOutcome, String> {
+    if is_multiplayer_mode() {
+        return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
+    }
+    match with_installed_state(admit_rewind) {
+        Ok(Ok(())) => {}
+        Ok(Err(RewindRefusal::GameEnded)) => return Ok(UndoOutcome::GameEnded),
+        Err(_) => return Err(STALE_GAME_CHECKPOINT.into()),
+    }
+    let Some(context) = local_game_position_inner().ok().flatten() else {
+        return Err(STALE_GAME_CHECKPOINT.into());
+    };
+    if context.scope.as_deref() != Some(expected_scope) {
+        return Err(STALE_GAME_CHECKPOINT.into());
+    }
+    restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
+        let boundary = checkpoint.local_checkpoint_boundary();
+        if boundary.playable && boundary.game_number == context.game_number {
+            Ok(())
+        } else {
+            Err(STALE_GAME_CHECKPOINT.into())
+        }
+    })?;
+    Ok(UndoOutcome::Restored)
 }
 
 /// Explicitly drive any persisted stack automation after a successful restore.
@@ -5395,6 +5421,122 @@ mod restored_card_db_requirements_tests {
                 decoded_revision
             );
         }
+        clear_game_state();
+    }
+
+    /// Records a replay for `state` and installs it, as `initialize_game` does.
+    fn install_recorded_game(state: GameState) {
+        let header = ReplayHeader {
+            format_config: state.format_config.clone(),
+            match_config: state.match_config,
+            player_count: state.players.len() as u8,
+            first_player: Some(state.active_player.0),
+            seed: state.rng_seed,
+            deck_data: None,
+        };
+        REPLAY_LOG.with(|cell| cell.set(Some(ReplayLog::new(header))));
+        install_game_state(Some(state));
+    }
+
+    #[test]
+    fn undo_leaves_an_ended_game_and_its_replay_alone() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut ended = GameState::new_two_player(17);
+        ended.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        ended.state_revision = 41;
+        install_recorded_game(ended);
+
+        assert_eq!(
+            undo_to_checkpoint_inner("malformed checkpoint", "ended scope"),
+            Ok(UndoOutcome::GameEnded)
+        );
+        assert_eq!(
+            with_state(|state| (state.waiting_for.clone(), state.state_revision)).unwrap(),
+            (
+                WaitingFor::GameOver {
+                    winner: Some(PlayerId(0))
+                },
+                41
+            )
+        );
+        assert!(has_replay_recording(), "the ended game's replay survives");
+        clear_game_state();
+        REPLAY_LOG.with(|cell| cell.set(None));
+    }
+
+    #[test]
+    fn undo_restores_the_checkpoint_of_a_game_in_progress() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.turn_number = 4;
+        live.state_revision = 41;
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(
+            with_state(|state| (state.turn_number, state.state_revision)).unwrap(),
+            (3, 42)
+        );
+        assert!(
+            !has_replay_recording(),
+            "the rewound game's replay no longer matches it"
+        );
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_refuses_an_empty_and_replaced_installation_scope_before_decoding() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let mut state = GameState::new_two_player(17);
+        state.state_revision = 41;
+        install_recorded_game(state.clone());
+        let old_scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        install_recorded_game(state);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert_ne!(before.scope.as_deref(), Some(old_scope.as_str()));
+        for scope in ["", old_scope.as_str()] {
+            assert_eq!(
+                undo_to_checkpoint_inner("malformed checkpoint", scope),
+                Err(STALE_GAME_CHECKPOINT.to_string())
+            );
+        }
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.position, after.position);
+        assert!(has_replay_recording());
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_refuses_when_no_game_is_installed() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, "missing scope"),
+            Err(STALE_GAME_CHECKPOINT.to_string())
+        );
+        assert_eq!(
+            local_game_position_inner().err().as_deref(),
+            Some(NOT_INITIALIZED_ERR)
+        );
         clear_game_state();
     }
 
@@ -6468,12 +6610,73 @@ mod restored_card_db_requirements_tests {
     }
 
     #[test]
+    fn rejected_local_action_reports_a_changed_position_after_entry_repair() {
+        use std::io::Read;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!(
+                "../../engine/tests/integration/fixtures/mycoloth_devour_wedge_turn20.json.gz"
+            )[..],
+        )
+        .read_to_string(&mut json)
+        .expect("the committed capture inflates");
+        let mut envelope: serde_json::Value = serde_json::from_str(&json).unwrap();
+        engine::types::game_state::record_captured_onsets(&mut envelope);
+        let mut snapshot = envelope["gameState"].take();
+        let object = snapshot.as_object_mut().unwrap();
+        let frames = object.remove("resolution_stack").unwrap();
+        object.insert("resolution_frames".into(), frames);
+        object.insert("resolution_state_version".into(), 2.into());
+        let wedged =
+            serde_json::from_value::<engine::types::resolution::ResolutionStateWire>(snapshot)
+                .unwrap()
+                .into_game_state();
+        assert!(!wedged.resolution_stack.is_empty());
+
+        // Deliberately bypass the public restore finalizer, which repairs this
+        // historical capture before a browser action could see the old wedge.
+        install_recorded_game(wedged);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), GameAction::PassPriority),
+            Ok(SubmittedAction::Rejected { .. }),
+        ));
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.installation, after.installation);
+        assert_ne!(before.position, after.position);
+        assert!(with_installed_state(|state| state.resolution_stack.is_empty()).unwrap());
+        assert!(matches!(
+            capture_local_checkpoint_inner(Some(&before.position)).unwrap(),
+            LocalCheckpointCapture::Stale
+        ));
+
+        clear_game_state();
+        let mut healthy = GameState::new_two_player(0);
+        healthy.priority_player = PlayerId(1);
+        healthy.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        install_recorded_game(healthy);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), GameAction::PassPriority),
+            Ok(SubmittedAction::Rejected { .. }),
+        ));
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.position, after.position);
+        clear_game_state();
+    }
+
+    #[test]
     fn checkpoint_restore_requires_the_active_playable_game() {
         let mut log = start_a_best_of_three(Some(0));
         let game_one = trusted_checkpoint_json();
         let before = local_game_position_inner().unwrap().unwrap();
         let game_one_scope = before.scope.clone().unwrap();
-        restore_game_checkpoint_inner(&game_one, &game_one_scope)
+        undo_to_checkpoint_inner(&game_one, &game_one_scope)
             .expect("a game-one checkpoint is still live");
         let rewound = local_game_position_inner().unwrap().unwrap();
         assert_eq!(rewound.scope, before.scope);
@@ -6499,7 +6702,7 @@ mod restored_card_db_requirements_tests {
         assert_eq!(with_installed_state(|state| state.game_number).unwrap(), 2);
         for checkpoint in [&game_one, &between] {
             assert_eq!(
-                restore_game_checkpoint_inner(checkpoint, &game_one_scope),
+                undo_to_checkpoint_inner(checkpoint, &game_one_scope),
                 Err(STALE_GAME_CHECKPOINT.into())
             );
             assert_eq!(trusted_checkpoint_json(), between);
@@ -6517,7 +6720,7 @@ mod restored_card_db_requirements_tests {
         assert_eq!(game_two_context.installation, before.installation);
         assert_ne!(game_two_scope, game_one_scope);
         assert_eq!(
-            restore_game_checkpoint_inner(&game_one, &game_one_scope),
+            undo_to_checkpoint_inner(&game_one, &game_one_scope),
             Err(STALE_GAME_CHECKPOINT.into())
         );
         assert_eq!(trusted_checkpoint_json(), game_two);
@@ -6528,7 +6731,7 @@ mod restored_card_db_requirements_tests {
             serde_json::from_str::<serde_json::Value>(&between).unwrap()["state"].clone();
         legacy.as_object_mut().unwrap().remove("match_phase");
         assert_eq!(
-            restore_game_checkpoint_inner(&legacy.to_string(), &game_two_scope),
+            undo_to_checkpoint_inner(&legacy.to_string(), &game_two_scope),
             Err(STALE_GAME_CHECKPOINT.into())
         );
         let mut terminal = legacy;
@@ -6537,7 +6740,7 @@ mod restored_card_db_requirements_tests {
             "data": { "winner": 1 },
         });
         assert_eq!(
-            restore_game_checkpoint_inner(&terminal.to_string(), &game_two_scope),
+            undo_to_checkpoint_inner(&terminal.to_string(), &game_two_scope),
             Err(STALE_GAME_CHECKPOINT.into())
         );
         let game_two_raw =
@@ -6553,7 +6756,7 @@ mod restored_card_db_requirements_tests {
             .unwrap(),
             vec![1, 2]
         );
-        restore_game_checkpoint_inner(&game_two, &game_two_scope)
+        undo_to_checkpoint_inner(&game_two, &game_two_scope)
             .expect("a game-two checkpoint is still live");
         assert_eq!(
             with_installed_state(|state| state.match_score.p1_wins).unwrap(),
@@ -6565,7 +6768,7 @@ mod restored_card_db_requirements_tests {
         assert_ne!(replacement.installation, game_two_context.installation);
         assert_eq!(replacement.game_number, game_two_context.game_number);
         assert_eq!(
-            restore_game_checkpoint_inner(&game_two, &game_two_scope),
+            undo_to_checkpoint_inner(&game_two, &game_two_scope),
             Err(STALE_GAME_CHECKPOINT.into())
         );
         MULTIPLAYER_MODE.with(|mode| mode.set(true));
@@ -6575,7 +6778,7 @@ mod restored_card_db_requirements_tests {
 
         clear_game_state();
         assert_eq!(
-            restore_game_checkpoint_inner(&game_two, &game_two_scope),
+            undo_to_checkpoint_inner(&game_two, &game_two_scope),
             Err(STALE_GAME_CHECKPOINT.into())
         );
         restore_game_state_inner(&game_one).expect("the explicit saved-game restore still loads");

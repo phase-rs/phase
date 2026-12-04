@@ -36,11 +36,12 @@ import init, {
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
   import_game_state,
-  restore_game_checkpoint,
+
   capture_local_checkpoint,
   eligible_local_checkpoints,
   local_game_position,
   restore_game_state,
+  undo_to_checkpoint,
   resume_restored_game_state,
   resume_multiplayer_host_state,
   load_card_database,
@@ -85,8 +86,12 @@ import {
   type GameAction,
   type GameEvent,
   resumeLocalGameInline,
+  runLocalMutationInline,
+  type LocalMutationRequest,
+  type AiProposalSubmission,
   type LocalCaptureWire,
   type LocalGamePosition,
+  type LocalRecoveryIntent,
   type LocalSnapshotPair,
   type RestoredStackAutomationPresentation,
   type GameRestoreSource,
@@ -103,13 +108,13 @@ import { StateCodecRuntime } from "./state-codec-runtime";
 
 // ── Message Protocol ─────────────────────────────────────────────────────
 
-function readLocalSnapshot(viewerId: number): LocalSnapshotPair {
+function readLocalSnapshot(viewerId: number, position?: LocalGamePosition): LocalSnapshotPair {
   const state = get_game_state();
   const legalResult = get_legal_actions_for_viewer_js(viewerId);
   if (state === null || legalResult === null) {
     throw new Error("NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");
   }
-  const localPosition = local_game_position() as LocalGamePosition | null;
+  const localPosition = position ?? (local_game_position() as LocalGamePosition | null);
   return { state, legalResult, localPosition: localPosition ?? undefined };
 }
 
@@ -196,7 +201,9 @@ type EngineRequest =
   | { type: "llmProviderCatalog"; id: number }
   | { type: "restoreState"; id: number; stateJson: string; source?: GameRestoreSource }
   | { type: "captureLocalCheckpoint"; id: number; expectedPosition?: string }
-  | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string; checkpoints: string[] }
+  | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent }
+  | { type: "mutateLocal"; id: number; request: LocalMutationRequest; viewerId: number }
+  | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -861,7 +868,6 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "restoreState": {
         if (msg.source === "external") import_game_state(msg.stateJson);
-        else if (msg.source?.kind === "checkpoint") restore_game_checkpoint(msg.stateJson, msg.source.scope);
         else restore_game_state(msg.stateJson);
         result(msg.id, null);
         break;
@@ -874,12 +880,36 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "resumeLocalGame": {
         result(msg.id, resumeLocalGameInline(
-          () => restore_game_state(msg.stateJson),
+          () => restore_game_state(msg.stateJson!),
           () => resume_restored_game_state() as RestoredStackAutomationPresentation,
-          () => readLocalSnapshot(msg.viewerId),
+          (position) => readLocalSnapshot(msg.viewerId, position),
           () => eligible_local_checkpoints(msg.checkpoints) as number[],
           (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          msg.recovery && {
+            intent: msg.recovery, hasTrustedState: msg.stateJson !== null,
+            position: () => local_game_position() as LocalGamePosition | null,
+          },
         ));
+        break;
+      }
+
+      case "mutateLocal": {
+        result(msg.id, runLocalMutationInline(msg.request, {
+          position: () => local_game_position() as LocalGamePosition | null,
+          capture: (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          snapshot: (position) => readLocalSnapshot(msg.viewerId, position),
+          action: submit_action,
+          interaction: submit_interaction_js,
+          proposal: ({ token, actor, action }) => submit_ai_action_proposal(token, actor, action) as AiProposalSubmission,
+          contest: (command) => drive_contest_js(
+            command.nowMs, Uint8Array.from(command.aiPlayers), Uint8Array.from(command.awayPlayers), command.clicks,
+          ),
+        }));
+        break;
+      }
+
+      case "undoToCheckpoint": {
+        result(msg.id, undo_to_checkpoint(msg.stateJson, msg.scope));
         break;
       }
 

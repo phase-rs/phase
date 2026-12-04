@@ -759,7 +759,6 @@ export function respond_takeback_js(actor: number, approve: boolean, ai_players:
 /**
  * Restore a local checkpoint while its game is still the active playable game.
  */
-export function restore_game_checkpoint(json_str: string, expected_scope: string): void;
 
 /**
  * Restore the game state from a JSON string.
@@ -945,6 +944,17 @@ export function submit_interaction_js(actor: number, submission: any): any;
 export function take_last_panic_message(): string | undefined;
 
 /**
+ * Undo: put a checkpoint back over the installed game, unless that game has
+ * ended. The check reads the game this call would replace, in the same call,
+ * so an action that ends the game cannot land between the check and the
+ * restore, whatever board the client is still presenting.
+ *
+ * Import, recovery and the debug panel's deliberate restore use
+ * [`restore_game_state`], which admits any game.
+ */
+export function undo_to_checkpoint(json_str: string, expected_scope: string): any;
+
+/**
  * Validate a probe response through the engine's own extraction and decoding.
  *
  * The transport deliberately returns non-2xx bodies rather than rejecting, so
@@ -1044,7 +1054,6 @@ export interface InitOutput {
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
     readonly respond_takeback_js: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly restore_game_checkpoint: (a: number, b: number, c: number, d: number) => [number, number];
     readonly restore_game_state: (a: number, b: number) => [number, number];
     readonly resume_multiplayer_host_state: (a: number, b: number) => [number, number, number];
     readonly resume_restored_game_state: () => [number, number, number];

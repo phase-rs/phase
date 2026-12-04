@@ -1,5 +1,5 @@
 import { AI_BASE_DELAY_MS, AI_DELAY_VARIANCE_MS, PLAYER_ID } from "../../constants/game";
-import { useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, isAuthorityRemote, isLocalGameBindingCurrent, useGameStore } from "../../stores/gameStore";
 import {
   boundProfileForSeat,
   profileForSeat,
@@ -598,8 +598,10 @@ export function createAIController(config: AIControllerConfig): AIController {
     // Start computing immediately — in parallel with the artificial delay.
     // This turns additive latency (delay + compute) into max(delay, compute),
     // which matters most for deeper engine-owned searches.
-    const { adapter, gameState } = useGameStore.getState();
-    let proposalAdapter = adapter;
+    const { adapter, gameMode, gameState } = useGameStore.getState();
+    const proposalAdapter = adapter;
+    const localOwner = adapter?.mutateLocal ? getLocalGameBinding() : undefined;
+    if (!localOwner && adapter?.mutateLocal && !isAuthorityRemote(gameMode)) return;
     // Each seat has its own difficulty — a controller driving three AI players
     // can simultaneously run Easy, Medium, and VeryHard policies.
     const difficulty = difficultyByPlayerId.get(playerId) ?? "Medium";
@@ -686,54 +688,26 @@ export function createAIController(config: AIControllerConfig): AIController {
     timeoutId = setTimeout(async () => {
       timeoutId = null;
       let failed = false;
+      let waitForReplacement = false;
       try {
         let proposal: AiActionProposal | null;
         try {
           proposal = await proposalPromise;
         } catch (err) {
           if (!isAttemptCurrent(attempt)) return;
-          // Engine panic: re-running the same AI search against the same
-          // (deterministic) state will re-panic. This is the path the
-            // user-reported AI retry came from — short-circuit
-          // with the captured panic so the modal can show the real cause.
+          if (localOwner && !isLocalGameBindingCurrent(localOwner)) return;
           if (isEnginePanic(err)) {
-            await routePanic("ai-getAction-panic", err.panic);
-            if (!isAttemptCurrent(attempt)) return;
+            await routePanic("ai-getAction-panic", err.panic, localOwner ?? null);
+            if (!isAttemptCurrent(attempt) || (localOwner && !isLocalGameBindingCurrent(localOwner))) return;
             throw err;
           }
           if (!isStateLost(err)) throw err;
-          // Engine lost state between scheduleAction and the timeout firing.
-          // Try to rehydrate from the store snapshot and recompute the AI
-          // action once. If recovery fails (or the retry still throws because
-          // restoreState silently failed in the worker), escalate to the
-          // user-prompt path.
-          debugLog("AI proposal lookup hit STATE_LOST; attempting rehydrate", "warn");
-          if (!isAttemptCurrent(attempt)) return;
-          const recovered = await attemptStateRehydrate();
-          if (!isAttemptCurrent(attempt)) return;
-          if (!recovered) {
-            notifyEngineLost("ai-getAction");
-            throw err;
-          }
-          try {
-            if (!isAttemptCurrent(attempt)) return;
-            const retryAdapter = useGameStore.getState().adapter;
-            const retryGetProposal = useTacticalFallback
-              ? retryAdapter?.getAiTacticalActionProposal
-              : retryAdapter?.getAiActionProposal;
-            if (!retryGetProposal) return;
-            proposalAdapter = retryAdapter;
-            proposal = await retryGetProposal.call(retryAdapter, difficulty, playerId);
-          } catch (retryErr) {
-            if (!isAttemptCurrent(attempt)) return;
-            if (isEnginePanic(retryErr)) {
-              await routePanic("ai-getAction-retry-panic", retryErr.panic);
-              if (!isAttemptCurrent(attempt)) return;
-            } else {
-              notifyEngineLost("ai-getAction-retry");
-            }
-            throw retryErr;
-          }
+          const recovery = await attemptStateRehydrate(localOwner);
+          waitForReplacement = recovery.kind === "installed" || recovery.kind === "superseded";
+          if (recovery.kind !== "failed" || !isAttemptCurrent(attempt)
+            || (localOwner && !isLocalGameBindingCurrent(localOwner))) return;
+          notifyEngineLost("ai-getAction");
+          throw err;
         }
         // Re-check the complete attempt identity after every await. A matching
         // WaitingFor payload in a new game/session is still stale.
@@ -829,7 +803,7 @@ export function createAIController(config: AIControllerConfig): AIController {
             consecutiveFailures++;
             totalFailures++;
           }
-          if (active && useGameStore.getState().gameSessionGeneration === attempt.gameSessionGeneration) {
+          if (active && !waitForReplacement && useGameStore.getState().gameSessionGeneration === attempt.gameSessionGeneration) {
             checkAndSchedule();
             if (!pending) clearAiDecisionDiagnostic();
           }
@@ -891,7 +865,10 @@ export function createAIController(config: AIControllerConfig): AIController {
           // A new snapshot gets a fresh failure budget even for an A→A
           // transition whose serialized WaitingFor payload is identical.
           lastWaitingForKey = null;
-          checkAndSchedule();
+          // The store binds a newly published local installation in the
+          // same synchronous task as its coherent snapshot.
+          if (sessionChanged) queueMicrotask(checkAndSchedule);
+          else checkAndSchedule();
         }
       },
     );

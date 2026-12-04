@@ -1,39 +1,62 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  EngineAdapter,
-  EngineSnapshot,
-  FormatConfig,
-  GameState,
-  LegalActionsResult,
-} from "../../adapter/types";
-import { useGameStore } from "../../stores/gameStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
-import {
-  buildGameState,
-  buildLegalActionsResult,
-  buildPriorityWaitingFor,
-} from "../../test/factories/gameStateFactory";
-import { attemptStateRehydrate } from "../engineRecovery";
+import type { EngineSnapshot, LocalResumeInstall } from "../../adapter/types";
+import { nextSnapshotSeq } from "../../adapter/types";
+import { getLocalGameBinding, useGameStore } from "../../stores/gameStore";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
+import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory";
+import { attemptStateRehydrate, onEngineLost, routePanic } from "../engineRecovery";
+import { restoreGameState } from "../dispatch";
 
 vi.mock("idb-keyval", () => ({
   createStore: vi.fn(() => ({})),
   del: vi.fn().mockResolvedValue(undefined),
   get: vi.fn().mockResolvedValue(undefined),
   set: vi.fn().mockResolvedValue(undefined),
+  setMany: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { get as idbGet } from "idb-keyval";
+import { set as idbSet } from "idb-keyval";
 
-const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
-const LEGAL = buildLegalActionsResult({ actions: [] }) as LegalActionsResult;
+const presentation = { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] } as const;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
+  const promise = new Promise<T>((finish) => { resolve = finish; });
   return { promise, resolve };
+}
+
+function pair(turn: number, installation: string): EngineSnapshot {
+  const state = buildGameState({ turn_number: turn });
+  return {
+    state,
+    legalResult: buildLegalActionsResult(),
+    localPosition: mockLocalPosition(state, installation),
+    seq: nextSnapshotSeq(),
+  };
+}
+
+function installed(snapshot: EngineSnapshot, positionUnchanged = true): LocalResumeInstall {
+  return {
+    kind: "installed",
+    result: {
+      snapshot, positionUnchanged, presentation: { ...presentation, logEntries: [] }, eligible: [],
+      persistence: { kind: "captured", captured: { state: snapshot.state } },
+    },
+  };
+}
+
+async function setup() {
+  const a = pair(3, "installed-A");
+  const resume = vi.fn().mockResolvedValueOnce(installed(a));
+  const adapter = buildEngineAdapterMock(a.state, {
+    mutateLocal: vi.fn(), resumeLocalGame: resume,
+  });
+  useGameStore.setState({ gameMode: "local" });
+  await useGameStore.getState().resumeGame("owned-game", adapter, { state: a.state });
+  const binding = getLocalGameBinding();
+  expect(binding).toBeDefined();
+  return { a, adapter, binding: binding!, resume };
 }
 
 describe("engine recovery session fencing", () => {
@@ -42,97 +65,60 @@ describe("engine recovery session fencing", () => {
     useGameStore.getState().reset();
   });
 
-  it("drops a restored automation snapshot after the game session changes", async () => {
-    const staleState = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
-    const replacementState = buildGameState({ waiting_for: PRIORITY, turn_number: 8 });
-    const resumed = deferred<{
-      snapshot: EngineSnapshot;
-      presentation: {
-        outcome: "progressed";
-        automatedResolutionCount: number;
-        omittedEventCount: number;
-        logEntries: [];
-      };
-    }>();
-    const oldAdapter = {
-      restoreState: vi.fn(async () => undefined),
-      resumeRestoredGameState: vi.fn(() => resumed.promise),
-      dispose: vi.fn(),
-    } as unknown as EngineAdapter;
-    const newAdapter = { dispose: vi.fn() } as unknown as EngineAdapter;
+  it("retires a pending same-adapter automatic recovery after explicit import", async () => {
+    const { a, adapter, binding, resume } = await setup();
+    const recovering = deferred<LocalResumeInstall>();
+    resume.mockReturnValueOnce(recovering.promise);
+    const recovery = attemptStateRehydrate(binding);
+    expect(resume.mock.calls[1][0]).toEqual({ state: a.state });
+    expect(resume.mock.calls[1][3]).toEqual({ installation: "installed-A" });
 
-    useGameStore.setState({
-      adapter: oldAdapter,
-      gameMode: "local",
-      gameState: staleState,
-      gameId: "old-game",
-      gameSessionGeneration: 17,
-      lastCommittedSeq: 20,
-      restoredStackAutomation: null,
-    });
+    const b = pair(8, "imported-B");
+    adapter.getSnapshot.mockResolvedValueOnce(b);
+    await expect(restoreGameState(b.state, { source: "external" })).resolves.toBeNull();
+    recovering.resolve(installed(pair(4, "recovered-A"), false));
 
-    const recovery = attemptStateRehydrate();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(oldAdapter.restoreState).toHaveBeenCalledWith(staleState);
-    expect(oldAdapter.resumeRestoredGameState).toHaveBeenCalledOnce();
-
-    useGameStore.setState({
-      adapter: newAdapter,
-      gameState: replacementState,
-      gameSessionGeneration: 18,
-      lastCommittedSeq: 30,
-      restoredStackAutomation: null,
-    });
-    resumed.resolve({
-      snapshot: {
-        state: staleState,
-        legalResult: LEGAL,
-        seq: 99,
-      },
-      presentation: {
-        outcome: "progressed",
-        automatedResolutionCount: 1,
-        omittedEventCount: 0,
-        logEntries: [],
-      },
-    });
-
-    await expect(recovery).resolves.toBe(true);
-    expect(useGameStore.getState().adapter).toBe(newAdapter);
-    expect(useGameStore.getState().gameState).toBe(replacementState);
-    expect(useGameStore.getState().lastCommittedSeq).toBe(30);
+    await expect(recovery).resolves.toEqual({ kind: "superseded" });
+    expect(useGameStore.getState().gameState).toBe(b.state);
+    expect(getLocalGameBinding()?.installation).toBe("imported-B");
     expect(useGameStore.getState().restoredStackAutomation).toBeNull();
   });
 
-  it("migrates a pre-v42 checkpoint before the real restore path", async () => {
-    const checkpoint = buildGameState({ waiting_for: PRIORITY, turn_number: 4 });
-    checkpoint.format_config = {
-      ...checkpoint.format_config,
-      format: "CommanderDraft",
-      command_zone: true,
-      deck_size: 60 as never,
-    } as FormatConfig;
-    vi.mocked(idbGet).mockResolvedValueOnce([checkpoint]);
+  it("uses already bound trusted bytes and reports an exact ordinary retry position only after installation", async () => {
+    const { a, binding, resume } = await setup();
+    const recovered = pair(3, "restored-A");
+    resume.mockResolvedValueOnce(installed(recovered));
+    const outcome = await attemptStateRehydrate(binding);
+    expect(outcome).toMatchObject({ kind: "installed", retryPosition: recovered.localPosition?.position });
+    expect(resume.mock.calls[1][0]).toEqual({ state: a.state });
+    expect(useGameStore.getState().gameSessionGeneration).not.toBe(binding.generation);
+    expect(useGameStore.getState().gameState).toBe(recovered.state);
+    expect(getLocalGameBinding()?.installation).toBe("restored-A");
+  });
 
-    const restored: GameState[] = [];
-    const adapter = buildEngineAdapterMock(checkpoint, {
-      restoreState: vi.fn(async (state: GameState) => {
-        restored.push(state);
-      }),
-    });
-    useGameStore.setState({
-      adapter,
-      gameMode: "local",
-      gameState: null,
-      gameId: "legacy-checkpoint",
-      gameSessionGeneration: 1,
-    });
+  it("keeps a live owned position on a healthy recovery read", async () => {
+    const { a, binding, resume } = await setup();
+    const healthy = pair(a.state.turn_number, "installed-A");
+    resume.mockResolvedValueOnce({ kind: "current", snapshot: healthy });
+    await expect(attemptStateRehydrate(binding)).resolves.toMatchObject({ kind: "current" });
+    expect(getLocalGameBinding()).toBe(binding);
+    expect(useGameStore.getState().gameSessionGeneration).toBe(binding.generation);
+  });
 
-    await expect(attemptStateRehydrate()).resolves.toBe(true);
-    expect(restored).toHaveLength(1);
-    expect(restored[0]).toMatchObject({
-      format_config: { deck_size: { type: "Minimum", data: 60 } },
-    });
+  it("does not substitute older or viewer state when the latest position has no trusted capture", async () => {
+    const { binding, resume } = await setup();
+    binding.trusted = undefined;
+    resume.mockResolvedValueOnce({ kind: "failed" });
+    const writes = vi.mocked(idbSet).mock.calls.length;
+    const lost = vi.fn();
+    const unsubscribe = onEngineLost(lost);
+    try {
+      await routePanic("current-loss", "panic", binding);
+      expect(resume.mock.calls[1][0]).toBeNull();
+      expect(vi.mocked(idbSet).mock.calls.length).toBe(writes);
+      expect(lost).toHaveBeenCalledExactlyOnceWith({ reason: "current-loss", panic: "panic" });
+    } finally {
+      unsubscribe();
+    }
   });
 });

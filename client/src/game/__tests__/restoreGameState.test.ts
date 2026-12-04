@@ -5,7 +5,7 @@ import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameState, S
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import i18n from "../../i18n";
-import { useGameStore } from "../../stores/gameStore";
+import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
@@ -36,6 +36,7 @@ function createMockState(overrides: Partial<GameState> = {}): GameState {
 function createMockAdapter(state: GameState): EngineAdapter {
   let currentState = state;
   return buildEngineAdapterMock(state, {
+    mutateLocal: vi.fn(),
     getState: vi.fn().mockImplementation(() => Promise.resolve(currentState)),
     exportPersistenceState: vi.fn(async () => JSON.stringify(currentState)),
     restoreState: vi.fn().mockImplementation(async (nextState: GameState) => {
@@ -71,6 +72,9 @@ describe("restoreGameState", () => {
   it("signals a rewind, including one that keeps the game's checkpoints", async () => {
     const state = createMockState();
     useGameStore.setState({ adapter: createMockAdapter(state), gameState: state, localPosition: mockLocalPosition(state) });
+    const { adapter } = useGameStore.getState();
+    claimLocalInstallation(adapter!);
+    bindLocalGame(adapter!, mockLocalPosition(state));
     const before = useGameStore.getState().rewindCount;
 
     await act(async () => {
@@ -144,6 +148,8 @@ describe("restoreGameState", () => {
       localPosition: mockLocalPosition(oldState),
     });
 
+    claimLocalInstallation(adapter);
+    bindLocalGame(adapter, mockLocalPosition(oldState));
     let err: string | null = "not run";
     await act(async () => {
       err = await restoreGameState({ state: restoredState, scope: mockLocalPosition(restoredState).scope! }, { preserveCheckpoints: true });
@@ -151,7 +157,7 @@ describe("restoreGameState", () => {
 
     const store = useGameStore.getState();
     expect(err).toBeNull();
-    expect(adapter.restoreState).toHaveBeenCalledWith(restoredState, { kind: "checkpoint", scope: mockLocalPosition(restoredState).scope });
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: restoredState, scope: mockLocalPosition(restoredState).scope });
     expect(store.turnCheckpoints).toEqual([{ state: checkpoint, scope: mockLocalPosition(checkpoint).scope }]);
     expect(idbSetMany).toHaveBeenCalledWith([
       [GAME_KEY_PREFIX + "debug-checkpoint", restoredState],
@@ -190,18 +196,21 @@ describe("restoreGameState", () => {
       const checkpoint = createMockState({ game_number: 1 });
       const current = createMockState({ game_number: 2 });
       const adapter = buildEngineAdapterMock(current, {
-        restoreState: vi.fn().mockRejectedValue(new AdapterError(
+        mutateLocal: vi.fn(),
+        undoToCheckpoint: vi.fn().mockRejectedValue(new AdapterError(
           AdapterErrorCode.STALE_ACTION,
-          "restore_game_checkpoint refused: checkpoint is outside the active game",
+          "undo_to_checkpoint refused: checkpoint is outside the active game",
           false,
         )),
       });
       useGameStore.setState({ adapter, gameState: checkpoint, localPosition: mockLocalPosition(checkpoint) });
+      claimLocalInstallation(adapter);
+      bindLocalGame(adapter, mockLocalPosition(checkpoint));
 
       await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
 
-      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, { kind: "checkpoint", scope: mockLocalPosition(checkpoint).scope });
+      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope });
       expect(adapter.getSnapshot).toHaveBeenCalledOnce();
       expect(useGameStore.getState().gameState).toBe(current);
     });
@@ -210,16 +219,34 @@ describe("restoreGameState", () => {
       const checkpoint = createMockState();
       const message = "Missing card data for the checkpoint";
       const adapter = buildEngineAdapterMock(checkpoint, {
-        restoreState: vi.fn().mockRejectedValue(new Error(message)),
+        undoToCheckpoint: vi.fn().mockRejectedValue(new Error(message)),
       });
       useGameStore.setState({ adapter, gameState: checkpoint, localPosition: mockLocalPosition(checkpoint) });
 
       await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe(message);
 
-      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, { kind: "checkpoint", scope: mockLocalPosition(checkpoint).scope });
+      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope });
       expect(adapter.getSnapshot).not.toHaveBeenCalled();
     });
+  });
+
+  it("returns the localized debug refusal for an installed completed game", async () => {
+    const checkpoint = createMockState();
+    const position = mockLocalPosition(checkpoint);
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      undoToCheckpoint: vi.fn().mockResolvedValue({ status: "gameEnded" }),
+    });
+    useGameStore.setState({ adapter, gameState: checkpoint, localPosition: position });
+    const before = useGameStore.getState().rewindCount;
+
+    await expect(restoreGameState({ state: checkpoint, scope: position.scope! }, { preserveCheckpoints: true }))
+      .resolves.toBe(i18n.t("game:debugPanel.checkpointOutsideActiveGame"));
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(adapter.getSnapshot).not.toHaveBeenCalled();
+    expect(useGameStore.getState().rewindCount).toBe(before);
+    expect(useGameStore.getState().pendingUndoId).toBeNull();
   });
 
   it("releases the dispatch mutex before accepting actions for the restored state", async () => {

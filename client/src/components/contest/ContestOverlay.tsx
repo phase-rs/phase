@@ -9,10 +9,21 @@ import type {
   GameLogEntry,
   PlayerId,
 } from "../../adapter/types.ts";
+import { handleOwnedLocalEngineFailure } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { CONTEST_RESULT_BANNER_MS, useContestStore } from "../../stores/contestStore.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import {
+  captureLocalMutation,
+  getLocalGameBinding,
+  isAuthorityRemote,
+  localMutationRejection,
+  publishLocalMutation,
+  retryLocalMutationRead,
+  submitLocalMutation,
+  useGameStore,
+  waitForLocalPublication,
+} from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { StaringStage } from "./StaringStage.tsx";
 import { localContestSeats } from "./staring.ts";
@@ -423,7 +434,40 @@ function useLocalContestHost(active: boolean) {
         const { gameSessionGeneration: generation, aiSeatIds } = useGameStore.getState();
         if (owed && owed.generation !== generation) owed = null;
         if (owed && !(await commitOwed())) return;
+        const binding = getLocalGameBinding();
+        if (!binding && adapter.mutateLocal && !isAuthorityRemote(useGameStore.getState().gameMode)) return;
         const clicks = useContestStore.getState().drainClicks();
+        if (binding) {
+          let receipt;
+          try {
+            receipt = await submitLocalMutation(binding, {
+              kind: "contest", nowMs: performance.now(), aiPlayers: aiSeatIds, awayPlayers: [], clicks,
+            });
+          } catch (error) {
+            if (getLocalGameBinding() === binding) {
+              useContestStore.getState().restoreClicks(clicks);
+              await handleOwnedLocalEngineFailure(error, binding, "contest");
+            }
+            throw error;
+          }
+          if (receipt.kind === "notApplied") {
+            if (getLocalGameBinding() === binding) {
+              useContestStore.getState().restoreClicks(clicks);
+              if (receipt.disposition === "lost") {
+                await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "contest");
+              }
+            }
+            return;
+          }
+          if (receipt.outcome.status !== "contest"
+            || (receipt.outcome.result.step !== "Updated" && receipt.outcome.result.step !== "Settled")) return;
+          if (!await waitForLocalPublication(binding)) return;
+          if (receipt.pair?.kind === "read") {
+            const turn = await captureLocalMutation(binding, receipt);
+            if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
+          } else retryLocalMutationRead(binding, receipt);
+          return;
+        }
         // The seats the engine clicks for are the established AI seat bindings
         // (empty in human hotseat); a P2P host replaces them with its pregame seats.
         let result;

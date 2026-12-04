@@ -469,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
     "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
     "creaturesLeft_one": "{{count}} creatura rimasta",
@@ -1274,7 +1275,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",

@@ -48,6 +48,9 @@ const localGamePositionJs = vi.hoisted(() => vi.fn().mockReturnValue(null));
 const captureLocalCheckpointJs = vi.hoisted(() => vi.fn());
 const eligibleLocalCheckpointsJs = vi.hoisted(() => vi.fn());
 const restoreGameStateJs = vi.hoisted(() => vi.fn());
+const undoToCheckpointJs = vi.hoisted(() => vi.fn());
+const submitActionJs = vi.hoisted(() => vi.fn());
+const driveContestJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
 const getLegalActionsForViewerJs = vi.hoisted(() => vi.fn());
 const getViewerTransitionSnapshotJs = vi.hoisted(() => vi.fn());
@@ -79,6 +82,9 @@ vi.mock("@wasm/engine", () => ({
   capture_local_checkpoint: captureLocalCheckpointJs,
   eligible_local_checkpoints: eligibleLocalCheckpointsJs,
   restore_game_state: restoreGameStateJs,
+  undo_to_checkpoint: undoToCheckpointJs,
+  submit_action: submitActionJs,
+  drive_contest_js: driveContestJs,
   get_legal_actions_js: getLegalActionsJs,
   get_legal_actions_for_viewer_js: getLegalActionsForViewerJs,
   get_viewer_transition_snapshot_js: getViewerTransitionSnapshotJs,
@@ -1128,6 +1134,69 @@ describe("WasmAdapter", () => {
       });
       expect(restoreGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
       expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(localPosition.position);
+    });
+
+    it("normalizes the actual disposition of a physically rejected fallback action before delivering its reply", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const rejection = {
+        code: "invalid_interaction_response",
+        disposition: "invalid",
+        message: "No priority",
+        related_object_ids: [],
+      };
+      const repaired = { ...localPosition, position: "repaired" };
+      submitActionJs.mockReturnValueOnce({ status: "rejected", rejection });
+      localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(repaired);
+      const callbacks = { admit: () => true, posted: vi.fn(), settled: vi.fn(), failed: vi.fn() };
+      const result = await adapter.mutateLocal({
+        command: { kind: "action", actor: 0, action: { type: "PassPriority" } },
+        installation: localPosition.installation,
+        captureBefore: false,
+      }, callbacks);
+      expect(callbacks.posted).toHaveBeenCalledOnce();
+      expect(callbacks.settled).toHaveBeenCalledExactlyOnceWith(result);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: "completed", before: localPosition, after: repaired, outcome: { status: "rejected", rejection } });
+      expect(getGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("keeps a settled fallback contest accepted when its paired presentation cannot be read", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const after = { ...localPosition, position: "settled" };
+      localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(after);
+      getGameStateJs.mockImplementationOnce(() => { throw new Error("Injected snapshot read failure"); });
+      const settled = { step: "Settled", events: [], log_entries: [], contest: null };
+      driveContestJs.mockReturnValueOnce(settled);
+      const callbacks = { admit: () => true, posted: vi.fn(), settled: vi.fn(), failed: vi.fn() };
+
+      const result = await adapter.mutateLocal({
+        command: { kind: "contest", nowMs: 100, aiPlayers: [], awayPlayers: [], clicks: [] },
+        installation: localPosition.installation,
+        captureBefore: false,
+      }, callbacks);
+      expect(callbacks.posted).toHaveBeenCalledOnce();
+      expect(callbacks.settled).toHaveBeenCalledExactlyOnceWith(result);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        kind: "completed", before: localPosition, after, outcome: { status: "contest", result: settled },
+        pair: { kind: "failed", message: "Injected snapshot read failure" },
+      });
+    });
+
+    it("uses the same scoped Undo for the terminal and successful fallback dispositions", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      undoToCheckpointJs.mockReturnValueOnce({ status: "gameEnded" }).mockReturnValueOnce({ status: "restored" });
+      const checkpoint = { state: { state }, scope: localPosition.scope! };
+      await expect(adapter.undoToCheckpoint(checkpoint)).resolves.toEqual({ status: "gameEnded" });
+      await expect(adapter.undoToCheckpoint(checkpoint)).resolves.toEqual({ status: "restored" });
+      expect(undoToCheckpointJs.mock.calls).toEqual([
+        [JSON.stringify(checkpoint.state), checkpoint.scope],
+        [JSON.stringify(checkpoint.state), checkpoint.scope],
+      ]);
+      expect(restoreGameStateJs).not.toHaveBeenCalled();
     });
 
     it("classifies loss while capturing separately from a typed stale position", async () => {

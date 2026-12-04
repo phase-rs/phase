@@ -17,7 +17,7 @@ const dispatchMocks = vi.hoisted(() => ({
 }));
 const { dispatchAiActionProposal } = dispatchMocks;
 const notifyEngineLost = vi.fn();
-const attemptStateRehydrate = vi.fn(async () => false);
+const attemptStateRehydrate = vi.fn<() => Promise<{ kind: "current" | "installed" | "superseded" | "failed" }>>(async () => ({ kind: "failed" }));
 const isEnginePanic = vi.fn<(error: unknown) => boolean>(() => false);
 const routePanic = vi.fn<(reason: string, panic?: string) => Promise<void>>(async () => {});
 
@@ -47,6 +47,9 @@ let storeSubscriber: (() => void) | null = null;
 let randomSpy: ReturnType<typeof vi.spyOn>;
 
 vi.mock("../../../stores/gameStore", () => ({
+  getLocalGameBinding: () => undefined,
+  isAuthorityRemote: () => false,
+  isLocalGameBindingCurrent: () => true,
   useGameStore: {
     getState: () => storeState,
     subscribe: (_selector: unknown, callback: () => void) => {
@@ -96,7 +99,7 @@ beforeEach(() => {
   dispatchAiActionProposal.mockReset();
   notifyEngineLost.mockReset();
   attemptStateRehydrate.mockReset();
-  attemptStateRehydrate.mockResolvedValue(false);
+  attemptStateRehydrate.mockResolvedValue({ kind: "failed" });
   isEnginePanic.mockReset();
   isEnginePanic.mockReturnValue(false);
   routePanic.mockReset();
@@ -409,7 +412,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("rehydrates a lost engine state, then retries the same engine proposal lookup", async () => {
+  it.each(["installed", "superseded"] as const)("lets the scheduler replace an AI proposal after %s recovery", async (kind) => {
     const issued = proposal(PASS);
     const stateLost = new AdapterError(
       AdapterErrorCode.STATE_LOST,
@@ -420,7 +423,7 @@ describe("AI proposal controller", () => {
       .fn<(difficulty: string, playerId: number) => Promise<AiActionProposal | null>>()
       .mockRejectedValueOnce(stateLost)
       .mockResolvedValueOnce(issued);
-    attemptStateRehydrate.mockResolvedValue(true);
+    attemptStateRehydrate.mockResolvedValue({ kind });
     dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
     storeState.adapter = { getAiActionProposal };
 
@@ -429,7 +432,11 @@ describe("AI proposal controller", () => {
     await runOnce();
 
     expect(attemptStateRehydrate).toHaveBeenCalledOnce();
-    expect(getAiActionProposal).toHaveBeenCalledTimes(3);
+    expect(getAiActionProposal).toHaveBeenCalledOnce();
+    expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    storeState.gameSessionGeneration += 1;
+    storeSubscriber?.();
+    await runOnce();
     expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
     expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();

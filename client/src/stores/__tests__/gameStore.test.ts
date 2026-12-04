@@ -1,7 +1,7 @@
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActionRejection, EngineAdapter, GameEvent, PersistedGameState } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, GameEvent, LocalMutationResult, PersistedGameState } from "../../adapter/types";
 import { actionRejectionError, persistedGameStateView } from "../../adapter/types";
 import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveOwnedLocalGame } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
@@ -11,13 +11,16 @@ import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/
 import {
   buildGameState,
   buildStackEntry,
+  waitingForFactory,
 } from "../../test/factories/gameStateFactory";
 import { undoLastAction } from "../../game/dispatch";
 import type { GameMode } from "../gameStore";
 import {
   canExportAuthoritativeState,
+  getLocalGameBinding,
   hasRemoteHumans,
   isAuthorityRemote,
+  submitLocalMutation,
   useGameStore,
 } from "../gameStore";
 
@@ -438,7 +441,7 @@ describe("gameStore", () => {
     expect(store.gameState?.turn_number).toBe(1);
     expect(store.stateHistory).toHaveLength(0);
     expect(store.events).toEqual([]);
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, { kind: "checkpoint", scope: mockLocalPosition(state1).scope });
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ state: envelope, scope: mockLocalPosition(state1).scope }));
   });
 
   it("undo calls adapter.restoreState with previous state", async () => {
@@ -457,7 +460,37 @@ describe("gameStore", () => {
     act(() => undoLastAction());
 
     expect(adapter.restoreState).toHaveBeenCalledOnce();
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, { kind: "checkpoint", scope: mockLocalPosition(state1).scope });
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ state: envelope, scope: mockLocalPosition(state1).scope }));
+  });
+
+  // Once the game has ended (CR 104.1) it is not rewound, as the engine refuses
+  // a takeback then (`game/takeback.rs`) — not by the HUD button, which
+  // reviewing the board leaves clickable, nor by the `Z` shortcut. The case
+  // above is the paired positive: the same checkpointed pass mid-game undoes.
+  it("undo does not rewind a finished game", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const finished = buildGameState({
+      turn_number: 2,
+      waiting_for: waitingForFactory.gameOver(1).build(),
+    });
+    const envelope = { state: state1, precast_shortcut_runtime: null };
+    const adapter = buildEngineAdapterMock(state1, {
+      exportPersistenceState: vi.fn().mockResolvedValue(JSON.stringify(envelope)),
+    });
+
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    adapter.getState.mockResolvedValue(finished);
+    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+
+    expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+    // Even a retained old ring must not make the finished scope undoable.
+    useGameStore.setState({ stateHistory: [{ state: envelope, scope: mockLocalPosition(state1).scope!, logSeq: 0 }] });
+
+    await act(() => undoLastAction());
+
+    expect(adapter.undoToCheckpoint).not.toHaveBeenCalled();
+    expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
   });
 
   it("undo with no adapter does nothing", () => {
@@ -586,6 +619,7 @@ describe("resuming local match checkpoints", () => {
     const current = { state: buildGameState({ game_number: 2, match_phase: "InGame" }) };
     const eligible = match_phase === "InGame" ? [2] : [];
     const adapter = buildEngineAdapterMock(next, {
+      mutateLocal: vi.fn(),
       resumeLocalGame: async () => ({
         kind: "installed",
         result: {
@@ -607,4 +641,102 @@ describe("resuming local match checkpoints", () => {
     );
     expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
   });
+});
+
+
+describe("owned local save versus a physical rejection", () => {
+  it.each(["equal", "changed", "unavailable"] as const)(
+    "releases a held write only after an %s disposition",
+    async (disposition) => {
+      useGameStore.getState().reset();
+      const initial = buildGameState({ turn_number: 1 });
+      const advanced = buildGameState({ turn_number: 2 });
+      const before = mockLocalPosition(initial);
+      const after = mockLocalPosition(advanced);
+      let releaseRejection!: () => void;
+      let markOlderWriteBlocked!: () => void;
+      const olderWriteBlocked = new Promise<void>((resolve) => { markOlderWriteBlocked = resolve; });
+      const heldRejection = new Promise<void>((resolve) => { releaseRejection = resolve; });
+      let allowWriteGate!: () => void;
+      const gate = new Promise<void>((resolve) => { allowWriteGate = resolve; });
+      const submitted = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
+      const adapter = buildEngineAdapterMock(initial, {
+        mutateLocal: submitted,
+        captureLocalCheckpoint: vi.fn().mockResolvedValue({ kind: "captured", context: after, state: { state: advanced } }),
+        resumeLocalGame: vi.fn().mockImplementation(async () => ({
+          kind: "installed",
+          result: {
+            snapshot: await adapter.getSnapshot(),
+            presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+            eligible: [], persistence: { kind: "skipped" },
+          },
+        })),
+      });
+      await useGameStore.getState().resumeGame("write-vs-rejection", adapter, { state: initial });
+      const binding = getLocalGameBinding();
+      expect(binding?.position?.position).toBe(before.position);
+      if (!binding) throw new Error("Expected an owned position");
+
+      adapter.getState.mockResolvedValue(advanced);
+      const pair = await adapter.getSnapshot();
+      const good: LocalMutationResult = {
+        kind: "completed", before, after,
+        outcome: { status: "applied", result: { events: [], log_entries: [] } },
+        pair: { kind: "read", snapshot: pair },
+      };
+      const rejected: LocalMutationResult = {
+        kind: "completed", before: after,
+        after: disposition === "equal" ? after
+          : disposition === "changed" ? { ...after, position: "after-an-entry-repair" }
+          : null,
+        outcome: { status: "rejected", rejection: {
+          code: "invalid_interaction_response", disposition: "invalid", message: "Rejected", related_object_ids: [],
+        } },
+      };
+      submitted.mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        admission.settled(good);
+        return good;
+      }).mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        await heldRejection;
+        admission.settled(rejected);
+        return rejected;
+      });
+
+      vi.mocked(saveOwnedLocalGame).mockClear();
+      const writes = vi.fn();
+      vi.mocked(saveOwnedLocalGame).mockImplementationOnce(async (_gameId, bytes, ownsWrite) => {
+        await gate;
+        const valid = ownsWrite();
+        if (valid) writes(bytes);
+        markOlderWriteBlocked();
+        return valid;
+      }).mockImplementationOnce(async (_gameId, bytes, ownsWrite) => {
+        const valid = ownsWrite();
+        if (valid) writes(bytes);
+        return valid;
+      });
+      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      expect(saveOwnedLocalGame).toHaveBeenCalledOnce();
+      const rival = submitLocalMutation(binding, {
+        kind: "contest", nowMs: 50, aiPlayers: [], awayPlayers: [], clicks: [],
+      });
+      allowWriteGate();
+      await olderWriteBlocked;
+      expect(writes).not.toHaveBeenCalled();
+      releaseRejection();
+      await rival;
+      if (disposition === "equal") {
+        expect(writes).toHaveBeenCalledExactlyOnceWith({ state: advanced });
+        expect(binding.trusted?.context).toEqual(after);
+      } else {
+        expect(writes).not.toHaveBeenCalled();
+        expect(binding.trusted).toBeUndefined();
+      }
+      expect(useGameStore.getState().eventHistory).toEqual([]);
+      vi.mocked(saveOwnedLocalGame).mockReset();
+      vi.mocked(saveOwnedLocalGame).mockResolvedValue(true);
+    },
+  );
 });

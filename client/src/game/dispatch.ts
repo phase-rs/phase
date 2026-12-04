@@ -1,4 +1,4 @@
-import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, PersistedGameState, RewindOption, WaitingFor } from "../adapter/types";
+import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, LocalCheckpoint, LocalGamePosition, LocalMutationResult, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
@@ -6,7 +6,7 @@ import type {
 } from "../adapter/generated/interaction";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded } from "../adapter/types";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
-import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
+import { attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
 import { director } from "../animation/director";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
@@ -20,15 +20,28 @@ import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import {
+  bindLocalGame,
   canUndo,
+  captureLocalMutation,
+  captureOwnedLocalPosition,
   capturePlayableCheckpoint,
   claimLocalInstallation,
+  getLocalGameBinding,
   isAuthorityRemote,
+  isLocalGameBindingCurrent,
+  localMutationRejection,
   nextGameSessionGeneration,
+  publishLocalMutation,
+  releaseLocalUndoFence,
+  requestLocalForwardRecovery,
+  retireLocalGameBinding,
+  retryLocalMutationRead,
+  submitLocalMutation,
   useGameStore,
+  waitForLocalPublication,
+  type LocalGameBinding,
   saveAuthoritativeGame,
 } from "../stores/gameStore";
-import { reportLocalSaveFailure, saveOwnedLocalGame } from "../services/gamePersistence";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
@@ -410,6 +423,7 @@ async function processAction(
   proposal?: AiActionProposal,
   proposalOutcome?: (outcome: "applied" | "stale") => void,
   automated = false,
+  expectedPosition?: string,
 ): Promise<void> {
   if (!isDispatchContextCurrent(generation, session)) return;
   const { adapter, gameState } = useGameStore.getState();
@@ -435,167 +449,111 @@ async function processAction(
   const shouldSaveHistory =
     UNDOABLE_ACTIONS.has(action.type) &&
     !isAuthorityRemote(gameMode) &&
-    gameState.stack.length === 0 &&
     !aiSeatIds.includes(actor) &&
     !automated;
 
-  // Fire the trusted-envelope capture WITHOUT awaiting it: both engine
-  // transports execute requests strictly in call order (worker message FIFO;
-  // fallback promise chain), so an export issued here runs before the submit
-  // below and observes the pre-action state — while the action itself pays
-  // no added latency. Awaited at commit time, after animations. A failed
-  // capture degrades to no checkpoint for this action rather than failing it.
-  const checkpointPromise = shouldSaveHistory
+  const binding = getLocalGameBinding();
+  if (!binding && adapter.mutateLocal && !isAuthorityRemote(gameMode)) return;
+  const checkpointPromise = !binding && shouldSaveHistory && gameState.stack.length === 0
     ? capturePlayableCheckpoint(adapter).catch(() => undefined)
     : null;
-
-  // 3. Call WASM — get events without updating state yet.
-  // `actor` is the authenticated seat ID of whoever initiated this dispatch
-  // (local human from `getPlayerId()`, or an AI seat from `aiController`).
-  // The engine's guard rejects any action whose actor doesn't match the
-  // authorized submitter — so passing the local human's ID during the AI's
-  // turn correctly fails instead of silently applying as the AI.
-  // If the engine reports STATE_LOST (thread-local cleared between calls —
-  // PWA update desync, worker restart, etc.), transparently rehydrate from
-  // the store snapshot and retry once. Safe because submitAction fails
-  // before mutating any engine state when the cell is None.
-  const submit = async () => {
-    if (!proposal) return adapter.submitAction(action, actor);
-    if (!adapter.submitAiActionProposal) {
-      throw new Error("Current adapter cannot submit engine-issued AI proposals");
-    }
-    const outcome = await adapter.submitAiActionProposal(proposal);
-    if (outcome.status === "stale") return null;
-    if (outcome.status === "rejected") throw actionRejectionError(outcome.rejection);
-    return outcome.result;
-  };
-  let result;
-  try {
-    result = await submit();
-    // A stale AI capability is a benign race: its action was never applied.
-    // The controller observes the unchanged prompt and asks the engine again.
-    if (result === null) {
-      proposalOutcome?.("stale");
-      return;
-    }
-    proposalOutcome?.("applied");
-  } catch (err) {
-    if (!isDispatchContextCurrent(generation, session)) return;
-    // Stale click after a priority/turn shift: the engine's actor-auth guard
-    // correctly rejected it. Nothing changed engine-side, so drop it as a
-    // no-op instead of letting a benign race escape as an unhandled rejection.
-    if (isStaleAction(err)) {
-      debugLog(`processAction: stale action ${action.type} (actor-auth rejected) — ignoring`, "warn");
-      return;
-    }
-    // Engine panic: re-running the same action against the same state is
-    // guaranteed to re-panic (the previous "ai-getAction-retry" / similar
-    // failure modes were caused by exactly this loop). Surface the captured
-    // panic message immediately instead of attempting recovery.
-    if (isEnginePanic(err)) {
-      // Try rehydrate — if the panic was in a side path and engine state
-      // survived, downgrade to a non-fatal toast and let the user keep
-      // playing. Only the true state-loss path triggers the blocking modal.
-      await routePanic("submitAction-panic", err.panic);
-      throw err;
-    }
-    // Worker wedged on submitAction: surface recovery and rethrow so the
-    // dispatch mutex is released. Do NOT rehydrate — the worker is the thing
-    // that's hung, so restoreState through it would hang too.
-    if (isEngineUnresponsive(err)) {
-      notifyEngineLost("submitAction-timeout");
-      throw err;
-    }
-    if (!isStateLost(err)) throw err;
-    debugLog(`processAction: STATE_LOST on ${action.type}; attempting rehydrate`, "warn");
-    const recovered = await attemptStateRehydrate();
-    if (!isDispatchContextCurrent(generation, session)) return;
-    if (!recovered) {
-      notifyEngineLost("submitAction");
-      throw err;
-    }
-    // Recovery reported success but the underlying worker restoreState is
-    // fire-and-forget from the adapter (void return, async worker). If the
-    // restore silently failed — e.g., MULTIPLAYER_MODE refused it, the worker
-    // crashed mid-restore — this retry will throw STATE_LOST again. Catch
-    // that explicitly and surface via Layer 3 rather than letting the error
-    // escape uncaught.
+  let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
+  let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
+  let snapshotResult: EngineSnapshot;
+  if (binding) {
+    const before = binding.position ?? undefined;
+    let localResult: LocalMutationResult;
     try {
-      result = await submit();
-      if (result === null) {
+      localResult = await submitLocalMutation(binding, proposal
+        ? { kind: "proposal", proposal }
+        : { kind: "action", actor, action }, shouldSaveHistory, expectedPosition);
+    } catch (error) {
+      if (!isDispatchContextCurrent(generation, session) || !isLocalGameBindingCurrent(binding)) return;
+      await handleOwnedLocalEngineFailure(error, binding, "submitAction");
+      throw error;
+    }
+    if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)) return;
+    const rejection = localMutationRejection(localResult);
+    if (localResult.kind === "notApplied" && localResult.disposition === "lost") {
+      const recovery = await attemptStateRehydrate(binding);
+      if (recovery.kind === "installed" && !proposal && expectedPosition === undefined
+        && recovery.retryPosition && isLocalGameBindingCurrent(recovery.binding)) {
+        const successor = { adapter, generation: recovery.binding.generation };
+        await processAction(action, actor, generation, successor, undefined, proposalOutcome, automated, recovery.retryPosition);
+      } else if (recovery.kind === "failed" && isLocalGameBindingCurrent(binding)) {
+        notifyEngineLost("submitAction");
+        throw rejection;
+      }
+      return;
+    }
+    if (rejection) {
+      if (isStaleAction(rejection)
+        || (localResult.kind === "completed" && localResult.before.position !== localResult.after?.position)) {
+        await requestLocalForwardRecovery(binding, before, (error) => {
+          void handleOwnedLocalEngineFailure(error, binding, "action-resync", true);
+        });
+      }
+      if (!isLocalGameBindingCurrent(binding)) return;
+      if (isStaleAction(rejection)) {
         proposalOutcome?.("stale");
         return;
       }
-      proposalOutcome?.("applied");
-    } catch (retryErr) {
-      if (!isDispatchContextCurrent(generation, session)) return;
-      // Prefer the captured panic message over the bare retry tag — that's
-      // the "diagnostic: submitAction-retry" the user reported, which told
-      // them nothing actionable.
-      if (isEnginePanic(retryErr)) {
-        await routePanic("submitAction-retry-panic", retryErr.panic);
+      throw rejection;
+    }
+    if (localResult.kind !== "completed" || localResult.outcome.status !== "applied") {
+      proposalOutcome?.("stale");
+      return;
+    }
+    receipt = localResult;
+    proposalOutcome?.("applied");
+    if (receipt.pair?.kind !== "read") {
+      retryLocalMutationRead(binding, receipt);
+      return;
+    }
+    result = localResult.outcome.result;
+    snapshotResult = receipt.pair.snapshot;
+  } else {
+    try {
+      if (!proposal) {
+        result = await adapter.submitAction(action, actor);
       } else {
-        notifyEngineLost("submitAction-retry");
+        if (!adapter.submitAiActionProposal) {
+          throw new Error("Current adapter cannot submit engine-issued AI proposals");
+        }
+        const outcome = await adapter.submitAiActionProposal(proposal);
+        if (outcome.status === "stale") {
+          proposalOutcome?.("stale");
+          return;
+        }
+        if (outcome.status === "rejected") throw actionRejectionError(outcome.rejection);
+        result = outcome.result;
+        proposalOutcome?.("applied");
       }
-      throw retryErr;
+    } catch (error) {
+      if (!isDispatchContextCurrent(generation, session)) return;
+      if (isStaleAction(error)) return;
+      if (isEnginePanic(error)) await routePanic("submitAction-panic", error.panic, null);
+      else if (isEngineUnresponsive(error)) notifyEngineLost("submitAction-timeout");
+      else if (isStateLost(error)) notifyEngineLost("submitAction");
+      throw error;
     }
-  }
-  if (!isDispatchContextCurrent(generation, session)) return;
-  const events: GameEvent[] = result.events;
-
-  // 3b. Fetch the state AND its legal actions as ONE atomic snapshot, and persist
-  //     before animations so a mid-animation page reload (e.g. PWA service-worker
-  //     update) doesn't lose the latest state.
-  //
-  // This single fetch is the fix for the observed softlock. The old flow read
-  // `getState()` here and `getLegalActions()` again *after* the animation window
-  // (step 8), pairing values from two different engine versions: any advance
-  // during the animation produced e.g. `waiting_for = Priority` alongside
-  // `DecideOptionalEffect` legal actions, so the UI rendered Resolve/Resolve All
-  // while the engine waited on an optional-effect choice whose modal never
-  // appeared. The pair is now captured together and committed together.
-  //
-  // Recover from STATE_LOST here too — a worker restart could happen between
-  // submitAction and this fetch. Critically: if recovery fails, do NOT call
-  // saveGame — earlier revisions silently wrote a default empty GameState to
-  // IDB on null, corrupting the checkpoint we now rely on for Layer 3 reload.
-  let snapshotResult: EngineSnapshot;
-  try {
-    snapshotResult = await adapter.getSnapshot();
-  } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return;
-    if (isEnginePanic(err)) {
-      await routePanic("getSnapshot-panic", err.panic);
-      throw err;
-    }
-    if (isEngineUnresponsive(err)) {
-      notifyEngineLost("getSnapshot-timeout");
-      throw err;
-    }
-    if (!isStateLost(err)) throw err;
-    debugLog("processAction: STATE_LOST on getSnapshot; attempting rehydrate", "warn");
-    const recovered = await attemptStateRehydrate();
-    if (!isDispatchContextCurrent(generation, session)) return;
-    if (!recovered) {
-      notifyEngineLost("getSnapshot");
-      throw err;
-    }
     try {
       snapshotResult = await adapter.getSnapshot();
-    } catch (retryErr) {
+    } catch (error) {
       if (!isDispatchContextCurrent(generation, session)) return;
-      if (isEnginePanic(retryErr)) {
-        notifyEngineLost("getSnapshot-retry-panic", retryErr.panic);
-      } else {
-        notifyEngineLost("getSnapshot-retry");
-      }
-      throw retryErr;
+      if (isEnginePanic(error)) await routePanic("getSnapshot-panic", error.panic, null);
+      else if (isEngineUnresponsive(error)) notifyEngineLost("getSnapshot-timeout");
+      else if (isStateLost(error)) notifyEngineLost("getSnapshot");
+      throw error;
     }
+    if (!isDispatchContextCurrent(generation, session)) return;
+    const { gameId } = useGameStore.getState();
+    if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshotResult.state);
   }
   if (!isDispatchContextCurrent(generation, session)) return;
+  const { events } = result;
   const newState = snapshotResult.state;
-  const { gameId } = useGameStore.getState();
-  if (gameId) void saveAuthoritativeGame(gameId, adapter, newState);
 
   // 3c. Feed the throughput tracker: count stack entries that left the stack
   //     this action (resolved, countered, or otherwise removed), id-diffed so a
@@ -620,9 +578,12 @@ async function processAction(
   const turnsStarted = events.filter((e) => e.type === "TurnStarted");
   const turnEvent = turnsStarted[turnsStarted.length - 1];
   const position = snapshotResult.localPosition;
-  const turnCheckpoint = position?.scope && turnEvent?.data.turn_number === position.turnNumber
-    ? await adapter.captureLocalCheckpoint?.(position.position).catch(() => undefined)
-    : undefined;
+  const turnCheckpoint = binding && receipt
+    ? await captureLocalMutation(binding, receipt)
+    : position?.scope && turnEvent?.data.turn_number === position.turnNumber
+      ? await adapter.captureLocalCheckpoint?.(position.position).catch(() => undefined)
+      : undefined;
+  if (!isDispatchContextCurrent(generation, session) || (binding && !await waitForLocalPublication(binding))) return;
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
   if (turnEvent && "data" in turnEvent) {
@@ -681,17 +642,20 @@ async function processAction(
   // (a `gameStore.dispatch` from a modal, a remote update, an AI-loop advance),
   // THIS older pair is dropped rather than clobbering it.
   if (!isDispatchContextCurrent(generation, session)) return;
-  const checkpoint = checkpointPromise ? await checkpointPromise : null;
-  // Re-check after the await: a session boundary mid-animation must not let
-  // a stale checkpoint resurrect history into the replacement game.
-  if (!isDispatchContextCurrent(generation, session)) return;
-  useGameStore.getState().commitEngineSnapshot(snapshotResult, {
-    events,
-    logEntries: result.log_entries ?? [],
-    undoCheckpoint: checkpoint ?? undefined,
-    turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
-    extraState: { restoredStackAutomation: null },
-  });
+  if (binding && receipt) {
+    if (!await waitForLocalPublication(binding) || !isDispatchContextCurrent(generation, session)) return;
+    if (!publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined)) return;
+  } else {
+    const checkpoint = checkpointPromise ? await checkpointPromise : null;
+    if (!isDispatchContextCurrent(generation, session)) return;
+    useGameStore.getState().commitEngineSnapshot(snapshotResult, {
+      events,
+      logEntries: result.log_entries ?? [],
+      undoCheckpoint: checkpoint ?? undefined,
+      turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
+      extraState: { restoredStackAutomation: null },
+    });
+  }
 
   // Play victory/defeat stinger on GameOver
   const gameOverEvent = events.find((e) => e.type === "GameOver");
@@ -714,6 +678,16 @@ async function processQueue(generation: number): Promise<void> {
       if (next.kind === "local") {
         if (!queuedLocalActionStillApplies(next)) {
           debugLog(`dropping stale queued action ${next.action.type}: waitingFor changed`);
+          next.resolve();
+          continue;
+        }
+        // An action chosen on the board an undo is taking back, queued before
+        // the press, must not reach the engine either: the undo's request may
+        // already be ahead of it, so it would land on the restored game. This is
+        // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
+        // made again here, since the queue drains while the engine answers.
+        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+          debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
           next.resolve();
           continue;
         }
@@ -941,6 +915,42 @@ export async function dispatchInteraction(
 
   const generation = dispatchGeneration;
   const session: BoundGameSession = { adapter, generation: gameSessionGeneration };
+
+  const binding = getLocalGameBinding();
+  if (!binding && adapter.mutateLocal && !isAuthorityRemote(gameMode)) return { status: "stale" };
+  if (binding) {
+    const before = binding.position ?? undefined;
+    try {
+      const receipt = await submitLocalMutation(binding, { kind: "interaction", actor, submission });
+      if (!await waitForLocalPublication(binding) || !isDispatchContextCurrent(generation, session)) return { status: "stale" };
+      const rejection = localMutationRejection(receipt);
+      if (rejection) {
+        if (isStateLost(rejection)) {
+          await handleOwnedLocalEngineFailure(rejection, binding, "interaction");
+          return { status: "stale" };
+        }
+        if (isStaleAction(rejection) || (receipt.kind === "completed" && receipt.before.position !== receipt.after?.position)) {
+          await requestLocalForwardRecovery(binding, before, (error) => {
+            void handleOwnedLocalEngineFailure(error, binding, "interaction-resync", true);
+          });
+        }
+        if (!isLocalGameBindingCurrent(binding) || isStaleAction(rejection)) return { status: "stale" };
+        throw rejection;
+      }
+      if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return { status: "stale" };
+      if (receipt.pair?.kind === "read") {
+        const turn = await captureLocalMutation(binding, receipt);
+        if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
+      } else retryLocalMutationRead(binding, receipt);
+      return { status: "applied" };
+    } catch (error) {
+      if (!isLocalGameBindingCurrent(binding) || !isDispatchContextCurrent(generation, session)) return { status: "stale" };
+      await handleOwnedLocalEngineFailure(error, binding, "interaction");
+      if (!isLocalGameBindingCurrent(binding)) return { status: "stale" };
+      reportActionError(error);
+      throw error;
+    }
+  }
 
   try {
     if (!adapter.submitInteraction) {
@@ -1204,58 +1214,68 @@ export async function restoreGameState(
     return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   }
   const session = { adapter, generation: store.gameSessionGeneration };
+  const binding = getLocalGameBinding();
   const admit = checkpoint ? undefined : claimLocalInstallation(adapter);
-
-  abandonPendingDispatches();
-  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+  const refusal = () => i18n.t("game:debugPanel.checkpointOutsideActiveGame");
+  if (checkpoint && (!adapter.undoToCheckpoint || store.pendingUndoId !== null)) return refusal();
+  if (checkpoint && adapter.mutateLocal && !binding) return null;
+  const undoId = checkpoint ? ++latestUndoId : null;
+  if (undoId !== null) useGameStore.setState({ pendingUndoId: undoId });
+  let requiresForwardRecovery = false;
   try {
-    if (checkpoint) {
-      await adapter.restoreState(checkpoint.state, { kind: "checkpoint", scope: checkpoint.scope });
-    } else {
-      if ("scope" in state) throw new Error("Expected saved game state");
-      await adapter.restoreState(state, options.source, admit);
+    try {
+      if (checkpoint) {
+        const outcome = await adapter.undoToCheckpoint!(checkpoint);
+        if (!isBoundGameSessionCurrent(session) || (binding && !isLocalGameBindingCurrent(binding))) return null;
+        if (outcome.status === "gameEnded") return refusal();
+        retireLocalGameBinding(binding);
+        abandonPendingDispatches();
+      } else {
+        abandonPendingDispatches();
+        if ("scope" in state) throw new Error("Expected saved game state");
+        await adapter.restoreState(state, options.source, admit);
+      }
+    } catch (error) {
+      if (error instanceof LocalInstallationSuperseded || (admit && !admit())) return null;
+      if (checkpoint && (!isBoundGameSessionCurrent(session) || (binding && !isLocalGameBindingCurrent(binding)))) return null;
+      if (checkpoint && isStaleAction(error)) {
+        requiresForwardRecovery = true;
+        return refusal();
+      }
+      if (options.source === "external" && typeof error === "string") return error;
+      return error instanceof Error ? error.message : "Failed to restore state";
     }
-  } catch (err) {
-    if (err instanceof LocalInstallationSuperseded || (admit && !admit())) return null;
-    if (checkpoint && isStaleAction(err)) {
-      await recoverStaleCheckpoint(session, gameId, localPosition);
-      return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
+    if ((admit && !admit()) || !isBoundGameSessionCurrent(session)) return null;
+    useGameStore.setState((current) => ({ rewindCount: current.rewindCount + 1 }));
+    if ((admit && !admit()) || !isBoundGameSessionCurrent(session)) return null;
+    const snapshot = await adapter.getSnapshot();
+    if ((admit && !admit()) || !isBoundGameSessionCurrent(session)) return null;
+    const preservedCheckpoints = checkpoint
+      ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === snapshot.localPosition?.scope)
+      : [];
+    const generation = checkpoint ? session.generation : nextGameSessionGeneration();
+    const accepted = useGameStore.getState().commitEngineSnapshot(snapshot, {
+      extraState: {
+        gameSessionGeneration: generation,
+        events: [], eventHistory: [], logHistory: [], nextLogSeq: 0, stateHistory: [],
+        turnCheckpoints: preservedCheckpoints, restoredStackAutomation: null,
+      },
+    });
+    const position = snapshot.localPosition;
+    if (accepted && position) {
+      const successor = bindLocalGame(adapter, position);
+      if (successor) {
+        void captureOwnedLocalPosition(successor, position, !!gameId, preservedCheckpoints.map(({ state }) => state));
+      }
     }
-    if (options.source === "external" && typeof err === "string") return err;
-    return err instanceof Error ? err.message : "Failed to restore state";
+    return null;
+  } finally {
+    if (undoId !== null && useGameStore.getState().pendingUndoId === undoId) {
+      useGameStore.setState({ pendingUndoId: null });
+      releaseLocalUndoFence(getLocalGameBinding());
+    }
+    if (requiresForwardRecovery) await recoverStaleCheckpoint(binding, localPosition);
   }
-
-  if ((admit && !admit()) || !isBoundGameSessionCurrent(session)) return null;
-  const snapshot = await adapter.getSnapshot();
-  if ((admit && !admit()) || !isBoundGameSessionCurrent(session)) return null;
-  const preservedCheckpoints = checkpoint
-    ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === snapshot.localPosition?.scope)
-    : [];
-  const generation = checkpoint ? session.generation : nextGameSessionGeneration();
-  const accepted = useGameStore.getState().commitEngineSnapshot(snapshot, {
-    extraState: {
-      gameSessionGeneration: generation,
-      events: [],
-      eventHistory: [],
-      logHistory: [],
-      nextLogSeq: 0,
-      stateHistory: [],
-      turnCheckpoints: preservedCheckpoints,
-      restoredStackAutomation: null,
-    },
-  });
-  if (!accepted || !gameId) return null;
-  const position = snapshot.localPosition;
-  if (!position?.resumable || !adapter.captureLocalCheckpoint) return null;
-  const ownsWrite = () => {
-    const current = useGameStore.getState();
-    return (!admit || admit()) && current.gameId === gameId && current.adapter === adapter
-      && current.gameSessionGeneration === generation
-      && current.localPosition?.position === position.position;
-  };
-  await saveCheckpointPosition(adapter, gameId, position.position, ownsWrite,
-    preservedCheckpoints.map(({ state }) => state));
-  return null;
 }
 
 /** Numbers each undo begun, across games, so an undo clears only its own `pendingUndoId`. */
@@ -1266,16 +1286,24 @@ let latestUndoId = 0;
  * undoable action, and anything still in flight after it. The one entry point
  * for the Undo button and the Z shortcut, and the one owner of an undo.
  *
- * Like `restoreGameState`, the undo replaces the engine state wholesale, so it
- * abandons the dispatch pipeline's queued and in-flight work first. A play still
- * animating would otherwise commit after the rewind: its log lines into the
- * rewound log, which the next LLM prompt is built from, and its checkpoint onto
- * the ring, where the next undo would redo it. Pressed while one of the
- * player's own undoable actions animates, the undo takes that action back too:
- * it never committed, and the restored checkpoint precedes it. A store
- * `dispatch` begun before the press needs no fence: both engine transports
- * answer in call order, so it commits before the undo does, and the undo's
- * commit takes its log lines and checkpoint back.
+ * The engine admits the undo, not this store: `undoToCheckpoint` refuses when
+ * the game it would replace has ended (CR 104.1), in the same operation as the
+ * restore. The store may still be presenting the board before the action that
+ * ended the game, whose animation is playing, so its `waitingFor` cannot decide
+ * this. A refused undo changes nothing: the action that ended the game commits
+ * as usual, with its log lines and checkpoint, and the result and the replay
+ * recording stand.
+ *
+ * Once the engine has restored, the undo abandons the dispatch pipeline's
+ * queued and in-flight work, as `restoreGameState` does. A play still animating
+ * would otherwise commit after the rewind: its log lines into the rewound log,
+ * which the next LLM prompt is built from, and its checkpoint onto the ring,
+ * where the next undo would redo it. Pressed while one of the player's own
+ * undoable actions animates, the undo takes that action back too: the restored
+ * checkpoint precedes it. Work that commits while the engine is answering needs
+ * no fence, and neither does a store `dispatch` begun before the press: both
+ * engine transports answer in call order, and the undo's commit takes their
+ * log lines and checkpoints back.
  *
  * While `pendingUndoId` is set, no choice made on the board reaches the
  * engine: the store still shows the board being undone, so an action chosen
@@ -1295,6 +1323,8 @@ export async function undoLastAction(): Promise<void> {
   if (!canUndo(store)) return;
   const { adapter, stateHistory } = store;
   const session: BoundGameSession = { adapter, generation: store.gameSessionGeneration };
+  const binding = getLocalGameBinding();
+  if (adapter.mutateLocal && !binding) return;
   const previous = stateHistory[stateHistory.length - 1];
 
   // The restore rewinds the engine, not this store's log: drop every entry
@@ -1306,7 +1336,7 @@ export async function undoLastAction(): Promise<void> {
   // pushed during the restore goes too.
   const commitRestoredBoard = (snapshot: EngineSnapshot) => {
     const { commitEngineSnapshot, logHistory } = useGameStore.getState();
-    commitEngineSnapshot(snapshot, {
+    const accepted = commitEngineSnapshot(snapshot, {
       extraState: {
         events: [],
         logHistory: logHistory.filter((entry) => entry.seq < previous.logSeq),
@@ -1314,20 +1344,25 @@ export async function undoLastAction(): Promise<void> {
         restoredStackAutomation: null,
       },
     });
+    const position = snapshot.localPosition;
+    const successor = accepted ? bindLocalGame(adapter, position) : undefined;
+    if (successor && position) void captureOwnedLocalPosition(successor, position, !!store.gameId);
   };
 
-  abandonPendingDispatches();
   // Before the first await: from the restore on, the engine may hold the
   // restored state while the store still shows the one being undone.
   latestUndoId += 1;
   const undoId = latestUndoId;
-  useGameStore.setState((s) => ({ pendingUndoId: undoId, rewindCount: s.rewindCount + 1 }));
+  useGameStore.setState({ pendingUndoId: undoId });
+  let requiresForwardRecovery = false;
   try {
+    let outcome: UndoOutcome;
     try {
-      await adapter.restoreState(previous.state, { kind: "checkpoint", scope: previous.scope });
+      outcome = await adapter.undoToCheckpoint(previous);
     } catch (err) {
+      if (!isBoundGameSessionCurrent(session) || (binding && !isLocalGameBindingCurrent(binding))) return;
       if (isStaleAction(err)) {
-        await recoverStaleCheckpoint(session, store.gameId, store.localPosition);
+        requiresForwardRecovery = true;
         return;
       }
       // The engine presumably holds what it held, abandoned work included.
@@ -1336,6 +1371,15 @@ export async function undoLastAction(): Promise<void> {
       });
       return;
     }
+    // The game has ended, and the engine kept it: leave the work in flight to
+    // commit it.
+    if (outcome.status === "gameEnded") return;
+    // As above: a restore answered after its game was torn down or replaced
+    // must not cancel the work of the game that replaced it.
+    if (!isBoundGameSessionCurrent(session) || (binding && !isLocalGameBindingCurrent(binding))) return;
+    retireLocalGameBinding(binding);
+    abandonPendingDispatches();
+    useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
     // Commit the snapshot's OWN state, not `previous`: post-restore the engine
     // is the source of truth, and taking both halves from one snapshot is what
     // keeps the pair coherent. Newest-by-construction, so it passes the gate.
@@ -1357,62 +1401,19 @@ export async function undoLastAction(): Promise<void> {
     // handled, and only by this undo: a newer game's undo may hold the field.
     if (useGameStore.getState().pendingUndoId === undoId) {
       useGameStore.setState({ pendingUndoId: null });
+      releaseLocalUndoFence(getLocalGameBinding());
     }
+    if (requiresForwardRecovery) await recoverStaleCheckpoint(binding, store.localPosition);
   }
 }
 
-/** Save only bytes from the engine position whose publication still owns this ID. */
-async function saveCheckpointPosition(
-  adapter: EngineAdapter,
-  gameId: string,
-  position: string,
-  ownsWrite: () => boolean,
-  prunedCheckpoints?: PersistedGameState[],
-): Promise<void> {
-  if (!ownsWrite()) return;
-  try {
-    const captured = await adapter.captureLocalCheckpoint?.(position);
-    if (captured?.kind === "stale" || !ownsWrite()) return;
-    if (captured?.kind !== "captured" || captured.context.position !== position) {
-      throw new Error("No trusted snapshot for the installed local position");
-    }
-    await saveOwnedLocalGame(gameId, captured.state, ownsWrite, prunedCheckpoints);
-  } catch (error) {
-    if (ownsWrite() && !(await recoverFromEngineFailure(error, "undo-resync")) && ownsWrite()) {
-      reportLocalSaveFailure(error);
-    }
-  }
-}
-
-/**
- * A refused rewind may have abandoned the action that finished this game
- * before its forward board or trusted save was published.
- */
 async function recoverStaleCheckpoint(
-  session: BoundGameSession,
-  gameId: string | null,
+  binding: LocalGameBinding | undefined,
   before: LocalGamePosition | undefined,
 ): Promise<void> {
-  if (!before || !isBoundGameSessionCurrent(session)) return;
-  let readback: EngineSnapshot;
-  try {
-    readback = await session.adapter.getSnapshot();
-  } catch (error) {
-    if (isBoundGameSessionCurrent(session) && !(await recoverFromEngineFailure(error, "undo-resync"))) {
-      notifyEngineLost("undo-resync");
-    }
-    return;
-  }
-  const after = readback.localPosition;
-  if (!isBoundGameSessionCurrent(session) || after?.installation !== before.installation) return;
-  useGameStore.getState().commitEngineSnapshot(readback);
-  if (!gameId || !after.resumable || before.scope === after.scope || after.gameNumber < before.gameNumber) return;
-  const ownsWrite = () => {
-    const current = useGameStore.getState();
-    return isBoundGameSessionCurrent(session) && current.gameId === gameId
-      && current.localPosition?.position === after.position;
-  };
-  await saveCheckpointPosition(session.adapter, gameId, after.position, ownsWrite);
+  if (binding) await requestLocalForwardRecovery(binding, before, (error) => {
+    void handleOwnedLocalEngineFailure(error, binding, "undo-resync", true);
+  });
 }
 
 /**
