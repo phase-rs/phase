@@ -1200,6 +1200,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         cost,
@@ -1260,7 +1261,8 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         grant_chain: _,
     } = definition;
 
-    declares_return_result.is_none()
+    linked_exile_role.is_none()
+        && declares_return_result.is_none()
         && reads_return_result.is_none()
         && activation_mana_payment_restriction.is_none()
         && activator_filter.is_none()
@@ -1341,6 +1343,7 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role: None,
         declares_return_result: None,
         reads_return_result: None,
         cost,
@@ -1473,7 +1476,7 @@ fn ability_cost_is_cast_stable_for_pre_cast(cost: &AbilityCost) -> bool {
         | AbilityCost::Tap
         | AbilityCost::Untap
         | AbilityCost::Loyalty { .. } => true,
-        AbilityCost::ManaDynamic { quantity } => quantity_is_cast_stable_for_pre_cast(quantity),
+        AbilityCost::ManaDynamic { quantity, .. } => quantity_is_cast_stable_for_pre_cast(quantity),
         AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => {
             costs.iter().all(ability_cost_is_cast_stable_for_pre_cast)
         }
@@ -1806,6 +1809,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         valid_subject_player,
         valid_source,
         spell_cast_origin: _,
+        play_origin_qualifier: _,
         description: _,
         constraint: None,
         condition,
@@ -4777,6 +4781,44 @@ fn divide_rounded(value: i32, divisor: u32, rounding: RoundingMode) -> i32 {
         RoundingMode::Down => value.div_euclid(divisor),
     };
     rounded as i32
+}
+
+/// CR 607.3: the value of a variable referring to "the exiled card" is
+/// the sum of all answers from its linked ability. An empty pile supplies
+/// no value for the activation cost, while a zero-valued card supplies zero.
+pub(super) fn linked_activation_x(
+    state: &GameState,
+    reader: super::game_object::PairedExileSupplier,
+    quantity: &QuantityExpr,
+) -> Option<u32> {
+    let QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(aggregate),
+    } = quantity
+    else {
+        return None;
+    };
+    if !matches!(
+        aggregate.source(),
+        CardTypeSetSource::Objects {
+            filter: TargetFilter::ExiledBySource
+        }
+    ) || aggregate.function() != AggregateFunction::Sum
+        || aggregate.property() != ObjectProperty::ManaValue
+    {
+        return None;
+    }
+    let cards = super::players::linked_exile_cards_for_supplier(state, reader);
+    if cards.is_empty() {
+        return None;
+    }
+    let ids: Vec<_> = cards.into_iter().map(|card| card.exiled_id).collect();
+    u32::try_from(aggregate_property_over(
+        state,
+        &ids,
+        aggregate.function(),
+        aggregate.property(),
+    ))
+    .ok()
 }
 
 /// CR 400.1: The object IDs an `ObjectCount { filter }` matches — resolved in
