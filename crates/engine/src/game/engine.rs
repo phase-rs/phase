@@ -7458,7 +7458,7 @@ pub(crate) fn replay_bounded_offer(
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
+        delta: crate::analysis::resource::ResourceVector::published_period(prior, current, caster),
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
@@ -7510,12 +7510,14 @@ pub(crate) enum PeriodSign {
     Spend,
 }
 
-/// A period's delta relieved of the life its certified instructed mill's observers gained, and
-/// the loss delta: the relieved delta with the certified departure added back.
+/// A period's delta relieved of the life its certified instructed mill's observers gained and
+/// charged what their hidden firings are assumed to cost `proposer`, and the loss delta: the
+/// relieved delta with the certified departure added back.
 pub(crate) fn relieved_period_delta(
     s_n1: &GameState,
     s_n2: &GameState,
     mut delta: crate::analysis::resource::ResourceVector,
+    proposer: PlayerId,
 ) -> (
     crate::analysis::resource::ResourceVector,
     crate::analysis::resource::ResourceVector,
@@ -7524,12 +7526,16 @@ pub(crate) fn relieved_period_delta(
     // CR 701.17b: an instructed, choiceless top-of-library departure is an advantage axis, not a
     // loss one — CR 121.4 / CR 104.3c / CR 704.5b lose a player for drawing from an empty
     // library, never for milling one.
-    let certified_departure =
-        crate::analysis::resource::certify_instructed_library_departure(s_n1, s_n2, [s_n1, s_n2]);
+    let certified_departure = crate::analysis::resource::certify_instructed_library_departure(
+        s_n1,
+        s_n2,
+        [s_n1, s_n2],
+        proposer,
+    );
     // CR 401.2 + CR 732.2a: the relieved observers' gain rests on hidden cards, so no axis,
     // progress included, reads it.
     if let Some(certified) = &certified_departure {
-        delta = delta.without_relieved_life(&certified.relieved_life);
+        delta = delta.relieved_by(certified);
     }
     let loss = match &certified_departure {
         Some(certified) => delta.without_certified_departure(&certified.per_victim),
@@ -7565,7 +7571,8 @@ pub(crate) fn period_sign_check(
     // added back. The CR 732.4 mandatory arms read the same relief, since a mandatory loop
     // whose library decline is an instructed mill loses no player and repeats once the library
     // is empty (CR 701.17b, CR 121.4, CR 704.5b, CR 104.4b).
-    let (delta, sign_check_delta, certified_departure) = relieved_period_delta(s_n1, s_n2, delta);
+    let (delta, sign_check_delta, certified_departure) =
+        relieved_period_delta(s_n1, s_n2, delta, caster);
     if !delta.progress_for(caster) {
         return Err(OfferRefusal::NoAxis);
     }
@@ -7596,12 +7603,14 @@ pub(crate) fn period_sign_check(
 /// reducer performed, is its ceiling; `suggested` of them is its suggestion. `frames` are one
 /// cycle's priority frames in order: their signature describes the period and bounds nothing.
 /// `ending` is how a take of `count` ends the game and who wins it, which no smaller take reaches.
+/// `holder` proposes the offer.
 pub(crate) fn counted_offer(
     frames: &[GameState],
     points: Vec<crate::analysis::decision_template::DecisionPoint>,
     suggested: u32,
     count: u32,
     ending: Option<(crate::analysis::loop_check::WinKind, PlayerId)>,
+    holder: PlayerId,
 ) -> super::period_confirm::BoundedOfferParts {
     let (prior, current) = (&frames[0], &frames[frames.len() - 1]);
     // CR 732.2a: every field states what the counting replay performed; one period's delta is
@@ -7615,7 +7624,9 @@ pub(crate) fn counted_offer(
         residual_board_delta: crate::analysis::resource::board_delta(prior, current),
         per_cycle: Some(crate::analysis::resource::PeriodSignature::OneRepetition(
             crate::analysis::resource::PeriodicDelta {
-                delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
+                delta: crate::analysis::resource::ResourceVector::published_period(
+                    prior, current, holder,
+                ),
                 victim_slot: Vec::new(),
                 declarable_victims: Vec::new(),
                 forced_aims: Vec::new(),
@@ -7785,6 +7796,8 @@ pub(crate) fn drive_persistent_axis_collapse(
             // Commit the successful prefix; the caller hands priority back.
             *state = snapshot.clone();
             events.truncate(committed_events);
+            // The snapshot predates the drive's own reseed, so the re-drive starts where it did.
+            reseed_take(state, controller);
             // CR 732.2a: a counted period is taken at the count declared or not at all.
             let prefix = match period.replayed_departures() {
                 Some(_) => 0,

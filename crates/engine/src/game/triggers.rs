@@ -10864,6 +10864,16 @@ pub(crate) fn events_would_queue_non_mana_trigger(
         .any(context_is_non_mana_trigger)
 }
 
+/// CR 603.2 + CR 603.7a + CR 603.8: whether `events` trigger anything a priority boundary would
+/// place; collection writes ledgers, so the caller passes a clone.
+pub(crate) fn events_would_trigger(state: &mut GameState, events: &[GameEvent]) -> bool {
+    let mut waiting = collect_pending_triggers(state, events);
+    waiting.extend(
+        collect_matching_delayed_triggers(state, events, DelayedTriggerEventScope::Any).contexts,
+    );
+    !waiting.is_empty() || !collect_state_triggers(state, &waiting).is_empty()
+}
+
 /// CR 603.3 + CR 603.10: would a simulated action queue a non-mana trigger?
 /// `probe` is a clone the action was already applied to, whose deferred queue
 /// held `deferred_before` contexts before it. A mana activation observes its

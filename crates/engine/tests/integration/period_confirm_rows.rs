@@ -14943,3 +14943,640 @@ fn a_breach_ritual_escape_is_offered_as_often_as_the_graveyard_pays_for_it() {
         breach_reading(by_hand.state())
     );
 }
+
+/// Board L: the Altar + Gravecrawler period beside Liliana the Repentant ("Whenever another
+/// creature or planeswalker you control enters, mill two cards."), with `p0`'s and `p1`'s cards on
+/// the battlefield, P0's library 40 Swamps with `library`'s cards at their offer depths (index 0 is
+/// the top; the period's first cycle mills two cards before the offer) and P1's 10 Swamps; the
+/// placed cards' ids, in order, and what `customize` returns.
+fn board_l_with<T>(
+    db: &CardDatabase,
+    p0: &[&str],
+    p1: &[&str],
+    library: &[(&str, usize)],
+    customize: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, (ObjectId, ObjectId), Vec<ObjectId>, T) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+    let gravecrawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Graveyard, db);
+    for card in ["Swamp", "Liliana the Repentant"].iter().chain(p0) {
+        scenario.add_real_card(P0, card, Zone::Battlefield, db);
+    }
+    for card in p1 {
+        scenario.add_real_card(P1, card, Zone::Battlefield, db);
+    }
+    for (seat, cards) in [(P0, 40), (P1, 10)] {
+        for _ in 0..cards {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    let placed: Vec<ObjectId> = library
+        .iter()
+        .map(|(card, _)| scenario.add_real_card(P0, card, Zone::Library, db))
+        .collect();
+    let customized = customize(&mut scenario);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for (&id, (_, depth)) in placed.iter().zip(library) {
+        let library = &mut runner.state_mut().players[0].library;
+        let at = library.index_of(&id).expect("placed in the library");
+        library.remove(at);
+        library.insert(depth + 2, id);
+    }
+    (runner, (altar, gravecrawler), placed, customized)
+}
+
+fn board_l(
+    db: &CardDatabase,
+    p0: &[&str],
+    p1: &[&str],
+    library: &[(&str, usize)],
+) -> (GameRunner, (ObjectId, ObjectId), Vec<ObjectId>) {
+    let (runner, pair, placed, ()) = board_l_with(db, p0, p1, library, |_| ());
+    (runner, pair, placed)
+}
+
+/// Cycles board L's period at most eight times, to its first offer; whether one stands.
+fn drive_board_l(runner: &mut GameRunner, (altar, gravecrawler): (ObjectId, ObjectId)) -> bool {
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    for _ in 0..8 {
+        for activates in [false, true] {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ) {
+                return false;
+            }
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(runner, altar, index);
+            } else {
+                cast(runner, gravecrawler, vec![], CastPaymentMode::Auto);
+            }
+            settle(runner, &score);
+            if is_offer(runner.state()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A take of `count` from `runner`'s offer, batched and with every repetition performed, which
+/// must reach one board: the batched board, and its one take's delivered, performed and applied
+/// repetitions.
+fn taken_split(runner: &GameRunner, count: u32) -> (GameState, (u32, usize, u32)) {
+    let (state, (), records) = crate::loop_shortcut::taken_both_ways(runner.state(), |state| {
+        let mut taken = GameRunner::from_state(state.clone());
+        take(&mut taken, count);
+        *state = taken.state().clone();
+    });
+    let [record] = &records[..] else {
+        panic!("one take, got {}", records.len());
+    };
+    (
+        state,
+        (record.delivered, record.cycles.len(), record.applied),
+    )
+}
+
+/// CR 701.24a + CR 614.1a + CR 732.1b: Emrakul, the Aeons Torn ("When Emrakul is put into a
+/// graveyard from anywhere, its owner shuffles their graveyard into their library.") ends the
+/// segment of the repetition that mills it, which is performed, and the segment after the shuffle
+/// is measured afresh and applied; Darksteel Colossus ("If Darksteel Colossus would be put into a
+/// graveyard from anywhere, reveal Darksteel Colossus and shuffle it into its owner's library
+/// instead.") does the same by replacement.
+#[test]
+fn a_shuffle_back_ends_a_liliana_take_segment_and_the_next_is_measured_afresh() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _) = board_l(db, &[], &[], &[]);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "reach: all Swamps is offered"
+    );
+    assert_eq!(taken_split(&runner, 15).1, (15, 3, 12), "reach: all Swamps");
+    for (card, depth) in [("Emrakul, the Aeons Torn", 16), ("Darksteel Colossus", 18)] {
+        let (mut runner, pair, placed) = board_l(db, &[], &[], &[(card, depth)]);
+        assert!(drive_board_l(&mut runner, pair), "{card}: offered");
+        let library = &runner.state().players[0].library;
+        assert_eq!(library.index_of(&placed[0]), Some(depth), "{card}");
+        // CR 701.24a: Emrakul's shuffle-back is not admitted, so the repetition milling it ends
+        // its walk there.
+        if card == "Emrakul, the Aeons Torn" {
+            let milled = depth / 2 + 1;
+            let walks = repetition_walks(&runner, milled as u32);
+            assert_eq!(walks[milled - 1], (Some(1), 0));
+            assert_eq!(walks[milled - 2], (None, 0), "reach");
+        }
+        let (state, split) = taken_split(&runner, 15);
+        assert_eq!(split, (15, 7, 8), "{card}");
+        assert_eq!(state.objects[&placed[0]].zone, Zone::Library, "{card}");
+    }
+}
+
+/// CR 701.24a + CR 732.1b: an Emrakul milled in the take's third repetition reorders the library
+/// early; the segment after the shuffle still batches.
+#[test]
+fn the_segment_after_an_early_liliana_shuffle_back_batches() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, placed) = board_l(db, &[], &[], &[("Emrakul, the Aeons Torn", 4)]);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    assert_eq!(
+        runner.state().players[0].library.index_of(&placed[0]),
+        Some(4)
+    );
+    let (state, split) = taken_split(&runner, 15);
+    assert_eq!(split, (15, 7, 8));
+    assert_eq!(state.objects[&placed[0]].zone, Zone::Library);
+}
+
+/// CR 701.17a + CR 701.24a: an Emrakul that is the library's last card is milled alone by its
+/// repetition, which shuffles the graveyard back before the next.
+#[test]
+fn a_liliana_shuffle_back_from_the_last_card_ends_its_segment() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, placed) = board_l(db, &[], &[], &[("Emrakul, the Aeons Torn", 38)]);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    let library = &runner.state().players[0].library;
+    assert_eq!(
+        (library.index_of(&placed[0]), library.len()),
+        (Some(38), 39)
+    );
+    let (state, split) = taken_split(&runner, 25);
+    assert_eq!(split, (25, 7, 18));
+    assert_eq!(state.objects[&placed[0]].zone, Zone::Library);
+}
+
+/// CR 701.24a + CR 113.6b: Gaea's Blessing ("When this card is put into your graveyard from your
+/// library, shuffle your graveyard into your library.") ends its segment as Emrakul does; Anger
+/// ("As long as this card is in your graveyard and you control a Mountain, creatures you control
+/// have haste.") functions in the graveyard it lands in, so its repetition is performed too.
+#[test]
+fn a_gaeas_blessing_or_an_anger_milled_by_liliana_is_performed() {
+    let Some(db) = shared_card_db() else { return };
+    for (card, split) in [("Gaea's Blessing", (15, 7, 8)), ("Anger", (15, 6, 9))] {
+        let (mut runner, pair, placed) = board_l(db, &[], &[], &[(card, 16)]);
+        assert!(drive_board_l(&mut runner, pair), "{card}: offered");
+        let library = &runner.state().players[0].library;
+        assert_eq!(library.index_of(&placed[0]), Some(16), "{card}");
+        assert_eq!(taken_split(&runner, 15).1, split, "{card}");
+    }
+    // CR 603.2 + CR 120.3a: Glowing One's "Whenever a player mills a nonland card, you gain 1
+    // life." fires once and closed on a Grizzly Bears milled in repetition 1, but a gain is not a
+    // player loss, so it is not admitted and the walk ends there.
+    let (mut runner, pair, _) = board_l(db, &["Glowing One"], &[], &[("Grizzly Bears", 0)]);
+    assert!(drive_board_l(&mut runner, pair), "Glowing One: offered");
+    assert_eq!(repetition_walks(&runner, 1)[0], (Some(1), 0));
+}
+
+/// CR 401.2 + CR 603.2c + CR 704.5a + CR 732.2a: Syr Konrad, the Grim ("Whenever another creature
+/// dies, or a creature card is put into a graveyard from anywhere other than the battlefield, or a
+/// creature card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.") under P0
+/// damages P1 2 a repetition (Gravecrawler dies and leaves P0's graveyard) and 1 more for each
+/// creature card milled. P1 at 18 is offered 9, which the holder's view counts with no Grizzly
+/// Bears in sight; Bears milled in repetitions 1, 3 and 5 take P1 to 0 in repetition 8
+/// (2·8 + 3 = 19), so the take stops at 7, tallying the Bears where it batches.
+#[test]
+fn a_syr_konrad_liliana_period_is_offered_and_its_milled_creature_cards_tally() {
+    let Some(db) = shared_card_db() else { return };
+    let konrad = ["Syr Konrad, the Grim"];
+    let bears = [
+        ("Grizzly Bears", 0),
+        ("Grizzly Bears", 5),
+        ("Grizzly Bears", 9),
+    ];
+    let (mut runner, pair, placed) = board_l(db, &konrad, &[], &bears);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![20, 18])
+    );
+    let library = &runner.state().players[0].library;
+    let depths: Vec<Option<usize>> = placed.iter().map(|id| library.index_of(id)).collect();
+    assert_eq!(depths, [Some(0), Some(5), Some(9)]);
+    let (state, split) = taken_split(&runner, 9);
+    assert_eq!(split, (7, 6, 9));
+    assert_eq!(lives(&state), [20, 1]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    let (mut runner, pair, _) = board_l(db, &konrad, &[], &[]);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "reach: all Swamps is offered"
+    );
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(9));
+    let (state, (delivered, ..)) = taken_split(&runner, 9);
+    assert_eq!((delivered, state.players[1].life), (9, 0), "reach");
+    assert!(state.game_end.is_some(), "reach: P1 dies in repetition 9");
+}
+
+/// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,
+/// you may put it onto the battlefield.") and Creeping Chill ("When Creeping Chill is put into your
+/// graveyard from your library, you may exile it. ...") ask their controller at resolution, which
+/// no recorded answer covers, so the take stops before the repetition that mills them.
+#[test]
+fn an_optional_own_trigger_milled_by_liliana_stays_a_decision_window() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _) = board_l(db, &[], &[], &[]);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "reach: all Swamps is offered"
+    );
+    take(&mut runner, 15);
+    assert_eq!(
+        runner.state().players[0].library.len(),
+        8,
+        "reach: 15 delivered"
+    );
+    for card in ["Narcomoeba", "Creeping Chill"] {
+        let (mut runner, pair, placed) = board_l(db, &[], &[], &[(card, 18)]);
+        assert!(drive_board_l(&mut runner, pair), "{card}: offered");
+        let from = engine::game::perf_counters::take_cost_records().len();
+        take(&mut runner, 15);
+        let records = engine::game::perf_counters::take_cost_records().split_off(from);
+        let delivered: Vec<u32> = records.iter().map(|take| take.delivered).collect();
+        assert_eq!(delivered, [9], "{card}");
+        let state = runner.state();
+        assert_eq!(state.objects[&placed[0]].zone, Zone::Library, "{card}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{card}"
+        );
+    }
+}
+
+/// CR 401.2 + CR 603.3a + CR 704.5a + CR 732.2a: Syr Konrad under P1 damages P0, the proposer, 1 a
+/// repetition for Gravecrawler's death, and the offer assumes both hidden cards each repetition
+/// mills are creature cards: at 19 life, 19 − 3·6 = 1 and a seventh repetition would leave −2.
+#[test]
+fn a_syr_konrad_opposing_a_liliana_period_is_offered_what_its_hidden_cards_allow() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _) = board_l(db, &[], &["Syr Konrad, the Grim"], &[]);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    assert_eq!(lives(runner.state()), [19, 20]);
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6));
+    take(&mut runner, 6);
+    assert_eq!(lives(runner.state()), [13, 20], "the Swamps fire nothing");
+}
+
+/// CR 603.2d + CR 614.1a + CR 603.7a + CR 702.15b: beside board L's opposing Syr Konrad, each of
+/// these makes one of Konrad's firings cost P0 2 where the offer's charge prices a hidden milled
+/// card at 1, so none is offered: Furnace of Rath ("If a source would deal damage to a permanent
+/// or player, it deals double that damage to that permanent or player instead.") under P0; Annie
+/// Joins Up ("If a triggered ability of a legendary creature you control triggers, that ability
+/// triggers an additional time.") under P1; and Vizkopa Guildmage ("{1}{W}{B}: Target creature
+/// gains lifelink until end of turn." / "{1}{W}{B}: Whenever you gain life this turn, each
+/// opponent loses that much life.") under P1 with both abilities resolved on Konrad. Vizkopa
+/// Guildmage is absent from the integration fixture, so it is built from its Oracle text.
+#[test]
+fn a_board_that_changes_a_hidden_firings_cost_is_not_offered() {
+    let Some(db) = shared_card_db() else { return };
+    let konrad = ["Syr Konrad, the Grim"];
+    for (case, p0, p1) in [
+        ("Furnace of Rath", &["Furnace of Rath"][..], &konrad[..]),
+        (
+            "Annie Joins Up",
+            &[],
+            &["Syr Konrad, the Grim", "Annie Joins Up"],
+        ),
+    ] {
+        let (mut runner, pair, _) = board_l(db, p0, p1, &[]);
+        assert!(!drive_board_l(&mut runner, pair), "{case}");
+    }
+    let (mut runner, pair, _, vizkopa) = board_l_with(db, &[], &konrad, &[], |scenario| {
+        for land in ["Plains", "Swamp"] {
+            for _ in 0..4 {
+                scenario.add_real_card(P1, land, Zone::Battlefield, db);
+            }
+        }
+        scenario
+            .add_creature_from_oracle(
+                P1,
+                "Vizkopa Guildmage",
+                2,
+                2,
+                "{1}{W}{B}: Target creature gains lifelink until end of turn.\n{1}{W}{B}: Whenever you gain life this turn, each opponent loses that much life.",
+            )
+            .id()
+    });
+    let syr_konrad = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == konrad[0])
+        .expect("Syr Konrad");
+    for (index, target) in [(1, None), (0, Some(syr_konrad))] {
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+        runner.state_mut().priority_player = P1;
+        let activation = runner.activate(vizkopa, index);
+        match target {
+            Some(target) => activation.target_objects(&[target]).resolve(),
+            None => activation.resolve(),
+        };
+    }
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.state_mut().priority_player = P0;
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach: Vizkopa's delayed trigger"
+    );
+    assert!(
+        engine::game::keywords::has_keyword(
+            &runner.state().objects[&syr_konrad],
+            &Keyword::Lifelink
+        ),
+        "reach: Konrad has lifelink"
+    );
+    assert!(!drive_board_l(&mut runner, pair), "Vizkopa Guildmage");
+    let (mut runner, pair, _) = board_l(db, &[], &konrad, &[]);
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "reach: board L is offered"
+    );
+    assert_eq!(offered_parts(&runner).0, IterationCount::Fixed(6), "reach");
+}
+
+/// CR 603.2c + CR 732.1b: Grizzly Bears at offer depths 0, 2 and 4 are milled one in each of the
+/// take's first three repetitions beside Syr Konrad, the Grim ("... or a creature card is put into
+/// a graveyard from anywhere other than the battlefield, ... Syr Konrad deals 1 damage to each
+/// opponent."), so the measured window's repetitions hold equal counts. The window still
+/// certifies the tally, and P1 at 18 dies in repetition 8 (2·8 + 3 = 19).
+#[test]
+fn a_liliana_window_whose_repetitions_hold_equal_counts_tallies() {
+    let Some(db) = shared_card_db() else { return };
+    let bears = [
+        ("Grizzly Bears", 0),
+        ("Grizzly Bears", 2),
+        ("Grizzly Bears", 4),
+    ];
+    let (mut runner, pair, _) = board_l(db, &["Syr Konrad, the Grim"], &[], &bears);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![20, 18])
+    );
+    let (state, split) = taken_split(&runner, 9);
+    assert_eq!(split, (7, 6, 9));
+    assert_eq!(lives(&state), [20, 1]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+/// CR 603.2c + CR 603.3b + CR 704.5a: beside Syr Konrad, the Grim, Grizzly Bears at offer depths
+/// 8 and 9 are milled together in repetition 5, one batch of two occurrences, and one at depth 0
+/// in repetition 1. Each repetition costs P1 2 and each Bears 1, so P1 at 18 goes 15, 13, 11, 9, 5,
+/// 3, 1 and dies in repetition 8, where the holder's view predicted 9; the drive re-drives 7, and
+/// repetition 5's batch is applied both times. Without the Bears at depth 0 the window holds no
+/// occurrence, so repetition 5 is performed and the next window opens on it.
+#[test]
+fn two_creature_cards_milled_together_tally_as_one_batch() {
+    let Some(db) = shared_card_db() else { return };
+    let konrad = ["Syr Konrad, the Grim"];
+    let bears = [
+        ("Grizzly Bears", 0),
+        ("Grizzly Bears", 8),
+        ("Grizzly Bears", 9),
+    ];
+    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![20, 18])
+    );
+    let (state, split) = taken_split(&runner, 9);
+    assert_eq!(split, (7, 6, 9));
+    assert_eq!(lives(&state), [20, 1]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    let (mut runner, pair, _) = board_l(db, &konrad, &[], &bears[1..]);
+    assert!(drive_board_l(&mut runner, pair), "sibling: offered");
+    let (state, split) = taken_split(&runner, 7);
+    assert_eq!(split, (7, 5, 2), "sibling");
+    assert_eq!(lives(&state), [20, 2], "sibling");
+}
+
+/// CR 704.5j + CR 603.3b: a Syr Konrad, the Grim under each player; each creature card milled
+/// fires both, one batch of two kinds with P0's queued first. P0 at 19 is offered 6 (D1: a
+/// repetition costs P0 1 visibly and 2 for its hidden milled cards, CR 401.2). The take of 6
+/// applies repetitions 3-5, repetition 5's batch among them, and performs 6: P0 loses 1 a
+/// repetition and 1 per Bears, P1 2 and 1 per Bears.
+#[test]
+fn a_syr_konrad_under_each_player_tallies_two_kinds_in_one_batch() {
+    let Some(db) = shared_card_db() else { return };
+    let konrad = ["Syr Konrad, the Grim"];
+    let bears = [("Grizzly Bears", 0), ("Grizzly Bears", 9)];
+    let (mut runner, pair, _) = board_l(db, &konrad, &konrad, &bears);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(6), vec![19, 18])
+    );
+    let (state, split) = taken_split(&runner, 6);
+    assert_eq!(split, (6, 3, 3));
+    assert_eq!(lives(&state), [11, 4]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    let (mut runner, pair, _) = board_l(db, &konrad, &konrad, &[]);
+    assert!(drive_board_l(&mut runner, pair), "reach: offered");
+    let (state, _) = taken_split(&runner, 6);
+    assert_eq!(lives(&state), [13, 6], "reach");
+}
+
+/// CR 120.3a + CR 603.2: beside Syr Konrad, the Grim, Exquisite Blood ("Whenever an opponent loses
+/// life, you gain that much life.") triggers on each of Konrad's firings, so a Bears firing is
+/// performed, not tallied, and a window holding one certifies nothing, though its repetitions'
+/// counts are equal (Bears at offer depths 0 and 2). P1 goes 15, 12, 10, 8, 6, 4, 2 and P0 25, 28,
+/// 30, 32, 34, 36, 38.
+#[test]
+fn a_tallied_firing_that_triggers_anything_is_performed() {
+    let Some(db) = shared_card_db() else { return };
+    let bears = [("Grizzly Bears", 0), ("Grizzly Bears", 2)];
+    let (mut runner, pair, _) = board_l(
+        db,
+        &["Syr Konrad, the Grim", "Exquisite Blood"],
+        &[],
+        &bears,
+    );
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![22, 18])
+    );
+    let walks = repetition_walks(&runner, 3);
+    assert_eq!(
+        walks[..2],
+        [(Some(1), 0); 2],
+        "each Bears repetition's walk ends"
+    );
+    assert_eq!(walks[2], (None, 0), "reach: a Swamps repetition walks on");
+    let (state, split) = taken_split(&runner, 7);
+    assert_eq!(split, (7, 7, 0));
+    assert_eq!(lives(&state), [38, 2]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+/// The walk of each captured repetition of a take of `count` from `runner`'s offer performed in
+/// full: its end and its occurrences' count.
+fn repetition_walks(runner: &GameRunner, count: u32) -> Vec<(Option<u32>, usize)> {
+    use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
+    take_repetition_captures();
+    arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut GameRunner::from_state(runner.state().clone()), count);
+    }
+    take_repetition_captures()
+        .iter()
+        .map(|capture| {
+            engine::analysis::repetition_delta::repetition_walk_for_tests(
+                &capture.start,
+                &capture.end,
+            )
+            .expect("one turn")
+        })
+        .collect()
+}
+
+/// CR 603.2d: Annie Joins Up ("If a triggered ability of a legendary creature you control
+/// triggers, that ability triggers an additional time.") beside Syr Konrad, the Grim: each
+/// Grizzly Bears move triggers Konrad twice, so its repetition's walk ends there and a window
+/// holding one certifies nothing. Liliana's trigger triggers twice too, so a repetition mills four
+/// cards: the Bears at offer depths 0, 6 and 16 are milled in repetitions 1, 2 and 5. P1, set to
+/// 40, is at 36 at the offer and goes 30, 24, 20, 16, 10, 6, 2.
+#[test]
+fn a_tallied_move_that_triggers_its_observer_twice_is_performed() {
+    let Some(db) = shared_card_db() else { return };
+    // Liliana's doubled trigger mills four cards before the offer, two more than `board_l`
+    // places for, so each depth is offset by 2.
+    let bears = [
+        ("Grizzly Bears", 2),
+        ("Grizzly Bears", 8),
+        ("Grizzly Bears", 18),
+    ];
+    let board = |p0: &[&str]| {
+        let (mut runner, pair, _) = board_l(db, p0, &[], &bears);
+        runner.state_mut().players[1].life = 40;
+        assert!(drive_board_l(&mut runner, pair), "{p0:?}: offered");
+        runner
+    };
+    let runner = board(&["Syr Konrad, the Grim", "Annie Joins Up"]);
+    assert_eq!(
+        (offered_parts(&runner).0, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![20, 36])
+    );
+    let walks = repetition_walks(&runner, 7);
+    let bears_walks: Vec<_> = [0, 1, 4].iter().map(|&at| walks[at]).collect();
+    assert_eq!(bears_walks, [(Some(1), 0); 3]);
+    assert_eq!(walks[2], (None, 0), "reach: a Swamps repetition walks on");
+    let (state, split) = taken_split(&runner, 7);
+    assert_eq!(split, (7, 7, 0));
+    assert_eq!(lives(&state), [20, 2]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+
+    let runner = board(&["Syr Konrad, the Grim"]);
+    assert_eq!(
+        repetition_walks(&runner, 2)[1],
+        (None, 1),
+        "reach: without Annie Joins Up a Bears is one occurrence"
+    );
+}
+
+/// CR 603.2d: Panharmonicon ("If an artifact or creature entering causes a triggered ability of a
+/// permanent you control to trigger, that ability triggers an additional time.") makes Liliana's
+/// trigger resolve twice a repetition, two mills, while each Grizzly Bears still triggers Syr
+/// Konrad, the Grim once. Bears at offer depths 0, 6, 12 and 14 make repetition 4 hold one batch
+/// per mill; P1 at 18 goes 15, 12, 10, 6, 4, 2 and dies in repetition 7, so the drive re-drives 6.
+/// Bears at 0, 4 and 14 put the window's batches at the first mill and repetition 4's at the
+/// second, each laid by its own records.
+#[test]
+fn two_batches_in_one_repetition_are_laid_by_their_own_records() {
+    let Some(db) = shared_card_db() else { return };
+    let p0 = ["Syr Konrad, the Grim", "Panharmonicon"];
+    // Liliana's doubled trigger mills four cards before the offer, two more than `board_l`
+    // places for, so each depth is offset by 2.
+    let at = |depths: &[usize]| -> Vec<(&str, usize)> {
+        depths.iter().map(|&d| ("Grizzly Bears", d + 2)).collect()
+    };
+    for (depths, split, p1) in [
+        (&[0, 6, 12, 14][..], (6, 6, 7), 2),
+        (&[0, 4, 14][..], (7, 6, 9), 1),
+    ] {
+        let (mut runner, pair, _) = board_l(db, &p0, &[], &at(depths));
+        assert!(drive_board_l(&mut runner, pair), "{depths:?}: offered");
+        assert_eq!(
+            (offered_parts(&runner).0, lives(runner.state())),
+            (IterationCount::Fixed(9), vec![20, 18]),
+            "{depths:?}"
+        );
+        let (state, taken) = taken_split(&runner, 9);
+        assert_eq!(taken, split, "{depths:?}");
+        assert_eq!(lives(&state), [20, p1], "{depths:?}");
+    }
+    let (mut runner, pair, _) = board_l(db, &p0, &[], &[]);
+    assert!(drive_board_l(&mut runner, pair), "reach: offered");
+    let (state, (delivered, ..)) = taken_split(&runner, 9);
+    assert_eq!((delivered, state.players[1].life), (9, 0), "reach");
+}
+
+/// CR 400.7 + CR 732.1b: board L's grouped re-base of a repetition onto the next moves a position
+/// a repetition appends to a zone (the two milled cards' and Gravecrawler's graveyard positions)
+/// by the destination's start-length difference, so each re-based slice equals the performed one.
+#[test]
+fn a_grouped_rebase_moves_an_appended_position_by_the_start_length_difference() {
+    use engine::analysis::repetition_delta::{
+        grouped_rebase_for_tests, position_eq, slice_between,
+    };
+    use engine::game::perf_counters::{arm_repetition_capture, take_repetition_captures};
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _) = board_l(db, &[], &[], &[]);
+    assert!(drive_board_l(&mut runner, pair), "offered");
+    take_repetition_captures();
+    arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut GameRunner::from_state(runner.state().clone()), 6);
+    }
+    let captures = take_repetition_captures();
+    assert_eq!(captures.len(), 6, "reach: every repetition captured");
+    for b in 0..captures.len() - 2 {
+        let [first, second, third] = [&captures[b], &captures[b + 1], &captures[b + 2]];
+        let rebased = grouped_rebase_for_tests(
+            [&first.start, &second.start, &second.end],
+            [&second.start, &third.start],
+        )
+        .expect("reach: re-based");
+        let performed = slice_between(&third.start, &third.end).expect("one turn");
+        assert!(position_eq(&rebased, &performed), "repetition {}", b + 2);
+    }
+}

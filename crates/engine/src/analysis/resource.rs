@@ -817,15 +817,16 @@ type SeatDeparture = (u32, Option<usize>);
 
 /// CR 732.2a: what the second of two consecutive replayed repetitions adds to the first, given
 /// each one's frames (oldest first): on the endpoint delta, and on each seat's frame-wise life
-/// loss (CR 704.3), signed and sorted by seat.
+/// loss (CR 704.3), signed and sorted by seat; published as `proposer` offers it.
 pub(crate) fn repetition_growth(
     first: &[&GameState],
     second: &[&GameState],
+    proposer: PlayerId,
 ) -> (ResourceVector, Vec<(PlayerId, i64)>) {
     let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>) {
         match (frames.first(), frames.last()) {
             (Some(&start), Some(&end)) => {
-                let delta = ResourceVector::published_period(start, end);
+                let delta = ResourceVector::published_period(start, end, proposer);
                 let frame_wise = delta.with_frame_wise_life_loss(frames).life;
                 (delta, frame_wise)
             }
@@ -854,8 +855,12 @@ impl PeriodicDelta {
     /// `frames`, the literal the confirmer's replay builds: its first repetition is the one from
     /// `frames[2]`, the dip is charged over the second repetition's life legs, and an untargeted
     /// segment charges no slot. No certified segment crosses a turn boundary, so none passes a
-    /// cleanup.
-    pub(crate) fn of_segment(frames: [&GameState; 3], legs: &SegmentLegs) -> PeriodicDelta {
+    /// cleanup. `holder` performs the segment.
+    pub(crate) fn of_segment(
+        frames: [&GameState; 3],
+        legs: &SegmentLegs,
+        holder: PlayerId,
+    ) -> PeriodicDelta {
         fn walk<'a>(
             start: &'a GameState,
             inner: &'a [GameState],
@@ -869,10 +874,10 @@ impl PeriodicDelta {
         let [s0, s1, s2] = frames;
         let second = walk(s1, &legs.second, s2);
         let (growth, seat_life_charge_growth) = match &legs.first {
-            Some(first) => repetition_growth(&walk(s0, first, s1), &second),
+            Some(first) => repetition_growth(&walk(s0, first, s1), &second, holder),
             None => Default::default(),
         };
-        let period = ResourceVector::published_period(s1, s2);
+        let period = ResourceVector::published_period(s1, s2, holder);
         let mut charge: BTreeMap<PlayerId, i64> = period
             .with_frame_wise_life_loss(&second)
             .seat_life_charges_at(&[], &[])
@@ -3550,24 +3555,36 @@ impl ResourceVector {
         out
     }
 
-    /// CR 119.3: this delta without the life the relieved mill observers gained.
-    pub(crate) fn without_relieved_life(&self, relieved: &BTreeMap<PlayerId, i64>) -> Self {
+    /// CR 119.3 + CR 401.2: this delta without the life the relieved mill observers gained, and
+    /// less the life the hidden firings are assumed to cost.
+    pub(crate) fn relieved_by(&self, certified: &CertifiedInstructedDeparture) -> Self {
         let mut out = self.clone();
-        for (player, gain) in relieved {
-            let entry = out.life.entry(*player).or_insert(0);
-            *entry -= gain;
+        let charge = (certified.proposer, certified.identity_charge);
+        for (player, change) in certified
+            .relieved_life
+            .iter()
+            .map(|(player, gain)| (*player, *gain))
+            .chain(std::iter::once(charge))
+        {
+            let entry = out.life.entry(player).or_insert(0);
+            *entry -= change;
             if *entry == 0 {
-                out.life.remove(player);
+                out.life.remove(&player);
             }
         }
         out
     }
 
-    /// CR 401.2 + CR 732.2a: the delta an offer publishes for the period `before` -> `after`.
-    pub(crate) fn published_period(before: &GameState, after: &GameState) -> ResourceVector {
+    /// CR 401.2 + CR 732.2a: the delta an offer by `proposer` publishes for the period
+    /// `before` -> `after`.
+    pub(crate) fn published_period(
+        before: &GameState,
+        after: &GameState,
+        proposer: PlayerId,
+    ) -> ResourceVector {
         let delta = Self::period(before, after);
-        match certify_instructed_library_departure(before, after, [before, after]) {
-            Some(certified) => delta.without_relieved_life(&certified.relieved_life),
+        match certify_instructed_library_departure(before, after, [before, after], proposer) {
+            Some(certified) => delta.relieved_by(&certified),
             None => delta,
         }
     }
@@ -4604,6 +4621,11 @@ pub(crate) struct CertifiedInstructedDeparture {
     pub(crate) per_victim: BTreeMap<PlayerId, i64>,
     /// CR 119.3: per controller, the life the relieved mill observers gain across the period.
     pub(crate) relieved_life: BTreeMap<PlayerId, i64>,
+    /// The seat the offer is proposed by.
+    pub(crate) proposer: PlayerId,
+    /// CR 401.2: the proposer's life the admitted observers' firings on hidden departed cards
+    /// are assumed to cost ([`identity_charge`]).
+    pub(crate) identity_charge: i64,
 }
 
 /// CR 701.17b: "If instructed to do so, they mill as many as possible." The certificate
@@ -4734,6 +4756,7 @@ pub(crate) fn certify_instructed_library_departure(
     prior: &GameState,
     current: &GameState,
     libraries: [&GameState; 2],
+    proposer: PlayerId,
 ) -> Option<CertifiedInstructedDeparture> {
     // C1a, action conjunct.
     let drawn_this_period: HashSet<ObjectId> = drawn_between(prior, current)?
@@ -4821,64 +4844,27 @@ pub(crate) fn certify_instructed_library_departure(
     // graveyard and CR 614.6 lets a replacement send it elsewhere, so the obligation ranges
     // over the certified ids' own landing zones plus the graveyard — read directly off the
     // frames, which is not the action inference C1a repairs.
-    let destinations: BTreeSet<Zone> = departed
-        .iter()
-        .filter_map(|id| current.objects.get(id).map(|obj| obj.zone))
-        .chain(std::iter::once(Zone::Graveyard))
-        .collect();
-    // The event side of the delegation arm's intersection: a UNION over the whole certified
-    // set, one event per landing zone, each carrying THAT id and the CURRENT frame's own
-    // `snapshot_for_zone_change` for it.
-    let mut class_event_keys: Vec<crate::types::triggers::TriggerEventKey> = Vec::new();
-    for id in &departed {
-        let Some(obj) = current.objects.get(id) else {
-            continue;
-        };
-        for destination in &destinations {
-            let event = crate::types::events::GameEvent::ZoneChanged {
-                object_id: *id,
-                from: Some(Zone::Library),
-                to: *destination,
-                record: Box::new(obj.snapshot_for_zone_change(
-                    *id,
-                    Some(Zone::Library),
-                    *destination,
-                )),
-            };
-            for key in crate::game::trigger_index::keys_from_event(&event, current) {
-                if !class_event_keys.contains(&key) {
-                    class_event_keys.push(key);
-                }
-            }
-        }
-    }
+    let class = DepartureClass::of(current, departed.iter().copied());
     // The shipped walk, unwidened and unnarrowed. It already applies
     // `trigger_definition_functions_in_zone` (CR 113.6 / CR 113.6b), so C2 inherits a
     // zone-of-FUNCTION gate and ships no residence test of its own. It needs no public-zone
     // list either: the caller's redaction has already removed every definition the proposer
     // may not see, while a hand-functioning observer in the proposer's OWN hand legitimately
-    // still vetoes.
-    if !functioning_board_trigger_defs(current).all(|def| {
-        crate::game::triggers::departure_observer_provably_excludes(
-            def,
-            &destinations,
-            &class_event_keys,
-        )
-    }) {
+    // still vetoes. An observer whose every firing is a fixed life loss is admitted, and its
+    // firings on hidden cards are charged below.
+    if !functioning_board_triggers(current)
+        .all(|(source, def)| class.excludes(def) || admitted_departure_loss(source, def).is_some())
+    {
         return None;
     }
     // CR 401.2: a hidden card is assumed to fire the observer; a known one fires it only if it
     // matches.
     let fires = |source: &GameObject, def: &crate::types::ability::TriggerDefinition, id| {
         !crate::game::visibility::interaction_object_identity_is_visible(current, id)
-            || def.valid_card.as_ref().is_none_or(|filter| {
-                crate::game::filter::matches_target_filter(
-                    current,
-                    id,
-                    filter,
-                    &crate::game::filter::FilterContext::from_source(current, source.id),
-                )
-            })
+            || current
+                .objects
+                .get(&id)
+                .is_some_and(|card| departed_card_matches(current, source, def, id, card.zone))
     };
     let mut relieved_life: BTreeMap<PlayerId, i64> = BTreeMap::new();
     for (source, def) in functioning_board_triggers(current) {
@@ -4911,6 +4897,14 @@ pub(crate) fn certify_instructed_library_departure(
             return None;
         }
     }
+    let charge = identity_charge(&class, current, proposer);
+    // CR 401.2: hidden firings write life nothing may read, at a price nothing may change.
+    if charge != 0
+        && (life_growth_is_observed(current_order)
+            || identity_charge_is_scaled(current_order, proposer, &class))
+    {
+        return None;
+    }
     // CR 614.6: a replacement that could divert the departure into a graveyard, or into an
     // unpinned destination, observes the very move certified. The `destination_zone`
     // narrowing keeps ordinary self-entry lands, `(Moved, SelfRef, destination_zone
@@ -4928,7 +4922,232 @@ pub(crate) fn certify_instructed_library_departure(
         departed,
         per_victim,
         relieved_life,
+        proposer,
+        identity_charge: charge,
     })
+}
+
+/// CR 701.17a + CR 614.6: a set of library departures as C2's exclusion proof reads it: the
+/// cards, the zones they can have landed in (their own and the graveyard), and the union of the
+/// event keys their moves there carry.
+pub(crate) struct DepartureClass {
+    departed: Vec<ObjectId>,
+    destinations: BTreeSet<Zone>,
+    keys: Vec<crate::types::triggers::TriggerEventKey>,
+}
+
+impl DepartureClass {
+    pub(crate) fn of(current: &GameState, departed: impl IntoIterator<Item = ObjectId>) -> Self {
+        let departed: Vec<ObjectId> = departed.into_iter().collect();
+        let destinations: BTreeSet<Zone> = departed
+            .iter()
+            .filter_map(|id| current.objects.get(id).map(|obj| obj.zone))
+            .chain(std::iter::once(Zone::Graveyard))
+            .collect();
+        // A UNION over the whole set, one event per landing zone, each carrying THAT id and the
+        // frame's own `snapshot_for_zone_change` for it.
+        let mut keys: Vec<crate::types::triggers::TriggerEventKey> = Vec::new();
+        for id in &departed {
+            let Some(obj) = current.objects.get(id) else {
+                continue;
+            };
+            for destination in &destinations {
+                let event = crate::types::events::GameEvent::ZoneChanged {
+                    object_id: *id,
+                    from: Some(Zone::Library),
+                    to: *destination,
+                    record: Box::new(obj.snapshot_for_zone_change(
+                        *id,
+                        Some(Zone::Library),
+                        *destination,
+                    )),
+                };
+                for key in crate::game::trigger_index::keys_from_event(&event, current) {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        Self {
+            departed,
+            destinations,
+            keys,
+        }
+    }
+
+    fn excludes(&self, def: &crate::types::ability::TriggerDefinition) -> bool {
+        crate::game::triggers::departure_observer_provably_excludes(
+            def,
+            &self.destinations,
+            &self.keys,
+        )
+    }
+}
+
+/// CR 603.2 + CR 603.2c: an observer fires once per departed card its trigger event matches.
+/// Whether `def`, functioning on `source`, matches the move of `id` from its owner's library to
+/// `to`, the card read as `state` holds it, so a blank card matches only what any card would.
+pub(crate) fn departed_card_matches(
+    state: &GameState,
+    source: &GameObject,
+    def: &crate::types::ability::TriggerDefinition,
+    id: ObjectId,
+    to: Zone,
+) -> bool {
+    let (Some(card), Some(matcher)) = (
+        state.objects.get(&id),
+        crate::game::trigger_matchers::trigger_matcher(def.mode.clone()),
+    ) else {
+        return false;
+    };
+    let latched = crate::game::triggers::trigger_source_context_for_latch(state, source);
+    let context = crate::game::triggers::source_context_for_definition(&latched, def);
+    library_departure_events(card, to)
+        .iter()
+        .any(|event| matcher(event, def, &context, state))
+}
+
+/// CR 701.17a: the events moving `card` from its owner's library to `to` produces.
+pub(crate) fn library_departure_events(
+    card: &GameObject,
+    to: Zone,
+) -> [crate::types::events::GameEvent; 2] {
+    [
+        crate::types::events::GameEvent::ZoneChanged {
+            object_id: card.id,
+            from: Some(Zone::Library),
+            to,
+            record: Box::new(card.snapshot_for_zone_change(card.id, Some(Zone::Library), to)),
+        },
+        crate::types::events::GameEvent::Milled {
+            player_id: card.owner,
+            object_id: card.id,
+            to,
+        },
+    ]
+}
+
+/// CR 120.3a + CR 702.90b: what one firing of an observer C2 admits costs each player it
+/// names; a source with infect gives poison counters instead.
+pub(crate) fn admitted_departure_loss<'d>(
+    source: &GameObject,
+    def: &'d crate::types::ability::TriggerDefinition,
+) -> Option<(i64, &'d crate::types::ability::PlayerFilter)> {
+    crate::game::ability_scan::departure_observer_player_loss(def)
+        .filter(|_| !source.has_keyword(&crate::types::keywords::Keyword::Infect))
+}
+
+/// The observers C2 admits against `class` that damage `seat`, each with its amount; CR 603.3a:
+/// a trigger's players are read from its source's controller.
+pub(crate) fn charging_observers<'a>(
+    state: &'a GameState,
+    seat: PlayerId,
+    class: &'a DepartureClass,
+) -> impl Iterator<
+    Item = (
+        &'a GameObject,
+        &'a crate::types::ability::TriggerDefinition,
+        i64,
+    ),
+> + 'a {
+    functioning_board_triggers(state).filter_map(move |(source, def)| {
+        let (amount, players) = admitted_departure_loss(source, def)?;
+        (!class.excludes(def)
+            && crate::game::effects::matches_player_scope(
+                state,
+                seat,
+                players,
+                source.controller,
+                source.id,
+            ))
+        .then_some((source, def, amount))
+    })
+}
+
+/// CR 401.2: the life `seat` loses if every card of `class` hidden on `current` fires each
+/// observer charging it once. A visible card that fires is already in the frames' life, and a
+/// firing against another seat can only end the game sooner (CR 704.5a).
+pub(crate) fn identity_charge(class: &DepartureClass, current: &GameState, seat: PlayerId) -> i64 {
+    let hidden = class
+        .departed
+        .iter()
+        .filter(|&&id| {
+            !crate::game::visibility::interaction_object_identity_is_visible(current, id)
+        })
+        .count() as i64;
+    if hidden == 0 {
+        return 0;
+    }
+    charging_observers(current, seat, class)
+        .map(|(_, _, amount)| amount)
+        .sum::<i64>()
+        * hidden
+}
+
+/// Whether anything the runtime consults for one hidden firing of an observer charging `seat`
+/// can make it cost other than its amount, asked of the authorities the runtime asks and failing
+/// closed; the legs run cheapest first.
+///
+/// CR 603.2d: a doubler fires an observer more than once per card. CR 603.4 + CR 614.1a: a
+/// replacement of the priced events may switch on as a take moves what its condition reads, so
+/// any of those kinds vetoes; CR 615.1: prevention shields share the damage event's replacement
+/// kinds, so they are read fail-closed too. CR 603.2 + CR 616.1 + CR 120.3a + CR 702.15b: one
+/// firing, performed on a clone through the trigger's own resolution path, must take exactly its
+/// amount with no choice and trigger nothing (CR 603.7a delayed, CR 603.8 state triggers).
+pub(crate) fn identity_charge_is_scaled(
+    state: &GameState,
+    seat: PlayerId,
+    class: &DepartureClass,
+) -> bool {
+    if !crate::game::triggers::active_trigger_doublers(state).is_empty()
+        || board_has_active_replacement_among(
+            state,
+            &[
+                ReplacementEvent::DamageDone,
+                ReplacementEvent::DealtDamage,
+                ReplacementEvent::LoseLife,
+                ReplacementEvent::LifeReduced,
+                ReplacementEvent::PayLife,
+            ],
+        )
+    {
+        return true;
+    }
+    let life = |frame: &GameState| {
+        frame
+            .players
+            .iter()
+            .find(|player| player.id == seat)
+            .map(|player| i64::from(player.life))
+    };
+    charging_observers(state, seat, class).any(|(source, def, amount)| {
+        performed_firing(state, source, def).is_none_or(|fired| {
+            life(state)
+                .zip(life(&fired))
+                .is_none_or(|(before, after)| before - after != amount)
+        })
+    })
+}
+
+/// CR 603.2 + CR 616.1 + CR 603.7a + CR 603.8: `def`'s execute resolved once for `source` on a
+/// clone of `state`, through the trigger's own resolution path; `None` when it errs, asks a
+/// choice or pauses, or its events trigger anything a priority boundary would place.
+pub(crate) fn performed_firing(
+    state: &GameState,
+    source: &GameObject,
+    def: &crate::types::ability::TriggerDefinition,
+) -> Option<GameState> {
+    let execute = def.execute.as_deref()?;
+    let mut clone = state.clone();
+    let ability =
+        crate::game::ability_utils::build_resolved_from_def(execute, source.id, source.controller);
+    let mut events = Vec::new();
+    let closed = crate::game::effects::resolve_ability_chain(&mut clone, &ability, &mut events, 0)
+        .is_ok()
+        && clone.waiting_for == state.waiting_for
+        && !crate::game::triggers::events_would_trigger(&mut clone, &events);
+    closed.then_some(clone)
 }
 
 /// CR 732.2a fodder-axis cover: does `current` cover `prior` by pure inert, unobserved
@@ -5202,7 +5421,7 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // authority each obligation would re-derive the set from its own frames and the four could
     // drift, which is the same reason `project_out_player_consumables` and
     // `projected_player_axes` exist as a pair.
-    let certified = certify_instructed_library_departure(&pa, &pb, [&pf, &cf]);
+    let certified = certify_instructed_library_departure(&pa, &pb, [&pf, &cf], caster);
 
     // The GROWING set = ALL fodder ids in BOTH projected frames (the drifting/growing pile)
     // UNIONED with every id the certificate accounts. Unlike the object-growth
@@ -5511,6 +5730,7 @@ fn certifying_cover(
         &projected_prior,
         &projected_current,
         [prior, current],
+        caster,
     )
     .is_some_and(|certified| {
         grown_objects_are_inert(&cf, &certified.departed)
@@ -6301,6 +6521,7 @@ fn library_departures_cover(
         &project_out_resources(&flush_clone(prior)),
         &project_out_resources(&restored),
         [prior, &copy],
+        caster,
     )
     .is_some_and(|certified| {
         grown_objects_are_inert(&restored, &certified.departed)
@@ -8655,7 +8876,7 @@ fn functioning_board_trigger_defs(
 }
 
 /// [`functioning_board_trigger_defs`], each beside its source.
-fn functioning_board_triggers(
+pub(crate) fn functioning_board_triggers(
     state: &GameState,
 ) -> impl Iterator<Item = (&GameObject, &crate::types::ability::TriggerDefinition)> {
     state.objects.values().flat_map(move |obj| {
@@ -19412,6 +19633,224 @@ mod tests {
                 .into()));
     }
 
+    /// CR 603.2 + CR 603.2c: Syr Konrad, the Grim ("... or a creature card is put into a graveyard
+    /// from anywhere other than the battlefield, ...") matches a Grizzly Bears moved from its
+    /// owner's library to a graveyard, and neither a Swamp nor a card with no characteristics.
+    #[test]
+    fn departed_card_matches_reads_the_moved_card() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        let konrad = scenario.add_real_card(p0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(p0, "Grizzly Bears", Zone::Library, db);
+        let swamp = scenario.add_real_card(p0, "Swamp", Zone::Library, db);
+        let blank = scenario.add_card_to_library_top(p0, "Blank");
+        let runner = scenario.build();
+        let state = runner.state();
+        let source = &state.objects[&konrad];
+        let matches = |card| {
+            crate::game::functioning_abilities::active_trigger_definitions(state, source).any(
+                |active| {
+                    departed_card_matches(state, source, active.definition, card, Zone::Graveyard)
+                },
+            )
+        };
+        assert!(matches(bears));
+        assert!(!matches(swamp));
+        assert!(!matches(blank));
+    }
+
+    /// CR 603.2d + CR 614.1a + CR 603.2 + CR 603.7a + CR 603.8: whether one hidden firing of Syr
+    /// Konrad, the Grim under P1 ("... Syr Konrad deals 1 damage to each opponent.") can cost P0
+    /// other than 1, read on P0's precombat main phase with two Swamps of P0's library departing.
+    #[test]
+    fn identity_charge_is_scaled_asks_each_authority_one_firing_reaches() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::ChosenAttribute;
+        use crate::types::game_state::WaitingFor;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        struct Board<'a> {
+            p0: &'a [&'a str],
+            p1: &'a [&'a str],
+            p1_life: i32,
+            graveyard: &'a [&'a str],
+            vizkopa: &'a [usize],
+        }
+        let plain = Board {
+            p0: &[],
+            p1: &[],
+            p1_life: 20,
+            graveyard: &[],
+            vizkopa: &[],
+        };
+        let scaled = |board: Board<'_>| -> bool {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_life(p1, board.p1_life);
+            let konrad = scenario.add_real_card(p1, "Syr Konrad, the Grim", Zone::Battlefield, db);
+            for name in board.p0 {
+                scenario.add_real_card(p0, name, Zone::Battlefield, db);
+            }
+            for name in board.p1 {
+                scenario.add_real_card(p1, name, Zone::Battlefield, db);
+            }
+            for name in board.graveyard {
+                scenario.add_real_card(p1, name, Zone::Graveyard, db);
+            }
+            let departed: Vec<ObjectId> = (0..2)
+                .map(|_| scenario.add_real_card(p0, "Swamp", Zone::Library, db))
+                .collect();
+            // Vizkopa Guildmage is absent from the integration fixture, so it is built from its
+            // verbatim Oracle text.
+            let guildmage = (!board.vizkopa.is_empty()).then(|| {
+                for land in ["Plains", "Swamp"] {
+                    for _ in 0..4 {
+                        scenario.add_real_card(p1, land, Zone::Battlefield, db);
+                    }
+                }
+                scenario
+                    .add_creature_from_oracle(
+                        p1,
+                        "Vizkopa Guildmage",
+                        2,
+                        2,
+                        "{1}{W}{B}: Target creature gains lifelink until end of turn.\n{1}{W}{B}: Whenever you gain life this turn, each opponent loses that much life.",
+                    )
+                    .id()
+            });
+            let mut runner = scenario.build();
+            for id in runner.state().battlefield.clone() {
+                let throne = runner.state_mut().objects.get_mut(&id).unwrap();
+                if throne.name == "Roaming Throne" {
+                    throne
+                        .chosen_attributes
+                        .push(ChosenAttribute::CreatureType("Human".to_string()));
+                }
+            }
+            if let Some(guildmage) = guildmage {
+                for &index in board.vizkopa {
+                    runner.state_mut().waiting_for = WaitingFor::Priority { player: p1 };
+                    runner.state_mut().priority_player = p1;
+                    let activation = runner.activate(guildmage, index);
+                    match index {
+                        0 => activation.target_objects(&[konrad]).resolve(),
+                        _ => activation.resolve(),
+                    };
+                }
+                runner.state_mut().waiting_for = WaitingFor::Priority { player: p0 };
+                runner.state_mut().priority_player = p0;
+            }
+            let state = runner.state();
+            identity_charge_is_scaled(state, p0, &DepartureClass::of(state, departed))
+        };
+        for (case, board) in [
+            (
+                "Annie Joins Up",
+                Board {
+                    p1: &["Annie Joins Up"],
+                    ..plain
+                },
+            ),
+            (
+                "Roaming Throne",
+                Board {
+                    p1: &["Roaming Throne"],
+                    ..plain
+                },
+            ),
+            (
+                "Furnace of Rath",
+                Board {
+                    p0: &["Furnace of Rath"],
+                    ..plain
+                },
+            ),
+            (
+                "Platinum Emperion",
+                Board {
+                    p0: &["Platinum Emperion"],
+                    ..plain
+                },
+            ),
+            (
+                "Ghyrson Starn",
+                Board {
+                    p1: &["Ghyrson Starn, Kelermorph"],
+                    ..plain
+                },
+            ),
+            (
+                "Vizkopa Guildmage",
+                Board {
+                    vizkopa: &[1, 0],
+                    ..plain
+                },
+            ),
+            (
+                "Rune-Tail at 29",
+                Board {
+                    p1: &["Rune-Tail, Kitsune Ascendant"],
+                    p1_life: 29,
+                    vizkopa: &[0],
+                    ..plain
+                },
+            ),
+            (
+                "The Rollercrusher Ride",
+                Board {
+                    p1: &["The Rollercrusher Ride"],
+                    ..plain
+                },
+            ),
+            (
+                "reach: The Rollercrusher Ride with delirium",
+                Board {
+                    p1: &["The Rollercrusher Ride"],
+                    graveyard: &[
+                        "Grizzly Bears",
+                        "Swamp",
+                        "Lightning Bolt",
+                        "Phyrexian Altar",
+                    ],
+                    ..plain
+                },
+            ),
+            (
+                "Bloodletter of Aclazotz",
+                Board {
+                    p1: &["Bloodletter of Aclazotz"],
+                    ..plain
+                },
+            ),
+        ] {
+            assert!(scaled(board), "{case}");
+        }
+        for (case, board) in [
+            ("Syr Konrad alone", Board { ..plain }),
+            (
+                "Vizkopa's lifelink alone",
+                Board {
+                    vizkopa: &[0],
+                    ..plain
+                },
+            ),
+            (
+                "Rune-Tail at 20",
+                Board {
+                    p1: &["Rune-Tail, Kitsune Ascendant"],
+                    vizkopa: &[0],
+                    ..plain
+                },
+            ),
+        ] {
+            assert!(!scaled(board), "{case}");
+        }
+    }
+
     /// CR 732.2a: `counter_is_beneficial_materializable` is the wildcard-free
     /// partition — Generic / +1/+1 / loyalty / defense are materializable; every harmful /
     /// duration / SBA-gating counter is NOT. REVERT-PROBE: flip the `{Plus1Plus1, Loyalty,
@@ -23916,7 +24355,7 @@ mod tests {
     }
 
     fn certify(prior: &GameState, current: &GameState) -> Option<CertifiedInstructedDeparture> {
-        certify_instructed_library_departure(prior, current, [prior, current])
+        certify_instructed_library_departure(prior, current, [prior, current], PlayerId(0))
     }
 
     /// Put one battlefield permanent carrying exactly `def` on `current`, so the C2 walk has
@@ -24332,7 +24771,7 @@ mod tests {
             cert_depart(&mut third, card, Zone::Graveyard);
         }
         cert_gain(&mut third, CERT_VICTIM, 2);
-        let (growth, _) = repetition_growth(&[&first, &second], &[&second, &third]);
+        let (growth, _) = repetition_growth(&[&first, &second], &[&second, &third], PlayerId(0));
         assert_eq!(
             (
                 growth.life.get(&CERT_VICTIM).copied(),

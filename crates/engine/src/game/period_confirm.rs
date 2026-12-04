@@ -2953,12 +2953,12 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         let points = pinned_decisions_to_points(&choices, frame, holder)
             .ok_or(OfferRefusal::UnanswerablePrompt)?;
         let mut count = Count::default();
-        count.note(seats(&s_n), &s_n1, &second);
+        count.note(seats(&s_n), &s_n1, &second, 0);
         let ending = counted_ending(holder, &s_n, &events[..second_from], &second)
             .map(|kind| (kind, holder));
         let pair = Box::new([s_n, s_n1]);
         let (suggested, repetitions) = (count.survived(holder), count.repetitions);
-        let parts = counted_offer(&pair[..], points, suggested, repetitions, ending);
+        let parts = counted_offer(&pair[..], points, suggested, repetitions, ending, holder);
         return Ok(counted_confirmation(
             items,
             choices,
@@ -3007,7 +3007,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         // is the library running out, not the period.
         Err(OfferRefusal::NoAxis)
             if second == CycleEnd::CameRound
-                && certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1])
+                && certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1], holder)
                     .is_some_and(|certified| {
                         certified.per_victim.keys().any(|&seat| {
                             s_n1.players
@@ -3179,11 +3179,27 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             &mut Vec::new(),
         )?;
         let pair = Box::new([prior.clone(), current.clone()]);
-        let mut count = Count::default();
-        count.note(seats(&s_n), &s_n1, &CycleEnd::CameRound);
+        // CR 401.2: the hidden cards each repetition moves are charged to the holder.
+        let mut count = Count {
+            charge: Some(Charge {
+                seat: holder,
+                charged: 0,
+                rate: (0, 0),
+            }),
+            ..Count::default()
+        };
+        let charge = |before: &GameState, after: &GameState| {
+            departure_charge(&library_ids(before), after, holder)
+        };
+        count.note(
+            seats(&s_n),
+            &s_n1,
+            &CycleEnd::CameRound,
+            charge(&s_n, &s_n1),
+        );
         let mut last = second.clone();
         let mut last_events = events[second_from..].to_vec();
-        if count.note(seats(&s_n1), &replay, &last) {
+        if count.note(seats(&s_n1), &replay, &last, charge(&s_n1, &replay)) {
             let run = TakeRun(end.clone());
             let repetition = Repetition {
                 run: &run,
@@ -3191,6 +3207,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 outcomes: Outcomes::Refused,
                 declared: None,
                 frame: Frame::HolderView,
+                charge: count.charge.map(|charge| (charge.seat, charge.charged)),
             };
             let counted = crate::game::period_batch::perform(
                 &mut replay.clone(),
@@ -3209,6 +3226,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             count.survived(holder),
             count.repetitions,
             counted_ending(holder, &s_n, &last_events, &last).map(|kind| (kind, holder)),
+            holder,
         );
         Ok(counted_confirmation(
             items.clone(),
@@ -3245,6 +3263,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 Some(second) => crate::analysis::resource::repetition_growth(
                     &first_frames.iter().collect::<Vec<_>>(),
                     &second.iter().collect::<Vec<_>>(),
+                    holder,
                 ),
                 None => Default::default(),
             };
@@ -3678,6 +3697,7 @@ pub(crate) fn mandatory_period_holds(
         items,
         performance,
         choices,
+        holder,
         s_n,
         s_n1,
         replay: s_n2,
@@ -3702,7 +3722,7 @@ pub(crate) fn mandatory_period_holds(
         return None;
     }
     let delta = period_delta(&s_n1, &s_n2);
-    let (relieved, loss, _) = relieved_period_delta(&s_n1, &s_n2, delta.clone());
+    let (relieved, loss, _) = relieved_period_delta(&s_n1, &s_n2, delta.clone(), holder);
     // CR 104.4b + CR 405.5: entries the period buries are its unbounded axis.
     let buried_rises = buried_growth && floors[2] > floors[1];
     // CR 104.4b: a period that recurs exactly is a sequence of events with no way to stop.
@@ -3808,7 +3828,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         profile.members.remove(&LoopDecision::Random);
     }
     let delta = period_delta(&s1, &s2);
-    let loss = relieved_period_delta(&s1, &s2, delta.clone()).1;
+    let loss = relieved_period_delta(&s1, &s2, delta.clone(), holder).1;
     let fallers: Vec<PlayerId> = seats(&s2)
         .into_iter()
         .filter(|seat| delta.life.get(seat).copied().unwrap_or(0) < 0)
@@ -4285,25 +4305,88 @@ pub(crate) fn seats(state: &GameState) -> BTreeSet<PlayerId> {
 pub(crate) struct Count {
     pub(crate) repetitions: u32,
     pub(crate) departures: Vec<PredictedDeparture>,
+    pub(crate) charge: Option<Charge>,
+}
+
+/// CR 401.2: the life the counted repetitions' hidden firings are assumed to cost `seat`:
+/// `charged` so far, and the measured segment's rate, its second repetition's charge and the rise
+/// per repetition after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Charge {
+    pub(crate) seat: PlayerId,
+    pub(crate) charged: i64,
+    pub(crate) rate: (i64, i64),
+}
+
+impl Charge {
+    /// The charge of the `j`th repetition after the rate's measured one, floored at 0.
+    pub(crate) fn at(&self, j: u32) -> i64 {
+        let (second, rise) = self.rate;
+        (second + i64::from(j) * rise).max(0)
+    }
+
+    /// Charges `k` repetitions at the rate, the last of them its new measured one.
+    pub(crate) fn apply(&mut self, k: u32) {
+        self.charged += (1..=k).map(|j| self.at(j)).sum::<i64>();
+        self.rate.0 += i64::from(k) * self.rate.1;
+    }
+}
+
+/// The ids every library on `state` holds.
+pub(crate) fn library_ids(state: &GameState) -> Vec<ObjectId> {
+    state
+        .players
+        .iter()
+        .flat_map(|player| player.library.iter().copied())
+        .collect()
+}
+
+/// CR 401.2: what the cards of `library` that `after` holds outside a library are assumed to cost
+/// `seat` ([`crate::analysis::resource::identity_charge`]).
+pub(crate) fn departure_charge(library: &[ObjectId], after: &GameState, seat: PlayerId) -> i64 {
+    let moved = library.iter().copied().filter(|id| {
+        after
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone != crate::types::zones::Zone::Library)
+    });
+    crate::analysis::resource::identity_charge(
+        &crate::analysis::resource::DepartureClass::of(after, moved),
+        after,
+        seat,
+    )
 }
 
 impl Count {
     /// Notes one replayed repetition from a frame holding `before` to `after` that ended as
-    /// `ended`: counted when it was performed; whether another may follow.
+    /// `ended`, its hidden firings charging `charge`: counted when it was performed; whether
+    /// another may follow.
     pub(crate) fn note(
         &mut self,
         before: BTreeSet<PlayerId>,
         after: &GameState,
         ended: &CycleEnd,
+        charge: i64,
     ) -> bool {
         if !ended.performed() {
             return false;
         }
         self.repetitions += 1;
-        let left = before.difference(&seats(after)).copied().collect();
+        let mut left: BTreeSet<PlayerId> = before.difference(&seats(after)).copied().collect();
+        // CR 704.5a + CR 732.2a: the seat whose life the assumed firings take to 0 leaves here.
+        let charged_out = self.charge.as_mut().is_some_and(|counted| {
+            counted.charged += charge;
+            before.contains(&counted.seat)
+                && after
+                    .players
+                    .iter()
+                    .find(|player| player.id == counted.seat)
+                    .is_some_and(|player| i64::from(player.life) - counted.charged <= 0)
+                && left.insert(counted.seat)
+        });
         self.departures
             .extend(PredictedDeparture::new(self.repetitions, left));
-        *ended == CycleEnd::CameRound
+        *ended == CycleEnd::CameRound && !charged_out
     }
 
     /// The repetitions `holder` is still in the game after, by [`survived_repetitions`]'s rule.
@@ -4371,12 +4454,14 @@ pub(crate) enum Frame {
 }
 
 /// CR 732.2c: one repetition of a period as a consumer performs it, in its run and on its frame.
+/// `charge` is the seat a counting replay charges hidden firings to, with what it has charged.
 pub(crate) struct Repetition<'a> {
     pub(crate) run: &'a TakeRun,
     pub(crate) items: &'a [PeriodItem],
     pub(crate) outcomes: Outcomes,
     pub(crate) declared: Option<&'a DecisionTemplate>,
     pub(crate) frame: Frame,
+    pub(crate) charge: Option<(PlayerId, i64)>,
 }
 
 impl<'a> Repetition<'a> {
@@ -4392,6 +4477,7 @@ impl<'a> Repetition<'a> {
             outcomes: period.outcomes,
             declared,
             frame,
+            charge: None,
         }
     }
 
@@ -4482,6 +4568,7 @@ pub(crate) fn perform_declared(
         outcomes: Outcomes::Refused,
         declared,
         frame: Frame::HolderView,
+        charge: None,
     };
     let performed = crate::game::period_batch::perform(
         &mut replay,

@@ -7675,6 +7675,33 @@ pub(crate) fn ability_refers_to_its_player(ability: &ResolvedAbility) -> bool {
     resolved_ability_axes(ability, ScanMode::LoopFirewall).that_player
 }
 
+/// CR 120.3a: a fixed amount of damage to players is a fixed life loss per firing. The amount
+/// and the players of a mandatory, unconditional trigger whose whole resolution is that damage,
+/// dealt by its own source.
+pub(crate) fn departure_observer_player_loss(
+    def: &TriggerDefinition,
+) -> Option<(i64, &PlayerFilter)> {
+    let execute = def.execute.as_deref()?;
+    let Effect::DamageEachPlayer {
+        amount: QuantityExpr::Fixed { value },
+        player_filter,
+        damage_source: None,
+    } = &*execute.effect
+    else {
+        return None;
+    };
+    let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
+    bare.description = execute.description.clone();
+    (!def.optional
+        && !def.batched
+        && def.unless_pay.is_none()
+        && def.condition.is_none()
+        && def.constraint.is_none()
+        && *value > 0
+        && bare == *execute)
+        .then_some((i64::from(*value), player_filter))
+}
+
 /// Axis 3 on a bare trigger fire-time `condition` (CR 603.4 intervening-if) —
 /// the off-stack scan surface (`analysis::resource` item 5).
 pub(crate) fn trigger_condition_reads_projected_resource(condition: &TriggerCondition) -> bool {
@@ -11225,6 +11252,31 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each
+    /// opponent.") is a fixed loss per firing; an optional trigger (Narcomoeba: "you may put it
+    /// onto the battlefield"; Creeping Chill: "you may exile it") or a reordering one (Emrakul, the
+    /// Aeons Torn: "its owner shuffles their graveyard into their library") is not.
+    #[test]
+    fn departure_observer_player_loss_admits_only_a_fixed_mandatory_player_damage() {
+        let db = crate::test_support::shared_card_db();
+        let triggers = |name: &str| db.get_face_by_name(name).expect(name).triggers.clone();
+        let konrad = triggers("Syr Konrad, the Grim");
+        assert!(!konrad.is_empty(), "reach: Konrad's trigger");
+        for def in &konrad {
+            assert_eq!(
+                departure_observer_player_loss(def),
+                Some((1, &PlayerFilter::Opponent))
+            );
+        }
+        for name in ["Narcomoeba", "Creeping Chill", "Emrakul, the Aeons Torn"] {
+            let refused = triggers(name);
+            assert!(!refused.is_empty(), "reach: {name}'s trigger");
+            for def in &refused {
+                assert_eq!(departure_observer_player_loss(def), None, "{name}");
+            }
+        }
+    }
 
     /// CR 701.21a: a sacrifice prohibition reads history only through its
     /// permanent filter, judged through the production reader the draw-loop

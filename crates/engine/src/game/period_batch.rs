@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
-    apply_to_breakpoint, certify, draws_between, first_breakpoint, recompute_derived,
+    apply_to_breakpoint, certify, draws_between, first_breakpoint, opens_window, recompute_derived,
     survival_crossing, two_frame, Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer,
     Groups, GrowthLeaf, JournalLengths, Marks, MeasuredRepetition, Predecessor, RepetitionSlice,
 };
@@ -16,7 +16,9 @@ use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::record_extremum_reads;
 use crate::game::period_confirm::Frame;
-use crate::game::period_confirm::{seats, Count, CycleEnd, Repetition};
+use crate::game::period_confirm::{
+    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Repetition,
+};
 use crate::game::play_trace::PeriodReach;
 use crate::game::stack::OccurrenceTally;
 use crate::types::events::GameEvent;
@@ -551,12 +553,14 @@ pub(crate) fn with_tally<R>(read: impl FnOnce(&mut (Settles, OccurrenceTally)) -
     TALLY.with(|tally| tally.borrow_mut().as_mut().map(read))
 }
 
-/// A performance in progress: its count, its last repetition, and the record it writes.
+/// A performance in progress: its count, its last repetition, the charges of its last two
+/// performed repetitions, and the record it writes.
 struct Performing<'p, 'a> {
     repetition: &'p Repetition<'a>,
     count: Count,
     last: CycleEnd,
     last_events: Vec<GameEvent>,
+    charges: [i64; 2],
     record: Option<&'p mut Vec<GameEvent>>,
 }
 
@@ -575,6 +579,7 @@ impl Performing<'_, '_> {
             crate::game::perf_counters::take_cycle_begin(state);
         }
         let before = seats(state);
+        let library = self.count.charge.map(|_| library_ids(state));
         self.last = self
             .repetition
             .perform_one(state, index, &mut self.last_events);
@@ -593,7 +598,22 @@ impl Performing<'_, '_> {
                 }
             }
         }
-        self.count.note(before, state, &self.last)
+        let charge = match (library, self.count.charge) {
+            (Some(library), Some(charge)) if self.last.performed() => {
+                departure_charge(&library, state, charge.seat)
+            }
+            _ => 0,
+        };
+        self.charges = [self.charges[1], charge];
+        self.count.note(before, state, &self.last, charge)
+    }
+
+    /// CR 401.2: the measured segment's charge rate, from its last two performed repetitions.
+    fn measure_rate(&mut self) {
+        let [first, second] = self.charges;
+        if let Some(charge) = self.count.charge.as_mut() {
+            charge.rate = (second, second - first);
+        }
     }
 
     /// [`Performing::one`], noting the repetition it performed in `last` as the next one's
@@ -607,6 +627,9 @@ impl Performing<'_, '_> {
 
     fn applied(&mut self, k: u32) {
         self.count.repetitions += k;
+        if let Some(charge) = self.count.charge.as_mut() {
+            charge.apply(k);
+        }
         #[cfg(feature = "test-support")]
         {
             crate::game::perf_counters::record_period_batch(|c| c.applied += u64::from(k));
@@ -615,6 +638,31 @@ impl Performing<'_, '_> {
             }
         }
     }
+}
+
+/// CR 704.5a + CR 401.2: the repetitions after which `charge`'s seat, its life walked from the
+/// segment's life rates as `repetition_budget` walks them less what is charged, keeps life above
+/// 0, so a charged departure lands on a performed repetition.
+fn charged_horizon(
+    state: &GameState,
+    charge: &Charge,
+    first: &crate::analysis::resource::ResourceVector,
+    growth: &crate::analysis::resource::ResourceVector,
+) -> u32 {
+    let Some(player) = state.players.iter().find(|player| player.id == charge.seat) else {
+        return MAX_SHORTCUT_CYCLES;
+    };
+    let rate = |vector: &crate::analysis::resource::ResourceVector| {
+        vector.life.get(&charge.seat).copied().unwrap_or(0)
+    };
+    let (mut life, mut gain) = (i64::from(player.life) - charge.charged, rate(first));
+    (1..=MAX_SHORTCUT_CYCLES)
+        .find(|&j| {
+            life += gain - charge.at(j);
+            gain += rate(growth);
+            life <= 0
+        })
+        .map_or(MAX_SHORTCUT_CYCLES, |j| j - 1)
 }
 
 /// CR 732.1b + CR 732.2c: performs `until` repetitions of `repetition` from `state`, the frame
@@ -661,9 +709,15 @@ pub(crate) fn perform(
         count: Count {
             repetitions: start,
             departures: Vec::new(),
+            charge: repetition.charge.map(|(seat, charged)| Charge {
+                seat,
+                charged,
+                rate: (0, 0),
+            }),
         },
         last: CycleEnd::CameRound,
         last_events: Vec::new(),
+        charges: [0, 0],
         record,
     };
     // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
@@ -784,6 +838,7 @@ pub(crate) fn perform(
                 }
             }
         };
+        run.measure_rate();
         let (first, growth) = delta.budget();
         let next = run.count.repetitions;
         let to_boundary = boundaries.as_ref().map_or(0, |set| {
@@ -807,7 +862,10 @@ pub(crate) fn perform(
         let horizon = left(&run.count)
             .saturating_sub(1)
             .min(to_boundary)
-            .min(repetition_budget(state, first, growth, None));
+            .min(repetition_budget(state, first, growth, None))
+            .min(run.count.charge.map_or(MAX_SHORTCUT_CYCLES, |charge| {
+                charged_horizon(state, &charge, first, growth)
+            }));
         let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
             // CR 732.2a: a member that cannot be re-based for any reason but its key or a
@@ -823,6 +881,10 @@ pub(crate) fn perform(
         };
         if k >= 1 {
             run.applied(k);
+        }
+        // CR 603.2c: an occurrence the delta has no template for is measured where it lies.
+        if opens_window(&delta, state) {
+            continue;
         }
         let _tally = tallies.then(|| TallyingOccurrences::enter(delta.settles()));
         if !run.one_after(state, &mut last) {
