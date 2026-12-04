@@ -5841,15 +5841,11 @@ export class P2PHostAdapter implements EngineAdapter {
           transition = await this.applyBrowserAction(action, pid);
         } catch (err) {
           // The engine refused the action: nothing applied, so this — and only
-          // this — is an action failure the guest must hear about.
-          const session = this.guestSessions.get(pid);
-          if (session) {
-            this.sendSayingFailure(
-              session,
-              msg.action,
-              err,
-            );
-          }
+          // this — is an action failure the guest must hear about. Reply to the
+          // submitting session even if the seat has reconnected: a deferred
+          // refusal must never be routed to a replacement session reusing the
+          // id (a closed session drops it, which is the point).
+          this.sendSayingFailure(session, msg.action, err);
           this.abandonSettlementEcho(ingress);
           break;
         }
@@ -7652,16 +7648,28 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        // A saying-marked publication answers the saying lane only (its
+        // `saying_result` settles the observation), never the parked ordinary
+        // command — and its acknowledgement carries no completion receipt, so
+        // it cannot retire the ordinary reply's settlement echo either.
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
-          this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
-          this.sendStateAck(completedRequestId);
+          if (msg.saying) {
+            this.sendStateAck();
+          } else {
+            this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+            this.sendStateAck(completedRequestId);
+          }
           return;
         }
         this.cachedRevision = msg.revision;
         this.withheldState = { revision: msg.revision, reason: i18n.t("multiplayer:p2pStateWithheld") };
         // Withheld means applied: settle before ACK or any subscriber emit.
-        this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        if (msg.saying) {
+          this.sendStateAck();
+        } else {
+          this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+          this.sendStateAck(completedRequestId);
+        }
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;
       }
