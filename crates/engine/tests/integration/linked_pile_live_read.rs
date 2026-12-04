@@ -543,7 +543,7 @@ fn kill_and_imprint(runner: &mut GameRunner, spell: ObjectId, victim: ObjectId, 
 fn activate_vat(runner: &mut GameRunner, vat: ObjectId) {
     let depth = runner.state().stack.len();
     for _ in 0..3 {
-        runner.state_mut().add_mana_to_pool(
+        let _ = runner.state_mut().add_mana_to_pool(
             P0,
             ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
         );
@@ -590,6 +590,11 @@ fn choose_imprint(
     assert_eq!((*player, *source_id, *count, *up_to), (P0, vat, 1, false));
     assert_eq!(cards.len(), expected.len());
     assert!(expected.iter().all(|id| cards.contains(id)), "{cards:?}");
+    assert_eq!(
+        cards.last(),
+        Some(&selected),
+        "choose the last offered card"
+    );
     runner
         .act(GameAction::SelectCards {
             cards: vec![selected],
@@ -725,14 +730,23 @@ fn mimic_vat_chooses_one_of_two_linked_components_and_excludes_the_other_vats_ca
     let vat = add_vat(&mut scenario);
     let other = add_vat(&mut scenario);
     let a = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let b = scenario
-        .add_creature_to_exile(P1, "Runeclaw Bear", 2, 2)
+    let b = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let exile = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Swords to Plowshares",
+            true,
+            "Exile target creature. Its controller gains life equal to its power.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
         .id();
     let foreign = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
     let kills = [murder(&mut scenario), murder(&mut scenario)];
     let mut runner = scenario.build();
     kill_and_imprint(&mut runner, kills[0], a, vat);
     kill_and_imprint(&mut runner, kills[1], foreign, other);
+    runner.cast(exile).target_object(b).resolve();
+    assert_eq!(runner.state().objects[&b].zone, Zone::Exile);
     // Consumer fixture for a melded death: both components were exiled by
     // exactly the same ability. Ordinary, separate deaths replace an imprint.
     let mut second_link = runner
