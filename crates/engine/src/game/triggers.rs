@@ -3713,8 +3713,35 @@ pub(crate) enum LogicalZoneTriggerCollection<'a> {
     /// `trigger_observation_time` places it in this state, so each
     /// (definition, event) pair is matched by exactly one of the two passes.
     Observed(TriggerObservationTime),
-    Segment(&'a LogicalZoneChangeGroup),
+    Segment(&'a LogicalZoneChangeGroup, SegmentObservation),
     Settlement(&'a LogicalZoneChangeGroup),
+}
+
+/// CR 603.6a: entry replacements can split physical delivery across answers.
+#[derive(Clone, Copy)]
+pub(crate) enum SegmentObservation {
+    BeforePlayerDeparture,
+    Delivery,
+    CompletedEntries,
+}
+
+fn announced_joint_entry(group: &LogicalZoneChangeGroup, event: &GameEvent) -> bool {
+    let GameEvent::ZoneChanged {
+        from: Some(_),
+        to: Zone::Battlefield,
+        record,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    group.prospective_entrants.len() > 1
+        && record.trigger_source_context().is_some_and(|prior| {
+            group
+                .prospective_entrants
+                .iter()
+                .any(|member| member.identity == prior.identity.reference)
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -3750,7 +3777,12 @@ enum TriggerSourceVisit {
 }
 
 impl LogicalZoneTriggerCollection<'_> {
-    fn admits_source_visit(self, visit: TriggerSourceVisit, source: ObjectIncarnationRef) -> bool {
+    fn admits_source_visit(
+        self,
+        visit: TriggerSourceVisit,
+        source: ObjectIncarnationRef,
+        event: &GameEvent,
+    ) -> bool {
         if matches!(visit, TriggerSourceVisit::ControlChangeWatcher { .. }) {
             // Already the immediately-before authority for its event.
             return true;
@@ -3771,7 +3803,21 @@ impl LogicalZoneTriggerCollection<'_> {
             // introduce a new member identity: every same-id successor here is
             // the announced member's post-move object and must wait for the
             // record-owned settlement context.
-            Self::Segment(group) => {
+            Self::Segment(group, phase) => {
+                // CR 603.10a: even an earlier-delivered co-entrant did not yet exist
+                // on the battlefield for the leaves-graveyard half of this entry.
+                if matches!(phase, SegmentObservation::Delivery)
+                    && matches!(visit, TriggerSourceVisit::Observer { .. })
+                    && announced_joint_entry(group, event)
+                    && group.prospective_entrants.iter().any(|member| {
+                        crate::game::merge::departure_successor(
+                            member.identity.object_id,
+                            member.identity.incarnation,
+                        ) == source
+                    })
+                {
+                    return false;
+                }
                 matches!(visit, TriggerSourceVisit::EventSubject)
                     || !group.prospective_battlefield_members.iter().any(|member| {
                         member.identity.object_id == source.object_id
@@ -3788,7 +3834,7 @@ impl LogicalZoneTriggerCollection<'_> {
     }
 
     fn skips_batched_definitions(self) -> bool {
-        matches!(self, Self::Segment(_) | Self::Settlement(_))
+        matches!(self, Self::Segment(..) | Self::Settlement(_))
     }
 
     fn omits_member_event_subject(self, source: ObjectIncarnationRef, event: &GameEvent) -> bool {
@@ -3798,7 +3844,7 @@ impl LogicalZoneTriggerCollection<'_> {
                 .iter()
                 .find(|occurrence| occurrence.event == *event)
                 .is_some_and(|occurrence| group.is_member_own_occurrence(source, occurrence)),
-            Self::Ordinary | Self::Observed(_) | Self::Segment(_) => false,
+            Self::Ordinary | Self::Observed(_) | Self::Segment(..) => false,
         }
     }
 
@@ -3807,6 +3853,17 @@ impl LogicalZoneTriggerCollection<'_> {
     /// zone changes (an unattach, a phase-out, a sacrifice), are read only in
     /// the look-back pass: their classification is by event kind.
     fn admits_observation(self, trigger: &TriggerDefinition, event: &GameEvent) -> bool {
+        match self {
+            Self::Segment(group, SegmentObservation::Delivery)
+                if announced_joint_entry(group, event) =>
+            {
+                return !observes_from_immediately_after(trigger, event);
+            }
+            Self::Segment(_, SegmentObservation::CompletedEntries) => {
+                return observes_from_immediately_after(trigger, event);
+            }
+            _ => {}
+        }
         let Self::Observed(time) = self else {
             return true;
         };
@@ -4102,7 +4159,7 @@ fn collect_matching_triggers_inner(
         }
         TriggerSource::Context(source_context) => source_context.clone(),
     };
-    if !collection.admits_source_visit(visit, source_context.identity.reference) {
+    if !collection.admits_source_visit(visit, source_context.identity.reference, event) {
         return Vec::new();
     }
     if collection.omits_member_event_subject(source_context.identity.reference, event) {
@@ -6833,7 +6890,7 @@ pub(crate) fn collect_logical_zone_trigger_segment(
     collect_pending_triggers_with_collection(
         state,
         events,
-        LogicalZoneTriggerCollection::Segment(group),
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::BeforePlayerDeparture),
         &mut session,
     )
 }
@@ -7007,7 +7064,13 @@ fn collect_owner_logical_zone_trigger_segment(
         })
         .cloned()
         .collect();
-    let pending = collect_logical_zone_trigger_segment(state, group, &owner_collected_events);
+    let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+    let pending = collect_pending_triggers_with_collection(
+        state,
+        &owner_collected_events,
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::Delivery),
+        &mut session,
+    );
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::DeferPending { contexts: pending },
@@ -7195,6 +7258,31 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
     // so a restore binds every copy to its occurrence.
     mirror_logical_zone_change_entry_stamps(state, group);
     collect_owner_logical_zone_trigger_segment(state, group, final_events, collector)?;
+    if collector == EntryOccurrenceCollector::Owner && group.prospective_entrants.len() > 1 {
+        let entries: Vec<_> = group
+            .all_origin_occurrences
+            .iter()
+            .map(|occurrence| &occurrence.event)
+            .filter(|event| {
+                announced_joint_entry(group, event)
+                    && crate::types::game_state::CollectedZoneChange::of(event)
+                        .is_none_or(|key| !group.collected_before_departure.contains(&key))
+            })
+            .cloned()
+            .collect();
+        let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+        let pending = collect_pending_triggers_with_collection(
+            state,
+            &entries,
+            LogicalZoneTriggerCollection::Segment(group, SegmentObservation::CompletedEntries),
+            &mut session,
+        );
+        resolve_and_apply_trigger_collection(
+            state,
+            ResolvedTriggerCollection::DeferPending { contexts: pending },
+        )
+        .map_err(|error| error.to_string())?;
+    }
     latch_logical_zone_change_group_immediately_after(state, group);
 
     let post_event_members: Vec<_> = group
@@ -8037,7 +8125,7 @@ struct TriggerObservationBoard {
 impl TriggerObservationBoard {
     fn prepare(state: &GameState, payment_entrant: Option<ObjectId>) -> Self {
         let pre_entry = payment_entrant.and_then(|entrant| {
-            let mut absent = super::effects::token_copy::entering_token_co_entrants(state, entrant);
+            let mut absent = super::zone_pipeline::simultaneous_entrants_of(state, entrant);
             absent.push(entrant);
             match super::filter::pre_entry_board(state, &absent) {
                 Cow::Borrowed(_) => None,
@@ -8133,7 +8221,7 @@ fn collect_pending_triggers_with_collection(
     // belong to the ordinary live-board scan (CR 603.6a).
     if let Some(entrant) = session.payment_entrant {
         battlefield_entry_observations.treat_as_not_yet_entered(
-            super::effects::token_copy::entering_token_co_entrants(state, entrant)
+            super::zone_pipeline::simultaneous_entrants_of(state, entrant)
                 .into_iter()
                 .chain(std::iter::once(entrant)),
             events.len(),
@@ -8155,7 +8243,7 @@ fn collect_pending_triggers_with_collection(
             .admitted_observers(state),
         LogicalZoneTriggerCollection::Ordinary
         | LogicalZoneTriggerCollection::Observed(_)
-        | LogicalZoneTriggerCollection::Segment(_)
+        | LogicalZoneTriggerCollection::Segment(..)
         | LogicalZoneTriggerCollection::Settlement(_) => Vec::new(),
     };
     // CR 603.2c: the departure-window arm's own "one or more" ledger, one set
@@ -13924,6 +14012,31 @@ pub(super) fn collect_answer_ordinary_observers_matching(
     );
 }
 
+/// CR 603.10a + CR 614.12a: complete the ordinary observation of the sacrifice
+/// while its owner and its own event span are both present. Delayed observers
+/// retain their ordinary post-action claim.
+pub(super) fn collect_sacrifice_answer_observers(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    source: ObjectId,
+    span: std::ops::Range<usize>,
+) {
+    let collection = if super::engine_replacement::entrant_entry_is_pending(state, source) {
+        ObserverCollection::EntryPayment(source)
+    } else {
+        ObserverCollection::ThroughEntryGate
+    };
+    let owned = super::announcement_triggers::take_inline_trigger_span(state, events, span.start);
+    collect_observers_matching(
+        state,
+        &events[..span.end.min(owned.end)],
+        owned.start,
+        |_, _| true,
+        collection,
+        DelayedObservers::Skip,
+    );
+}
+
 /// CR 603.2c + CR 603.7: the delayed half of every paused exit: the delayed
 /// triggers of `events[event_start..]` that no collector has claimed and no
 /// live owner retains.
@@ -13964,6 +14077,8 @@ fn paused_exit_retained_events(state: &GameState) -> Vec<GameEvent> {
 pub(crate) enum ObserverCollection {
     /// Matched now, as every paused exit inside a payment is.
     Direct,
+    /// CR 614.12a: the sacrifice belongs to this object's still-pending entry.
+    EntryPayment(ObjectId),
     /// CR 603.6a: battlefield entries pass [`settle_entry_batch_scan`] first, so an entry
     /// whose entering instruction is still suspended is held, not matched.
     ThroughEntryGate,
@@ -14014,6 +14129,9 @@ fn collect_unclaimed_ordinary_observers_matching(
         .collect();
     match collection {
         ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
+        ObserverCollection::EntryPayment(entrant) => {
+            collect_entry_payment_triggers_into_deferred(state, &ordinary.events, entrant)
+        }
         ObserverCollection::ThroughEntryGate => {
             let scan = ordinary.settle_entry_batch(state);
             let departures = ActionDepartures::from_positions(

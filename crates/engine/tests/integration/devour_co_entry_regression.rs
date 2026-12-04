@@ -679,3 +679,568 @@ fn rise_two_devourers_under_censor() {
     }
     assert_reanimation_settled(&runner);
 }
+
+const EGG: &str = "Evolve (Whenever a creature you control enters, if that creature has greater power or toughness than this creature, put a +1/+1 counter on this creature.)\nWhen this creature dies, you may discover X, where X is its toughness.";
+const REX: &str = "Devour 3 (As this creature enters, you may sacrifice any number of creatures. It enters with three times that many +1/+1 counters on it.)\nWhenever this creature attacks, it deals damage equal to its power to up to one other target creature. Excess damage is dealt to that creature's controller instead.";
+const SUNFRILL: &str = "Whenever this creature attacks, you may have it become a copy of another target Dinosaur you control, except its name is Sunfrill Imitator and it has this ability.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Victims {
+    Bears,
+    Egg,
+    Both,
+    Neither,
+    EggThenMarket,
+    TwoDevourers,
+}
+
+/// Observe each stack object once even across repeated priority passes.
+fn record_zone_triggers(
+    runner: &GameRunner,
+    seen: &mut std::collections::HashMap<ObjectId, (ObjectId, ObjectId, Zone)>,
+) {
+    use engine::types::{events::GameEvent, game_state::StackEntryKind};
+    for entry in &runner.state().stack {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::ZoneChanged { object_id, to, .. }),
+            ..
+        } = &entry.kind
+        {
+            seen.insert(entry.id, (entry.source_id, *object_id, *to));
+        }
+    }
+}
+
+fn gishath_entries(co_eggs: usize, reverse: bool, victims: Victims, accept: bool) {
+    use engine::game::{combat::AttackTarget, scenario_db::GameScenarioDbExt};
+    use engine::types::{actions::CastChoice, game_state::CastOfferKind};
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = GameScenario::new_n_player(4, 11671);
+    scenario.at_phase(Phase::PreCombatMain);
+    let market = scenario
+        .add_land_from_oracle(
+            P0,
+            "High Market",
+            "{T}: Add {C}.\n{T}, Sacrifice a creature: You gain 1 life.",
+        )
+        .id();
+    let gishath = scenario.add_creature(P0,"Gishath, Sun's Avatar",7,6)
+        .from_oracle_text_with_keywords(&["Vigilance","Trample","Haste"],"Vigilance, trample, haste\nWhenever Gishath deals combat damage to a player, reveal that many cards from the top of your library. Put any number of Dinosaur creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.").id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let opponent = scenario
+        .add_creature(P1, "Dinosaur Egg", 0, 3)
+        .from_oracle_text_with_keywords(&["Evolve"], EGG)
+        .id();
+    let eggs: Vec<_> = (0..co_eggs.max(1))
+        .map(|_| {
+            let mut card = if co_eggs == 0 {
+                scenario.add_creature(P0, "Dinosaur Egg", 0, 3)
+            } else {
+                scenario.add_creature_to_library_top(P0, "Dinosaur Egg", 0, 3)
+            };
+            card.with_subtypes(vec!["Dinosaur", "Egg"])
+                .from_oracle_text_with_keywords(&["Evolve"], EGG)
+                .id()
+        })
+        .collect();
+    let egg = eggs[0];
+    if co_eggs == 0 {
+        scenario.with_counter(egg, CounterType::Plus1Plus1, 1);
+    }
+    let rexes: Vec<_> = (0..if victims == Victims::TwoDevourers {
+        2
+    } else {
+        1
+    })
+        .map(|_| {
+            scenario
+                .add_creature_to_library_top(P0, "Ravenous Tyrannosaurus", 6, 6)
+                .with_subtypes(vec!["Dinosaur"])
+                .from_oracle_text_with_keywords(&["Devour"], REX)
+                .id()
+        })
+        .collect();
+    let sun = scenario
+        .add_creature_to_library_top(P0, "Sunfrill Imitator", 3, 3)
+        .with_subtypes(vec!["Dinosaur"])
+        .from_oracle_text(SUNFRILL)
+        .id();
+    let mut picks = if co_eggs > 0 { eggs.clone() } else { vec![] };
+    picks.extend_from_slice(&rexes);
+    picks.push(sun);
+    if reverse {
+        picks.reverse();
+    }
+    // The one-Egg case pauses in the middle; the two-Egg orders put
+    // Devour on opposite ends of the kept group's delivery.
+    if co_eggs == 2 {
+        picks.retain(|id| *id != rexes[0]);
+        if reverse {
+            picks.push(rexes[0]);
+        } else {
+            picks.insert(0, rexes[0]);
+        }
+    }
+    let mut revealed = picks.clone();
+    while revealed.len() < 7 {
+        revealed.push(scenario.add_real_card(P0, "Forest", Zone::Library, db));
+    }
+    let hit = scenario.add_real_card(P0, "Hill Giant", Zone::Library, db);
+    for seat in [P0, P1, PlayerId(2), PlayerId(3)] {
+        for _ in 0..5 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    // The seven revealed cards precede the MV 4 discover hit; the rest action shuffles only the unkept cards.
+    let library = &mut runner.state_mut().players[0].library;
+    library.retain(|id| !revealed.contains(id) && *id != hit);
+    for id in revealed.iter().chain([&hit]).rev() {
+        library.insert(0, *id);
+    }
+    let mut triggers = std::collections::HashMap::new();
+    let mut prompts = 0;
+    let mut offers = Vec::new();
+    let mut optionals = 0;
+    let mut dug = false;
+    let mut activated = false;
+    for _ in 0..260 {
+        record_zone_triggers(&runner, &mut triggers);
+        let state = runner.state();
+        if state.active_player == P1 && state.phase == Phase::PreCombatMain {
+            break;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { player }
+                if victims == Victims::EggThenMarket
+                    && !activated
+                    && *player == P0
+                    && state.phase == Phase::PostCombatMain
+                    && state.stack.is_empty() =>
+            {
+                assert_eq!(elder_counters(&runner, egg), 3);
+                activated = true;
+                GameAction::ActivateAbility {
+                    source_id: market,
+                    ability_index: 1,
+                    payment_mode: CastPaymentMode::Auto,
+                }
+            }
+            WaitingFor::PayCost { .. } => GameAction::SelectCards { cards: vec![egg] },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![(gishath, AttackTarget::Player(P1))],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::DigChoice {
+                cards,
+                selectable_cards,
+                ..
+            } => {
+                assert!(!dug);
+                dug = true;
+                assert_eq!(cards, &revealed);
+                assert_eq!(selectable_cards.len(), picks.len());
+                assert!(picks.iter().all(|id| selectable_cards.contains(id)));
+                GameAction::SelectCards {
+                    cards: picks.clone(),
+                }
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                assert!(picks.iter().all(|id| !cards.contains(id)));
+                assert_eq!(cards.contains(&bears), prompts == 0);
+                let chosen = match victims {
+                    Victims::Both => vec![bears, egg],
+                    Victims::Egg => vec![egg],
+                    Victims::Neither => vec![],
+                    Victims::TwoDevourers if prompts == 1 => vec![egg],
+                    _ => vec![bears],
+                };
+                assert!(chosen.iter().all(|id| cards.contains(id)));
+                if prompts == 1 {
+                    let wire = serde_json::to_vec(state).unwrap();
+                    *runner.state_mut() = serde_json::from_slice(&wire).unwrap();
+                }
+                prompts += 1;
+                GameAction::SelectCards { cards: chosen }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                assert_eq!(*source_id, egg);
+                optionals += 1;
+                GameAction::DecideOptionalEffect { accept }
+            }
+            WaitingFor::CastOffer {
+                kind:
+                    CastOfferKind::Discover {
+                        hit_card,
+                        discover_value,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*hit_card, hit);
+                offers.push(*discover_value);
+                GameAction::DiscoverChoice {
+                    choice: CastChoice::Decline,
+                }
+            }
+            other => panic!("unexpected choice {other:?}"),
+        };
+        runner.act(action).unwrap();
+    }
+    assert_eq!(
+        (runner.state().active_player, runner.state().phase),
+        (P1, Phase::PreCombatMain)
+    );
+    assert!(dug);
+    assert_eq!(prompts, rexes.len());
+    let ate_egg = matches!(
+        victims,
+        Victims::Both | Victims::Egg | Victims::TwoDevourers
+    );
+    let died = ate_egg || victims == Victims::EggThenMarket;
+    let state = runner.state();
+    for id in &rexes {
+        assert_eq!(state.objects[id].zone, Zone::Battlefield);
+        assert_eq!(
+            elder_counters(&runner, *id),
+            match victims {
+                Victims::Both => 6,
+                Victims::Neither => 0,
+                _ => 3,
+            }
+        );
+    }
+    assert_eq!(state.objects[&sun].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&bears].zone,
+        if matches!(victims, Victims::Neither | Victims::Egg) {
+            Zone::Battlefield
+        } else {
+            Zone::Graveyard
+        }
+    );
+    let mut expected = Vec::new();
+    if !ate_egg {
+        for id in &eggs {
+            for subject in [rexes[0], sun] {
+                expected.push((*id, subject, Zone::Battlefield));
+            }
+            if !died {
+                assert_eq!(
+                    elder_counters(&runner, *id),
+                    if co_eggs == 0 { 3 } else { 2 }
+                );
+            }
+        }
+    }
+    if died {
+        expected.push((egg, egg, Zone::Graveyard));
+    }
+    let observed: Vec<_> = triggers
+        .values()
+        .filter(|(id, _, _)| eggs.contains(id) || *id == opponent)
+        .copied()
+        .collect();
+    assert_eq!(observed.len(), expected.len(), "{observed:?}");
+    for witness in expected {
+        assert!(
+            observed.contains(&witness),
+            "{witness:?} missing from {observed:?}"
+        );
+    }
+    assert_eq!(optionals, usize::from(died));
+    let value = if activated { 6 } else { 4 };
+    assert_eq!(offers, if died && accept { vec![value] } else { vec![] });
+    assert_eq!(
+        state.objects[&hit].zone,
+        if died && accept {
+            Zone::Hand
+        } else {
+            Zone::Library
+        }
+    );
+}
+
+#[test]
+fn gishath_evolve_observes_all_co_entrants() {
+    for reverse in [false, true] {
+        for eggs in [1, 2] {
+            gishath_entries(eggs, reverse, Victims::Bears, true);
+        }
+    }
+}
+
+#[test]
+fn gishath_devour_observes_the_sacrificed_egg_before_joint_entry() {
+    for reverse in [false, true] {
+        for victims in [Victims::Egg, Victims::Bears, Victims::TwoDevourers] {
+            gishath_entries(0, reverse, victims, true);
+        }
+    }
+    for victims in [Victims::Both, Victims::Neither, Victims::EggThenMarket] {
+        gishath_entries(0, false, victims, true);
+    }
+    gishath_entries(0, true, Victims::Egg, false);
+}
+
+#[derive(Clone, Copy)]
+enum ReanimatedPair {
+    WardenGiant,
+    WardenDevour,
+    EggDevour,
+    SacrificeWitness,
+}
+
+#[test]
+fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::events::GameEvent;
+    let db = crate::support::shared_card_db().unwrap();
+    for pair in [
+        ReanimatedPair::WardenGiant,
+        ReanimatedPair::WardenDevour,
+        ReanimatedPair::EggDevour,
+        ReanimatedPair::SacrificeWitness,
+    ] {
+        for reverse in [false, true] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let konrad = s.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+            let beetle_text="Whenever a player sacrifices a creature, you may put a +1/+1 counter on this creature.";
+            let watchers = matches!(pair, ReanimatedPair::SacrificeWitness).then(|| {
+                let beetle = s
+                    .add_creature_from_oracle(P1, "Mortician Beetle", 1, 1, beetle_text)
+                    .id();
+                let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+                (beetle, bears)
+            });
+            let mut add = |observer| {
+                if observer {
+                    match pair {
+                        ReanimatedPair::EggDevour => s
+                            .add_creature_to_graveyard(P0, "Dinosaur Egg", 0, 3)
+                            .from_oracle_text_with_keywords(&["Evolve"], EGG)
+                            .id(),
+                        ReanimatedPair::SacrificeWitness => s
+                            .add_creature_to_graveyard(P0, "Mortician Beetle", 1, 1)
+                            .from_oracle_text(beetle_text)
+                            .id(),
+                        _ => s.add_real_card(P0, "Soul Warden", Zone::Graveyard, db),
+                    }
+                } else if matches!(pair, ReanimatedPair::WardenGiant) {
+                    s.add_real_card(P0, "Hill Giant", Zone::Graveyard, db)
+                } else {
+                    s.add_creature_to_graveyard(P0, "Ravenous Tyrannosaurus", 6, 6)
+                        .from_oracle_text_with_keywords(&["Devour"], REX)
+                        .id()
+                }
+            };
+            let (observer, other) = if reverse {
+                let other = add(false);
+                (add(true), other)
+            } else {
+                (add(true), add(false))
+            };
+            let spell = s
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Rise of the Dark Realms",
+                    false,
+                    RISE_OF_THE_DARK_REALMS,
+                )
+                .id();
+            let mut r = s.build();
+            let life = [r.state().players[0].life, r.state().players[1].life];
+            r.cast(spell).commit();
+            let mut seen = std::collections::HashMap::new();
+            let mut arrivals = Vec::new();
+            let mut sacrifices = 0;
+            let mut beetle_prompts = 0;
+            for _ in 0..90 {
+                record_zone_triggers(&r, &mut seen);
+                let action = match &r.state().waiting_for {
+                    WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    },
+                    WaitingFor::EffectZoneChoice { cards, .. } => {
+                        assert!(cards.contains(&konrad));
+                        assert!(!cards.contains(&observer) && !cards.contains(&other));
+                        sacrifices += 1;
+                        GameAction::SelectCards {
+                            cards: watchers.iter().map(|(_, bears)| *bears).collect(),
+                        }
+                    }
+                    WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                        assert_eq!(*source_id, watchers.unwrap().0);
+                        beetle_prompts += 1;
+                        GameAction::DecideOptionalEffect { accept: true }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                for event in r.act(action).unwrap().events {
+                    if let GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Graveyard),
+                        to: Zone::Battlefield,
+                        record,
+                    } = event
+                    {
+                        assert!(record.co_entered.contains(&if object_id == observer {
+                            other
+                        } else {
+                            observer
+                        }));
+                        arrivals.push(object_id);
+                    }
+                }
+            }
+            assert_reanimation_settled(&r);
+            assert_eq!(arrivals.len(), 2);
+            assert!(arrivals.contains(&observer) && arrivals.contains(&other));
+            assert_eq!(
+                sacrifices,
+                usize::from(!matches!(pair, ReanimatedPair::WardenGiant))
+            );
+            let mut expected = vec![
+                (konrad, observer, Zone::Battlefield),
+                (konrad, other, Zone::Battlefield),
+            ];
+            if let Some((beetle, bears)) = watchers {
+                expected.push((konrad, bears, Zone::Graveyard));
+                assert_eq!(beetle_prompts, 1);
+                assert_eq!(elder_counters(&r, beetle), 1);
+                assert_eq!(elder_counters(&r, observer), 0);
+            } else {
+                expected.push((observer, other, Zone::Battlefield));
+            }
+            assert_eq!(seen.len(), expected.len(), "{seen:?}");
+            for item in expected {
+                assert!(
+                    seen.values().any(|v| *v == item),
+                    "{item:?} missing from {seen:?}"
+                );
+            }
+            let state = r.state();
+            let warden = matches!(
+                pair,
+                ReanimatedPair::WardenDevour | ReanimatedPair::WardenGiant
+            );
+            assert_eq!(state.players[0].life, life[0] + i32::from(warden));
+            assert_eq!(
+                state.players[1].life,
+                life[1] - 2 - i32::from(watchers.is_some())
+            );
+            if matches!(pair, ReanimatedPair::EggDevour) {
+                assert_eq!(elder_counters(&r, observer), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn regrowth_landfall_observes_only_successful_returns() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::events::GameEvent;
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.add_real_card(P0, "Grafdigger's Cage", Zone::Battlefield, db);
+    let grazer = s
+        .add_creature_from_oracle(
+            P0,
+            "Grazing Gladehart",
+            2,
+            2,
+            "Landfall — Whenever a land you control enters, you may gain 2 life.",
+        )
+        .id();
+    let a = s.add_land_to_graveyard(P0, "Forest").id();
+    let b = s.add_land_to_graveyard(P0, "Island").id();
+    let c = s
+        .add_creature_to_graveyard(P0, "Dryad Arbor", 1, 1)
+        .as_land()
+        .as_creature()
+        .with_subtypes(vec!["Forest", "Dryad"])
+        .id();
+    let spell=s.add_spell_to_hand_from_oracle(P0,"Vengeful Regrowth",false,"Return up to three target land cards from your graveyard to the battlefield tapped. Create that many 4/2 green Plant Warrior creature tokens with reach.\nFlashback {6}{G}{G} (You may cast this card from your graveyard for its flashback cost. Then exile it.)").id();
+    let mut r = s.build();
+    let initial = r.state().players[0].life;
+    let committed = r.cast(spell).target_objects(&[a, b, c]).commit();
+    assert_eq!(
+        committed
+            .state()
+            .stack
+            .back()
+            .unwrap()
+            .ability()
+            .unwrap()
+            .targets,
+        [a, b, c].map(engine::types::ability::TargetRef::Object)
+    );
+    let mut seen = std::collections::HashMap::new();
+    let mut gains = 0;
+    let mut arrivals = Vec::new();
+    for _ in 0..40 {
+        record_zone_triggers(&r, &mut seen);
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                assert_eq!(*source_id, grazer);
+                gains += 1;
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        for event in r.act(action).unwrap().events {
+            if let GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Graveyard),
+                to: Zone::Battlefield,
+                ..
+            } = event
+            {
+                arrivals.push(object_id);
+            }
+        }
+    }
+    assert_reanimation_settled(&r);
+    assert_eq!(arrivals.len(), 2);
+    assert!(arrivals.contains(&a) && arrivals.contains(&b));
+    for land in [a, b] {
+        assert!(r.state().objects[&land].tapped);
+        assert!(seen
+            .values()
+            .any(|v| *v == (grazer, land, Zone::Battlefield)));
+    }
+    assert_eq!(seen.len(), 2);
+    assert_eq!(gains, 2);
+    assert_eq!(r.state().players[0].life, initial + 4);
+    assert_eq!(r.state().objects[&c].zone, Zone::Graveyard);
+    assert_eq!(
+        r.state()
+            .battlefield
+            .iter()
+            .filter(|id| {
+                let o = &r.state().objects[id];
+                o.is_token
+                    && ["Plant", "Warrior"]
+                        .iter()
+                        .all(|t| o.card_types.subtypes.iter().any(|s| s.as_str() == *t))
+            })
+            .count(),
+        2
+    );
+}
