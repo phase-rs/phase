@@ -117918,7 +117918,8 @@ fn retether_rider_restricts_the_mass_return_to_creature_hosts() {
         !crate::parser::oracle::has_unimplemented(&root),
         "no unimplemented node remains: {root:?}"
     );
-    // A controller term is kept for the instruction's controller to resolve.
+    // Synthetic: no printed card limits the rider by controller; Retether is the closest.
+    // The controller term is kept for the instruction's controller to resolve.
     let (root, restriction) = mass_return_host_restriction(&format!(
         "{RETETHER_RETURN} Only creatures you control can be enchanted this way."
     ));
@@ -117934,6 +117935,8 @@ fn retether_rider_restricts_the_mass_return_to_creature_hosts() {
 /// CR 303.4f: a host phrase the restriction cannot represent exactly, or the
 /// rider after an instruction that puts nothing onto the battlefield, stays
 /// honest as an unimplemented clause.
+/// Synthetic: no printed card has these riders or the exile instruction; Retether
+/// is the closest.
 #[test]
 fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
     for host in [

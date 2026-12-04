@@ -259,7 +259,7 @@ fn drive(runner: &mut GameRunner, log: &mut Log, answers: &Answers<'_>) {
                     cards: selectable_cards.clone(),
                 }
             }
-            // CR 101.4c + CR 616.1: the decisions are made in announcement order.
+            // CR 101.4c: the player picks the order; this driver takes the first one offered.
             WaitingFor::ReplacementDecisionOrder { objects, .. } => GameAction::SelectCards {
                 cards: vec![objects[0]],
             },
