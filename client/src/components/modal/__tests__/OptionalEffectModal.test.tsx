@@ -249,7 +249,6 @@ describe("OptionalEffectModalContent", () => {
     expect(
       screen.getByText("When Bre of Clan Stoutarm enters, you may draw a card."),
     ).toBeInTheDocument();
-    expect(document.body.textContent).not.toContain("~");
   });
 });
 

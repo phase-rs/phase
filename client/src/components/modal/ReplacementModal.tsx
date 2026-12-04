@@ -130,7 +130,6 @@ export function ReplacementModal() {
     if (!candidate?.description) {
       return t("replacement.candidateFallback", { number: index + 1 });
     }
-    // CR 201.5: the engine ships `~` as the self-reference token (issue #9621).
     return candidate.source_name
       ? renderDescription(candidate.description, candidate.source_name)
       : candidate.description;

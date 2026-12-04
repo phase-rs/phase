@@ -40,10 +40,9 @@ export function OptionalEffectModalContent({
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
   const previewObj = decisionSubjectObj ?? sourceObj;
-  const rawDescription = waitingFor.data.description as string | undefined;
-  // CR 201.5: the engine ships `~` as the self-reference token (issue #9621).
+  const rawDescription = waitingFor.data.description;
   const description = rawDescription
-    ? renderDescription(rawDescription, sourceName)
+    ? renderDescription(rawDescription, sourceObj?.name ?? "this")
     : undefined;
   const canRemember =
     waitingFor.type === "OptionalEffectChoice" && waitingFor.data.may_trigger_key != null;
