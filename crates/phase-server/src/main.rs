@@ -633,8 +633,10 @@ pub(crate) async fn restore_active_full_sessions(
     state: &SharedState,
     lobby: &SharedLobby,
     db: &SharedDb,
+    combos: &SharedComboTable,
     server_context: &ServerContext,
     draft_sessions: &SharedDraftState,
+    tournament_hosting: &SharedTournamentHosting,
     connections: &SharedConnections,
     game_spectators: &SharedGameSpectators,
 ) {
@@ -659,7 +661,7 @@ pub(crate) async fn restore_active_full_sessions(
                 };
                 let game_code = &runtime.key.game_code;
                 info!(game = %game_code, "restoring persisted session");
-                match GameSession::from_persisted(snapshot.persisted, db) {
+                match GameSession::from_persisted(snapshot.persisted, db, combos) {
                     Ok(mut session) => {
                         // The column's own string, so the first persist
                         // after a restart re-serializes nothing.
@@ -701,6 +703,8 @@ pub(crate) async fn restore_active_full_sessions(
                     state,
                     db,
                     draft_sessions,
+                    lobby,
+                    tournament_hosting,
                     connections,
                     game_db,
                     game_spectators,
@@ -3505,8 +3509,10 @@ async fn serve() {
             &state,
             &lobby,
             &db,
+            &combos,
             &server_context,
             &draft_sessions,
+            &tournament_hosting,
             &connections,
             &game_spectators,
         )
@@ -11721,6 +11727,8 @@ async fn handle_full_game_submission(
         state,
         db,
         draft_state,
+        lobby,
+        tournament_hosting,
         connections,
         game_db,
         game_spectators,
@@ -11746,6 +11754,8 @@ async fn apply_and_publish_full_submission(
     state: &SharedState,
     db: &SharedDb,
     draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
     connections: &SharedConnections,
     game_db: &SharedGameDb,
     game_spectators: &SharedGameSpectators,
@@ -11912,6 +11922,8 @@ async fn apply_and_publish_full_submission(
             state,
             db,
             draft_state,
+            lobby,
+            tournament_hosting,
             connections,
             game_db,
             game_spectators,
@@ -11946,6 +11958,8 @@ async fn apply_and_publish_full_submission(
         state,
         db,
         draft_state,
+        lobby,
+        tournament_hosting,
         connections,
         game_db,
         game_spectators,
@@ -13114,6 +13128,8 @@ pub(crate) fn schedule_say_phrase_expiry(
     state: &SharedState,
     db: &SharedDb,
     draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
     connections: &SharedConnections,
     game_db: &SharedGameDb,
     game_spectators: &SharedGameSpectators,
@@ -13126,6 +13142,8 @@ pub(crate) fn schedule_say_phrase_expiry(
     let state = state.clone();
     let db = db.clone();
     let draft_state = draft_state.clone();
+    let lobby = lobby.clone();
+    let tournament_hosting = tournament_hosting.clone();
     let connections = connections.clone();
     let game_db = game_db.clone();
     let game_spectators = game_spectators.clone();
@@ -13183,6 +13201,8 @@ pub(crate) fn schedule_say_phrase_expiry(
                 &state,
                 &db,
                 &draft_state,
+                &lobby,
+                &tournament_hosting,
                 &connections,
                 &game_db,
                 &game_spectators,
@@ -13211,6 +13231,8 @@ async fn submit_say_phrase_lapse(
     state: &SharedState,
     db: &SharedDb,
     draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
     connections: &SharedConnections,
     game_db: &SharedGameDb,
     game_spectators: &SharedGameSpectators,
@@ -13235,6 +13257,8 @@ async fn submit_say_phrase_lapse(
         state,
         db,
         draft_state,
+        lobby,
+        tournament_hosting,
         connections,
         game_db,
         game_spectators,
@@ -13263,6 +13287,8 @@ async fn handle_native_say_phrase_expiry(
     state: &SharedState,
     db: &SharedDb,
     draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
     connections: &SharedConnections,
     game_db: &SharedGameDb,
     game_spectators: &SharedGameSpectators,
@@ -13352,6 +13378,8 @@ async fn handle_native_say_phrase_expiry(
             state,
             db,
             draft_state,
+            lobby,
+            tournament_hosting,
             connections,
             game_db,
             game_spectators,
@@ -13823,6 +13851,8 @@ async fn handle_client_message(
                 state,
                 db,
                 draft_state,
+                lobby,
+                tournament_hosting,
                 connections,
                 game_db,
                 game_spectators,
@@ -15357,6 +15387,8 @@ async fn handle_client_message(
                 state,
                 db,
                 draft_state,
+                lobby,
+                tournament_hosting,
                 connections,
                 game_db,
                 game_spectators,
@@ -15502,6 +15534,8 @@ async fn handle_client_message(
                 state,
                 db,
                 draft_state,
+                lobby,
+                tournament_hosting,
                 connections,
                 game_db,
                 game_spectators,
@@ -15580,6 +15614,8 @@ async fn handle_client_message(
                 state,
                 db,
                 draft_state,
+                lobby,
+                tournament_hosting,
                 connections,
                 game_db,
                 game_spectators,

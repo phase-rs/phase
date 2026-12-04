@@ -48843,6 +48843,10 @@ impl GameState {
             loop_decision_tally: _,
             play_trace: _,
             precast_shortcut_runtime: _,
+            // Un-card (no CR entry): engine-minted u64 identity and host-stamped
+            // u64/u32 progress — no object or incarnation id, so it is out of
+            // this class.
+            say_payment: _,
             life_safety_probe: _,
             next_timestamp: _,
             public_state_dirty: _,

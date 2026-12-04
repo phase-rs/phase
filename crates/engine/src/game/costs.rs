@@ -5070,9 +5070,7 @@ mod tests {
             discard_one(),
             pay_life(2),
             AbilityCost::Tap,
-            AbilityCost::SayPhrase {
-                phrase: "Gotcha!".to_string(),
-            },
+            AbilityCost::say_phrase("Gotcha!"),
             AbilityCost::GetPlayerCounters {
                 counter_kind: PlayerCounterKind::Poison,
                 count: 5,

@@ -2394,6 +2394,8 @@ pub(super) fn handle_say_phrase(
         trigger_event,
         effect_description,
         remaining,
+        affected_object,
+        repeat,
     } = waiting_for
     else {
         return Err(EngineError::InvalidAction(
@@ -2467,6 +2469,7 @@ pub(super) fn handle_say_phrase(
                 trigger_event,
                 effect_description,
                 remaining,
+                affected_object,
                 None,
                 events,
             );
@@ -2505,6 +2508,7 @@ pub(super) fn handle_say_phrase(
                 trigger_event,
                 effect_description,
                 remaining,
+                affected_object,
                 None,
                 events,
             );
@@ -2529,13 +2533,20 @@ pub(super) fn handle_say_phrase(
             trigger_event,
             effect_description,
             remaining,
+            affected_object,
+            repeat,
         };
         return Ok(action_result(events, state.waiting_for.clone()));
     }
 
     state.say_payment = None;
-    let settled =
-        finish_successful_unless_payment(state, pending_effect.as_ref(), &trigger_event, events)?;
+    let settled = finish_successful_unless_payment(
+        state,
+        pending_effect.as_ref(),
+        &trigger_event,
+        events,
+        None,
+    )?;
     Ok(action_result(events, settled))
 }
 

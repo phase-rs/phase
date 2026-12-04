@@ -390,19 +390,6 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::CombatTaxPayment { .. } => {
             HumanResponseModel::ExactCandidates(AuditedExactCandidates)
         }
-        // CR 118.12a + Un-card (no CR entry): a timed spoken payment (Toy Boat's
-        // "Say \"Toy Boat\" quickly") is paid via host-stamped `SayPhrase`
-        // observations, not a boolean pay/decline. The candidate generator emits
-        // the correct actions; we distinguish here so the response schema and
-        // materializer use the timed-payment path.
-        WaitingFor::UnlessPayment { cost, .. }
-            if crate::game::un_actions::is_timed_saying(cost) =>
-        {
-            HumanResponseModel::ExactCandidates(AuditedExactCandidates)
-        }
-        // Non-timed unless-payment: boolean pay/decline.
-        WaitingFor::UnlessPayment { .. }
-        | WaitingFor::UnlessPaymentChooseCost { .. } => HumanResponseModel::ExactCandidates(AuditedExactCandidates),
     }
 }
 

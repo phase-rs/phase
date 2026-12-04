@@ -1742,7 +1742,9 @@ fn build_prompt_input(
         // advertising a "Pay" the engine would judge unpaid.
         WaitingFor::UnlessPayment { cost, .. }
             if engine::game::un_actions::is_timed_saying(cost)
-                || !prepared.actions.contains(&GameAction::PayUnlessCost { pay: false }) =>
+                || !prepared
+                    .actions
+                    .contains(&GameAction::PayUnlessCost { pay: false }) =>
         {
             interaction_prompt(prepared, card_lookup)
         }
@@ -6918,6 +6920,8 @@ mod tests {
             trigger_event: None,
             effect_description: Some("Sacrifice Toy Boat".to_string()),
             remaining: Vec::new(),
+            affected_object: None,
+            repeat: None,
         };
         bind_interaction_authority(&mut state, InteractionSessionId("timed-say".to_string()))
             .expect("valid interaction authority binding");

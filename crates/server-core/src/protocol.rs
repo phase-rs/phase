@@ -418,7 +418,6 @@ pub fn answered_draft_prompt(
         | DraftAction::SharedStackDecision { .. } => None,
     }
 }
-}
 
 // clippy::large_enum_variant: `CreateGameWithSettings` is the outlier. This
 // enum is a short-lived per-frame deserialize target that is matched and
