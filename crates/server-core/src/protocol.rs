@@ -3712,6 +3712,8 @@ mod tests {
             pick_selection_mode: PickSelectionMode::Direct,
             pool,
             submitted_companion: None,
+            submitted_main_deck: None,
+            submitted_main_printings: None,
             draft_effects: vec![first_pull.clone()],
             pool_groups,
             sealed_packs: Some(vec![vec![first_pull], vec![second_pull]]),

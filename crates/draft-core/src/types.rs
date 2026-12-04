@@ -1719,6 +1719,13 @@ pub enum DraftAction {
         /// companion-free submission keeps its pre-companion bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         companion: Option<String>,
+        /// Ordered main-deck slots. A null slot is a virtual addable copy.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_copy_selection"
+        )]
+        copy_selection: Option<Vec<Option<String>>>,
         /// Optional owner choices; native ingress bounds them before dispatch.
         /// Name-only and server-generated submissions carry no annotations.
         #[serde(
@@ -2052,6 +2059,9 @@ pub struct DraftDeckSubmission {
         deserialize_with = "engine::types::card_printing::deserialize_deck_printings"
     )]
     pub printings: Vec<DeckPrinting>,
+    /// Exact main-deck printings accepted from the seat's physical pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_printings: Option<Vec<DeckPrinting>>,
 }
 
 /// Win/loss record for a player in the draft event.
@@ -2186,6 +2196,63 @@ pub const MAX_DRAFT_DURATION_MS: u32 = 86_400_000;
 
 pub fn valid_draft_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_DRAFT_ID_BYTES && !id.chars().any(char::is_control)
+}
+
+/// Same slot budget as native main-deck lists.
+pub const MAX_DECK_COPY_SELECTION: usize = 500;
+
+pub fn validate_copy_selection_bounds(selection: &[Option<String>]) -> Result<(), &'static str> {
+    if selection.len() > MAX_DECK_COPY_SELECTION {
+        return Err("SubmitDeck.copy_selection exceeds the slot limit");
+    }
+    if selection.iter().flatten().any(|id| !valid_draft_id(id)) {
+        return Err("SubmitDeck.copy_selection contains an invalid card ID");
+    }
+    Ok(())
+}
+
+/// Bound the wire list while reading it, including null (virtual) slots.
+pub fn deserialize_copy_selection<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<Option<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct CopySelectionVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CopySelectionVisitor {
+        type Value = Option<Vec<Option<String>>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an ordered array of draft card IDs or null slots")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            use serde::de::{Error, IgnoredAny};
+
+            let mut selection = Vec::new();
+            while selection.len() < MAX_DECK_COPY_SELECTION {
+                match seq.next_element()? {
+                    Some(slot) => selection.push(slot),
+                    None => break,
+                }
+            }
+            if selection.len() == MAX_DECK_COPY_SELECTION
+                && seq.next_element::<IgnoredAny>()?.is_some()
+            {
+                return Err(Error::custom(
+                    "SubmitDeck.copy_selection exceeds the slot limit",
+                ));
+            }
+            validate_copy_selection_bounds(&selection).map_err(Error::custom)?;
+            Ok(Some(selection))
+        }
+    }
+
+    deserializer.deserialize_seq(CopySelectionVisitor)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

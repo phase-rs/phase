@@ -2457,6 +2457,7 @@ fn fifo_snapshots_continue_through_review_and_tournament() {
                 main_deck: vec!["Forest".into(); 40],
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3204,6 +3205,7 @@ fn legacy_upgrade_preserves_retained_clocks_and_known_missing_fields() {
                 main_deck: vec!["Forest".into(); 40],
                 commanders: Vec::new(),
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -3774,6 +3776,7 @@ fn legacy_draft_wire_shapes_remain_unchanged() {
             main_deck: vec!["Forest".into()],
             commanders: Vec::new(),
             companion: None,
+            copy_selection: None,
             printings: Vec::new()
         })
         .unwrap(),
@@ -4774,6 +4777,7 @@ fn fifo_only_actions_are_classified_once() {
                 main_deck: vec![],
                 commanders: vec![],
                 companion: None,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             false,
@@ -6417,4 +6421,163 @@ fn winston_set_boosters_keep_the_revealed_copy_and_hide_other_piles() {
         }
     }
     panic!("expected a revealed foil from the set-backed Winston stack");
+}
+
+#[test]
+fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
+    use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
+
+    let source = walking_corpse_boosters();
+    let mut cfg = opened_printing_config(DraftKind::Sealed);
+    cfg.pod_size = 2;
+    cfg.pack_count = 6;
+    cfg.clock_policy = DraftClockPolicy::default();
+    let mut session = lobby(cfg);
+    apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+    let [foil, ordinary, another_foil, another_ordinary, extra_foil, ..] = &session.pools[0][..]
+    else {
+        panic!("the real ISD sheets must supply both twins");
+    };
+    let (foil, ordinary, another_foil, another_ordinary, extra_foil) = (
+        foil.clone(),
+        ordinary.clone(),
+        another_foil.clone(),
+        another_ordinary.clone(),
+        extra_foil.clone(),
+    );
+    let foreign = session.pools[1][0].instance_id.clone();
+    let slots = |ids: &[&str]| {
+        let mut slots: Vec<_> = ids.iter().map(|id| Some((*id).to_owned())).collect();
+        slots.resize(40, None);
+        slots
+    };
+    let action = |seat, copies, count| {
+        let mut main_deck = vec!["Walking Corpse".to_owned(); count];
+        main_deck.resize(40, "Swamp".into());
+        DraftAction::SubmitDeck {
+            seat,
+            main_deck,
+            commanders: vec![],
+            companion: None,
+            copy_selection: copies,
+            printings: vec![
+                DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Walking Corpse".into(),
+                    count: 1,
+                    printing: foil.printing.clone().unwrap(),
+                },
+                DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Swamp".into(),
+                    count: 40,
+                    printing: CardPrinting::owner("isd", "258"),
+                },
+            ],
+        }
+    };
+    for (now, selected) in [(1200, &foil), (1201, &ordinary)] {
+        let deltas = apply_at(
+            &mut session,
+            action(0, Some(slots(&[&selected.instance_id])), 1),
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let owner = filter_for_player(&session, 0);
+        let names = owner.submitted_main_deck.unwrap();
+        assert_eq!(names[0], "Walking Corpse");
+        assert_eq!(names.len(), 40);
+        assert_eq!(
+            owner.submitted_main_printings.unwrap(),
+            vec![DeckPrinting {
+                section: DeckSection::MainDeck,
+                name: selected.name.clone(),
+                count: 1,
+                printing: selected.printing.clone().unwrap(),
+            }]
+        );
+        let legacy_rows = &session.submitted_decks[&PlayerId(0)].printings;
+        assert_eq!(legacy_rows.len(), 1);
+        assert_eq!(legacy_rows[0].name, "Swamp");
+        assert_eq!(legacy_rows[0].count, 39);
+    }
+
+    let before = session.clone();
+    for (selection, count, reason) in [
+        (
+            slots(&[&foil.instance_id, &foil.instance_id]),
+            2,
+            "already used",
+        ),
+        (slots(&[&foreign]), 1, "missing from the seat"),
+        (slots(&[&foil.instance_id]), 0, "does not match"),
+        (
+            vec![Some(foil.instance_id.clone())],
+            1,
+            "every main-deck slot",
+        ),
+        (slots(&[]), 1, "not an addable card"),
+    ] {
+        let error =
+            apply_at(&mut session, action(0, Some(selection), count), None, 1202).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(session, before);
+    }
+
+    apply_at(
+        &mut session,
+        action(
+            0,
+            Some(slots(&[
+                &foil.instance_id,
+                &another_foil.instance_id,
+                &ordinary.instance_id,
+                &another_ordinary.instance_id,
+                &extra_foil.instance_id,
+            ])),
+            5,
+        ),
+        None,
+        1203,
+    )
+    .unwrap();
+    let rows = filter_for_player(&session, 0)
+        .submitted_main_printings
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.count).collect::<Vec<_>>(),
+        [2, 2, 1]
+    );
+    assert_eq!(rows[0].printing.finish, rows[2].printing.finish);
+    assert_ne!(rows[0].printing.finish, rows[1].printing.finish);
+
+    let saved = serde_json::to_string(&session).unwrap();
+    let restored: DraftSession = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        filter_for_player(&restored, 0).submitted_main_printings,
+        Some(rows)
+    );
+    let other = serde_json::to_value(filter_for_player(&restored, 1)).unwrap();
+    assert_eq!(other["seats"][0]["has_submitted_deck"], true);
+    assert!(other.get("submitted_main_deck").is_none());
+    assert!(other.get("submitted_main_printings").is_none());
+    for visibility in [SpectatorVisibility::Public, SpectatorVisibility::Omniscient] {
+        let spectator = serde_json::to_value(filter_for_spectator(&restored, visibility)).unwrap();
+        assert_eq!(spectator["seats"][0]["has_submitted_deck"], true);
+        assert!(spectator.get("submitted_main_deck").is_none());
+        assert!(spectator.get("submitted_main_printings").is_none());
+    }
+
+    apply_at(&mut session, action(0, None, 1), None, 1204).unwrap();
+    let owner = filter_for_player(&session, 0);
+    assert_eq!(owner.submitted_main_deck.unwrap()[0], "Walking Corpse");
+    assert!(owner.submitted_main_printings.is_none());
+    assert_eq!(
+        session.submitted_decks[&PlayerId(0)].printings[0]
+            .printing
+            .finish,
+        None
+    );
 }

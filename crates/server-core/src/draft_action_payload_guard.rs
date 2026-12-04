@@ -15,6 +15,16 @@ use lobby_broker::validation::{
     validate_required_label, validate_token, MAX_DISPLAY_NAME_LEN, MAX_TOKEN_LEN,
 };
 
+pub(crate) fn refuse_native_copy_selection(
+    selection: Option<&[Option<String>]>,
+) -> Result<(), String> {
+    if let Some(selection) = selection {
+        draft_core::types::validate_copy_selection_bounds(selection).map_err(str::to_owned)?;
+        return Err("SubmitDeck.copy_selection is available only for local drafts".into());
+    }
+    Ok(())
+}
+
 /// Validate client-supplied `DraftAction` payload fields before session dispatch.
 pub fn guard_draft_action_payload(action: &DraftAction) -> Result<(), String> {
     match action {
@@ -116,8 +126,10 @@ pub fn guard_draft_action_payload(action: &DraftAction) -> Result<(), String> {
             commanders,
             companion,
             printings,
+            copy_selection,
             ..
         } => {
+            refuse_native_copy_selection(copy_selection.as_deref())?;
             validate_deck_list("SubmitDeck.main_deck", main_deck, MAX_MAIN_DECK_ENTRIES)?;
             // CR 702.124g: a client-controlled, otherwise unbounded
             // `Vec<String>` reaching the clone-heavy reducer is exactly the
@@ -188,6 +200,7 @@ mod tests {
                     main_deck: vec!["Plains".into()],
                     commanders: vec![],
                     companion: None,
+                    copy_selection: None,
                     printings: vec![row.clone(); count],
                 },
                 request_id: crate::protocol::DraftRequestId::try_from(1).unwrap(),
@@ -705,6 +718,7 @@ mod tests {
             main_deck: vec!["Forest".to_string(); MAX_MAIN_DECK_ENTRIES + 1],
             commanders: Vec::new(),
             companion: None,
+            copy_selection: None,
             printings: Vec::new(),
         };
         let err = guard_draft_action_payload(&action).unwrap_err();
@@ -718,6 +732,7 @@ mod tests {
             main_deck: vec!["Forest\nIsland".to_string()],
             commanders: Vec::new(),
             companion: None,
+            copy_selection: None,
             printings: Vec::new(),
         };
         let err = guard_draft_action_payload(&action).unwrap_err();
@@ -744,6 +759,7 @@ mod tests {
             main_deck: vec!["Forest".to_string()],
             commanders: vec!["Forest".to_string(); MAX_COMMANDER_DESIGNATIONS + 1],
             companion: None,
+            copy_selection: None,
             printings: Vec::new(),
         };
         let err = guard_draft_action_payload(&action).unwrap_err();
@@ -763,6 +779,7 @@ mod tests {
             main_deck: vec!["Forest".to_string()],
             commanders: vec!["Forest".to_string(); MAX_COMMANDER_DESIGNATIONS],
             companion: Some("Yorion, Sky Nomad".to_string()),
+            copy_selection: None,
             printings: Vec::new(),
         };
         assert!(guard_draft_action_payload(&action).is_ok());
@@ -775,6 +792,7 @@ mod tests {
             main_deck: vec!["Forest".to_string()],
             commanders: Vec::new(),
             companion: Some("Yorion\nSky Nomad".to_string()),
+            copy_selection: None,
             printings: Vec::new(),
         };
         let err = guard_draft_action_payload(&action).unwrap_err();

@@ -1,5 +1,5 @@
 import type * as DraftWasm from "@wasm/draft";
-import type { CardPrinting, MatchConfig } from "./types";
+import type { CardPrinting, DeckPrinting, MatchConfig } from "./types";
 import type {
   LlmDraftOutcome,
   LlmDraftPickRequest,
@@ -18,6 +18,9 @@ export interface LlmDraftResponsePayload {
 }
 
 // ── Types (mirror Rust serde output from draft-core) ────────────────────
+
+/** One slot per main-deck name, with null for a virtual addable copy. */
+export type DraftDeckCopySelection = ReadonlyArray<string | null>;
 
 export interface DraftCardInstance {
   instance_id: string;
@@ -745,7 +748,13 @@ export interface QuickDraftSession {
   botDeck(botSeat: number): SuggestedDeck;
   suggestDeck(): SuggestedDeck;
   suggestLands(spells: string[]): Record<string, number>;
-  submitDeck(mainDeck: string[], commanders: string[], nowMs: number, companion?: string | null): DraftPlayerView;
+  submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    nowMs: number,
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): DraftPlayerView;
 }
 
 export type DraftViewPodPhase =
@@ -1102,6 +1111,8 @@ export interface DraftPlayerViewFields {
    * nothing is accepted or the accepted deck designated none.
    */
   submitted_companion?: string;
+  submitted_main_deck?: string[];
+  submitted_main_printings?: DeckPrinting[];
   draft_effects: DraftCardInstance[];
   /** Engine-owned grouping, ordering, and duplicate counts for the pool. */
   pool_groups: DraftPoolGroups;
@@ -1469,7 +1480,20 @@ export class DraftEngineOperationLease {
     return this.wasm.get_view() as DraftPlayerView;
   }
 
-  submitDeck(mainDeck: string[], commanders: string[] = [], companion?: string | null): DraftPlayerView {
+  submitDeck(
+    mainDeck: string[],
+    commanders: string[] = [],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): DraftPlayerView {
+    if (copySelection !== undefined) {
+      return this.wasm.submit_deck(
+        JSON.stringify(mainDeck),
+        JSON.stringify(commanders),
+        companion,
+        JSON.stringify(copySelection),
+      ) as DraftPlayerView;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.submit_deck(
         JSON.stringify(mainDeck),
@@ -1727,7 +1751,18 @@ export class DraftEngineOperationLease {
     commanders: string[],
     nowMs: number,
     companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
   ): DraftPlayerView {
+    if (copySelection !== undefined) {
+      return this.wasm.local_fifo_submit_deck(
+        owner,
+        JSON.stringify(mainDeck),
+        JSON.stringify(commanders),
+        BigInt(nowMs),
+        companion,
+        JSON.stringify(copySelection),
+      ) as DraftPlayerView;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.local_fifo_submit_deck(
         owner,
@@ -1775,7 +1810,8 @@ export class DraftEngineOperationLease {
           botDeck: (botSeat) => this.getBotDeck(botSeat),
           suggestDeck: () => this.suggestDeck(),
           suggestLands: (spells) => this.suggestLands(spells),
-          submitDeck: (mainDeck, commanders, _nowMs, companion) => this.submitDeck(mainDeck, commanders, companion),
+          submitDeck: (mainDeck, commanders, _nowMs, companion, copySelection) =>
+            this.submitDeck(mainDeck, commanders, companion, copySelection),
         };
       case "local-fifo": {
         const owner = runtime.owner;
@@ -1785,8 +1821,8 @@ export class DraftEngineOperationLease {
           botDeck: (botSeat) => this.localFifoBotDeck(owner, botSeat),
           suggestDeck: () => this.localFifoSuggestDeck(owner),
           suggestLands: (spells) => this.localFifoSuggestLands(owner, spells),
-          submitDeck: (mainDeck, commanders, nowMs, companion) =>
-            this.localFifoSubmitDeck(owner, mainDeck, commanders, nowMs, companion),
+          submitDeck: (mainDeck, commanders, nowMs, companion, copySelection) =>
+            this.localFifoSubmitDeck(owner, mainDeck, commanders, nowMs, companion, copySelection),
         };
       }
     }
@@ -1946,8 +1982,13 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.getView());
   }
 
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeck(mainDeck, commanders, companion));
+  async submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): Promise<DraftPlayerView> {
+    return withDraftEngineOperation((lease) => lease.submitDeck(mainDeck, commanders, companion, copySelection));
   }
 
   async suggestDeck(): Promise<SuggestedDeck> {

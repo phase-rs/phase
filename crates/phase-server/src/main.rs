@@ -10201,6 +10201,7 @@ mod fifo_scheduler_tests {
                     main_deck: vec!["Plains".into(); 40],
                     commanders: Vec::new(),
                     companion: None,
+                    main_printings: None,
                     printings: Vec::new(),
                 },
             );
@@ -28299,6 +28300,7 @@ mod handshake_tests {
                 main_deck: vec![],
                 commanders: vec![],
                 companion: None,
+                copy_selection: None,
                 printings: vec![],
             },
             draft_core::types::DraftAction::ReportMatchResult {
