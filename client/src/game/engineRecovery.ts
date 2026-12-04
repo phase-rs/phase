@@ -29,7 +29,7 @@
  * user-facing Layer 3 reload prompt via `notifyEngineLost`.
  */
 import { debugLog } from "./debugLog";
-import { isEngineRecovering } from "../stores/engineRecoveryGate";
+import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { nextGameSessionGeneration, resumeWithGameplayPreferences, useGameStore } from "../stores/gameStore";
 import { loadCheckpoints, loadGame } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
@@ -50,10 +50,12 @@ export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise
   // Single flight: two callers that lose the engine together share one
   // restore, so the second cannot overwrite a game the first already resumed.
   const generation = useGameStore.getState().gameSessionGeneration;
-  if (inFlightRecovery && inFlightRecovery.adapter === adapter && inFlightRecovery.generation === generation) {
+  const claim = currentEngineClaim();
+  if (inFlightRecovery && inFlightRecovery.adapter === adapter
+    && inFlightRecovery.generation === generation && inFlightRecovery.claim === claim) {
     return inFlightRecovery.promise;
   }
-  const promise = recoverFromTrustedSave(beforeRestoreCommit).finally(() => {
+  const promise = recoverFromTrustedSave(claim, beforeRestoreCommit).finally(() => {
     if (inFlightRecovery?.promise === promise) inFlightRecovery = null;
     // Keyed on the session the recovery began under, so it never clears a
     // newer session's recovery.
@@ -61,17 +63,18 @@ export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise
       s.engineRecoverySession === generation ? { engineRecoverySession: null } : {}
     ));
   });
-  inFlightRecovery = { adapter, generation, promise };
+  inFlightRecovery = { adapter, generation, claim, promise };
   return promise;
 }
 
 let inFlightRecovery: {
   adapter: EngineAdapter | null;
   generation: number;
+  claim: number;
   promise: Promise<boolean>;
 } | null = null;
 
-async function recoverFromTrustedSave(beforeRestoreCommit?: () => void): Promise<boolean> {
+async function recoverFromTrustedSave(claim: number, beforeRestoreCommit?: () => void): Promise<boolean> {
   const { adapter, gameMode, gameId, gameSessionGeneration } = useGameStore.getState();
 
   if (!adapter) {
@@ -90,18 +93,25 @@ async function recoverFromTrustedSave(beforeRestoreCommit?: () => void): Promise
   // From here the engine is about to hold the restored game while the store
   // still shows the old board: hold off choices made on that board.
   useGameStore.setState({ engineRecoverySession: gameSessionGeneration });
-  return restoreSavedGame(adapter, gameId, gameSessionGeneration, beforeRestoreCommit);
+  return restoreSavedGame(adapter, gameId, gameSessionGeneration, claim, beforeRestoreCommit);
 }
 
 async function restoreSavedGame(
   adapter: EngineAdapter,
   gameId: string,
   gameSessionGeneration: number,
+  claim: number,
   beforeRestoreCommit?: () => void,
 ): Promise<boolean> {
+  // Local games share one worker, and a replacement game publishes its session
+  // only after its first snapshot, so the claim is what says this recovery
+  // still owns the engine: any setup, load, restore or teardown that began
+  // since ends it, and it writes nothing more.
   const currentSession = () => {
     const current = useGameStore.getState();
-    return current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
+    return current.adapter === adapter
+      && current.gameSessionGeneration === gameSessionGeneration
+      && currentEngineClaim() === claim;
   };
   let snapshot: PersistedGameState | null = await loadGame(gameId);
   if (!snapshot) {
@@ -129,7 +139,8 @@ async function restoreSavedGame(
     // circuited non-ai/non-local modes above.
     await adapter.restoreState(snapshot);
     if (!currentSession()) return true;
-    const resumed = await resumeWithGameplayPreferences(adapter);
+    const resumed = await resumeWithGameplayPreferences(adapter, currentSession);
+    if (!currentSession()) return true;
     const pair = resumed?.snapshot ?? await adapter.getSnapshot();
     if (!currentSession()) return true;
     beforeRestoreCommit?.();

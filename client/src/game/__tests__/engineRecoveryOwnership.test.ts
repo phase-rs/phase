@@ -1,0 +1,404 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  AdapterError,
+  AdapterErrorCode,
+  nextSnapshotSeq,
+  type EngineAdapter,
+  type GameAction,
+  type GameState,
+  type LegalActionsResult,
+  type RestoredGameStateResult,
+  type SubmitResult,
+} from "../../adapter/types";
+import { GAME_KEY_PREFIX } from "../../constants/storage";
+import { claimEngine } from "../../stores/engineRecoveryGate";
+import { useGameStore } from "../../stores/gameStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
+import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import {
+  buildGameState,
+  buildLegalActionsResult,
+  buildPriorityWaitingFor,
+} from "../../test/factories/gameStateFactory";
+import { attemptStateRehydrate, onEngineLost } from "../engineRecovery";
+import { dispatchAction, dispatchInteraction, restoreGameState } from "../dispatch";
+import { WATCHDOG_ARM_DELAY_MS, createStaleStateWatchdog, resyncFromAdapter } from "../staleStateWatchdog";
+
+const idb = vi.hoisted(() => ({
+  records: new Map<string, unknown>(),
+  /** While set, the first read waits for it: holds a recovery inside its save read. */
+  hold: null as Promise<void> | null,
+  reads: 0,
+}));
+
+vi.mock("idb-keyval", () => ({
+  createStore: vi.fn(() => ({})),
+  del: vi.fn().mockResolvedValue(undefined),
+  get: vi.fn(async (key: string) => {
+    idb.reads += 1;
+    if (idb.hold) {
+      const hold = idb.hold;
+      idb.hold = null;
+      await hold;
+    }
+    return idb.records.get(key);
+  }),
+  set: vi.fn().mockResolvedValue(undefined),
+}));
+
+const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
+const LEGAL = buildLegalActionsResult({ actions: [] }) as LegalActionsResult;
+const NOOP_PRESENTATION: RestoredGameStateResult["presentation"] = {
+  outcome: "noop",
+  automatedResolutionCount: 0,
+  omittedEventCount: 0,
+  logEntries: [],
+};
+const pass: GameAction = { type: "PassPriority" };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function save(gameId: string, state: GameState) {
+  idb.records.set(GAME_KEY_PREFIX + gameId, state);
+}
+
+function board(turn: number): GameState {
+  return buildGameState({ waiting_for: PRIORITY, turn_number: turn });
+}
+
+function seat(adapter: EngineAdapter, gameId: string, screen: GameState, generation = 1) {
+  useGameStore.setState({
+    adapter,
+    gameMode: "local",
+    gameState: screen,
+    waitingFor: PRIORITY,
+    gameId,
+    gameSessionGeneration: generation,
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  idb.records.clear();
+  idb.hold = null;
+  idb.reads = 0;
+  useGameStore.getState().reset();
+  usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
+  useUiStore.setState({ fullControl: false, showTurnBanner: false });
+});
+
+afterEach(() => {
+  idb.hold = null;
+});
+
+describe("a recovery that lost the engine writes nothing to the game that replaced it", () => {
+  it("does not restore the old save over a game whose setup began while the save was read", async () => {
+    save("old", board(3));
+    const setup = deferred<{ events: never[] }>();
+    // One worker serves both games, so the adapter is the same object.
+    const adapter = buildEngineAdapterMock(board(1), {
+      initializeGame: vi.fn(() => setup.promise),
+    });
+    seat(adapter, "old", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    const init = useGameStore.getState().initGame(
+      "new", adapter, {} as never, {} as never, 2, undefined as never,
+    );
+    await vi.waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+    hold.resolve();
+    await recovery;
+
+    // The old game must not have been written into the worker, before or
+    // after the new game publishes its first snapshot.
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    setup.resolve({ events: [] });
+    await init;
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(useGameStore.getState().gameId).toBe("new");
+    expect(useGameStore.getState().gameState?.turn_number).toBe(1);
+  });
+
+  it("does not restore the old save over an explicit checkpoint restore that ran meanwhile", async () => {
+    save("old", board(3));
+    const checkpoint = board(7);
+    const adapter = buildEngineAdapterMock(checkpoint);
+    seat(adapter, "old", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    // The debug panel's restore keeps the game session generation.
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    hold.resolve();
+    await recovery;
+
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(7);
+  });
+
+  it("does not resume the old game's automation once its engine was taken over mid-preferences", async () => {
+    save("old", board(3));
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    const sending = deferred<SubmitResult>();
+    const resume = vi.fn(async () => ({
+      snapshot: { state: board(3), legalResult: LEGAL, seq: nextSnapshotSeq() },
+      presentation: NOOP_PRESENTATION,
+    }));
+    const adapter = buildEngineAdapterMock(board(3), {
+      submitAction: vi.fn(() => sending.promise),
+      resumeRestoredGameState: resume,
+    });
+    seat(adapter, "old", board(5));
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+    claimEngine();
+    sending.resolve({ events: [] });
+    await recovery;
+
+    expect(resume).not.toHaveBeenCalled();
+  });
+});
+
+describe("recovery installs the mode the engine must hold", () => {
+  it("tells the engine Full Control before a restored Resolve All session resumes", async () => {
+    save("full", board(3));
+    useUiStore.setState({ fullControl: true });
+    const order: string[] = [];
+    const adapter = buildEngineAdapterMock(board(3), {
+      submitAction: vi.fn(async (action: GameAction) => {
+        order.push(action.type === "SetPriorityPassingMode" ? `mode:${action.data.mode}` : action.type);
+        return { events: [] };
+      }),
+      resumeRestoredGameState: vi.fn(async () => {
+        order.push("resume");
+        return {
+          snapshot: { state: board(3), legalResult: LEGAL, seq: nextSnapshotSeq() },
+          presentation: NOOP_PRESENTATION,
+        };
+      }),
+    });
+    seat(adapter, "full", board(5));
+
+    await expect(attemptStateRehydrate()).resolves.toBe(true);
+
+    // The saved preference is Standard, which would strip Full Control.
+    expect(order).toEqual(["mode:FullControl", "resume"]);
+  });
+});
+
+describe("nothing publishes a board while a recovery restores the save", () => {
+  /** A recovery held inside `restoreState`, begun after the caller's work was in flight. */
+  async function holdRecovery(adapter: EngineAdapter) {
+    save("held", board(3));
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+    // Wrapped: an async function would otherwise wait for the recovery itself.
+    return { recovery };
+  }
+
+  it("lets an animated dispatch that finishes meanwhile commit nothing", async () => {
+    const submitting = deferred<SubmitResult>();
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), {
+      submitAction: vi.fn(() => submitting.promise),
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    seat(adapter, "held", board(5));
+    const click = dispatchAction(pass, 0);
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+    const { recovery } = await holdRecovery(adapter);
+
+    submitting.resolve({ events: [] });
+    await click;
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("lets an interaction response that arrives meanwhile commit nothing", async () => {
+    const submitting = deferred<SubmitResult>();
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    Object.assign(adapter, { submitInteraction: vi.fn(() => submitting.promise) });
+    seat(adapter, "held", board(5));
+    const response = dispatchInteraction({} as never);
+    await vi.waitFor(() => expect(adapter.submitInteraction).toHaveBeenCalledOnce());
+    const { recovery } = await holdRecovery(adapter);
+
+    submitting.resolve({ events: [] });
+
+    await expect(response).resolves.toEqual({ status: "stale" });
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("keeps the stale-screen watchdog from re-committing the adapter's board", async () => {
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    seat(adapter, "held", board(5));
+    const { recovery } = await holdRecovery(adapter);
+
+    // The AI started this recovery, so the dispatch pipeline is idle.
+    vi.useFakeTimers();
+    const watchdog = createStaleStateWatchdog();
+    try {
+      watchdog.start();
+      await vi.advanceTimersByTimeAsync(WATCHDOG_ARM_DELAY_MS + 1);
+      expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+    } finally {
+      watchdog.stop();
+      vi.useRealTimers();
+    }
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("keeps a delivery-failure resync from re-committing the adapter's board", async () => {
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    seat(adapter, "held", board(5));
+    const { recovery } = await holdRecovery(adapter);
+
+    await resyncFromAdapter("test");
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("shows no turn banner for a turn checkpoint that finishes meanwhile", async () => {
+    const capturing = deferred<void>();
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(5), {
+      submitAction: vi.fn(async () => ({
+        events: [{ type: "TurnStarted", data: { player_id: 0, turn_number: 6 } }],
+      } as unknown as SubmitResult)),
+      exportPersistenceState: vi.fn(async () => {
+        await capturing.promise;
+        return JSON.stringify(board(5));
+      }),
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    seat(adapter, "held", board(5));
+    const click = dispatchAction(pass, 0);
+    await vi.waitFor(() => expect(adapter.getSnapshot).toHaveBeenCalled());
+    const { recovery } = await holdRecovery(adapter);
+
+    capturing.resolve();
+    await click;
+
+    expect(useUiStore.getState().showTurnBanner).toBe(false);
+    restoring.resolve();
+    await recovery;
+  });
+});
+
+describe("a choice that finds the engine lost goes to recovery", () => {
+  const lost = () => new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true);
+
+  it("restores the save for a lost interaction response and never replays it", async () => {
+    const trusted = board(3);
+    save("choice", trusted);
+    const submitInteraction = vi.fn().mockRejectedValue(lost());
+    const adapter = buildEngineAdapterMock(trusted);
+    Object.assign(adapter, { submitInteraction });
+    seat(adapter, "choice", board(5), 40);
+
+    await expect(dispatchInteraction({} as never)).resolves.toEqual({ status: "stale" });
+
+    expect(submitInteraction).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
+    expect(useGameStore.getState().gameSessionGeneration).not.toBe(40);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(3);
+  });
+
+  it("shows the reload prompt when the interaction's restore fails", async () => {
+    const submitInteraction = vi.fn().mockRejectedValue(lost());
+    const adapter = buildEngineAdapterMock(board(5));
+    Object.assign(adapter, { submitInteraction });
+    seat(adapter, "no-save", board(5));
+    const reasons: string[] = [];
+    const off = onEngineLost((event) => reasons.push(event.reason));
+
+    await expect(dispatchInteraction({} as never)).resolves.toEqual({ status: "stale" });
+    off();
+
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(reasons).toEqual(["interaction"]);
+  });
+
+  it("restores the save for a lost direct store dispatch and never replays it", async () => {
+    const trusted = board(3);
+    save("mode", trusted);
+    const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockRejectedValue(lost());
+    const adapter = buildEngineAdapterMock(trusted, { submitAction });
+    seat(adapter, "mode", board(5), 50);
+
+    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+
+    expect(submitAction).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
+    expect(useGameStore.getState().gameSessionGeneration).not.toBe(50);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(3);
+  });
+
+  it("restores the save when the engine is lost between the submission and its snapshot", async () => {
+    const trusted = board(3);
+    save("snapshot", trusted);
+    const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockResolvedValue({ events: [] });
+    let gone = true;
+    const adapter = buildEngineAdapterMock(trusted, {
+      submitAction,
+      getSnapshot: vi.fn(async () => {
+        if (gone) throw lost();
+        return { state: trusted, legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+      restoreState: vi.fn(async () => {
+        gone = false;
+      }),
+    });
+    seat(adapter, "snapshot", board(5), 60);
+
+    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+
+    expect(submitAction).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(3);
+  });
+
+  it("shows the reload prompt when the direct dispatch's restore fails", async () => {
+    const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockRejectedValue(lost());
+    const adapter = buildEngineAdapterMock(board(5), { submitAction });
+    seat(adapter, "no-save", board(5));
+    const reasons: string[] = [];
+    const off = onEngineLost((event) => reasons.push(event.reason));
+
+    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+    off();
+
+    expect(reasons).toEqual(["dispatch"]);
+  });
+});

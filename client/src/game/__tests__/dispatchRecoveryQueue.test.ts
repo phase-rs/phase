@@ -16,8 +16,13 @@ vi.mock("idb-keyval", () => ({
   set: vi.fn().mockResolvedValue(undefined),
 }));
 
-const pass = { type: "PassPriority", data: {} } as unknown as GameAction;
-const concede = { type: "ConcedeGame", data: {} } as unknown as GameAction;
+const pass: GameAction = { type: "PassPriority" };
+const concede: GameAction = { type: "Concede", data: { player_id: 0 } };
+// Valid on the restored board (Priority, player 0), so only the fence drops it.
+const resolveAll: GameAction = {
+  type: "BeginResolveAll",
+  data: { max_resolutions: 0, scope: { type: "Own" } },
+};
 
 describe("a real recovery fences the dispatch queue", () => {
   beforeEach(() => {
@@ -46,7 +51,7 @@ describe("a real recovery fences the dispatch queue", () => {
     });
 
     const first = dispatchAction(pass, 0);
-    const queued = dispatchAction(concede, 0);
+    const queued = dispatchAction(resolveAll, 0);
     await vi.waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
 
     failFirst(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));

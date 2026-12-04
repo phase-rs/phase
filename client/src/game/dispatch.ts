@@ -30,7 +30,7 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { isEngineRecovering } from "../stores/engineRecoveryGate";
+import { claimEngine, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
@@ -193,8 +193,25 @@ function isDispatchContextCurrent(
   generation: number,
   session: BoundGameSession | null,
 ): boolean {
-  return isCurrentDispatchGeneration(generation) && isBoundGameSessionCurrent(session);
+  // A recovery changes the generation only when it publishes, so while it
+  // restores a save the board this work would publish, save or present is the
+  // one it is replacing.
+  return isCurrentDispatchGeneration(generation)
+    && isBoundGameSessionCurrent(session)
+    && !isEngineRecovering(useGameStore.getState());
 }
+
+/**
+ * A submission that found the engine's state lost (a choice answered through
+ * the store, an interaction response) gets the same recovery as the pipeline's:
+ * the old response is dropped, nothing is replayed, and a restore that fails
+ * shows the reload prompt.
+ */
+async function recoverLostChoice(reason: string): Promise<void> {
+  const recovered = await attemptStateRehydrate(abandonPendingDispatches);
+  if (!recovered) notifyEngineLost(reason);
+}
+setLostStateHandler(recoverLostChoice);
 
 function sameBoundGameSession(
   a: BoundGameSession | null,
@@ -313,10 +330,8 @@ function waitingForActorMatches(
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
   // A click waiting behind the dispatch that lost the engine was chosen on the
-  // board recovery is replacing; the fence runs after the mutex may already
-  // have passed to it, so it is dropped here too. Session-bound standing
-  // preference sends stay exempt, as they do when a new action enters.
-  if (next.session === null && isEngineRecovering(useGameStore.getState())) return false;
+  // board recovery is replacing, and the fence may not have run yet when the
+  // mutex passes to it: `processAction` declines it while recovery runs.
   if (
     next.action.type === "SetPhaseStops"
     || next.action.type === "SetPriorityPassingMode"
@@ -594,9 +609,11 @@ async function processAction(
   const turnEvent = events.find((e) => e.type === "TurnStarted");
   if (turnEvent) {
     const turnCheckpoint = await captureTrustedCheckpoint(adapter).catch(() => null);
-    // Re-check after the await: a session boundary mid-capture must not let
-    // a stale checkpoint land in (or persist under) the replacement game.
-    if (turnCheckpoint && isDispatchContextCurrent(generation, session)) {
+    // Re-check after the await: a session boundary or a recovery mid-capture
+    // must not let a stale checkpoint land in (or persist under) the
+    // replacement game, nor flash its banner and animation.
+    if (!isDispatchContextCurrent(generation, session)) return;
+    if (turnCheckpoint) {
       const prev = useGameStore.getState();
       const updated = [...prev.turnCheckpoints, turnCheckpoint].slice(-MAX_UNDO_HISTORY);
       useGameStore.setState({ turnCheckpoints: updated });
@@ -951,6 +968,8 @@ export async function dispatchInteraction(
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
+    // A lost engine is recovered from the save; this response is dropped.
+    if (await recoverIfStateLost(err, "interaction")) return { status: "stale" };
 
     reportActionError(err);
     throw err;
@@ -1179,6 +1198,9 @@ export async function restoreGameState(
   if (!adapter) return "No adapter available";
 
   abandonPendingDispatches();
+  // The engine changes hands: a recovery still reading its save must not
+  // restore the old game over this one.
+  claimEngine();
   useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
     if (options.source === "external") await adapter.restoreState(state, options.source);

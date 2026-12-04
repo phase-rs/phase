@@ -28,7 +28,8 @@ import { reportStructuredActionRejection } from "../game/actionRejectionReporter
 import { getPlayerId } from "../hooks/usePlayerId";
 import { usePreferencesStore } from "./preferencesStore";
 import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
-import { isEngineRecovering } from "./engineRecoveryGate";
+import { effectivePriorityPassingMode } from "./effectivePriorityPassingMode";
+import { claimEngine, isEngineRecovering, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -491,9 +492,14 @@ export function canUndo(store: GameStore): store is GameStore & { adapter: Engin
 
 /** Install current local priority preferences before allowing a saved shortcut
  * to take its first window. Do not publish an actionable board during setup. */
-export async function resumeWithGameplayPreferences(adapter: EngineAdapter) {
+export async function resumeWithGameplayPreferences(
+  adapter: EngineAdapter,
+  /** Asked before every send: false stops the helper, which then resumes nothing. */
+  stillOwnsEngine: () => boolean = () => true,
+) {
   if (!adapter.resumeRestoredGameState) return null;
   const restored = await adapter.getSnapshot();
+  if (!stillOwnsEngine()) return null;
   if (restored.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) {
     // A live choice owns this prompt, so a preference action would be refused.
     // The normal preference sync follows it. The saved game's own automation
@@ -508,7 +514,12 @@ export async function resumeWithGameplayPreferences(adapter: EngineAdapter) {
   // game is intact and the normal preference sync retries once it is live.
   try {
     for (;;) {
-      const { priorityPassingMode, phaseStops } = usePreferencesStore.getState();
+      if (!stillOwnsEngine()) return null;
+      // The engine's mode is the effective one: Full Control wins over the
+      // saved preference, or a restored Resolve All session would pass for a
+      // player who holds priority on purpose.
+      const priorityPassingMode = effectivePriorityPassingMode();
+      const { phaseStops } = usePreferencesStore.getState();
       if (installedMode !== priorityPassingMode) {
         await adapter.submitAction({ type: "SetPriorityPassingMode", data: { mode: priorityPassingMode } }, actor);
         installedMode = priorityPassingMode;
@@ -523,6 +534,9 @@ export async function resumeWithGameplayPreferences(adapter: EngineAdapter) {
   } catch (err) {
     console.warn("[preferences] could not install gameplay preferences before resuming", err);
   }
+  // A session replaced while a preference was sent must not run this game's
+  // saved automation on the engine.
+  if (!stillOwnsEngine()) return null;
   return adapter.resumeRestoredGameState();
 }
 
@@ -541,6 +555,7 @@ async function seedResumedServerGame(
   // Reset stack-pacing throughput — resuming may load a different game than the
   // one just played; stale churn must not carry across.
   resetStackThroughput();
+  claimEngine();
   await adapter.initialize();
   const resumed = await adapter.resumeRestoredGameState?.() ?? null;
   // P2P host initialization completes its persisted automation before a guest
@@ -667,6 +682,9 @@ export const useGameStore = create<GameStore>()(
       // prior game can't bleed stale resolution rate into this game's opening
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
+      // The engine changes hands here, before any await: a recovery still
+      // reading its save must not restore the old game over this one.
+      claimEngine();
       await adapter.initialize();
       // Network-backed adapters can publish the initial authoritative snapshot
       // from inside `initializeGame`. Bind the transport before that happens so
@@ -739,6 +757,7 @@ export const useGameStore = create<GameStore>()(
       // Reset stack-pacing throughput — resuming may load a different game than
       // the one just played; stale churn must not carry across.
       resetStackThroughput();
+      claimEngine();
       await adapter.initialize();
       await adapter.restoreState(savedState);
       // Saved-game loading is the sole client restore boundary that resumes an
@@ -829,23 +848,41 @@ export const useGameStore = create<GameStore>()(
       // `getPlayerId()` returns the local human's authenticated seat ID.
       // The engine rejects the action if this doesn't match the authorized
       // submitter — never trust the UI to route actions to the right seat.
+      // A lost engine goes to recovery, which restores the trusted save and
+      // never replays this choice: the caller gets no events, and recovery
+      // itself reports a restore that fails. The snapshot reads await the
+      // adapter directly: an extra wrapper would add microtask ticks and move
+      // this commit behind an undo's.
       let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
       try {
         result = await adapter.submitAction(submittedAction, getPlayerId());
       } catch (err) {
         if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
-          const snapshot = await adapter.getSnapshot();
+          let snapshot: EngineSnapshot;
+          try {
+            snapshot = await adapter.getSnapshot();
+          } catch (snapshotErr) {
+            if (sessionCurrent() && await recoverIfStateLost(snapshotErr, "dispatch")) return [];
+            throw snapshotErr;
+          }
           if (!sessionCurrent() || isEngineRecovering(get())) return [];
           get().commitEngineSnapshot(snapshot, { events: [], logEntries: [] });
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
         }
+        if (await recoverIfStateLost(err, "dispatch")) return [];
         throw err;
       }
       // ONE atomic pair — a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
-      const snapshot = await adapter.getSnapshot();
+      let snapshot: EngineSnapshot;
+      try {
+        snapshot = await adapter.getSnapshot();
+      } catch (err) {
+        if (sessionCurrent() && await recoverIfStateLost(err, "dispatch")) return [];
+        throw err;
+      }
 
       const checkpoint = checkpointPromise ? await checkpointPromise : null;
       // The board, its events and its checkpoint describe the same session.
@@ -871,6 +908,7 @@ export const useGameStore = create<GameStore>()(
     },
 
     reset: () => {
+      claimEngine();
       const { adapter } = get();
       if (adapter) {
         adapter.dispose();
