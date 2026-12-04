@@ -1111,9 +1111,11 @@ fn consultation_name_policy_prefers_a_real_hit_when_reflection_removes_the_payof
         let named_actions: Vec<_> = contract
             .candidates
             .iter()
-            .filter_map(|candidate| match &candidate.action {
-                GameAction::ChooseOption { choice } => Some((choice.as_str(), &candidate.action)),
-                _ => None,
+            .filter_map(|candidate| {
+                let GameAction::ChooseOption { choice } = &candidate.action else {
+                    return None;
+                };
+                Some((choice.as_str(), &candidate.action))
             })
             .collect();
         assert!([HIT, MISS]

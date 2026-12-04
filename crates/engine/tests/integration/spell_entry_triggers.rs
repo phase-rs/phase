@@ -774,7 +774,7 @@ fn replacement_order_with_two_reflections_leaves_no_guaranteed_trigger() {
 
 #[test]
 fn a_spent_reflection_allows_the_next_oracle_to_project_its_win() {
-    // CR 614.4 + CR 614.5: the already-entered Llanowar Elves used the one-shot copy.
+    // CR 614.3 + CR 614.5: the already-entered Llanowar Elves used the one-shot copy.
     let (mut runner, oracle) = reflected_oracle_on_stack(&[BEARS], Some("Llanowar Elves"));
     let projected = own_triggers_on_entry(runner.state(), oracle);
     assert_eq!(projected.len(), 1);
