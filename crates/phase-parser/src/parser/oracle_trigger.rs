@@ -12160,7 +12160,7 @@ fn parse_additional_cost_intervening_if(
                     tag_no_case("she was "),
                     tag_no_case("they were "),
                 )),
-                |_| self_entry,
+                |_: &str| self_entry,
             ),
         )),
     )

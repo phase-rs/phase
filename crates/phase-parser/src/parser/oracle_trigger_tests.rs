@@ -51533,48 +51533,57 @@ fn intervening_kicker_etb_payment_grammar() {
         generic: 2,
         shards: vec![ManaCostShard::Blue],
     };
-    for (clause, source, minimum, cost) in [
+    // Each input is the printed Oracle text following the ETB delimiter.
+    for (text, clause, source, minimum, cost) in [
         (
+            "if he was kicked, create eight 2/2 black Zombie Knight creature tokens with menace.",
             "if he was kicked",
             AdditionalCostPaymentSource::Kicker,
             1,
             None,
         ),
         (
-            "if she was kicked",
+            "if it was kicked, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains haste. Sacrifice it at the beginning of the next end step.",
+            "if it was kicked",
             AdditionalCostPaymentSource::Kicker,
             1,
             None,
         ),
         (
-            "if they were kicked twice",
+            "if it was kicked twice, it deals 2 damage to any target.",
+            "if it was kicked twice",
             AdditionalCostPaymentSource::Kicker,
             2,
             None,
         ),
         (
+            "if it was kicked with its {2}{U} kicker, target player discards three cards.",
             "if it was kicked with its {2}{U} kicker",
             AdditionalCostPaymentSource::Kicker,
             1,
             Some(blue),
         ),
         (
-            "if ~ was bargained",
+            "if it was bargained, it fights up to one target creature you don't control. (Each deals damage equal to its power to the other.)",
+            "if it was bargained",
             AdditionalCostPaymentSource::NonKicker,
             1,
             None,
         ),
     ] {
-        let text = format!("{clause}, draw a card. You gain 1 life.");
+        let expected_remainder = text.strip_prefix(clause).unwrap();
+        let (remainder, _) = parse_additional_cost_intervening_if(text, true).unwrap();
+        assert_eq!(remainder, expected_remainder);
         let parsed = extract_if_condition_with_card_name(
-            &text,
+            text,
             "Test",
             Some(&TargetFilter::SelfRef),
             None,
             true,
             None,
         );
-        assert_eq!(parsed.text, "draw a card. You gain 1 life");
+        let body = expected_remainder.strip_prefix(", ").unwrap();
+        assert_eq!(parsed.text, body.trim_end_matches('.'));
         assert_eq!(
             parsed.condition,
             Some(TriggerCondition::AdditionalCostPaid {
@@ -51586,6 +51595,16 @@ fn intervening_kicker_etb_payment_grammar() {
                 kicker_cost: cost,
                 min_count: minimum,
             })
+        );
+    }
+    // Josu is the only printed personal-pronoun kicker ETB in the corpus.
+    // Substitute just its subject and verb to exercise the other agreements.
+    let (_, josu_condition) =
+        parse_additional_cost_intervening_if("if he was kicked,", true).unwrap();
+    for clause in ["if she was kicked,", "if they were kicked,"] {
+        assert_eq!(
+            parse_additional_cost_intervening_if(clause, true).unwrap(),
+            (",", josu_condition.clone())
         );
     }
     for clause in [
