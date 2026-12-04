@@ -29,6 +29,7 @@
  * user-facing Layer 3 reload prompt via `notifyEngineLost`.
  */
 import { debugLog } from "./debugLog";
+import { isEngineRecovering } from "../stores/engineRecoveryGate";
 import { nextGameSessionGeneration, resumeWithGameplayPreferences, useGameStore } from "../stores/gameStore";
 import { loadCheckpoints, loadGame } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
@@ -251,13 +252,19 @@ export async function routePanic(reason: string, panic?: string, beforeRestoreCo
     try {
       const live = await adapter.getSnapshot();
       const current = useGameStore.getState();
-      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration || current.pendingUndoId != null) return;
+      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration || current.pendingUndoId != null
+        // A recovery owns the session: its restored board is published by its
+        // own commit, with the fence and history reset the probe would skip.
+        || isEngineRecovering(current)) return;
       // A refused pair means a newer commit already reached the store: the
       // engine is alive and ahead of this read, so there is nothing to report.
       if (!current.commitEngineSnapshot(live)) return;
       rehydrated = true;
     } catch (error) {
-      if (useGameStore.getState().gameSessionGeneration !== gameSessionGeneration) return;
+      // `initGame` binds a new adapter before it advances the generation, so
+      // the generation alone cannot tell this probe's game from the next one.
+      const afterProbe = useGameStore.getState();
+      if (afterProbe.adapter !== adapter || afterProbe.gameSessionGeneration !== gameSessionGeneration) return;
       if (error instanceof AdapterError && error.code === AdapterErrorCode.STATE_LOST) {
         rehydrated = await attemptStateRehydrate(beforeRestoreCommit).catch(() => false);
       }

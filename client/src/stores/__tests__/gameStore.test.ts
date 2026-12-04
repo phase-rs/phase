@@ -362,6 +362,30 @@ describe("gameStore", () => {
     expect(useGameStore.getState().gameState).toBe(newGame);
   });
 
+  it("a dispatch that finishes while engine recovery restores a save commits nothing", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const state2 = buildGameState({ turn_number: 2 });
+    let finishSubmit!: (result: SubmitResult) => void;
+    const adapter = buildEngineAdapterMock(state1, {
+      submitAction: vi.fn(() => new Promise<SubmitResult>((resolve) => { finishSubmit = resolve; })),
+    });
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    adapter.getState.mockResolvedValue(state2);
+
+    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    // Recovery starts under the same session; its own commit has not happened.
+    act(() => useGameStore.setState({
+      engineRecoverySession: useGameStore.getState().gameSessionGeneration,
+    }));
+    await act(async () => {
+      finishSubmit({ events: [] });
+      await inFlight;
+    });
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(1);
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+  });
+
   it("an old session's stale-action recovery cannot commit into the replacement game", async () => {
     const state1 = buildGameState({ turn_number: 1 });
     const stale = actionRejectionError({

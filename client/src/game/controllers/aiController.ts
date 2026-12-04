@@ -501,6 +501,10 @@ export function createAIController(config: AIControllerConfig): AIController {
     if (!active || attempt.generation !== attemptGeneration) return false;
     const store = useGameStore.getState();
     if (store.gameSessionGeneration !== attempt.gameSessionGeneration) return false;
+    // Recovery is replacing the game this decision was made for. Its work (a
+    // provider request included) stops here; the subscription decides again
+    // when recovery ends.
+    if (isEngineRecovering(store)) return false;
     const state = store.gameState;
     const waitingFor = state?.waiting_for ?? null;
     if (!state || !waitingFor) return false;

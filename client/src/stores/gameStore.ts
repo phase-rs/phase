@@ -836,7 +836,7 @@ export const useGameStore = create<GameStore>()(
         if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
           const snapshot = await adapter.getSnapshot();
-          if (!sessionCurrent()) return [];
+          if (!sessionCurrent() || isEngineRecovering(get())) return [];
           get().commitEngineSnapshot(snapshot, { events: [], logEntries: [] });
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
@@ -850,7 +850,10 @@ export const useGameStore = create<GameStore>()(
       const checkpoint = checkpointPromise ? await checkpointPromise : null;
       // The board, its events and its checkpoint describe the same session.
       // An old snapshot's delivery sequence can be newer than the new game's.
-      if (!sessionCurrent()) return [];
+      // Recovery changes the generation only in its own commit, so a dispatch
+      // that finishes while it runs would publish a board and history the
+      // recovery then resets, or leaves behind if it is refused.
+      if (!sessionCurrent() || isEngineRecovering(get())) return [];
       get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],

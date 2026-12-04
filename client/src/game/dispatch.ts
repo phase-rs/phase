@@ -312,6 +312,11 @@ function waitingForActorMatches(
 
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
+  // A click waiting behind the dispatch that lost the engine was chosen on the
+  // board recovery is replacing; the fence runs after the mutex may already
+  // have passed to it, so it is dropped here too. Session-bound standing
+  // preference sends stay exempt, as they do when a new action enters.
+  if (next.session === null && isEngineRecovering(useGameStore.getState())) return false;
   if (
     next.action.type === "SetPhaseStops"
     || next.action.type === "SetPriorityPassingMode"

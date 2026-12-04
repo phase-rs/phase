@@ -39,6 +39,7 @@ describe("a real recovery fences the dispatch queue", () => {
     useGameStore.setState({
       adapter,
       gameState: onScreen,
+      waitingFor: waiting,
       gameMode: "ai",
       gameId: "queue-game",
       gameSessionGeneration: 70,
@@ -57,5 +58,36 @@ describe("a real recovery fences the dispatch queue", () => {
     expect(after.gameSessionGeneration).not.toBe(70);
     expect(after.gameState?.turn_number).toBe(3);
     expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("drops a queued click that reaches the front while recovery is restoring", async () => {
+    const waiting = buildPriorityWaitingFor({ data: { player: 0 } });
+    const board = buildGameState({ waiting_for: waiting, turn_number: 5, stack: [], players: [] });
+    let finishFirst!: (result: SubmitResult) => void;
+    const submitAction = vi
+      .fn<EngineAdapter["submitAction"]>()
+      .mockImplementationOnce(() => new Promise<SubmitResult>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue({ events: [] });
+    const adapter = buildEngineAdapterMock(board, { submitAction });
+    useGameStore.setState({
+      adapter,
+      gameState: board,
+      waitingFor: waiting,
+      gameMode: "ai",
+      gameId: "queue-game-2",
+      gameSessionGeneration: 80,
+    });
+
+    const first = dispatchAction(pass, 0);
+    const queued = dispatchAction(concede, 0);
+    await vi.waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
+
+    // Recovery begins while the first click is still in the engine; the first
+    // click then releases the mutex before any fence has run.
+    useGameStore.setState({ engineRecoverySession: 80 });
+    finishFirst({ events: [] });
+    await Promise.all([first, queued]);
+
+    expect(submitAction).toHaveBeenCalledOnce();
   });
 });

@@ -567,6 +567,61 @@ describe("routePanic", () => {
     expect(nonFatal).toHaveBeenCalledOnce();
   });
 
+  it("does not publish its live probe while a recovery owns the session", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 2 });
+    save("owned", trusted);
+    const live = buildGameState({ waiting_for: PRIORITY, turn_number: 6 });
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(live, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "owned",
+      gameSessionGeneration: 1,
+    });
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+
+    // A second panic arrives mid-restore.
+    await routePanic("getSnapshot-panic", "second panic");
+
+    // The restored board is published by the recovery's own commit, not here.
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("does not restore into an adapter that was bound after the probe began", async () => {
+    save("probed", buildGameState({ waiting_for: PRIORITY, turn_number: 2 }));
+    let failProbe!: (err: unknown) => void;
+    const loseState = new Promise<EngineSnapshot>((_, reject) => { failProbe = reject; });
+    const oldAdapter = buildEngineAdapterMock(projection(5), {
+      getSnapshot: vi.fn(() => loseState),
+    });
+    const newAdapter = buildEngineAdapterMock(projection(1));
+    useGameStore.setState({
+      adapter: oldAdapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "probed",
+      gameSessionGeneration: 1,
+    });
+
+    const panic = routePanic("submitAction-panic", "panic");
+    await vi.waitFor(() => expect(oldAdapter.getSnapshot).toHaveBeenCalledOnce());
+    // `initGame` binds the new adapter before it advances the generation.
+    useGameStore.setState({ adapter: newAdapter });
+    failProbe(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await panic;
+
+    expect(newAdapter.restoreState).not.toHaveBeenCalled();
+    expect(oldAdapter.restoreState).not.toHaveBeenCalled();
+  });
+
   it("stays quiet when the live probe's board is older than what the store already holds", async () => {
     const live = buildGameState({ waiting_for: PRIORITY, turn_number: 6 });
     const adapter = buildEngineAdapterMock(live);
