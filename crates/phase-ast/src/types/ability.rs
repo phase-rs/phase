@@ -44405,6 +44405,12 @@ pub enum TriggerConstraint {
     EventSourceControlledBy { controller: ControllerRef },
 }
 
+/// CR 607.2a: Qualifies the origin of a play by the ability that exiled the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayOriginQualifier {
+    ExiledWithSource,
+}
+
 /// CR 603.6c: source-zone constraint for one clause of a zone-change trigger.
 /// CR 400.1 enumerates the seven zones; a zone-change event's `from` field is
 /// `Some(zone)` for an object that moved between zones and `None` for an object
@@ -44719,6 +44725,9 @@ pub struct TriggerDefinition {
         skip_serializing_if = "OriginConstraint::is_any"
     )]
     pub spell_cast_origin: OriginConstraint,
+    /// CR 607.2a: Additional origin qualification for both halves of PlayCard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_origin_qualifier: Option<PlayOriginQualifier>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -45735,6 +45744,7 @@ impl TriggerDefinition {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: None,
             constraint: None,
             limit_leader_offset: None,
@@ -52954,6 +52964,7 @@ mod tests {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: Some("When ~ dies, draw a card.".to_string()),
             constraint: None,
             limit_leader_offset: std::num::NonZeroUsize::new(1),
