@@ -10718,8 +10718,8 @@ pub(crate) fn parse_attachment_kind_disjunction(
     .parse(input)
 }
 
-/// CR 303.4e: The controller qualifier describes the attachment independently
-/// of the object it enchants.
+/// CR 303.4e + CR 301.5d: The controller qualifier applies to the Aura or
+/// Equipment independently of the host's controller.
 pub(crate) fn parse_controlled_attachment_body(input: &str) -> OracleResult<'_, FilterProp> {
     let (input, kind) = alt((
         value(
