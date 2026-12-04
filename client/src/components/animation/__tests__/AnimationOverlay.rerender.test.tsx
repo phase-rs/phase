@@ -315,7 +315,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     expect(handles[2].animation.cancel).not.toHaveBeenCalled();
     expect(handles[3].animation.cancel).not.toHaveBeenCalled();
   });
-  it.each(["clearActive", "clearDrained", "block", "all", "abandon", "undo", "session", "hidden", "unmount"])(
+  it.each(["clearActive", "clearDrained", "block", "all", "abandon", "undo", "takeback", "session", "hidden", "unmount"])(
     "explicit %s cancels live owned handles and new work gets a fresh lifetime", reason => {
       const view = board();
       act(() => enqueue(growth()));
@@ -328,6 +328,7 @@ describe("settled P/T mounted one-shot ownership", () => {
           case "all": director.skip("all"); break;
           case "abandon": director.abandon(); break;
           case "undo": useGameStore.setState({ pendingUndoId: 9 }); break;
+          case "takeback": useGameStore.setState(s => ({ rewindCount: s.rewindCount + 1 })); break;
           case "session": useGameStore.setState(s => ({ gameSessionGeneration: s.gameSessionGeneration + 1 })); break;
           case "hidden": {
             const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
