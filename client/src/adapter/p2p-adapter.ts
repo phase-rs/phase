@@ -1707,6 +1707,14 @@ export class P2PHostAdapter implements EngineAdapter {
   /** A settled contest's AI follow-up is owed once its resolution has been published. */
   private aiFollowUpOwedAfterPublication = false;
   /**
+   * Whether the owed AI follow-up's driving action was a spoken-payment
+   * transaction (`is_saying`), so the resume-driven `runAiLoop` broadcasts the
+   * AI's follow-up with the same saying marker the original action carried.
+   * Without it, an AI turn resumed after a pause (e.g. a lapse committed while
+   * the game was paused-disconnect) would broadcast as an ordinary action.
+   */
+  private aiFollowUpSaying = false;
+  /**
    * The terminal statement of a game whose retained transitions could not be published
    * when it closed. The host's `terminalResult` emit unmounts the board, so it waits
    * until the host's store has seen every accepted transition.
@@ -4900,6 +4908,19 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /**
+   * Whether a say-phrase lapse must defer right now. A manual pause owns the
+   * table: the lapse retries after resume. A disconnect pause does NOT — the
+   * host's clock keeps running while the payer is away, so an overdue payment
+   * must still be submitted (and its AI continuation, if any, is owed on
+   * resume). Retrying through a disconnect pause would freeze a timed cost for
+   * as long as the payer stayed disconnected. A terminal state has no payer
+   * left to answer, so its expiry report is equally pointless to send.
+   */
+  private sayExpiryDeferredByPause(): boolean {
+    return this.gameRunState === "paused-manual" || this.gameRunState === "terminal";
+  }
+
+  /**
    * The host reports that its own clock passed the payment's deadline. The
    * report never counts as a saying; the engine turns it into the unpaid
    * unless-branch (CR 118.12a).
@@ -4912,7 +4933,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // AI continuation, if any, is owed on resume). Retrying through a
     // disconnect pause would freeze a timed cost for as long as the payer
     // stayed disconnected.
-    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+    if (this.sayExpiryDeferredByPause()) {
       this.retrySayPhraseExpiry(timerGen);
       return;
     }
@@ -4972,7 +4993,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // The reads and drains above awaited: a manual pause may have started
     // since the entry guard. Recheck immediately before mutating so a paused
     // table never takes the lapse mid-pause.
-    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+    if (this.sayExpiryDeferredByPause()) {
       this.retrySayPhraseExpiry(timerGen);
       return;
     }
@@ -4985,8 +5006,10 @@ export class P2PHostAdapter implements EngineAdapter {
       } else {
         // The lapse committed while the game was paused (a disconnect
         // expiry). The AI continuation it may have created is owed: resume
-        // drives it through the shared owed-publication settlement.
+        // drives it through the shared owed-publication settlement, with the
+        // saying marker so its follow-up broadcasts as a spoken transaction.
         this.aiFollowUpOwedAfterPublication = true;
+        this.aiFollowUpSaying = true;
       }
       void this.persistAuthoritativeState();
     } catch (err) {
@@ -5018,7 +5041,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // payer is away, so an overdue payment must still be reported to the
     // sidecar (which publishes through the ordinary revision barrier and
     // owes any AI continuation to resume).
-    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+    if (this.sayExpiryDeferredByPause()) {
       this.retrySayPhraseExpiry(timerGen);
       return;
     }
@@ -5065,7 +5088,7 @@ export class P2PHostAdapter implements EngineAdapter {
       // The reads and drains above awaited: a manual pause may have started
       // since the entry guard. Recheck immediately before asking the sidecar
       // to lapse so a paused table never takes the lapse mid-pause.
-      if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+      if (this.sayExpiryDeferredByPause()) {
         this.retrySayPhraseExpiry(timerGen);
         return;
       }
@@ -5142,6 +5165,7 @@ export class P2PHostAdapter implements EngineAdapter {
       // A superseded or torn-down host has no screen left to catch up.
       this.unpublishedHostTransitions = [];
       this.aiFollowUpOwedAfterPublication = false;
+      this.aiFollowUpSaying = false;
       this.pendingHostTerminalEmit = null;
       this.disarmHostPublicationRetry();
       return;
@@ -5175,12 +5199,17 @@ export class P2PHostAdapter implements EngineAdapter {
       this.emit({ type: "terminalResult", result: terminal });
     }
     // A finished game has no AI turn left to give.
-    if (this.terminalResult !== null) this.aiFollowUpOwedAfterPublication = false;
+    if (this.terminalResult !== null) {
+      this.aiFollowUpOwedAfterPublication = false;
+      this.aiFollowUpSaying = false;
+    }
     // A paused game keeps its follow-up: the engine must not be driven from here, and
     // nothing else knows the AI is owed a turn.
     if (this.aiFollowUpOwedAfterPublication && this.gameRunState === "running") {
       this.aiFollowUpOwedAfterPublication = false;
-      await this.runAiLoop();
+      const saying = this.aiFollowUpSaying;
+      this.aiFollowUpSaying = false;
+      await this.runAiLoop(saying);
       void this.persistAuthoritativeState();
     }
     if (!this.hostPublicationOwed()) this.disarmHostPublicationRetry();
@@ -5556,6 +5585,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.disarmHostPublicationRetry();
     this.unpublishedHostTransitions = [];
     this.aiFollowUpOwedAfterPublication = false;
+    this.aiFollowUpSaying = false;
     this.pendingHostTerminalEmit = null;
     try {
       this.hostPeer.destroy();
@@ -5798,6 +5828,7 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         let transition: BrowserTransition;
         let appliedAction: GameAction | null = null;
+        const ingress = this.beginSettlementEcho(pid, requestId, session);
         try {
           // CRITICAL: pass `pid` (the session-bound PlayerId), NEVER
           // `msg.senderPlayerId`. The envelope check above already guarantees
@@ -5919,9 +5950,10 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         if (isSaying) {
           // Sent after the state fan-out (FIFO), so the guest's authoritative
-          // progress is already in hand when its saying settles.
+          // progress is already in hand when its saying settles. The echoed
+          // request id settles exactly this guest's parked command.
           const session = this.guestSessions.get(pid);
-          if (session) void this.send(session, { type: "action_noop" });
+          if (session) void this.send(session, { type: "action_noop", requestId: msg.requestId });
         }
         break;
       }
@@ -7069,7 +7101,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       const send = this.send({ ...message, requestId: pending.commandId ?? undefined });
       this.pendingSubmissionSend = send;
       void send.then((sent) => {
-        if (!sent && this.pendingResolve === resolve) {
+        if (!sent && this.submissions.owns(pending)) {
           this.settlePendingSubmission({ kind: "reject", error: actionNotSentError() }, pending.commandId);
         }
       });
@@ -7802,8 +7834,13 @@ export class P2PGuestAdapter implements EngineAdapter {
   }
 
   /** Only a completion echoing the parked request may take its slot and timer. */
-  private settlePendingSubmission(outcome: PendingSubmissionOutcome, requestId: unknown): boolean {
-    const pending = this.submissions.take(requestId);
+  private settlePendingSubmission(outcome: PendingSubmissionOutcome, requestId?: unknown): boolean {
+    // A session loss has no echoing completion: the slot empties regardless of
+    // which command it holds, and the caller's outcome settles from the send
+    // tracking below.
+    const pending = outcome.kind === "sessionLost"
+      ? this.submissions.drop()
+      : this.submissions.take(requestId);
     if (!pending) return false;
     if (this.pendingSubmissionTimer !== null) {
       clearTimeout(this.pendingSubmissionTimer);
@@ -7851,14 +7888,12 @@ export class P2PGuestAdapter implements EngineAdapter {
   private parkPendingSubmission(
     resolve: (result: SubmitResult) => void,
     reject: (error: Error) => void,
-<<  ): PendingSubmission {
+  ): PendingSubmission {
     this.rejectPendingSubmission(new AdapterError(
       "P2P_ERROR",
       "Superseded by a later submission before the host replied",
       true,
     ));
-    this.pendingResolve = resolve;
-    this.pendingReject = reject;
     this.pendingSubmissionSend = null;
     const pending = this.submissions.claim(resolve, reject, true);
     this.pendingSubmissionTimer = setTimeout(() => {

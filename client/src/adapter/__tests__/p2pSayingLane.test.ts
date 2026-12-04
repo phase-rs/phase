@@ -12,7 +12,9 @@ import { NativeP2PBridge, P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter
 import {
   AdapterError,
   AdapterErrorCode,
+  actionRejectionError,
   EMPTY_LEGAL_ACTIONS,
+  type ActionRejection,
   type GameAction,
   type GameEvent,
   type GameState,
@@ -20,6 +22,7 @@ import {
   type SayPhraseExpiryTarget,
   type SubmitResult,
 } from "../types.ts";
+import { SubmissionSlot, type PendingSubmission } from "../submissionSlot.ts";
 
 type SayingAction = Extract<GameAction, { type: "SayPhrase" }>;
 type SayingResult = {
@@ -44,8 +47,7 @@ type GuestInternals = {
   assignedPlayerId: number | null;
   authenticatedSession: unknown;
   pendingSayings: Map<string, PendingSaying>;
-  pendingResolve: ((result: SubmitResult) => void) | null;
-  pendingReject: ((error: Error) => void) | null;
+  submissions: SubmissionSlot;
   pendingSubmissionTimer: ReturnType<typeof setTimeout> | null;
   send: (message: unknown) => Promise<boolean>;
   submitSaying: (action: SayingAction) => Promise<SubmitResult>;
@@ -53,11 +55,11 @@ type GuestInternals = {
   parkPendingSubmission: (
     resolve: (result: SubmitResult) => void,
     reject: (error: Error) => void,
-  ) => void;
+  ) => PendingSubmission;
   settlePendingSubmission: (outcome: {
     kind: "resolve";
     result: SubmitResult;
-  }) => boolean;
+  }, requestId?: unknown) => boolean;
 };
 
 const EMPTY: SubmitResult = { events: [], log_entries: [] };
@@ -91,6 +93,7 @@ type HostGuestMessageInternals = {
   nativeBridge?: {
     submitAction?: (action: GameAction, player: number) => Promise<{ result: SubmitResult }>;
     submitInteraction?: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
+    takeSettledCommandRevision?: (player: number) => number | undefined;
   };
   wasm?: {
     submitInteraction?: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
@@ -119,8 +122,7 @@ function makeGuest(sendAccepted: boolean): GuestInternals {
   adapter.assignedPlayerId = 0;
   adapter.authenticatedSession = {};
   adapter.pendingSayings = new Map();
-  adapter.pendingResolve = null;
-  adapter.pendingReject = null;
+  adapter.submissions = new SubmissionSlot();
   adapter.pendingSubmissionTimer = null;
   adapter.send = vi.fn(async () => sendAccepted);
   return adapter;
@@ -206,7 +208,7 @@ describe("P2P saying reply lane", () => {
     // Stay Quiet parks an ordinary submission behind the saying.
     const ordinaryResolve = vi.fn();
     const ordinaryReject = vi.fn();
-    guest.parkPendingSubmission(ordinaryResolve, ordinaryReject);
+    const ordinary = guest.parkPendingSubmission(ordinaryResolve, ordinaryReject);
 
     guest.settleSaying({
       type: "saying_result",
@@ -219,7 +221,7 @@ describe("P2P saying reply lane", () => {
     expect(ordinaryResolve).not.toHaveBeenCalled();
     expect(ordinaryReject).not.toHaveBeenCalled();
 
-    guest.settlePendingSubmission({ kind: "resolve", result: EMPTY });
+    guest.settlePendingSubmission({ kind: "resolve", result: EMPTY }, ordinary.commandId);
     expect(ordinaryResolve).toHaveBeenCalledWith(EMPTY);
   });
 
@@ -241,8 +243,18 @@ describe("P2P saying reply lane", () => {
         ordinarySettled = true;
       },
     );
+    // The host echoes the parked command's request id on its own completion.
+    const sentAction = (await vi.waitFor(async () => {
+      const sent = (await conn.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return sent as { requestId?: number };
+    }));
+    const ordinaryRequestId = sentAction?.requestId;
 
-    // A saying's state_update broadcast arrives:
+    // A saying's state_update broadcast arrives (no echoed request id, so it
+    // cannot settle the parked ordinary command):
     await conn.simulateData({
       type: "state_update",
       saying: true,
@@ -270,13 +282,14 @@ describe("P2P saying reply lane", () => {
     });
     expect(ordinarySettled).toBe(false);
 
-    // Now its own state_update arrives (without saying):
+    // Now its own state_update arrives (without saying, echoing its request id):
     await conn.simulateData({
       type: "state_update",
       revision: 4,
       state: remoteState("quiet-state"),
       events: [{ marker: "quiet-applied" } as unknown as GameEvent],
       logEntries: [],
+      requestId: ordinaryRequestId,
     });
 
     await expect(ordinary).resolves.toEqual({
@@ -309,7 +322,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.guestSessions = new Map([[1, session]]);
     host.applyBrowserMutation = async (run) => ({ result: await run() });
-    host.nativeBridge = { submitAction };
+    host.nativeBridge = { submitAction, takeSettledCommandRevision: () => 2 };
     host.send = vi.fn((_session: unknown, msg: unknown) => {
       sentMessages.push(msg);
       return Promise.resolve(true);
@@ -336,6 +349,86 @@ describe("P2P saying reply lane", () => {
     ]);
   });
 
+  it("settles a guest saying from a real structured host refusal and preserves the retry", async () => {
+    const conn = new FakeDataConnection();
+    const guest = await authenticatedGuest(conn);
+    const submitSaying = (guest as unknown as {
+      submitSaying: (action: SayingAction) => Promise<SubmitResult>;
+    }).submitSaying.bind(guest);
+
+    const session = {} as unknown as PeerSession;
+    const rejection: ActionRejection = {
+      code: "action_not_allowed",
+      disposition: "unavailable",
+      message: "Payment already expired",
+      related_object_ids: [],
+    };
+    const host = Object.create(
+      P2PHostAdapter.prototype,
+    ) as unknown as HostGuestMessageInternals;
+    host.handlePendingTerminalReconnectFrame = () => false;
+    host.authenticatedGuestPlayerId = () => 1;
+    host.concedingSeats = new Set();
+    host.eliminatedSeats = new Set();
+    host.gameRunState = "running";
+    host.guestSessions = new Map([[1, session]]);
+    host.applyBrowserMutation = async (run) => ({ result: await run() });
+    // A REAL host refusal: the engine rejected the payment, so nothing applied.
+    host.nativeBridge = {
+      submitAction: vi.fn(async () => {
+        throw actionRejectionError(rejection);
+      }),
+      takeSettledCommandRevision: () => 2,
+    };
+    host.send = vi.fn(async (_session: unknown, msg: unknown) => {
+      await conn.simulateData(msg as P2PMessage);
+      return true;
+    });
+
+    const first = submitSaying(saying(1));
+    const refusedFrame = await vi.waitFor(async () => {
+      const sent = (await conn.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return sent as P2PMessage;
+    });
+    await host.handleGuestMessage(session, refusedFrame, Date.now());
+
+    // The structured rejection reaches the guest definitively: the saying is
+    // retired (no speculative deadline kept) and classified for the panel.
+    await expect(first).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_REJECTED,
+      message: "Payment already expired",
+    });
+    expect(
+      (guest as unknown as { pendingSayings: Map<string, unknown> }).pendingSayings.size,
+    ).toBe(0);
+
+    // The guest can retry the same saying on a healthy engine:
+    host.nativeBridge = {
+      submitAction: vi.fn(async () => ({ result: EMPTY })),
+      takeSettledCommandRevision: () => 2,
+    };
+    host.publishHostSnapshot = vi.fn(async () => true);
+    host.broadcastStateUpdate = vi.fn(async () => {});
+    host.runAiLoop = vi.fn(async () => {});
+    host.persistAuthoritativeState = vi.fn();
+
+    const second = submitSaying(saying(1));
+    const retriedFrame = await vi.waitFor(async () => {
+      const sent = (await conn.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent.length).toBeGreaterThan(1);
+      return sent[sent.length - 1] as P2PMessage;
+    });
+    await host.handleGuestMessage(session, retriedFrame, Date.now());
+
+    await expect(second).resolves.toEqual(EMPTY);
+    guest.dispose();
+  });
+
   it("restamps a guest's saying with the host's receipt clock", async () => {
     const sentMessages: unknown[] = [];
     const session = {} as unknown as PeerSession;
@@ -355,7 +448,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.guestSessions = new Map([[1, session]]);
     host.applyBrowserMutation = async (run) => ({ result: await run() });
-    host.nativeBridge = { submitAction };
+    host.nativeBridge = { submitAction, takeSettledCommandRevision: () => 2 };
     host.send = vi.fn((_session: unknown, msg: unknown) => {
       sentMessages.push(msg);
       return Promise.resolve(true);
@@ -422,6 +515,7 @@ describe("P2P saying reply lane", () => {
     nativeHost.guestSessions = new Map([[1, session]]);
     nativeHost.applyBrowserMutation = async (run) => ({ result: await run() });
     nativeHost.nativeBridge = {
+      takeSettledCommandRevision: () => 2,
       submitInteraction: vi.fn(async (sub, player, atMs) => {
         nativeSubmitted.push({ submission: sub, player, atMs });
         return EMPTY;
@@ -649,13 +743,22 @@ describe("P2P saying reply lane", () => {
     // Retry untimed payment through the restored session:
     const retried = guest.submitAction(untimedPayment, 1);
 
-    // Host receives the action and broadcasts state update:
+    // Host receives the action and broadcasts state update, echoing the
+    // retried command's request id on its completion:
+    const retriedRequestId = await vi.waitFor(async () => {
+      const sent = (await reconnectedConn.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent.length).toBeGreaterThan(0);
+      return (sent[sent.length - 1] as { requestId?: number }).requestId;
+    });
     await reconnectedConn.simulateData({
       type: "state_update",
       revision: 3,
       state: remoteState("paid"),
       events: [{ marker: "paid" } as unknown as GameEvent],
       logEntries: [],
+      requestId: retriedRequestId,
     });
 
     await expect(retried).resolves.toEqual({
@@ -684,7 +787,17 @@ describe("P2P saying reply lane", () => {
       scheduleSayPhraseExpiry: () => void;
       runAiLoop: () => Promise<void>;
       persistAuthoritativeState: () => void;
-      wasm: { submitAction: (action: GameAction, actor: number) => Promise<{ result: SubmitResult; events: GameEvent[]; generation: number }> };
+      terminalResult: null;
+      pendingBrowserTerminalTransition: null;
+      browserMutationGeneration: number;
+      browserPublishedViews: Map<number, unknown>;
+      settlementIngress: Map<number, unknown>;
+      settlementEchoes: Map<number, unknown>;
+      commitTerminalIfComplete: (snapshot: unknown, revision: number, reason?: string) => Promise<void>;
+      wasm: {
+        submitAction: (action: GameAction, actor: number) => Promise<{ result: SubmitResult; events: GameEvent[]; generation: number }>;
+        getSnapshot: () => Promise<unknown>;
+      };
     };
     host.disposed = false;
     host.ownsAuthority = () => true;
@@ -695,6 +808,13 @@ describe("P2P saying reply lane", () => {
     host.authoritativeRevision = 1;
     host.sayingRevisions = new Set();
     host.guestSessions = new Map([[1, guest]]);
+    host.terminalResult = null;
+    host.pendingBrowserTerminalTransition = null;
+    host.browserMutationGeneration = 0;
+    host.browserPublishedViews = new Map();
+    host.settlementIngress = new Map();
+    host.settlementEchoes = new Map();
+    host.commitTerminalIfComplete = vi.fn(async () => {});
     host.scheduleSayPhraseExpiry = vi.fn();
     host.runAiLoop = vi.fn(async () => {});
     host.persistAuthoritativeState = vi.fn();
@@ -705,6 +825,7 @@ describe("P2P saying reply lane", () => {
         events: [],
         generation: 1,
       })),
+      getSnapshot: vi.fn(async () => ({ snapshot: { state: remoteState("saying-state") } })),
     };
 
     const sentWireMessages: unknown[] = [];
@@ -855,6 +976,8 @@ describe("P2P saying reply lane", () => {
         terminalReason?: string,
       ) => Promise<void>;
       send: (session: unknown, msg: unknown) => Promise<boolean>;
+      settlementEchoes: Map<number, unknown>;
+      settlementIngress: Map<number, unknown>;
       emit: () => void;
     };
     host.disposed = false;
@@ -866,6 +989,8 @@ describe("P2P saying reply lane", () => {
     host.concedingSeats = new Set();
     host.nativeInitialSetupPending = false;
     host.nativeWithheldSeats = new Map();
+    host.settlementEchoes = new Map();
+    host.settlementIngress = new Map();
     host.playerNamesForSeats = () => ({ 0: "Host", 1: "Guest" });
     host.playerTokens = new Map([[1, "guest-token"]]);
     host.recordNativeSeatOutcome = vi.fn();
@@ -914,6 +1039,7 @@ describe("P2P saying reply lane", () => {
       async () => {},
       async () => {},
       () => undefined,
+      () => {},
     );
     const bridgeInternals = bridge as unknown as { attachClient: (client: unknown) => Promise<unknown> };
     await bridgeInternals.attachClient(hostSeat);
@@ -999,7 +1125,19 @@ describe("P2P saying reply lane", () => {
     // Crucially: guest's ordinary parked submission was NOT settled by either frame!
     expect(ordinarySettled).toBe(false);
 
-    // When guest's own ordinary completion arrives without saying, it settles:
+    // When guest's own ordinary completion arrives without saying, it settles.
+    // The host claimed the guest command's settlement echo when its own action
+    // handling settled the command, so revision 4's publication carries the
+    // echoed request id; the earlier saying publications (revisions 2 and 3)
+    // precede the echo and stay id-less.
+    const guestCommandId = await vi.waitFor(async () => {
+      const sent = (await conn.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
+    host.settlementEchoes.set(1, { pid: 1, requestId: guestCommandId, session, revision: 4 });
     hostSeat.emit({
       type: "stateChanged",
       saying: false,
@@ -1173,13 +1311,22 @@ describe("P2P saying reply lane", () => {
     expect(hostBroadcasts[1].saying).toBe(true);
     expect(ordinarySettled).toBe(false);
 
-    // Now deliver ordinary reply without saying — it settles:
+    // Now deliver ordinary reply without saying — echoing the parked command's
+    // request id, it settles:
+    const ordinaryRequestId = await vi.waitFor(async () => {
+      const sent = (await conn.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
     await conn.simulateData({
       type: "state_update",
       revision: 10,
       state: remoteState("guest-action-settled"),
       events: [{ marker: "guest-resolved" } as unknown as GameEvent],
       logEntries: [],
+      requestId: ordinaryRequestId,
       ...EMPTY_LEGAL_ACTIONS,
     } as unknown as P2PMessage);
 
@@ -1240,6 +1387,8 @@ describe("P2P saying reply lane", () => {
       runAiLoop: (saying?: boolean) => Promise<void>;
       persistAuthoritativeState: () => void;
       send: (s: unknown, m: unknown) => Promise<boolean>;
+      settlementIngress: Map<number, unknown>;
+      settlementEchoes: Map<number, unknown>;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1248,6 +1397,8 @@ describe("P2P saying reply lane", () => {
     host.concedingSeats = new Set();
     host.eliminatedSeats = new Set();
     host.gameRunState = "running";
+    host.settlementIngress = new Map();
+    host.settlementEchoes = new Map();
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
@@ -1306,6 +1457,13 @@ describe("P2P saying reply lane", () => {
       response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
     };
     const guest1Promise = guest1.submitInteraction(submission, 1);
+    const guest1RequestId = await vi.waitFor(async () => {
+      const sent = (await conn1.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "interaction",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
 
     await P2PHostAdapter.prototype["handleGuestMessage"].call(
       host,
@@ -1314,6 +1472,7 @@ describe("P2P saying reply lane", () => {
         type: "interaction",
         senderPlayerId: 1,
         submission,
+        requestId: guest1RequestId,
       },
       1_730_000_000_100,
     );
@@ -1329,13 +1488,22 @@ describe("P2P saying reply lane", () => {
     // Guest 2's parked command remains parked!
     expect(guest2Settled).toBe(false);
 
-    // Deliver ordinary state update to Guest 2:
+    // Deliver ordinary state update to Guest 2, echoing its parked command's
+    // request id so only this frame settles it:
+    const guest2RequestId = await vi.waitFor(async () => {
+      const sent = (await conn2.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
     await conn2.simulateData({
       type: "state_update",
       revision: 10,
       state: remoteState("settled"),
       events: [{ marker: "pref-saved" } as unknown as GameEvent],
       logEntries: [],
+      requestId: guest2RequestId,
       ...EMPTY_LEGAL_ACTIONS,
     });
     await expect(guest2Promise).resolves.toEqual({
@@ -1394,6 +1562,7 @@ describe("P2P saying reply lane", () => {
       guestSessions: Map<number, unknown>;
       nativeBridge: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
+        takeSettledCommandRevision: (player: number) => number | undefined;
       };
       applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
@@ -1401,6 +1570,8 @@ describe("P2P saying reply lane", () => {
       runAiLoop: (saying?: boolean) => Promise<void>;
       persistAuthoritativeState: () => void;
       send: (s: unknown, m: unknown) => Promise<boolean>;
+      settlementIngress: Map<number, unknown>;
+      settlementEchoes: Map<number, unknown>;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1409,6 +1580,8 @@ describe("P2P saying reply lane", () => {
     host.concedingSeats = new Set();
     host.eliminatedSeats = new Set();
     host.gameRunState = "running";
+    host.settlementIngress = new Map();
+    host.settlementEchoes = new Map();
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
@@ -1455,6 +1628,7 @@ describe("P2P saying reply lane", () => {
     });
 
     host.nativeBridge = {
+      takeSettledCommandRevision: () => 2,
       submitInteraction: vi.fn(async (_sub, _player, _atMs) => ({
         events: [{ type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent],
         log_entries: [],
@@ -1467,6 +1641,13 @@ describe("P2P saying reply lane", () => {
       response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
     };
     const guest1Promise = guest1.submitInteraction(submission, 1);
+    const guest1RequestId = await vi.waitFor(async () => {
+      const sent = (await conn1.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "interaction",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
 
     await P2PHostAdapter.prototype["handleGuestMessage"].call(
       host,
@@ -1475,6 +1656,7 @@ describe("P2P saying reply lane", () => {
         type: "interaction",
         senderPlayerId: 1,
         submission,
+        requestId: guest1RequestId,
       },
       1_730_000_000_200,
     );
@@ -1490,13 +1672,22 @@ describe("P2P saying reply lane", () => {
     // Guest 2's parked command remains parked:
     expect(guest2Settled).toBe(false);
 
-    // Deliver ordinary state update to guest 2:
+    // Deliver ordinary state update to guest 2, echoing its parked command's
+    // request id so only this frame settles it:
+    const guest2RequestId = await vi.waitFor(async () => {
+      const sent = (await conn2.getSentMessages()).find(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sent).toBeDefined();
+      return (sent as { requestId?: number }).requestId;
+    });
     await conn2.simulateData({
       type: "state_update",
       revision: 10,
       state: remoteState("native-settled"),
       events: [{ marker: "native-pref-saved" } as unknown as GameEvent],
       logEntries: [],
+      requestId: guest2RequestId,
       ...EMPTY_LEGAL_ACTIONS,
     });
     await expect(guest2Promise).resolves.toEqual({
@@ -1509,4 +1700,204 @@ describe("P2P saying reply lane", () => {
     guest2.dispose();
   });
 
+  describe("host saying lapse across pauses (browser path)", () => {
+    /** A browser host whose lapse and publication machinery is production code. */
+    function makeExpiryHost() {
+      const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+        disposed: boolean;
+        ownsAuthority: () => boolean;
+        gameRunState: "running" | "paused-disconnect" | "paused-manual" | "terminal";
+        sayExpiryGeneration: number;
+        sayExpiryTimerGeneration: number;
+        sayExpiryPayment: number | null;
+        sayExpiryDeadline: number | null;
+        sayExpiryTimer: ReturnType<typeof setTimeout> | null;
+        sayExpiryReadPending: boolean;
+        sayExpiryReadPromise: Promise<SayPhraseExpiryTarget | null> | null;
+        authoritativeRevision: number;
+        sayingRevisions: Set<number>;
+        guestSessions: Map<number, unknown>;
+        disconnectedSeats: Map<number, unknown>;
+        concedingSeats: Set<number>;
+        terminalResult: null;
+        pendingHostTerminalEmit: null;
+        unpublishedHostTransitions: unknown[];
+        aiFollowUpOwedAfterPublication: boolean;
+        aiFollowUpSaying: boolean;
+        hostPublicationTimer: ReturnType<typeof setInterval> | null;
+        listeners: Set<unknown>;
+        wasm: {
+          getState: () => Promise<GameState>;
+          submitAction: (action: GameAction, actor: number) => Promise<SubmitResult>;
+        };
+        applyBrowserMutation: <T>(run: () => Promise<T>) => Promise<T>;
+        publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
+        broadcastStateUpdate: (
+          transition: unknown,
+          terminalReason?: string,
+          saying?: boolean,
+        ) => Promise<void>;
+        runAiLoop: (saying?: boolean) => Promise<void>;
+        persistAuthoritativeState: () => void;
+        scheduleSayPhraseExpiry: () => void;
+        settleOwedHostPublication: () => Promise<boolean>;
+        expireSayPhrase: (paymentId: number, timerGen?: number) => Promise<void>;
+      };
+      host.disposed = false;
+      host.ownsAuthority = () => true;
+      host.gameRunState = "running";
+      host.sayExpiryGeneration = 0;
+      host.sayExpiryTimerGeneration = 0;
+      host.sayExpiryPayment = null;
+      host.sayExpiryDeadline = null;
+      host.sayExpiryTimer = null;
+      host.sayExpiryReadPending = false;
+      host.sayExpiryReadPromise = null;
+      host.authoritativeRevision = 1;
+      host.sayingRevisions = new Set();
+      host.guestSessions = new Map();
+      host.disconnectedSeats = new Map();
+      host.concedingSeats = new Set();
+      host.terminalResult = null;
+      host.pendingHostTerminalEmit = null;
+      host.unpublishedHostTransitions = [];
+      host.aiFollowUpOwedAfterPublication = false;
+      host.aiFollowUpSaying = false;
+      host.hostPublicationTimer = null;
+      host.listeners = new Set();
+      return host;
+    }
+
+    function overduePaymentState(): GameState {
+      return {
+        ...remoteState("overdue-payment"),
+        say_payment: { id: 7, deadline_ms: Date.now() - 1000 },
+        waiting_for: { type: "UnlessPayment", data: { player: 0 } },
+        derived: { unique_authorized_submitter: 0 },
+      } as unknown as GameState;
+    }
+
+    it("defers an overdue lapse during a manual pause and restores it with its AI follow-up after resume", async () => {
+      const host = makeExpiryHost();
+      host.wasm = {
+        getState: vi.fn(async () => overduePaymentState()),
+        submitAction: vi.fn(async () => EMPTY),
+      };
+      host.applyBrowserMutation = (run) => run();
+      const broadcasts: Array<{ saying?: boolean }> = [];
+      host.publishHostSnapshot = vi.fn(async () => true);
+      host.broadcastStateUpdate = vi.fn(
+        async (_transition, _terminalReason, saying) => {
+          broadcasts.push({ saying });
+        },
+      );
+      host.runAiLoop = vi.fn(async () => {});
+      host.persistAuthoritativeState = vi.fn();
+      host.scheduleSayPhraseExpiry = vi.fn();
+
+      // The manual pause owns the table: the overdue payment is not lapsed and
+      // not even read; the lapse retries after resume instead.
+      host.gameRunState = "paused-manual";
+      await host.expireSayPhrase(7, host.sayExpiryTimerGeneration);
+      expect(host.wasm.getState).not.toHaveBeenCalled();
+      expect(host.wasm.submitAction).not.toHaveBeenCalled();
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+
+      // Resume restores the overdue lapse: the payment lapses and the AI
+      // continuation runs immediately (the table is running again).
+      host.gameRunState = "running";
+      await host.expireSayPhrase(7, host.sayExpiryTimerGeneration);
+      expect(host.wasm.submitAction).toHaveBeenCalledTimes(1);
+      expect(host.wasm.submitAction).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "SayPhrase", data: expect.objectContaining({ payment: 7 }) }),
+        0,
+      );
+      expect(broadcasts).toEqual([{ saying: true }]);
+      expect(host.runAiLoop).toHaveBeenCalledWith(true);
+    });
+
+    it("keeps the lapse's AI follow-up owed across a disconnect pause and settles it with the saying marker on resume", async () => {
+      const host = makeExpiryHost();
+      host.wasm = {
+        getState: vi.fn(async () => overduePaymentState()),
+        submitAction: vi.fn(async () => EMPTY),
+      };
+      host.applyBrowserMutation = (run) => run();
+      const broadcasts: Array<{ saying?: boolean }> = [];
+      host.publishHostSnapshot = vi.fn(async () => true);
+      host.broadcastStateUpdate = vi.fn(
+        async (_transition, _terminalReason, saying) => {
+          broadcasts.push({ saying });
+        },
+      );
+      host.runAiLoop = vi.fn(async () => {});
+      host.persistAuthoritativeState = vi.fn();
+      host.scheduleSayPhraseExpiry = vi.fn();
+
+      // A disconnect pause does NOT defer the lapse (the payer's clock keeps
+      // running while away), but the table is not driven from the lapse
+      // either: the AI continuation is owed.
+      host.gameRunState = "paused-disconnect";
+      await host.expireSayPhrase(7, host.sayExpiryTimerGeneration);
+      expect(host.wasm.submitAction).toHaveBeenCalledTimes(1);
+      expect(broadcasts).toEqual([{ saying: true }]);
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(true);
+      expect(host.aiFollowUpSaying).toBe(true);
+
+      // Resume settles the owed follow-up as a saying.
+      host.gameRunState = "running";
+      await host.settleOwedHostPublication();
+      expect(host.runAiLoop).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).toHaveBeenCalledWith(true);
+      expect(host.persistAuthoritativeState).toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(false);
+      expect(host.aiFollowUpSaying).toBe(false);
+    });
+
+    it("defers the lapse when a manual pause starts while the expiry read is parked, leaving an unrelated guest command waiting", async () => {
+      const conn = new FakeDataConnection();
+      const guest = await authenticatedGuest(conn);
+      const host = makeExpiryHost();
+      let releaseRead: (state: GameState) => void = () => {};
+      host.wasm = {
+        getState: vi.fn(
+          () =>
+            new Promise<GameState>((resolve) => {
+              releaseRead = resolve;
+            }),
+        ),
+        submitAction: vi.fn(async () => EMPTY),
+      };
+      host.applyBrowserMutation = (run) => run();
+      host.publishHostSnapshot = vi.fn(async () => true);
+      host.broadcastStateUpdate = vi.fn(async () => {});
+      host.runAiLoop = vi.fn(async () => {});
+      host.persistAuthoritativeState = vi.fn();
+      host.scheduleSayPhraseExpiry = vi.fn();
+
+      // A guest's ordinary command is parked when the expiry fires:
+      const ordinary = guest.submitAction(
+        { type: "ChooseUnlessCostBranch", data: { choice: { type: "Decline" } } },
+        1,
+      );
+      let ordinarySettled = false;
+      void ordinary.then(
+        () => { ordinarySettled = true; },
+        () => { ordinarySettled = true; },
+      );
+
+      // The expiry read is parked; a manual pause starts while it is in
+      // flight. The lapse must defer, not submit.
+      const expiry = host.expireSayPhrase(7, host.sayExpiryTimerGeneration);
+      host.gameRunState = "paused-manual";
+      releaseRead(overduePaymentState());
+      await expiry;
+
+      expect(host.wasm.submitAction).not.toHaveBeenCalled();
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(ordinarySettled).toBe(false);
+      guest.dispose();
+    });
+  });
 });

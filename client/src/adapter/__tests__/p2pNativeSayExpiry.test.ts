@@ -98,6 +98,8 @@ type HostInternals = {
   nativeInitialSetupPending: boolean;
   nativeWithheldSeats: Map<number, unknown>;
   nativeDeliveredViews: Map<number, unknown>;
+  settlementIngress: Map<number, unknown>;
+  settlementEchoes: Map<number, unknown>;
   playerTokens: Map<number, string>;
   playerNamesForSeats: () => Record<number, string>;
   commitTerminalIfComplete: () => Promise<void>;
@@ -136,6 +138,8 @@ function makeHost(): HostInternals {
   host.nativeInitialSetupPending = false;
   host.nativeWithheldSeats = new Map();
   host.nativeDeliveredViews = new Map();
+  host.settlementIngress = new Map();
+  host.settlementEchoes = new Map();
   host.playerTokens = new Map();
   host.playerNamesForSeats = () => ({});
   host.commitTerminalIfComplete = vi.fn(async () => {});
@@ -157,6 +161,7 @@ async function makeBridge(host: HostInternals, seats: FakeSeatClient[]): Promise
     async () => {},
     async () => {},
     () => undefined,
+    () => {},
   );
   const internals = bridge as unknown as BridgeInternals;
   for (const seat of seats) await internals.attachClient(seat);
@@ -621,13 +626,22 @@ describe("native P2P spoken-payment expiry", () => {
     );
     expect(ordinarySettled).toBe(false);
 
-    // The ordinary command settles on its own reply
+    // The ordinary command settles on its own reply, echoing its request id
+    // (the saying revisions before it carry none and stay inert):
+    const ordinaryRequestId = await vi.waitFor(async () => {
+      const sentFrames = (await conn.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "action",
+      );
+      expect(sentFrames.length).toBeGreaterThan(0);
+      return (sentFrames[sentFrames.length - 1] as { requestId?: number }).requestId;
+    });
     await conn.simulateData({
       type: "state_update",
       revision: 5,
       state: viewState("guest", 1),
       events: [],
       logEntries: [],
+      requestId: ordinaryRequestId,
       ...EMPTY_LEGAL_ACTIONS,
     } as unknown as P2PMessage);
 
