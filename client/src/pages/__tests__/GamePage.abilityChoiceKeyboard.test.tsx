@@ -616,6 +616,19 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     );
   });
 
+  it("returns focus to the game page's fallback when nothing opened the chooser", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    const fallback = document.querySelector<HTMLElement>("[data-focus-fallback]");
+    expect(fallback, "GamePage must mark its focus fallback").not.toBeNull();
+    await waitFor(() => expect(fallback).toHaveFocus());
+  });
+
   it("cancels the chooser on Escape", async () => {
     seedChooser();
     render(gamePageElement());

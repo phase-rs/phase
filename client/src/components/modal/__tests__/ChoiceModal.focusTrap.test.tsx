@@ -255,6 +255,8 @@ describe("DialogHost resets peek for a new chooser prompt", () => {
       within(screen.getByRole("dialog")).getByRole("button", { name: "Move dialog out of the way" }),
     );
     expect(screen.getByRole("button", { name: "Restore dialog" })).toBeInTheDocument();
+    // The keyboard hook reads the host's peek through this store flag.
+    expect(useUiStore.getState().abilityChoicePeeked).toBe(true);
 
     // Same permanent again: the store still holds a chooser, but it is a new one.
     act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 1, actions }));
@@ -263,5 +265,6 @@ describe("DialogHost resets peek for a new chooser prompt", () => {
       expect(screen.queryByRole("button", { name: "Restore dialog" })).not.toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: OPTION_ONE }).closest("[inert]")).toBeNull();
+    expect(useUiStore.getState().abilityChoicePeeked).toBe(false);
   });
 });

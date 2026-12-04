@@ -304,6 +304,8 @@ export function useKeyboardShortcuts({
       // renders beside the dialog, not inside it) must stay keyboard-activatable.
       const target = e.target instanceof Element ? e.target : null;
       const inChooser = target !== null && target.closest("[data-trapped-dialog]") !== null;
+      // Any other dialog (Concede, Takeback, ...) keeps its own Enter/Space.
+      const inDialog = target !== null && target.closest("dialog, [role=dialog]") !== null;
       const ownsActivationKeys = target !== null && (
         target.closest("[data-peek-restore]") !== null
         || target.matches("input, textarea, select")
@@ -318,7 +320,7 @@ export function useKeyboardShortcuts({
           // chooser the repeat must still reach its own row handler.
           e.preventDefault();
           if (!(choosing && inChooser)) e.stopPropagation();
-        } else if (choosing && (e.repeat || !inChooser)) {
+        } else if (choosing && (e.repeat || !inDialog)) {
           e.preventDefault();
         }
         if (choosing) suppressedKeys.add(key);

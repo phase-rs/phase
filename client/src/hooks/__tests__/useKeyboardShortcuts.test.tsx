@@ -300,6 +300,15 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
     expect(keydownOn(restoreTab, " ")).toBe(true);
   });
 
+  it("leaves Enter and Space to another dialog's controls over the visible chooser", () => {
+    mountOutsideControls();
+    const other = document.body.appendChild(document.createElement("div"));
+    other.setAttribute("role", "dialog");
+    const button = other.appendChild(document.createElement("button"));
+    expect(keydownOn(button, "Enter")).toBe(true);
+    expect(keydownOn(button, " ")).toBe(true);
+  });
+
   it("leaves Enter and Space to a text field outside the chooser", () => {
     const { search } = mountOutsideControls();
     expect(keydownOn(search, " ")).toBe(true);
