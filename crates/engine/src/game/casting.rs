@@ -25172,13 +25172,7 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
-        let payable = casting_costs::payable_printed_choices(
-            state,
-            player,
-            &pending,
-            costs,
-            DefilerCredit::Offerable,
-        );
+        let payable = casting_costs::offerable_printed_choices(state, player, &pending, costs);
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
         // granted one keeps the cast on offer when some branch can be paid

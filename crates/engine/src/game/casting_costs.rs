@@ -39,7 +39,7 @@ use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode, Stat
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::announcement_triggers::stage_with_pending_owner;
-use super::casting::{emit_targeting_events, sacrifice_cost_bounds};
+use super::casting::{emit_targeting_events, sacrifice_cost_bounds, DefilerCredit};
 use super::engine::EngineError;
 use super::mana_abilities;
 use super::mana_payment;
@@ -523,7 +523,7 @@ pub(crate) fn additional_cost_declaration_is_offerable(
     pending: &PendingCast,
     cost: AbilityCost,
 ) -> Result<bool, EngineError> {
-    declaration_offerable_reserving(state, player, pending, cost, 0, false)
+    declaration_offerable_reserving(state, player, pending, cost, 0, None)
 }
 
 /// [`additional_cost_declaration_is_offerable`] with `reserved_life` more life
@@ -536,7 +536,7 @@ fn declaration_offerable_reserving(
     pending: &PendingCast,
     cost: AbilityCost,
     reserved_life: u32,
-    printed_choice: bool,
+    printed_choice: Option<DefilerCredit>,
 ) -> Result<bool, EngineError> {
     // CR 601.2h: "Unpayable costs can't be paid." A cost the parser could not
     // read has no payment procedure at all, so it can never be declared — a
@@ -575,7 +575,7 @@ fn declaration_offerable_with_payment_root(
     pending: &PendingCast,
     cost: AbilityCost,
     reserved_life: u32,
-    printed_choice: bool,
+    printed_choice: Option<DefilerCredit>,
 ) -> Result<bool, EngineError> {
     // CR 601.2a + CR 609.4b + CR 611.2f: the cast is priced under the terms of
     // the graveyard grant it is announced under (Whispersteel Dagger's
@@ -650,7 +650,7 @@ fn declaration_offerable_with_payment_root(
         + split.residual.as_ref().map_or(0, |residual| {
             cost_life_payment(state, player, pending.object_id, residual)
         });
-    if printed_choice
+    if printed_choice.is_some()
         && life > 0
         && !super::life_costs::can_pay_life_cast_or_activation_cost(state, player, life)
     {
@@ -693,7 +693,7 @@ fn declaration_offerable_with_payment_root(
     };
     // CR 601.2g-h: reserve the printed method's battlefield costs through mana production.
     let mut battlefield = Vec::new();
-    if let Some(residual) = split.residual.as_ref().filter(|_| printed_choice) {
+    if let Some(residual) = split.residual.as_ref().filter(|_| printed_choice.is_some()) {
         let legs = match residual {
             AbilityCost::Composite { costs } => costs.as_slice(),
             leaf => std::slice::from_ref(leaf),
@@ -1011,11 +1011,12 @@ fn pending_requires_alternative(
         })
 }
 
-/// The alternatives still payable after declarations, under the cast's own permission.
+/// The alternatives payable under this cast's permission and reduction terms.
 fn pending_alternatives(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
+    credit: DefilerCredit,
 ) -> Vec<PayableSpellAlternativeCost> {
     let terms_state = super::casting::library_cast_payment_terms_state(
         state,
@@ -1028,7 +1029,10 @@ fn pending_alternatives(
         pending.casting_variant,
         pending.cast_timing_permission,
         pending.casting_permission_index,
-        AltCostTerms::settled(&pending.accepted_cost_reductions),
+        AltCostTerms {
+            defiler: credit,
+            accepted: &pending.accepted_cost_reductions,
+        },
     )
 }
 
@@ -1040,7 +1044,8 @@ fn choose_required_alternative(
     mut pending: PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let mut alternatives = pending_alternatives(state, player, &pending).into_iter();
+    let mut alternatives =
+        pending_alternatives(state, player, &pending, DefilerCredit::Settled).into_iter();
     let Some(first) = alternatives.next() else {
         return Err(EngineError::SpellCastReversed {
             player,
@@ -1076,7 +1081,8 @@ fn next_offered_alternative_cost(
     pending: &PendingCast,
     declined: Option<(&AbilityCost, Option<ObjectId>)>,
 ) -> Option<PayableSpellAlternativeCost> {
-    let mut offered = pending_alternatives(state, player, pending).into_iter();
+    let mut offered =
+        pending_alternatives(state, player, pending, DefilerCredit::Settled).into_iter();
     match declined {
         None => offered.next(),
         Some((cost, source)) => offered
@@ -1233,7 +1239,7 @@ pub(crate) fn handle_decide_additional_cost(
         })?;
     ensure_supported_pending_choice(state, &pending)?;
     if answers_alternative_cost && pending_requires_alternative(state, player, &pending) {
-        let selected = pending_alternatives(state, player, &pending)
+        let selected = pending_alternatives(state, player, &pending, DefilerCredit::Settled)
             .into_iter()
             .nth(index)
             .filter(|alt| option == OptionalCostOption::Pay(alt.cost.clone()))
@@ -3260,7 +3266,7 @@ fn replicate_tap_choices(
                 cost: ManaCost::NoCost,
             },
             0,
-            false,
+            None,
         );
         scratch
             .pending_cast
@@ -13590,6 +13596,20 @@ fn continue_cost_declarations(
             exit_pays,
         ],
     );
+    if let Some(AdditionalCost::Choice(branches)) = &pending.additional_cost_flow {
+        let offered_alternative = pending.alternative_cost_election
+            == crate::types::game_state::SpellAlternativeCostElection::Offered;
+        // CR 118.3 + CR 601.2b: before an earlier cost decision, at least one
+        // complete declaration must be payable. Keep all printed methods on the
+        // pending cast until the player has made that decision.
+        if (defiler.is_some() || offered_alternative)
+            && !pending_printed_choice_admissible(state, player, &pending, branches)?
+        {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot pay any alternative additional cost".into(),
+            ));
+        }
+    }
     let exit = match defiler {
         Some(defiler) => match encode_declaration_exit(&mut pending, exit) {
             Ok(()) => {
@@ -13774,44 +13794,92 @@ fn ensure_supported_pending_choice(
     Ok(())
 }
 
-pub(super) fn payable_printed_choices(
+pub(super) fn offerable_printed_choices(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
     branches: &[AbilityCost],
+) -> Result<Vec<AbilityCost>, EngineError> {
+    let mut other = combined_imposed_additional_cast_cost(
+        state,
+        player,
+        pending.object_id,
+        &pending.ability,
+        pending.casting_variant,
+        pending.casting_permission_index,
+    );
+    if let Some(residual) = cast_variant_cost_residual(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+        pending.alternative_cost_keyword.as_ref(),
+    )? {
+        other = Some(merge_required_cost(residual, other));
+    }
+    payable_printed_choices(
+        state,
+        player,
+        pending,
+        branches,
+        other.as_ref(),
+        super::casting::DefilerCredit::Offerable,
+    )
+}
+
+fn payable_printed_choices(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    branches: &[AbilityCost],
+    other: Option<&AbilityCost>,
     credit: super::casting::DefilerCredit,
 ) -> Result<Vec<AbilityCost>, EngineError> {
     ensure_supported_choice(branches)?;
-    let other = if credit == super::casting::DefilerCredit::Offerable {
-        let other = combined_imposed_additional_cast_cost(
-            state,
-            player,
-            pending.object_id,
-            &pending.ability,
-            pending.casting_variant,
-            pending.casting_permission_index,
-        );
-        if let Some(residual) = cast_variant_cost_residual(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant,
-            pending.alternative_cost_keyword.as_ref(),
-        )? {
-            Some(merge_required_cost(residual, other))
-        } else {
-            other
-        }
-    } else {
-        pending.deferred_required_additional_cost.clone()
-    };
     let mut payable = Vec::new();
     for branch in branches {
-        if printed_method_payable(state, player, pending, branch, other.as_ref(), credit)? {
+        if printed_method_payable(state, player, pending, branch, other, credit)? {
             payable.push(branch.clone());
         }
     }
     Ok(payable)
+}
+
+fn pending_printed_choice_admissible(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    branches: &[AbilityCost],
+) -> Result<bool, EngineError> {
+    use crate::types::game_state::SpellAlternativeCostElection;
+    let payable = |priced: &PendingCast| {
+        payable_printed_choices(
+            state,
+            player,
+            priced,
+            branches,
+            pending.deferred_required_additional_cost.as_ref(),
+            DefilerCredit::Offerable,
+        )
+        .map(|choices| !choices.is_empty())
+    };
+    let offered = pending.alternative_cost_election == SpellAlternativeCostElection::Offered;
+    if (!offered || !pending_requires_alternative(state, player, pending)) && payable(pending)? {
+        return Ok(true);
+    }
+    if offered {
+        for alternative in pending_alternatives(state, player, pending, DefilerCredit::Offerable) {
+            let Some(priced) =
+                pending_priced_with_mana_alternative(state, pending, &alternative.cost)?
+            else {
+                continue;
+            };
+            if payable(&priced)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn printed_method_payable(
@@ -13838,6 +13906,7 @@ fn offer_printed_choice(
         player,
         &pending,
         branches,
+        pending.deferred_required_additional_cost.as_ref(),
         super::casting::DefilerCredit::Settled,
     )?;
     match choices.as_slice() {
@@ -13883,14 +13952,7 @@ pub(super) fn choice_branch_offerable_under_alternative(
     let Some(priced) = pending_priced_with_mana_alternative(state, pending, alternative)? else {
         return Ok(false);
     };
-    Ok(!payable_printed_choices(
-        state,
-        player,
-        &priced,
-        branches,
-        super::casting::DefilerCredit::Offerable,
-    )?
-    .is_empty())
+    Ok(!offerable_printed_choices(state, player, &priced, branches)?.is_empty())
 }
 
 /// CR 118.9d: `pending` with `alternative`, a mana-only alternative cost, as
@@ -14025,7 +14087,7 @@ fn declaration_offerable_with_terms(
         pending,
         required.clone(),
         residual_life,
-        printed_choice.is_some(),
+        printed_choice,
     )? {
         return Ok(true);
     }
@@ -14058,7 +14120,7 @@ fn declaration_offerable_with_terms(
         &credited,
         required.clone(),
         residual_life + defiler.life_cost,
-        printed_choice.is_some(),
+        printed_choice,
     )
 }
 

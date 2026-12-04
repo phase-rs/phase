@@ -4536,6 +4536,50 @@ mod printed_additional_cost {
     }
 
     #[test]
+    fn morkrut_requires_a_complete_payment_before_offering_the_defiler() {
+        for colorless in [0, 4] {
+            let mut s = board();
+            let spell = morkrut(&mut s);
+            let defiler = add_defiler_of_flesh(&mut s);
+            s.with_mana_pool(P0, mana(&[(ManaType::Colorless, colorless)]));
+            let mut r = s.build();
+
+            assert_eq!(offered(&r, spell), colorless == 4);
+            let action = cast_action(&r, spell);
+            if colorless == 0 {
+                assert!(r.act(action).is_err());
+                assert!(
+                    matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+                );
+                assert!(r.state().stack.is_empty());
+                assert_eq!(zone(&r, spell), Zone::Hand);
+                assert_eq!(zone(&r, defiler), Zone::Battlefield);
+                assert_eq!((life(&r), pool(&r)), (20, 0));
+            } else {
+                r.act(action).unwrap();
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::DefilerPayment { life_cost: 2, .. }
+                ));
+                let trail = drive(
+                    &mut r,
+                    GameAction::DecideOptionalCost { index: 0 },
+                    &Answers {
+                        picks: vec![defiler],
+                        ..Answers::default()
+                    },
+                );
+                assert_cast_completes(&r, spell, &trail);
+                assert_eq!(trail.count("OptionalCostChoice"), 0);
+                assert_eq!(zone(&r, defiler), Zone::Graveyard);
+                assert_eq!((life(&r), pool(&r)), (18, 0));
+                finish(&mut r);
+                assert_eq!(zone(&r, spell), Zone::Battlefield);
+            }
+        }
+    }
+
+    #[test]
     fn declined_defiler_leaves_only_the_sacrifice_method() {
         let (mut runner, spell, bear) = morkrut_with_defiler();
         let trail = cast(
