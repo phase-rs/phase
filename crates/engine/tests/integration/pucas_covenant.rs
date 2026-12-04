@@ -219,3 +219,98 @@ fn covenant_declining_leaves_the_action_available_but_accepting_spends_it() {
     assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&bottom].zone, Zone::Graveyard);
 }
+
+const STRIONIC_RESONATOR: &str = "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words \"when,\" \"whenever,\" or \"at.\")";
+
+const STONECOIL_SERPENT: &str =
+    "Reach, trample, protection from multicolored\nThis creature enters with X +1/+1 counters on it.";
+
+/// CR 707.10c + CR 603.10a: a copy of the trigger checks its new targets
+/// against the counters of the creature whose death it copies, read from the
+/// copied stack entry's own event, not the ambient one.
+#[test]
+fn copied_covenant_trigger_retargets_against_its_own_death() {
+    let mut scenario = scenario(&[
+        ManaType::Black,
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let resonator = scenario
+        .add_artifact_from_oracle(P0, "Strionic Resonator", STRIONIC_RESONATOR)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
+        .id();
+    let serpent = scenario
+        .add_creature_from_oracle(P0, "Stonecoil Serpent", 0, 0, STONECOIL_SERPENT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{X}"))
+        .id();
+    scenario.with_counter(serpent, CounterType::Plus1Plus1, 2);
+    let lions = graveyard_card(&mut scenario, "Savannah Lions", "{W}");
+    let bears = graveyard_card(&mut scenario, "Grizzly Bears", "{1}{G}");
+    let courser = graveyard_card(&mut scenario, "Centaur Courser", "{2}{G}");
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+        .id();
+
+    let mut runner = scenario.build();
+    runner.cast(murder).target_object(serpent).commit();
+    let pool = target_pool(&mut runner);
+    assert_eq!(pool.len(), 2, "{pool:?}");
+    assert!(pool.contains(&TargetRef::Object(lions)));
+    assert!(pool.contains(&TargetRef::Object(bears)));
+    assert!(!pool.contains(&TargetRef::Object(courser)));
+    assert!(!pool.contains(&TargetRef::Object(serpent)));
+    choose_target(&mut runner, lions);
+    assert_eq!(runner.state().stack.len(), 1);
+    let trigger = runner.state().stack[0].id;
+
+    runner
+        .activate(resonator, 0)
+        .target_object(trigger)
+        .resolve();
+    for _ in 0..16 {
+        match &runner.state().waiting_for {
+            WaitingFor::CopyRetarget { .. } => break,
+            WaitingFor::Priority { .. } if runner.state().stack.len() > 1 => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            other => panic!("expected the copy's retarget prompt, got {other:?}"),
+        }
+    }
+    let WaitingFor::CopyRetarget {
+        player,
+        target_slots,
+        current_slot,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the copy's retarget prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let slot = &target_slots[*current_slot];
+    assert_eq!(slot.current, Some(TargetRef::Object(lions)));
+    assert!(
+        slot.legal_alternatives.contains(&TargetRef::Object(bears)),
+        "{:?}",
+        slot.legal_alternatives
+    );
+    assert!(!slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(courser)));
+    assert!(!slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(serpent)));
+    choose_target(&mut runner, bears);
+
+    answer_optional(&mut runner, true);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    runner.advance_until_stack_empty();
+    assert_finished(&runner);
+    assert_eq!(runner.state().objects[&lions].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Graveyard);
+}
