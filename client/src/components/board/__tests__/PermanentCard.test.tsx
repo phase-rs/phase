@@ -3401,7 +3401,7 @@ describe("PermanentCard running P/T occurrence ownership", () => {
     else Reflect.deleteProperty(HTMLElement.prototype, "animate");
   });
   it.each(["full", "minimal"].flatMap(quality => ["member", "tokens", "directStamp", "root", "unmount"].map(reason => [quality, reason] as const)))(
-    "retires a live %s/%s binding without another event, leaving the unrelated creature alive", async (quality, reason) => {
+    "retires a live %s/%s binding without another event (the number only when its object ended), leaving the unrelated creature alive", async (quality, reason) => {
       usePreferencesStore.setState({ vfxQuality: quality as "full" | "minimal" });
       const grouped = reason === "member" || reason === "tokens";
       act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
@@ -3421,11 +3421,13 @@ describe("PermanentCard running P/T occurrence ownership", () => {
       if (reason === "root") view.rerender(surface([80, 81], "replacement"));
       if (reason === "unmount") view.rerender(surface([80, 81], "initial", false));
       await act(async () => { await Promise.resolve(); });
-      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(1);
+      // The number lives in a fixed layer and ends only with its object; the halo ends with its element.
+      const objectDied = reason === "member";
+      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(objectDied ? 1 : 0);
       expect(handles[1].animation.cancel).toHaveBeenCalledTimes(1);
       expect(handles[2].animation.cancel).not.toHaveBeenCalled();
       expect(handles[3].animation.cancel).not.toHaveBeenCalled();
-      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(objectDied ? 1 : 2);
       expect(handles, "identity changes retire work, never restart it").toHaveLength(4);
       view.rerender(surface([80, 81], "fresh"));
       act(() => {
