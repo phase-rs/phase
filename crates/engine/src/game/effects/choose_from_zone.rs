@@ -1217,8 +1217,9 @@ impl PerPlayerCursor {
 ///   eligible. When one player makes every choice and two or more are
 ///   eligible, that player chooses whose selection to make next (CR 101.4c).
 ///   The order is a rule-required choice: if its maker has left, the next
-///   player in turn order makes it (CR 800.4h). Otherwise the next eligible
-///   player in APNAP order becomes `current`.
+///   player in turn order makes it (CR 800.4h). For distributed choices, the
+///   earliest eligible side acts next. Its representative orders multiple
+///   eligible teammates under CR 805.6. A sole eligible member proceeds directly.
 /// * Each pool pick is a choice the object requires. If its maker has left,
 ///   the next player in turn order after the object's controller elects
 ///   another player to make THAT choice (CR 800.4g + CR 800.4h); the nominee
