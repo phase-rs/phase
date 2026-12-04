@@ -29,11 +29,15 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use super::issue_3883_kari_zev_ragavan::{choose_token_destination, offered_token_destination};
 use super::rules::AttackTarget;
 use super::support::shared_card_db;
 
@@ -240,6 +244,25 @@ fn declare_and_order(token_trigger_first: bool) -> (GameRunner, ObjectId, Object
         })
         .expect("declaring Hero and the ally as attackers must succeed");
 
+    order_hero_triggers(&mut runner, token_trigger_first);
+    runner.advance_until_stack_empty();
+
+    let created: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|o| o.zone == Zone::Battlefield && o.controller == P0 && !before.contains(&o.id))
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(
+        created.len(),
+        2,
+        "reach-guard: Hero's other trigger must have created two Soldier tokens"
+    );
+    (runner, hero, ally, created)
+}
+
+fn order_hero_triggers(runner: &mut GameRunner, token_trigger_first: bool) {
     let WaitingFor::OrderTriggers { player, triggers } = runner.state().waiting_for.clone() else {
         panic!(
             "reach-guard: Hero's two Attacks triggers must require CR 603.3b ordering; got {:?}",
@@ -264,21 +287,211 @@ fn declare_and_order(token_trigger_first: bool) -> (GameRunner, ObjectId, Object
     runner
         .act(GameAction::OrderTriggers { order })
         .expect("submitting a trigger order must succeed");
+}
+
+#[test]
+fn soldiers_choose_separate_destinations_and_complete_entry_with_counters_and_triggers() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Renata, Called to the Hunt", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
+
+    let mut runner = scenario.build();
+    let life_before = runner.life(P0);
+    runner.advance_to_combat();
+    let player = AttackTarget::Player(P1);
+    let walker = AttackTarget::Planeswalker(liliana);
+    runner
+        .declare_attackers(&[(hero, player)])
+        .expect("declare Hero");
+    order_hero_triggers(&mut runner, true);
     runner.advance_until_stack_empty();
 
-    let created: Vec<ObjectId> = runner
-        .state()
-        .objects
-        .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.controller == P0 && !before.contains(&o.id))
-        .map(|o| o.id)
-        .collect();
+    let first = choose_token_destination(&mut runner, player, &[player, walker]);
     assert_eq!(
-        created.len(),
-        2,
-        "reach-guard: Hero's other trigger must have created two Soldier tokens"
+        runner.state().objects[&first].counters[&CounterType::Plus1Plus1],
+        1
     );
-    (runner, hero, ally, created)
+    let second = choose_token_destination(&mut runner, walker, &[player, walker]);
+    assert_ne!(first, second);
+    assert_eq!(
+        runner.state().objects[&second].counters[&CounterType::Plus1Plus1],
+        1
+    );
+
+    let mut gains = Vec::new();
+    for _ in 0..12 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected waiting state after Soldier entry: {other:?}"),
+        };
+        let result = runner.act(action).expect("resolve remaining triggers");
+        gains.extend(result.events.into_iter().filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id: P0,
+                amount,
+                ..
+            } if amount > 0 => Some(amount),
+            _ => None,
+        }));
+    }
+    assert_eq!(gains, [1, 1], "Soul Warden must gain life once per Soldier");
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        runner.life(P0),
+        life_before + 2,
+        "Soul Warden gains one life for each Soldier"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    assert_eq!(combat.attackers.len(), 3, "Hero and two Soldiers attack");
+    for (id, target) in [(first, player), (second, walker)] {
+        let attacks: Vec<_> = combat
+            .attackers
+            .iter()
+            .filter(|attack| attack.object_id == id)
+            .collect();
+        assert_eq!(attacks.len(), 1);
+        assert_eq!(attacks[0].attack_target, target);
+        let soldier = &runner.state().objects[&id];
+        assert!(soldier.is_token && soldier.tapped);
+        assert_eq!(soldier.name, "Soldier");
+        assert_eq!(soldier.zone, Zone::Battlefield);
+        assert_eq!(
+            (soldier.power, soldier.toughness),
+            (Some(3), Some(2)),
+            "Renata adds a counter to the 1/1 and battle cry gives it +1/+0"
+        );
+    }
+}
+
+#[test]
+fn bess_triggers_once_for_soldiers_choosing_separate_destinations() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    let bess = scenario.add_real_card(P0, "Bess, Soul Nourisher", Zone::Battlefield, db);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    let player = AttackTarget::Player(P1);
+    let walker = AttackTarget::Planeswalker(liliana);
+    runner
+        .declare_attackers(&[(hero, player)])
+        .expect("declare Hero");
+    order_hero_triggers(&mut runner, false);
+    runner.advance_until_stack_empty();
+
+    let first = choose_token_destination(&mut runner, player, &[player, walker]);
+    let second = choose_token_destination(&mut runner, walker, &[player, walker]);
+    assert_ne!(first, second);
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    for (id, target) in [(first, player), (second, walker)] {
+        assert!(combat
+            .attackers
+            .iter()
+            .any(|attack| { attack.object_id == id && attack.attack_target == target }));
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+    let bess_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == bess)
+        .count();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c: both Soldiers satisfy the same "one or more" occurrence.
+    assert_eq!(
+        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        1
+    );
+    assert_eq!(bess_triggers, 1);
+}
+
+#[test]
+fn bess_triggers_once_when_a_defender_concedes_between_soldier_choices() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    let bess = scenario.add_real_card(P0, "Bess, Soul Nourisher", Zone::Battlefield, db);
+    let p2 = PlayerId(2);
+    let defender = AttackTarget::Player(P1);
+    let options = [defender, AttackTarget::Player(p2)];
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(hero, defender), (bess, defender)])
+        .expect("declare Hero and Bess attacking P1");
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!("expected Hero and Bess's attack triggers to be ordered");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(triggers.len(), 3);
+    let mut order: Vec<_> = (0..triggers.len()).collect();
+    order.sort_by_key(|&index| {
+        let trigger = &triggers[index];
+        trigger.source_id != hero || trigger.description.starts_with(BATTLE_CRY_TRIGGER_PREFIX)
+    });
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("order the Soldier trigger to resolve last");
+    runner.advance_until_stack_empty();
+
+    let first = choose_token_destination(&mut runner, defender, &options);
+    let second = offered_token_destination(&runner, &options);
+    assert_ne!(first, second);
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concedes during the second Soldier's destination choice");
+
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    for id in [first, second] {
+        assert!(combat
+            .attackers
+            .iter()
+            .any(|attack| attack.object_id == id && attack.attack_target == defender));
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        assert!(runner
+            .state()
+            .zone_changes_this_turn
+            .iter()
+            .any(|record| record.object_id == id && record.to_zone == Zone::Battlefield));
+    }
+
+    // A public pass also exercises the post-action scan after the concession.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass after concession");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c: Bess observes both Soldiers in a single occurrence.
+    assert_eq!(
+        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        1
+    );
 }
 
 /// CR 508.4 + CR 702.91a + the printed ruling: when the token trigger resolves

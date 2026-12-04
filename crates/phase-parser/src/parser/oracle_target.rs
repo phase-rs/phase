@@ -8695,7 +8695,7 @@ fn type_filter_includes_card(filter: &TypeFilter) -> bool {
 /// battlefield disqualifies the CR 109.2 battlefield default. The `_ => false`
 /// wildcard is deliberate — `FilterProp` has ~180 variants and enumerating them
 /// all in a zone predicate would be pure noise.
-fn filter_prop_names_non_battlefield_zone(prop: &FilterProp) -> bool {
+pub(crate) fn filter_prop_names_non_battlefield_zone(prop: &FilterProp) -> bool {
     match prop {
         FilterProp::InZone { zone } => *zone != Zone::Battlefield,
         FilterProp::InAnyZone { zones } => zones.iter().any(|z| *z != Zone::Battlefield),
@@ -10742,6 +10742,44 @@ pub(crate) fn parse_attachment_kind_disjunction(
     .parse(input)
 }
 
+/// CR 303.4e + CR 301.5d: The controller qualifier applies to the Aura or
+/// Equipment independently of the host's controller.
+pub(crate) fn parse_controlled_attachment_body(input: &str) -> OracleResult<'_, FilterProp> {
+    let (input, kind) = alt((
+        value(
+            AttachmentKind::Aura,
+            preceded(tag("enchanted by "), alt((tag("an aura"), tag("auras")))),
+        ),
+        value(AttachmentKind::Equipment, tag("equipped by an equipment")),
+    ))
+    .parse(input)?;
+    let (input, _) = tag(" you control").parse(input)?;
+    let (input, _) = verify(peek(nom::combinator::rest), attachment_word_end).parse(input)?;
+    Ok((
+        input,
+        attachment_kinds_filter_prop(vec![kind], Some(ControllerRef::You)),
+    ))
+}
+
+fn attachment_word_end(rest: &&str) -> bool {
+    rest.chars()
+        .next()
+        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+}
+
+fn parse_bare_attachment_body(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, kinds) = parse_attachment_kind_disjunction(input)?;
+    let (rest, _) = verify(peek(nom::combinator::rest), attachment_word_end).parse(rest)?;
+    let (rest, _) = not(preceded(space1, tag("by "))).parse(rest)?;
+    Ok((rest, attachment_kinds_filter_prop(kinds, None)))
+}
+
+pub(crate) fn starts_attachment_relative_clause(input: &str) -> bool {
+    parse_relative_clause_intro(input.trim_start()).is_some_and(|(body, _, _)| {
+        parse_attachment_kind_disjunction(body).is_ok_and(|(rest, _)| attachment_word_end(&rest))
+    })
+}
+
 /// CR 303.4b + CR 301.5a: "other than <referent>" exclusion suffix of a typed
 /// filter. A self-reference ("~", "this creature") excludes the ability source
 /// (`FilterProp::Another`). The attached host ("enchanted creature",
@@ -11144,26 +11182,18 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     // class (Reyav, Master Smith; Dogmeat, Ever Loyal). Composes with disjunction
     // via `FilterProp::HasAnyAttachmentOf` (kinds.len() == 2 for the "or" form).
     if let Some((after_intro, intro_len, negated)) = parse_relative_clause_intro(trimmed) {
-        if let Ok((rest, kinds)) = parse_attachment_kind_disjunction(after_intro) {
-            // Word-boundary check: the next char must terminate the adjective so
-            // we don't false-match e.g. "that's enchanted by something else".
-            // Accept end-of-string or any non-alphanumeric terminator.
-            let next_char_is_boundary = rest
-                .chars()
-                .next()
-                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-            if next_char_is_boundary {
-                let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-                let prop = attachment_kinds_filter_prop(kinds, None);
-                let prop = if negated {
-                    FilterProp::Not {
-                        prop: Box::new(prop),
-                    }
-                } else {
-                    prop
-                };
-                return Some((vec![prop], consumed));
-            }
+        if let Ok((rest, prop)) =
+            alt((parse_controlled_attachment_body, parse_bare_attachment_body)).parse(after_intro)
+        {
+            let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
+            let prop = if negated {
+                FilterProp::Not {
+                    prop: Box::new(prop),
+                }
+            } else {
+                prop
+            };
+            return Some((vec![prop], consumed));
         }
     }
 
