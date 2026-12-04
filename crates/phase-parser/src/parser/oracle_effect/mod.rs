@@ -213,7 +213,7 @@ use self::subject::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    PrintedActivationBody, ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -53418,6 +53418,29 @@ fn exiled_source_counter_guard(
     conditions::parse_exiled_source_counter_guard(text)
 }
 
+// Keep the intermediate condition values out of the recursive parser's debug stack frame.
+#[inline(never)]
+fn strip_chain_leading_conditional(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &mut ParseContext,
+    printed_activation_body: Option<PrintedActivationBody>,
+) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+    if let Some(activation) = printed_activation_body {
+        let scoped_guard = disjunctive_target_type_guard(text, clauses, ctx).or_else(|| {
+            if activation.self_exile_origin == Some(Zone::Battlefield) {
+                exiled_source_counter_guard(text, clauses)
+            } else {
+                None
+            }
+        });
+        if let Some((condition, body)) = scoped_guard {
+            return (Some((condition, LeadingConditionRoute::General)), body);
+        }
+    }
+    strip_routed_leading_general_conditional(text, ctx)
+}
+
 fn parse_effect_chain_ir_body(
     text: &str,
     kind: AbilityKind,
@@ -55414,18 +55437,7 @@ fn parse_effect_chain_ir_body(
         // Runs only when no dedicated leading stripper matched. Handles patterns like
         // "if you control 3 or more creatures, draw a card".
         let (leading_cond, text) = if condition.is_none() {
-            let scoped_guard = printed_activation_body.and_then(|activation| {
-                disjunctive_target_type_guard(&text, builder.clauses(), ctx).or_else(|| {
-                    (activation.self_exile_origin == Some(Zone::Battlefield))
-                        .then(|| exiled_source_counter_guard(&text, builder.clauses()))
-                        .flatten()
-                })
-            });
-            if let Some((cond, body)) = scoped_guard {
-                (Some((cond, LeadingConditionRoute::General)), body)
-            } else {
-                strip_routed_leading_general_conditional(&text, ctx)
-            }
+            strip_chain_leading_conditional(&text, builder.clauses(), ctx, printed_activation_body)
         } else {
             (None, text)
         };
