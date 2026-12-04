@@ -118,6 +118,27 @@ fn reconstruct_initial_state_for_version(
                 player.life = floor;
             }
         }
+        // CR 103.4 + CR 810.9a: a Horde survivor pool, a Boss stage or a
+        // nonpooling team share is a starting total the older engine never
+        // read, so a card asking "your starting life total" would read a
+        // different number than it did when this game was recorded. Nothing
+        // would report the difference, so refuse the recording instead.
+        let seats = state.players.len();
+        for player in &state.players {
+            let legacy = state
+                .format_config
+                .legacy_starting_life_total_for_player(player.id, seats);
+            let current = state.starting_life_total(player.id);
+            if current != legacy {
+                return Err(ReplayError::Desync {
+                    index: 0,
+                    message: format!(
+                        "recording predates replay format version {EXACT_TEAM_DEAL_VERSION}: seat {} read {legacy} as its starting life total, now {current}",
+                        player.id.0
+                    ),
+                });
+            }
+        }
     }
     // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on

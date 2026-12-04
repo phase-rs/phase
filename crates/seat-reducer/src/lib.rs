@@ -122,6 +122,29 @@ fn apply_set_kind(
     }
 }
 
+/// The format as the session rebuilds it once `seat` is removed. A Horde room
+/// anchors its Horde on the lowest contiguous run of AI seats covering the
+/// whole roster (`Session::horde_anchor`), so the anchor must be recomputed
+/// over the smaller roster rather than read from the room's current format.
+fn roster_after_removal(state: &SeatState, seat: usize) -> engine::types::format::FormatConfig {
+    let mut format = state.format.clone();
+    if format.format != engine::types::format::GameFormat::Horde {
+        return format;
+    }
+    let mut seats: Vec<&SeatKind> = state.seats.iter().collect();
+    seats.remove(seat);
+    let horde_seat_count = format
+        .horde_ruleset
+        .as_ref()
+        .map_or(1, |rules| rules.horde_decks().len());
+    let is_ai = |index: usize| matches!(seats.get(index), Some(SeatKind::Ai { .. }));
+    format.archenemy_player = (0..seats.len())
+        .find(|&start| (0..horde_seat_count).all(|offset| is_ai(start + offset)))
+        .and_then(|start| u8::try_from(start).ok())
+        .map(engine::types::player::PlayerId);
+    format
+}
+
 fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, SeatError> {
     let seat = seat_index as usize;
     if seat == 0 || seat >= state.seats.len() {
@@ -142,8 +165,9 @@ fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, Seat
     // pool below 1 at N-1. Refuse here, before any seat is dropped, so the
     // session rebuild never sees a roster the engine would panic on. This runs
     // after the seat-kind checks so an unremovable seat keeps its own error.
-    state
-        .format
+    // The check reads the format the session will rebuild, not the one the
+    // room holds now: removing a lower seat moves the Horde down with it.
+    roster_after_removal(state, seat)
         .validate_restored_for_player_count((state.seats.len() - 1) as u8)
         .map_err(SeatError::InvalidRoster)?;
 

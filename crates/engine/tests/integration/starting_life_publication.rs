@@ -873,3 +873,56 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
         );
     }
 }
+
+/// CR 103.4 + CR 810.9a: v0.139.0 dealt three Cyberman Horde survivors a pool of
+/// 70 (100, minus 15 for each extra survivor) but its cards read the starting life
+/// total as 100, so Elenda, Saint of Dusk ("greater than your starting life
+/// total") was 4/4 at a pool of 71 when it was recorded and would be 5/5 now.
+/// A recording from before the exact deal whose reading would change is refused
+/// with an error; a new game still reads 70, and a roster whose reading did not
+/// change (one survivor, pool 100) still loads.
+#[test]
+fn old_horde_recordings_are_refused_when_their_starting_total_reading_would_change() {
+    use engine::game::replay::{ReplayError, ReplayPlayer};
+    use engine::types::replay::{ReplayHeader, ReplayLog, EXACT_TEAM_DEAL_VERSION};
+
+    fn log_at(player_count: u8, version: Option<u32>) -> ReplayLog {
+        let mut log = ReplayLog::new(ReplayHeader {
+            format_config: FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+            match_config: Default::default(),
+            player_count,
+            first_player: None,
+            seed: 7,
+            deck_data: None,
+        });
+        if let Some(version) = version {
+            log.format_version = Some(version);
+        }
+        log
+    }
+
+    for version in 2..EXACT_TEAM_DEAL_VERSION {
+        match ReplayPlayer::load(log_at(4, Some(version)), None, &Default::default()) {
+            Err(ReplayError::Desync { index: 0, message }) => assert!(
+                message.contains("read 100 as its starting life total, now 70"),
+                "version {version}: {message}"
+            ),
+            Err(other) => panic!("version {version}: unexpected error {other:?}"),
+            Ok(_) => panic!("version {version}: the recording must be refused"),
+        }
+        // One survivor is dealt the whole 100 pool the old engine read.
+        assert!(
+            ReplayPlayer::load(log_at(2, Some(version)), None, &Default::default()).is_ok(),
+            "version {version}: a roster whose reading did not change keeps loading"
+        );
+    }
+
+    // A new game and a current-format recording read the pool actually dealt.
+    assert!(ReplayPlayer::load(log_at(4, None), None, &Default::default()).is_ok());
+    let new_game = GameState::new(
+        FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+        4,
+        7,
+    );
+    assert_eq!(new_game.starting_life_total(P1), 70);
+}

@@ -10768,16 +10768,24 @@ mod tests {
             deck_resolver: &resolver,
         };
 
+        // The Horde is the AI seat; the other two seats are survivors.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 1)),
+        );
         let mut seat_state = mgr.try_session(&code).unwrap().seat_state();
         let seats_before = seat_state.seats.clone();
         let err = seat_reducer::apply(
             &mut seat_state,
-            SeatMutation::Remove { seat_index: 2 },
+            SeatMutation::Remove { seat_index: 1 },
             &ctx,
         )
         .expect_err("a one-survivor pool of 0 is not a dealable roster");
         assert!(
-            matches!(err, seat_reducer::types::SeatError::InvalidRoster(_)),
+            matches!(&err, seat_reducer::types::SeatError::InvalidRoster(reason)
+                if reason.contains("Horde starting totals")),
             "{err:?}"
         );
         assert_eq!(seat_state.seats, seats_before, "no seat was dropped");
@@ -10788,7 +10796,7 @@ mod tests {
             &mut mgr,
             &code,
             &db,
-            seat_ai_at(1, list_choice("Forest", 1)),
+            seat_ai_at(2, list_choice("Mountain", 1)),
         );
         assert_eq!(mgr.try_session(&code).unwrap().seat_state().seats.len(), 3);
     }

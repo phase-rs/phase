@@ -4328,6 +4328,30 @@ impl FormatConfig {
         }
     }
 
+    /// CR 103.4 + CR 810.9a: the "starting life total" a game recorded before
+    /// `EXACT_TEAM_DEAL_VERSION` read for `player`. It is the formats' single
+    /// configured total, with no per-survivor Horde pool, Boss stage or
+    /// nonpooling team share. Replay compares it with the reading the current
+    /// engine would make and refuses a recording that would diverge.
+    pub(crate) fn legacy_starting_life_total_for_player(
+        &self,
+        player: PlayerId,
+        player_count: usize,
+    ) -> i32 {
+        match self.topology() {
+            FormatTopology::IndividualSeats | FormatTopology::FixedTeams { .. } => {
+                self.starting_life
+            }
+            FormatTopology::OneVsMany { .. } => {
+                if self.format == GameFormat::ArchenemyCommander {
+                    60
+                } else {
+                    self.starting_life_for_player(player, player_count)
+                }
+            }
+        }
+    }
+
     pub fn archenemy_player(&self) -> Option<PlayerId> {
         match self.topology() {
             FormatTopology::OneVsMany { archenemy, .. } => Some(archenemy),
