@@ -3941,7 +3941,6 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
         })
         .unwrap();
     pass_cycle(runner.state_mut(), &[P0, P1]);
-    pass_cycle(runner.state_mut(), &[P0, P1]);
     let state = runner.state();
     assert_eq!(state.phase, Phase::Cleanup);
     assert_eq!((state.players[0].life, state.players[1].life), (-1, -1));
