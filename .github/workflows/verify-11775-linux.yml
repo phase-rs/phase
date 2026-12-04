@@ -1,0 +1,148 @@
+name: Josu Vess corpus comparison
+
+on:
+  push:
+    branches: [codex/verify-11775-linux]
+    paths: [.github/workflows/verify-11775-linux.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'phase-rs/phase'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      BASE: 30bca52ddbdf12b6ba53324b451c724e1c7ecfaf
+      HEAD: 2160cd2c1b9c6c1276c5a5330bb3efb50fe24279
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_TOOL_DEBUG: "0"
+    steps:
+      - name: Check out the reported main revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 30bca52ddbdf12b6ba53324b451c724e1c7ecfaf
+          path: base
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check out the corrected code revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2160cd2c1b9c6c1276c5a5330bb3efb50fe24279
+          path: head
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659
+        with:
+          toolchain: nightly-2026-11-19
+          cache: false
+      - name: Fetch one shared set of official MTGJSON inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C base rev-parse HEAD)" = "$BASE"
+          test "$(git -C head rev-parse HEAD)" = "$HEAD"
+          test -z "$(git -C base status --porcelain)"
+          test -z "$(git -C head status --porcelain)"
+          mkdir -p results/{base,head}
+          cd base
+          source scripts/lib/mtgjson-fetch.sh
+          mtgjson_download AtomicCards.json data/mtgjson/AtomicCards.json
+          mtgjson_download SetList.json data/mtgjson/SetList.json
+          bash scripts/fetch-token-sets.sh | tee "$RUNNER_TEMP/token-sets.log"
+          bash scripts/fetch-draft-sets.sh | tee "$RUNNER_TEMP/draft-sets.log"
+          grep -Eq 'failed 0([[:space:]]|$)' "$RUNNER_TEMP/draft-sets.log"
+          grep -Eq 'failed 0([[:space:]]|$)' "$RUNNER_TEMP/token-sets.log"
+          # Auxiliary metadata and token lookups also use the conventional location.
+          for file in AtomicCards.json SetList.json sets; do
+            ln -s "$GITHUB_WORKSPACE/base/data/mtgjson/$file" "$GITHUB_WORKSPACE/head/data/mtgjson/$file"
+          done
+          cd data/mtgjson
+          find AtomicCards.json SetList.json sets -type f -name '*.json' -print0 |
+            LC_ALL=C sort -z | xargs -0 sha256sum > "$GITHUB_WORKSPACE/results/mtgjson.sha256"
+          jq -r .meta.version AtomicCards.json > "$GITHUB_WORKSPACE/results/corpus-version.txt"
+      - name: Build and export both revisions from those same bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          corpus="$GITHUB_WORKSPACE/base/data/mtgjson"
+          cp -a head/crates/engine/tests/fixtures/integration_cards "$RUNNER_TEMP/shipped"
+          for side in base head; do
+            root="$GITHUB_WORKSPACE/$side"
+            result="$GITHUB_WORKSPACE/results/$side"
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/11775-$side-target"
+            export CARGO_BUILD_BUILD_DIR="$RUNNER_TEMP/11775-$side-build"
+            cd "$root"
+            cargo build --locked --profile tool --features cli --bin oracle-gen --bin coverage-report --bin coverage-parse-diff
+            tool="$CARGO_TARGET_DIR/tool"
+            "$tool/oracle-gen" data --mtgjson "$corpus/AtomicCards.json" --stats --output data/card-data.json --provenance-out data/card-data.provenance.json > "$result/export.log" 2>&1
+            jq -e --arg hash "$(sha256sum "$corpus/AtomicCards.json" | cut -d' ' -f1)" '.unfiltered == true and .source_corpus_sha256 == $hash' data/card-data.provenance.json
+            echo "$(jq -r .card_data_sha256 data/card-data.provenance.json)  data/card-data.json" | sha256sum -c -
+            "$tool/coverage-report" data --all > "$result/coverage-data.json"
+            "$tool/oracle-gen" semantic-audit data > "$result/semantic.log" 2>&1
+            cp data/{card-data.json,card-data.provenance.json,semantic-audit.json} "$result/"
+            git rev-parse HEAD > "$result/source-sha.txt"
+            bash scripts/engine-source-hash.sh "$(git rev-parse HEAD)" > "$result/engine-hash.txt"
+            ln -s "$root/data/card-data.json" "$root/client/public/card-data.json"
+            status=0
+            python3 scripts/gen-test-fixture.py --check > "$result/shipped-fixture-check.log" 2>&1 || status=$?
+            echo "$status" > "$result/shipped-fixture-check-status.txt"
+            python3 scripts/gen-test-fixture.py > "$result/fixture-generation.log"
+            python3 scripts/gen-test-fixture.py --check >> "$result/fixture-generation.log"
+            if [[ "$side" == base ]]; then
+              cp "$tool/coverage-parse-diff" "$RUNNER_TEMP/base-comparator"
+            fi
+            # Only disposable job-local Cargo outputs for this completed side.
+            rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR"
+          done
+          cd "$corpus"
+          sha256sum -c --quiet "$GITHUB_WORKSPACE/results/mtgjson.sha256"
+          cd "$GITHUB_WORKSPACE/results"
+          "$RUNNER_TEMP/base-comparator" base/coverage-data.json head/coverage-data.json --base-sha "$BASE" --head-sha "$HEAD" --json parse-diff.json --markdown parse-diff.md
+      - name: Report canonical fixture and full-export changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          root = pathlib.Path.cwd()
+          out = root / "results"
+          path = pathlib.Path("crates/engine/tests/fixtures/integration_cards")
+          sys.path.insert(0, str(root / "head/scripts/lib"))
+          import fixture_shards
+          def records(directory):
+              return fixture_shards.parse_shards(fixture_shards.read_shards(directory))
+          def delta(old, new):
+              return sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+          shipped = records(pathlib.Path(os.environ["RUNNER_TEMP"]) / "shipped")
+          original = records(root / "base" / path)
+          fixed = records(root / "head" / path)
+          names = [
+              "ana battlemage", "desolation angel", "josu vess, lich knight",
+              "nightscape battlemage", "stormscape battlemage", "sunscape battlemage",
+              "thornscape battlemage", "thunderscape battlemage", "verix bladewing",
+          ]
+          changed = delta(original, fixed)
+          before = json.loads((out / "base/card-data.json").read_bytes())
+          after = json.loads((out / "head/card-data.json").read_bytes())
+          report = {"all_export_changes": delta(before, after), "all_generated_fixture_changes": changed,
+                    "required_fixture_changes": [n for n in names if shipped.get(n) != fixed[n]],
+                    "preexisting_fixture_drift": delta(shipped, original)}
+          (out / "changes.json").write_text(json.dumps(report, indent=2))
+          # Reuse canonical writer bytes for exactly the printed-card fixtures
+          # exercised by this fix. The report above preserves the entire diff.
+          shipped.update({name: fixed[name] for name in names})
+          fixture_shards.write_shards(root / "head" / path, fixture_shards.render_shards(shipped))
+          PY
+          git -C head diff --binary -- crates/engine/tests/fixtures/integration_cards > results/scoped-fixture.patch
+          cd results
+          find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Upload the immutable game-data comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: josu-corpus-30bca52-2160cd2
+          path: results/
+          retention-days: 2
+          if-no-files-found: error
