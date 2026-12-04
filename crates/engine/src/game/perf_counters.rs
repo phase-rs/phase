@@ -810,6 +810,8 @@ thread_local! {
         })
     };
     #[cfg(feature = "test-support")]
+    static TRIGGER_STAGE_RESUMES: Cell<u64> = const { Cell::new(0) };
+    #[cfg(feature = "test-support")]
     static EXILE_RETURN_LATCH_COUNTERS: Cell<ExileReturnLatchCounters> = const {
         Cell::new(ExileReturnLatchCounters {
             trigger_origin_lookups: 0,
@@ -1515,6 +1517,17 @@ pub fn departure_window_snapshot() -> DepartureWindowCounters {
     DEPARTURE_WINDOW_COUNTERS.with(Cell::get)
 }
 
+/// CR 603.3b: one drain that resumed a paused stage in the order it was taken.
+#[cfg(feature = "test-support")]
+pub fn record_trigger_stage_resume() {
+    TRIGGER_STAGE_RESUMES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn trigger_stage_resumes() -> u64 {
+    TRIGGER_STAGE_RESUMES.with(Cell::get)
+}
+
 #[cfg(feature = "test-support")]
 pub fn reset_prior_target_binding_counters() {
     PRIOR_TARGET_BINDING_COUNTERS
@@ -1820,6 +1833,8 @@ pub fn reset() {
         .with(|counters| counters.set(CoDepartureObserverCounters::default()));
     #[cfg(feature = "test-support")]
     DEPARTURE_WINDOW_COUNTERS.with(|counters| counters.set(DepartureWindowCounters::default()));
+    #[cfg(feature = "test-support")]
+    TRIGGER_STAGE_RESUMES.with(|count| count.set(0));
     #[cfg(feature = "test-support")]
     STACK_BULK_COUNTERS.with(|counters| counters.set(StackBulkCounters::default()));
     #[cfg(feature = "test-support")]

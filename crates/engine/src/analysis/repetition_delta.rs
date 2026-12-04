@@ -183,7 +183,7 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "DeferredTriggerQueue",
         PositionRead::Fieldwise,
-        "omits its held stages only while none is held",
+        "omits its held stages and resume mark only while neither is set",
     ),
 ];
 
@@ -266,7 +266,7 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "DeferredTriggerQueue",
         PositionRead::Fieldwise,
-        "cross-type, against a Vec of deferred triggers, equal only while no stage is held",
+        "cross-type, against a Vec of deferred triggers, equal only while no stage is held; ignores the resume mark",
     ),
     ("FaceIndex", PositionRead::Unread, "test-only"),
     (
@@ -4829,7 +4829,7 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
                 ReadingRef::Usize(position),
             ),
             // The parked count, so a period whose parked count moves is performed.
-            ResolvedTriggerCollection::Hold { from } => {
+            ResolvedTriggerCollection::Hold { from, order: _ } => {
                 reading(f, ReadingSubject::Fixed, ReadingRef::Usize(from))
             }
             ResolvedTriggerCollection::Release => {}

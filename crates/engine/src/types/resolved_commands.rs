@@ -2033,9 +2033,18 @@ pub enum ResolvedTriggerCollection {
     /// CR 608.2c + CR 603.6a: an instruction completed at zone-ledger length `position`.
     BoundaryMark { position: usize },
     /// CR 603.3b: a drain holds the queued contexts from `from` on while it places them.
-    Hold { from: usize },
+    Hold { from: usize, order: StageOrder },
     /// CR 603.3b: the drain's unplaced held contexts rejoin the queue's tail, in order.
     Release,
+}
+
+/// CR 603.3b: how a held stage's placement order was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageOrder {
+    /// Each controller's group was one ability or order-independent; a paused rest keeps it.
+    Settled,
+    /// A controller's order was chosen or taken from a saved order; a later drain derives it.
+    Chosen,
 }
 
 /// Elements removed from one ordered queue: strictly increasing `positions`, each holding the

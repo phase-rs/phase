@@ -3069,3 +3069,342 @@ fn a_crime_during_a_held_dispatch_queues_ahead_of_the_release() {
         WaitingFor::Priority { player: P0 }
     ));
 }
+
+const AMULET_OF_SAFEKEEPING: &str = "Whenever you become the target of a spell or ability an opponent controls, counter that spell or ability unless its controller pays {1}.\nCreature tokens get -1/-0.";
+
+/// Whether the queue carries a paused stage's resume mark (its serialized form is then an object).
+fn resume_marked(state: &GameState) -> bool {
+    serde_json::to_value(&state.deferred_triggers)
+        .expect("the queue serializes")
+        .is_object()
+}
+
+/// The queue read back through serde without its resume mark.
+fn unmarked_queue(state: &GameState) -> engine::types::game_state::DeferredTriggerQueue {
+    let queued = match serde_json::to_value(&state.deferred_triggers).expect("the queue serializes")
+    {
+        serde_json::Value::Object(mut paused) => paused.remove("queued").expect("queued"),
+        array => array,
+    };
+    serde_json::from_value(queued).expect("an unmarked queue")
+}
+
+/// CR 603.3b + CR 603.3d: the flood's paused stage resumes at every answer after the first that
+/// finds a Blood Artist trigger queued, and the state read back through `GameState`'s
+/// deserialization keeps the queue, resume mark included.
+#[test]
+fn a_flood_answer_resumes_its_settled_stage() {
+    use engine::game::perf_counters;
+    let mut state = cannonade_cast(20);
+    let (mut answers, mut resumes) = (0, 0);
+    loop {
+        let answering = matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. });
+        perf_counters::reset();
+        if !flood_step(&mut state) {
+            break;
+        }
+        resumes += perf_counters::trigger_stage_resumes();
+        if answering {
+            answers += 1;
+            let restored: GameState =
+                serde_json::from_value(serde_json::to_value(&state).expect("the state serializes"))
+                    .expect("the state restores");
+            assert!(
+                restored.deferred_triggers == state.deferred_triggers,
+                "answer {answers}: the restored queue is not the live one"
+            );
+        }
+    }
+    assert_eq!(answers, 25, "reach: every Blood Artist trigger asked");
+    assert_eq!(resumes, 23);
+}
+
+/// P0's `saprolings` Saproling tokens, Birds of Paradise and Blood Artist, with whatever `extra`
+/// adds (its tokens pushed onto the list), and P0's Fiery Cannonade cast for {R}{R}{R}.
+fn saproling_flood(
+    saprolings: u32,
+    extra: impl FnOnce(
+        &mut engine::game::scenario::GameScenario,
+        &engine::database::CardDatabase,
+        &mut Vec<ObjectId>,
+    ),
+) -> GameState {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::mana::{ManaType, ManaUnit};
+    let db = crate::support::shared_card_db().expect("card db");
+    let mut scenario = engine::game::scenario::GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut tokens: Vec<ObjectId> = (0..saprolings)
+        .map(|_| scenario.add_creature(P0, "Saproling", 1, 1).id())
+        .collect();
+    scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    extra(&mut scenario, db, &mut tokens);
+    let cannonade = scenario.add_real_card(P0, "Fiery Cannonade", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    for id in tokens {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&id)
+            .expect("token")
+            .is_token = true;
+    }
+    GameRunner::from_state(runner.state().clone())
+        .cast(cannonade)
+        .commit()
+        .state()
+        .clone()
+}
+
+/// Board M: 20 Saprolings with P0's Overzealous Muscle; board MA adds P1's Amulet of Safekeeping.
+fn crime_board(amulet: bool) -> GameState {
+    saproling_flood(20, |scenario, db, _| {
+        use engine::game::scenario_db::GameScenarioDbExt;
+        scenario.add_real_card(P0, "Overzealous Muscle", Zone::Battlefield, db);
+        if amulet {
+            scenario.add_artifact_from_oracle(P1, "Amulet of Safekeeping", AMULET_OF_SAFEKEEPING);
+        }
+    })
+}
+
+/// The next action of a flood played as offered: a pass, the identity order, or a trigger's target
+/// answered with `answer`. None once the flood waits at priority over its triggers, or at any
+/// other prompt.
+fn flood_action(state: &GameState, answer: PlayerId) -> Option<(PlayerId, GameAction)> {
+    Some(match &state.waiting_for {
+        WaitingFor::Priority { .. } if state.stack.len() > 1 => return None,
+        WaitingFor::Priority { player } => (
+            engine::game::turn_control::authorized_submitter_for_player(state, *player),
+            GameAction::PassPriority,
+        ),
+        WaitingFor::OrderTriggers { player, triggers } => (
+            *player,
+            GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+        ),
+        WaitingFor::TriggerTargetSelection { player, .. } => (
+            *player,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(answer)),
+            },
+        ),
+        _ => return None,
+    })
+}
+
+/// The commands the entries from `from` on journal, other than the deferred queue's, with their
+/// `cause` fields left out: a cause names a journal ordinal, which counts the leg's own queue
+/// commands.
+fn non_queue_commands(state: &GameState, from: usize) -> Vec<serde_json::Value> {
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+    fn uncaused(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("cause");
+                map.values_mut().for_each(uncaused);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(uncaused),
+            _ => {}
+        }
+    }
+    state
+        .resolved_rules_journal
+        .entries_since(from)
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+        .filter(|command| !matches!(command, ResolvedRulesCommand::TriggerCollection(_)))
+        .map(|command| {
+            let mut value = serde_json::to_value(command).expect("a command serializes");
+            uncaused(&mut value);
+            value
+        })
+        .collect()
+}
+
+/// What [`play_both_ways`] saw: answers, actions taken on a marked queue, and each leg's resumes.
+#[derive(Debug)]
+struct BothWays {
+    answers: u32,
+    marked: u32,
+    live_resumes: u64,
+    derived_resumes: u64,
+}
+
+/// Plays a flood as offered, answering the `n`th target with `answer(n)`, on the live state and on
+/// a copy whose queue drops its resume mark before each action. After every action the legs are
+/// equal outside the journal, journal the same commands outside the queue, and the live leg's
+/// queue commands replay to its queue.
+fn play_both_ways(tag: &str, mut state: GameState, answer: impl Fn(u32) -> PlayerId) -> BothWays {
+    use engine::game::perf_counters;
+    let mut seen = BothWays {
+        answers: 0,
+        marked: 0,
+        live_resumes: 0,
+        derived_resumes: 0,
+    };
+    for _ in 0..400 {
+        let Some((actor, action)) = flood_action(&state, answer(seen.answers + 1)) else {
+            break;
+        };
+        if matches!(action, GameAction::ChooseTarget { .. }) {
+            seen.answers += 1;
+        }
+        let before = state.clone();
+        let from = state.resolved_rules_journal.entries().len();
+        let mut derived = state.clone();
+        if resume_marked(&state) {
+            seen.marked += 1;
+            derived.deferred_triggers = unmarked_queue(&state);
+        }
+        perf_counters::reset();
+        apply(&mut derived, actor, action.clone()).expect("the derived leg applies");
+        seen.derived_resumes += perf_counters::trigger_stage_resumes();
+        perf_counters::reset();
+        apply(&mut state, actor, action).expect("the live leg applies");
+        seen.live_resumes += perf_counters::trigger_stage_resumes();
+        let mut compared = state.clone();
+        compared.resolved_rules_journal = derived.resolved_rules_journal.clone();
+        let answers = seen.answers;
+        assert!(
+            compared == derived,
+            "{tag}: the legs part at answer {answers}"
+        );
+        assert_eq!(
+            non_queue_commands(&state, from),
+            non_queue_commands(&derived, from),
+            "{tag}: the legs journal different non-queue commands at answer {answers}"
+        );
+        assert!(
+            replayed_queue(before, &state, from) == state.deferred_triggers,
+            "{tag}: the live journal does not replay at answer {answers}"
+        );
+    }
+    seen
+}
+
+/// CR 603.3b + CR 101.4 + CR 700.13: a stage resumed from its mark plays as the stage derived
+/// again from the queue, on floods whose rest crosses into P1's group (G), takes a crime during the
+/// held dispatch (G2), finds a crime trigger an answer queued behind it (H2, M), and finds one for
+/// each player (MA). A stage ordered at a prompt (B3) is never marked.
+#[test]
+fn a_resumed_stage_plays_as_the_derived_stage() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::CastPaymentMode;
+    let board_g = saproling_flood(8, |scenario, db, _| {
+        scenario.add_real_card(P1, "Blood Artist", Zone::Battlefield, db);
+    });
+    let board_g2 = saproling_flood(8, |scenario, db, tokens| {
+        scenario.add_creature_from_oracle(P1, "Vengeful Bloodwitch", 1, 1, VENGEFUL_BLOODWITCH);
+        scenario.add_real_card(P1, "Deepmuck Desperado", Zone::Battlefield, db);
+        tokens.extend((0..2).map(|_| scenario.add_creature(P1, "Saproling", 1, 1).id()));
+    });
+    let board_h2 = saproling_flood(8, |scenario, db, _| {
+        scenario.add_real_card(P0, "Deepmuck Desperado", Zone::Battlefield, db);
+    });
+    let resumes = |tag: &str, state: GameState, answer: fn(u32) -> PlayerId| {
+        let seen = play_both_ways(tag, state, answer);
+        assert!(
+            seen.marked > 0
+                && seen.live_resumes == u64::from(seen.marked)
+                && seen.derived_resumes == 0,
+            "{tag}: reach {seen:?}"
+        );
+    };
+    resumes("F", cannonade_cast(8), |_| P0);
+    resumes("G", board_g, |_| P0);
+    resumes("G2", board_g2, |_| P0);
+    resumes("H2", board_h2, |n| if n == 1 { P0 } else { P1 });
+    resumes("M", crime_board(false), |_| P1);
+    resumes("MA", crime_board(true), |_| P1);
+
+    let db = crate::support::shared_card_db().expect("card db");
+    let mut scenario = engine::game::scenario::GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let seer = scenario.add_real_card(P0, "Viscera Seer", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mut board_b3 = scenario.build().state().clone();
+    // CR 602.2b + CR 601.2h: the bear is sacrificed to pay, so it dies (CR 701.21a + CR 700.4).
+    apply(
+        &mut board_b3,
+        P0,
+        GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("the Seer activates");
+    apply(
+        &mut board_b3,
+        P0,
+        GameAction::SelectCards { cards: vec![bear] },
+    )
+    .expect("the bear is sacrificed");
+    let seen = play_both_ways("B3", board_b3, |_| P0);
+    assert!(
+        seen.answers >= 3 && seen.marked == 0 && seen.live_resumes == 0,
+        "B3: reach {seen:?}"
+    );
+}
+
+/// CR 603.3b + CR 700.13: on board M every Blood Artist target answered with P1 commits a crime, so
+/// Overzealous Muscle's trigger is queued behind the paused rest and moved ahead of it; on board
+/// MA P1's Amulet of Safekeeping also triggers, and its trigger goes to its own place. From the
+/// second answer to the twenty-first each answer resumes once and journals the context it places
+/// plus three per trigger it queues: 4 on M, 7 on MA.
+#[test]
+fn a_crime_by_an_answer_resumes_its_settled_stage() {
+    use engine::game::perf_counters;
+    for (tag, amulet, per_answer) in [("M", false, 4), ("MA", true, 7)] {
+        let mut state = crime_board(amulet);
+        let mut per = Vec::new();
+        for _ in 0..400 {
+            let Some((actor, action)) = flood_action(&state, P1) else {
+                break;
+            };
+            let answering = matches!(action, GameAction::ChooseTarget { .. });
+            let from = state.resolved_rules_journal.entries().len();
+            perf_counters::reset();
+            apply(&mut state, actor, action).expect("the action applies");
+            if answering {
+                per.push((
+                    perf_counters::trigger_stage_resumes(),
+                    journaled_contexts(&state, from),
+                ));
+            }
+        }
+        assert_eq!(per.len(), 22, "{tag}: reach: 22 Blood Artist targets");
+        for (answer, &seen) in per.iter().enumerate().take(21).skip(1) {
+            assert_eq!(seen, (1, per_answer), "{tag}: answer {}", answer + 1);
+        }
+        let on_stack = |name: &str| {
+            state
+                .stack
+                .iter()
+                .filter(|entry| name_of(&state, entry.source_id) == name)
+                .count()
+        };
+        assert_eq!(
+            on_stack("Overzealous Muscle"),
+            22,
+            "{tag}: reach: a crime per answer"
+        );
+        assert_eq!(
+            on_stack("Amulet of Safekeeping"),
+            if amulet { 22 } else { 0 },
+            "{tag}: reach: P1 targeted by every answer"
+        );
+    }
+}

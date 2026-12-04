@@ -46,7 +46,7 @@ use crate::types::resolved_commands::{
     PositionalWithdrawal, ResolvedDelayedTriggerCommand,
     ResolvedDelayedTriggerReplayInvariantError, ResolvedRowRewrite, ResolvedTriggerCollection,
     ResolvedTriggerCollectionCommand, ResolvedTriggerCollectionReplayInvariantError,
-    ResolvedTurnTally, TriggerQueueWithdrawal,
+    ResolvedTurnTally, StageOrder, TriggerQueueWithdrawal,
 };
 use crate::types::statics::{
     CausingObject, ControlledCreatureEvent, PlayerCauseAction, StaticMode, SuppressedTriggerEvent,
@@ -1553,8 +1553,8 @@ pub fn apply_resolved_trigger_collection(
             }
             state.instruction_boundary_marks.push(position);
         }
-        ResolvedTriggerCollection::Hold { from } => {
-            state.deferred_triggers.apply_hold(*from)?;
+        ResolvedTriggerCollection::Hold { from, order } => {
+            state.deferred_triggers.apply_hold(*from, *order)?;
         }
         ResolvedTriggerCollection::Release => {
             state.deferred_triggers.apply_release()?;
@@ -1587,8 +1587,8 @@ fn reorder_deferred(state: &mut GameState, order: &[usize]) {
 }
 
 /// CR 603.3b: holds the queued contexts from `from` on while this drain places them.
-fn hold_deferred(state: &mut GameState, from: usize) {
-    resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Hold { from })
+fn hold_deferred(state: &mut GameState, from: usize, order: StageOrder) {
+    resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Hold { from, order })
         .expect("a hold built from the live queue fits it");
 }
 
@@ -11430,8 +11430,11 @@ enum TriggerOrderingDisposition {
     /// set as `state.waiting_for`.
     PromptForChoice(Box<crate::types::game_state::WaitingFor>),
     /// Every controller has at most one trigger — no choice is needed; the
-    /// caller dispatches the original vec directly.
-    NoChoiceNeeded(Vec<PendingTriggerContext>),
+    /// caller dispatches the original vec directly; `order` is how its order was taken.
+    NoChoiceNeeded {
+        pending: Vec<PendingTriggerContext>,
+        order: StageOrder,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12151,7 +12154,11 @@ fn queued_triggers_continue_chosen_order(
 /// chose keeps that chosen order: re-sorting it would move triggers the player
 /// has already placed. A chosen remainder belongs to one placement process, so
 /// the remainder is judged per (process, ordering controller).
-fn deferred_placement_order(state: &GameState, pending: &[PendingTriggerContext]) -> Vec<usize> {
+fn deferred_placement_order<'a>(
+    state: &GameState,
+    pending: impl IntoIterator<Item = &'a PendingTriggerContext>,
+) -> Vec<usize> {
+    let pending: Vec<&PendingTriggerContext> = pending.into_iter().collect();
     type RemainderKey = (TriggerPlacementProcess, PlayerId);
     let remainder_key = |ctx: &PendingTriggerContext| -> Option<RemainderKey> {
         match ctx.placement_part() {
@@ -12163,7 +12170,7 @@ fn deferred_placement_order(state: &GameState, pending: &[PendingTriggerContext]
         }
     };
     let mut keys: Vec<RemainderKey> = Vec::new();
-    for key in pending.iter().filter_map(remainder_key) {
+    for key in pending.iter().copied().filter_map(remainder_key) {
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -12173,6 +12180,7 @@ fn deferred_placement_order(state: &GameState, pending: &[PendingTriggerContext]
         .filter(|key| {
             let queued: Vec<_> = pending
                 .iter()
+                .copied()
                 .filter(|ctx| remainder_key(ctx) == Some(*key))
                 .map(thisobject_order_source)
                 .collect();
@@ -12183,7 +12191,7 @@ fn deferred_placement_order(state: &GameState, pending: &[PendingTriggerContext]
     // its queued order within its part and controller's APNAP slot.
     let mut order: Vec<usize> = (0..pending.len()).collect();
     order.sort_by_key(|&index| {
-        let ctx = &pending[index];
+        let ctx = pending[index];
         let key = trigger_placement_key(state, ctx);
         if remainder_key(ctx).is_some_and(|k| chosen_remainders.contains(&k)) {
             key.keeping_chosen_order()
@@ -12340,6 +12348,7 @@ fn begin_stage_ordering(
     pending: Vec<PendingTriggerContext>,
 ) -> TriggerOrderingDisposition {
     use crate::types::game_state::{PendingTriggerOrder, TriggerOrderGroup};
+    let mut order = StageOrder::Settled;
 
     // Partition by ordering controller while preserving the input (placement) order.
     //
@@ -12398,6 +12407,7 @@ fn begin_stage_ordering(
             // template covered this order-dependent group ⇒ no re-prompt, but the
             // order is still the controller's choice.
             state.record_trigger_order();
+            order = StageOrder::Chosen;
             g.ordered = true;
         }
     }
@@ -12407,7 +12417,7 @@ fn begin_stage_ordering(
     if groups.iter().all(|g| g.ordered) {
         let pending: Vec<PendingTriggerContext> =
             groups.into_iter().flat_map(|g| g.triggers).collect();
-        return TriggerOrderingDisposition::NoChoiceNeeded(pending);
+        return TriggerOrderingDisposition::NoChoiceNeeded { pending, order };
     }
 
     state.pending_trigger_order = Some(PendingTriggerOrder {
@@ -17905,6 +17915,13 @@ fn drain_deferred_trigger_queue_unchecked(
     state: &mut GameState,
     events_out: &mut Vec<GameEvent>,
 ) -> Option<crate::types::game_state::WaitingFor> {
+    // CR 603.3b + CR 603.3d: a stage paused at an ability's choices resumes in its taken order.
+    if let Some(rest) = resumable_stage(state) {
+        #[cfg(feature = "test-support")]
+        super::perf_counters::record_trigger_stage_resume();
+        hold_paused_rest(state, rest);
+        return dispatch_held_stage(state, events_out);
+    }
     // CR 603.3b: APNAP placement for fresh collections; an already chosen
     // order's parked remainder keeps the player's order.
     let order = deferred_placement_order(state, &state.deferred_triggers);
@@ -17939,7 +17956,10 @@ fn drain_deferred_trigger_queue_unchecked(
             state.set_waiting_for(wf.clone());
             Some(wf)
         }
-        TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
+        TriggerOrderingDisposition::NoChoiceNeeded {
+            pending,
+            order: stage_order,
+        } => {
             // The queue becomes the parked contexts, then the stage in dispatch order, which
             // this drain holds while it places it.
             let parked = parked_indices.len();
@@ -17949,21 +17969,88 @@ fn drain_deferred_trigger_queue_unchecked(
                 &pending,
             ));
             reorder_deferred(state, &parked_indices);
-            hold_deferred(state, parked);
-            let wf = dispatch_deferred_triggers_in_order(
-                state,
-                pending,
-                DispatchSource::Held,
-                events_out,
-            );
-            // CR 603.3b batch-completion clear: a full drain leaves `deferred_triggers`
-            // empty; a pause re-parks the tail (non-empty) → skip so the covering marker
-            // survives to the tail's next re-drain.
-            if state.deferred_triggers.is_empty() {
-                state.clear_ephemeral_trigger_order_templates();
-            }
-            wf
+            hold_deferred(state, parked, stage_order);
+            dispatch_held_stage(state, events_out)
         }
+    }
+}
+
+/// CR 603.3b: places this drain's held stage.
+fn dispatch_held_stage(
+    state: &mut GameState,
+    events_out: &mut Vec<GameEvent>,
+) -> Option<crate::types::game_state::WaitingFor> {
+    let wf = dispatch_deferred_triggers_in_order(
+        state,
+        DispatchSource::Held { placed: Vec::new() },
+        events_out,
+    );
+    // CR 603.3b batch-completion clear: a full drain leaves `deferred_triggers`
+    // empty; a pause re-parks the tail (non-empty) → skip so the covering marker
+    // survives to the tail's next re-drain.
+    if state.deferred_triggers.is_empty() {
+        state.clear_ephemeral_trigger_order_templates();
+    }
+    wf
+}
+
+/// CR 603.3b: the paused stage's marked rest, when the next drain would take it as its stage in
+/// its queued order: no context parked around it, ahead of it or appended behind it, is under way
+/// in its part or a lower one.
+fn resumable_stage(state: &GameState) -> Option<std::ops::Range<usize>> {
+    let rest = state.deferred_triggers.paused_rest()?;
+    let queue = &state.deferred_triggers;
+    let part = queue[rest.start].placement_part();
+    let mut parked = queue[..rest.start].iter().chain(&queue[rest.end..]);
+    (!parked.any(|ctx| {
+        ctx.placement_process == TriggerPlacementProcess::UnderWay && ctx.placement_part() <= part
+    }))
+    .then_some(rest)
+}
+
+/// CR 603.3b + CR 101.4: holds the paused rest with the parked contexts in placement order.
+fn hold_paused_rest(state: &mut GameState, rest: std::ops::Range<usize>) {
+    let (start, end) = (rest.start, rest.end);
+    let queue = &state.deferred_triggers;
+    let parked: Vec<&PendingTriggerContext> = queue[..start].iter().chain(&queue[end..]).collect();
+    let order = deferred_placement_order(state, parked.iter().copied());
+    // The front stays in place up to the first context placement order moves within it.
+    let kept = order
+        .iter()
+        .copied()
+        .filter(|&at| at < start)
+        .enumerate()
+        .position(|(slot, at)| slot != at)
+        .unwrap_or(start);
+    // Each run of moved contexts, at its position in placement order.
+    let mut runs: Vec<(usize, Vec<PendingTriggerContext>)> = Vec::new();
+    for (to, &at) in order.iter().enumerate().filter(|&(_, &at)| at >= kept) {
+        match runs.last_mut() {
+            Some((from, run)) if *from + run.len() == to => run.push(parked[at].clone()),
+            _ => runs.push((to, vec![parked[at].clone()])),
+        }
+    }
+    if !runs.is_empty() {
+        withdraw_deferred(state, |index, _| {
+            (kept..start).contains(&index) || index >= end
+        });
+    }
+    // A run that ends placement order goes in front of the rest once the rest is held.
+    let last = runs
+        .last()
+        .is_some_and(|(to, run)| to + run.len() == order.len())
+        .then(|| runs.pop())
+        .flatten();
+    let held_from = order.len() - last.as_ref().map_or(0, |(_, run)| run.len());
+    for (to, run) in runs {
+        // The stage's `Hold` below ends the mark this `Release` sets.
+        hold_deferred(state, to, StageOrder::Settled);
+        defer_pending(state, run);
+        release_held(state);
+    }
+    hold_deferred(state, held_from, StageOrder::Settled);
+    if let Some((_, run)) = last {
+        defer_pending(state, run);
     }
 }
 
@@ -17993,26 +18080,32 @@ fn dispatch_order_indices(
 }
 
 /// Where an ordered batch waits while [`dispatch_deferred_triggers_in_order`] places it.
-#[derive(Clone, Copy)]
 enum DispatchSource {
     /// Out of the queue; on a pause the unplaced rest rejoins the queue's tail.
-    Withdrawn,
-    /// The draining queue's innermost held stage, in dispatch order; the placed front is
-    /// withdrawn from it and the rest released.
-    Held,
+    Withdrawn(std::vec::IntoIter<PendingTriggerContext>),
+    /// The draining queue's innermost held stage, in dispatch order, read one context at a time;
+    /// the placed front is withdrawn from it and the rest released.
+    Held { placed: Vec<PendingTriggerContext> },
 }
 
 impl DispatchSource {
-    /// CR 603.3b: ends a dispatch, returning the batch's unplaced contexts to the queue.
-    fn settle(
-        self,
-        state: &mut GameState,
-        placed: Vec<PendingTriggerContext>,
-        rest: impl Iterator<Item = PendingTriggerContext>,
-    ) {
+    /// The next context to place.
+    fn next(&mut self, state: &GameState) -> Option<PendingTriggerContext> {
         match self {
-            Self::Withdrawn => defer_pending(state, rest.collect()),
-            Self::Held => {
+            Self::Withdrawn(rest) => rest.next(),
+            Self::Held { placed } => {
+                let next = state.deferred_triggers.held_context(placed.len())?.clone();
+                placed.push(next.clone());
+                Some(next)
+            }
+        }
+    }
+
+    /// CR 603.3b: ends a dispatch, returning the batch's unplaced contexts to the queue.
+    fn settle(self, state: &mut GameState) {
+        match self {
+            Self::Withdrawn(rest) => defer_pending(state, rest.collect()),
+            Self::Held { placed } => {
                 place_held(state, placed);
                 release_held(state);
             }
@@ -18024,21 +18117,15 @@ impl DispatchSource {
 /// `deferred_triggers` for a later drain at a true resolution boundary.
 fn dispatch_deferred_triggers_in_order(
     state: &mut GameState,
-    pending: Vec<PendingTriggerContext>,
-    source: DispatchSource,
+    mut source: DispatchSource,
     events_out: &mut Vec<GameEvent>,
 ) -> Option<crate::types::game_state::WaitingFor> {
-    let mut placed = Vec::new();
-    let mut iter = pending.into_iter();
-    while let Some(trigger_context) = iter.next() {
-        if matches!(source, DispatchSource::Held) {
-            placed.push(trigger_context.clone());
-        }
+    while let Some(trigger_context) = source.next(state) {
         let events_before = events_out.len();
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
         {
             collect_target_lock_side_effects(state, events_out, events_before);
-            source.settle(state, placed, iter);
+            source.settle(state);
             if matches!(
                 state.waiting_for,
                 crate::types::game_state::WaitingFor::DistributeAmong { .. }
@@ -18051,7 +18138,7 @@ fn dispatch_deferred_triggers_in_order(
         }
         collect_target_lock_side_effects(state, events_out, events_before);
     }
-    source.settle(state, placed, iter);
+    source.settle(state);
     drain_deferred_triggers_after_trigger_construction(state, events_out)
 }
 
@@ -19194,11 +19281,10 @@ pub fn check_delayed_triggers(state: &mut GameState, events: &[GameEvent]) -> Ve
         TriggerOrderingDisposition::PromptForChoice(wf) => {
             state.set_waiting_for(*wf);
         }
-        TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
+        TriggerOrderingDisposition::NoChoiceNeeded { pending, .. } => {
             dispatch_deferred_triggers_in_order(
                 state,
-                pending,
-                DispatchSource::Withdrawn,
+                DispatchSource::Withdrawn(pending.into_iter()),
                 &mut new_events,
             );
             // CR 603.3b (Gap-B hardening): a persistent template auto-orders a fresh
@@ -22734,11 +22820,10 @@ fn process_collected_triggers_with_delayed_events_scoped(
         TriggerOrderingDisposition::PromptForChoice(wf) => {
             state.set_waiting_for(*wf);
         }
-        TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
+        TriggerOrderingDisposition::NoChoiceNeeded { pending, .. } => {
             dispatch_deferred_triggers_in_order(
                 state,
-                pending,
-                DispatchSource::Withdrawn,
+                DispatchSource::Withdrawn(pending.into_iter()),
                 events_out,
             );
             // CR 603.3b (Gap-B hardening): as in the delayed path — a persistent
@@ -54858,7 +54943,7 @@ pub mod tests {
                 }
                 other => panic!("expected OrderTriggers, got {other:?}"),
             },
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("expected an OrderTriggers prompt")
             }
         }
@@ -54878,7 +54963,10 @@ pub mod tests {
 
         let disposition = begin_trigger_ordering(&mut state, vec![echo, observer]);
         assert!(
-            matches!(disposition, TriggerOrderingDisposition::NoChoiceNeeded(_)),
+            matches!(
+                disposition,
+                TriggerOrderingDisposition::NoChoiceNeeded { .. }
+            ),
             "a triggered mana context must never surface an ordering prompt"
         );
     }
@@ -57574,7 +57662,7 @@ pub mod tests {
                     "pre-feature: same-event identical group auto-orders ({mode:?})"
                 );
                 match begin_trigger_ordering(&mut state, group) {
-                    TriggerOrderingDisposition::NoChoiceNeeded(_) => {}
+                    TriggerOrderingDisposition::NoChoiceNeeded { .. } => {}
                     TriggerOrderingDisposition::PromptForChoice(_) => {
                         panic!("same-event identical group must auto-order pre-feature ({mode:?})")
                     }
@@ -57624,7 +57712,7 @@ pub mod tests {
             "C2 OFF: distinct-event sound group must auto-order"
         );
         match begin_trigger_ordering(&mut off, off_group) {
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {}
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {}
             TriggerOrderingDisposition::PromptForChoice(_) => {
                 panic!("C2 OFF: distinct-event group must auto-order when loop_detection Off")
             }
@@ -57654,7 +57742,7 @@ pub mod tests {
             "C2 ON: distinct-event sound group must auto-resolve"
         );
         match begin_trigger_ordering(&mut on, on_group) {
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {}
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {}
             TriggerOrderingDisposition::PromptForChoice(_) => {
                 panic!("C2 ON: distinct-event sound group must auto-order when loop_detection On")
             }
@@ -57761,7 +57849,7 @@ pub mod tests {
         );
         match begin_trigger_ordering(&mut state, group) {
             TriggerOrderingDisposition::PromptForChoice(_) => {}
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("mixed fan-out with member-source event object must prompt")
             }
         }
@@ -57843,7 +57931,7 @@ pub mod tests {
         );
         match begin_trigger_ordering(&mut on, group) {
             TriggerOrderingDisposition::PromptForChoice(_) => {}
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("C0: danger-card class must prompt even when loop_detection On")
             }
         }
@@ -57965,7 +58053,7 @@ pub mod tests {
         );
         match begin_trigger_ordering(&mut state, group) {
             TriggerOrderingDisposition::PromptForChoice(_) => {}
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("the order-dependent mass removal group must prompt")
             }
         }
@@ -57984,7 +58072,7 @@ pub mod tests {
         let mut state = state;
         assert!(group_is_order_independent(&state, &group));
         match begin_trigger_ordering(&mut state, group) {
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {}
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {}
             TriggerOrderingDisposition::PromptForChoice(_) => {
                 panic!("the source-independent mass removal group must auto-order")
             }
@@ -58073,7 +58161,7 @@ pub mod tests {
         );
         match begin_trigger_ordering(&mut state, group) {
             TriggerOrderingDisposition::PromptForChoice(_) => {}
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("the source-relative ControlsCount mass removal group must prompt")
             }
         }
@@ -58099,7 +58187,7 @@ pub mod tests {
         );
         match begin_trigger_ordering(&mut state, group) {
             TriggerOrderingDisposition::PromptForChoice(_) => {}
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {
                 panic!("the source-relative mass removal group must prompt")
             }
         }
@@ -58119,7 +58207,7 @@ pub mod tests {
         let mut state = state;
         assert!(group_is_order_independent(&state, &group));
         match begin_trigger_ordering(&mut state, group) {
-            TriggerOrderingDisposition::NoChoiceNeeded(_) => {}
+            TriggerOrderingDisposition::NoChoiceNeeded { .. } => {}
             TriggerOrderingDisposition::PromptForChoice(_) => {
                 panic!("the fixed-threshold mass removal group must auto-order")
             }
