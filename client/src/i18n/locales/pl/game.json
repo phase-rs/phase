@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Poprzednie wybory",
+    "declined": "Nie wybrano obiektu",
+    "object": "Obiekt nr {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Oczekiwanie",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Przec {{seat}}",
+    "seat": "Miejsce {{seat}}",
     "cardsInHand": "Karty w ręce",
     "hand": "Ręka",
     "creaturesAbbr": "Stw",
@@ -418,6 +424,7 @@
     "playerTarget": "{{name}} (Gracz — {{life}} życia)",
     "playerTargetProjected": "{{name}} (Gracz — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Gracz — {{life}} → {{projectedLife}} · Śmiertelne)",
+    "hordeTarget": "{{name}} (Horda — {{library}} kart)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bitwa)",
     "you": "Ty",
@@ -462,8 +469,13 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Wspólne życie drużyny",
     "libraryLabel": "KARTY",
-    "libraryTooltip": "Horda nie ma punktów życia. Obrażenia i utrata życia zamiast tego mielą jej bibliotekę — zostaje pokonana, gdy skończą się jej karty, więc ta liczba to jej prawdziwy zegar."
+    "libraryTooltip": "Horda nie ma punktów życia — obrażenia zamiast tego mielą jej bibliotekę. Horda przegrywa, gdy jej biblioteki są puste i nie kontroluje żadnych stworów (ta talia: {{library}} kart, {{creatures}} stworów).",
+    "creaturesLeft_one": "pozostał {{count}} stwór",
+    "creaturesLeft_few": "pozostałe {{count}} stwory",
+    "creaturesLeft_many": "pozostało {{count}} stworów",
+    "creaturesLeft_other": "pozostało {{count}} stwora"
   },
   "phaseStop": {
     "untapLabel": "Krok odwracania",
@@ -833,8 +845,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Przydziel {{amount}} obrażeń bojowych",
+    "noDamageToAssignTitle": "Brak obrażeń bojowych do przydzielenia",
     "assignDamageSubtitle": "{{name}} — Pozostało: {{remaining}}",
     "assignDamageButton": "Przydziel obrażenia",
+    "damageAssignmentMode": "Sposób przydzielania obrażeń",
+    "assignDamageNormally": "Przydziel obrażenia w zwykły sposób",
+    "assignDamageAsThoughUnblocked": "Przydziel obrażenia tak, jakby atakujący nie został zablokowany",
     "lethalLabel": "śmiertelne: {{amount}}",
     "lethalBadge": "Śmiertelne",
     "planeswalkerLoyalty": "Wędrowiec (lojalność: {{loyalty}})",
@@ -865,7 +881,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Stos",
     "collapsePanel": "Zwiń panel stosu",
-    "expandPanel": "Rozwiń panel stosu",
+    "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
+    "allTargets": "Wszystkie cele",
+    "moreTargets_one": "+{{count}} więcej",
+    "moreTargets_other": "+{{count}} więcej",
+    "moreTargets_few": "+{{count}} więcej",
+    "moreTargets_many": "+{{count}} więcej",
     "dockLeft": "Zadokuj stos po lewej",
     "dockRight": "Zadokuj stos po prawej",
     "casting": "Rzucanie…",
@@ -874,10 +895,6 @@
     "activated": "Aktywowana",
     "triggered": "Wyzwolona",
     "triggeredFrom": "Wyzwolona — Od {{source}}",
-    "controllerYou": "Ty",
-    "controllerOpp": "Przec",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "G{{seat}}",
     "targetingLabel": "Obiera za cel {{label}}",
     "titleTargets": "Cele: {{targets}}",
     "titlePaid": "Zapłacono: {{paid}}",
@@ -1728,6 +1745,7 @@
       "labelConfirm": "Potwierdź ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Wybierz od {{min}} do {{max}} trwałych do poświęcenia",
       "title": "Poświęć",
       "subtitle_one": "Wybierz {{count}} trwałego do poświęcenia",
       "subtitle_other": "Wybierz {{count}} trwałych do poświęcenia"
@@ -1839,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Ustal kolejność kopii",
-      "subtitle": "Wybierz czar, którego kopia trafi teraz na stos"
+      "subtitle": "Wybierz czar lub zdolność, której kopia trafi teraz na stos",
+      "unknownEntry": "Czar lub zdolność"
     },
     "memberOrder": {
       "title": "Ustal kolejność kart",
@@ -2190,6 +2209,10 @@
     "title": "Wybierz kontrolującego przy wejściu",
     "subtitle": "Wybierz przeciwnika, który kontroluje ten permanent, gdy wchodzi na pole bitwy."
   },
+  "drawStepOrder": {
+    "title": "Wybierz kolejność dobierania",
+    "subtitle": "Wybierz członka drużyny, który dobierze kartę jako następny w tym kroku dobierania."
+  },
   "replacementDecisionOrder": {
     "title": "Wybierz, którą decyzję podjąć najpierw",
     "subtitle": "Te wybory zastąpienia zachodzą jednocześnie. Wybierz, którego dokonasz najpierw.",
@@ -2227,7 +2250,7 @@
     "title": "Wybierz przeciwnika",
     "subtitle": "Wybierz, który przeciwnik dokonuje wyboru.",
     "orderTitle": "Wybierz następnego gracza",
-    "orderSubtitle": "Wybierz, dla kogo dokonać następnego wyboru.",
+    "orderSubtitle": "Wskaż gracza, którego wybór będzie następny.",
     "substituteTitle": "Wybierz gracza",
     "substituteSubtitle": "Wybierz, kto dokona tego wyboru."
   },
@@ -2528,6 +2551,10 @@
     "dontAskAgainForSameCard": "Użyj tego wyboru dla każdej kopii tej karty w tej grze"
   },
   "keywordDetail": {
+    "protectionOr": " lub ",
+    "protectionYouControl": "{{quality}} pod twoją kontrolą",
+    "protectionOpponentsControl": "{{quality}} pod kontrolą twoich przeciwników",
+    "protectionFrom": "przed {{quality}}",
     "selfManaCost": "jego koszt many",
     "selfManaValue": "jego wartość many",
     "manaCostReduced": "jego koszt many zmniejszony o {{reduction}}",

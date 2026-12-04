@@ -2846,3 +2846,585 @@ fn earthbend_registers_dies_or_exiled_delayed_trigger_on_target() {
         other => panic!("Expected ChangeZone return effect, got {:?}", other),
     }
 }
+
+/// Shared two-player setup for Bumi's Feast Lecture (issue #11406): P0 controls
+/// `land_card` and casts Bumi's Feast Lecture targeting it (creating a Food
+/// token and earthbending X = 2), then passes priority to P1 holding
+/// `removal_card`. Optionally stages cards into P0's and P1's libraries before
+/// building the scenario.
+struct BumisFeastRemovalSetup {
+    runner: engine::game::scenario::GameRunner,
+    land_id: ObjectId,
+    land_incarnation_before: u64,
+    food_id: ObjectId,
+    removal_id: ObjectId,
+    p0_library_ids: Vec<ObjectId>,
+}
+
+fn setup_bumis_feast_lecture_with_opponent_removal(
+    db: &engine::database::card_db::CardDatabase,
+    land_card: &str,
+    removal_card: &str,
+    removal_mana: &[ManaType],
+    p0_library: &[&str],
+    p1_library: &[&str],
+) -> BumisFeastRemovalSetup {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let land_id = scenario.add_real_card(P0, land_card, Zone::Battlefield, db);
+    let bumi_id = scenario.add_real_card(P0, "Bumi's Feast Lecture", Zone::Hand, db);
+    let removal_id = scenario.add_real_card(P1, removal_card, Zone::Hand, db);
+    let p0_library_ids = p0_library
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Library, db))
+        .collect();
+    for name in p1_library {
+        scenario.add_real_card(P1, name, Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+
+    // Bumi's Feast Lecture costs {1}{G}.
+    add_mana(runner.state_mut(), P0, ManaType::Colorless, 1);
+    add_mana(runner.state_mut(), P0, ManaType::Green, 1);
+    for &mana in removal_mana {
+        add_mana(runner.state_mut(), P1, mana, 1);
+    }
+
+    let bumi_outcome = runner.cast(bumi_id).target_object(land_id).resolve();
+    assert!(
+        matches!(
+            bumi_outcome.final_waiting_for(),
+            WaitingFor::Priority { player } if *player == P0
+        ),
+        "Bumi's Feast Lecture must resolve back to P0 priority, got {:?}",
+        bumi_outcome.final_waiting_for()
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Bumi's Feast Lecture resolves"
+    );
+
+    let food_ids: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.is_token
+                && obj.zone == Zone::Battlefield
+                && obj.controller == P0
+                && obj.name == "Food"
+        })
+        .map(|obj| obj.id)
+        .collect();
+    assert_eq!(
+        food_ids.len(),
+        1,
+        "Bumi's Feast Lecture must create exactly one Food token under P0's control"
+    );
+    let food_id = food_ids[0];
+
+    let land_before = &runner.state().objects[&land_id];
+    assert_eq!(land_before.zone, Zone::Battlefield);
+    assert!(
+        land_before
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature)
+            && land_before.card_types.core_types.contains(&CoreType::Land),
+        "earthbent {land_card} must be a Land Creature, got {:?}",
+        land_before.card_types.core_types
+    );
+    assert_eq!(
+        land_before.counters.get(&CounterType::Plus1Plus1).copied(),
+        Some(2),
+        "earthbend X with one Food must put 2 +1/+1 counters on {land_card}"
+    );
+    assert!(
+        !land_before.tapped,
+        "{land_card} must remain untapped before removal"
+    );
+    let land_incarnation_before = land_before.incarnation;
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "CR 701.66a: earthbend must register one dies-or-exiled delayed trigger"
+    );
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "P1 must hold priority to cast {removal_card}, got {:?}",
+        runner.state().waiting_for
+    );
+
+    BumisFeastRemovalSetup {
+        runner,
+        land_id,
+        land_incarnation_before,
+        food_id,
+        removal_id,
+        p0_library_ids,
+    }
+}
+
+/// CR 701.66a + CR 603.7c (issue #11406): casting Bumi's Feast Lecture creates a
+/// Food token and then earthbends the targeted Forest. When the opponent destroys
+/// that Forest with Murder, the delayed trigger returns the same Forest tapped
+/// under P0's control while the Food token stays on the battlefield.
+#[test]
+fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_murder() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let BumisFeastRemovalSetup {
+        mut runner,
+        land_id: forest_id,
+        land_incarnation_before: forest_incarnation_before,
+        food_id,
+        removal_id: murder_id,
+        ..
+    } = setup_bumis_feast_lecture_with_opponent_removal(
+        db,
+        "Forest",
+        "Murder",
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+        &[],
+        &[],
+    );
+
+    let murder_outcome = runner.cast(murder_id).target_object(forest_id).resolve();
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Murder and the delayed return trigger resolve"
+    );
+    assert!(
+        matches!(
+            murder_outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ),
+        "expected Priority after Murder and return resolve, got {:?}",
+        murder_outcome.final_waiting_for()
+    );
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "one-shot earthbend delayed trigger must be consumed after firing"
+    );
+
+    let forest = &runner.state().objects[&forest_id];
+    assert_eq!(
+        forest.zone,
+        Zone::Battlefield,
+        "CR 701.66a: earthbent Forest destroyed by Murder must return to the battlefield"
+    );
+    assert!(
+        forest.incarnation > forest_incarnation_before,
+        "CR 400.7: returned Forest must be a new object incarnation"
+    );
+    assert!(
+        forest.tapped,
+        "CR 701.66a: returned Forest must enter tapped"
+    );
+    assert_eq!(
+        forest.controller, P0,
+        "CR 701.66a: returned Forest must enter under its earthbender's (P0's) control"
+    );
+    assert_eq!(
+        forest
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "CR 400.7: returned Forest is a new object with no +1/+1 counters"
+    );
+
+    let food = &runner.state().objects[&food_id];
+    assert_eq!(
+        food.zone,
+        Zone::Battlefield,
+        "Food token created by Bumi's Feast Lecture must stay on the battlefield"
+    );
+    assert_eq!(food.controller, P0);
+    assert_eq!(runner.state().objects[&murder_id].zone, Zone::Graveyard);
+}
+
+/// CR 701.66a + CR 603.7c (issue #11406): casting Bumi's Feast Lecture creates a
+/// Food token and then earthbends the targeted Forest. When the opponent exiles
+/// that Forest with Path to Exile, the delayed trigger returns the same Forest
+/// tapped under P0's control while the Food token stays on the battlefield.
+#[test]
+fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_path_to_exile() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let BumisFeastRemovalSetup {
+        mut runner,
+        land_id: forest_id,
+        land_incarnation_before: forest_incarnation_before,
+        food_id,
+        removal_id: path_id,
+        ..
+    } = setup_bumis_feast_lecture_with_opponent_removal(
+        db,
+        "Forest",
+        "Path to Exile",
+        &[ManaType::White],
+        &[],
+        &[],
+    );
+
+    let path_outcome = runner
+        .cast(path_id)
+        .target_object(forest_id)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&forest_id].zone,
+        Zone::Exile,
+        "Path to Exile must exile the earthbent Forest before the delayed return resolves"
+    );
+    assert!(
+        matches!(
+            path_outcome.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
+        ),
+        "Path to Exile must prompt the exiled Forest's controller (P0) for the optional search, got {:?}",
+        path_outcome.final_waiting_for()
+    );
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "CR 603.2 + CR 603.7: earthbend delayed trigger must be collected at Path to Exile's mid-resolution optional pause"
+    );
+    assert_eq!(
+        runner.state().deferred_triggers.len(),
+        1,
+        "CR 603.3: collected earthbend delayed trigger must wait in deferred_triggers while Path to Exile is paused"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P0 declines Path to Exile's optional basic land search");
+    crate::support::advance_until_stack_empty_and_collect_events(&mut runner);
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Path to Exile and the delayed return trigger resolve"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority after Path to Exile and return resolve, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "one-shot earthbend delayed trigger must be consumed after firing"
+    );
+    assert!(
+        runner.state().deferred_triggers.is_empty(),
+        "deferred earthbend return trigger must have drained onto the stack and resolved"
+    );
+
+    let forest = &runner.state().objects[&forest_id];
+    assert_eq!(
+        forest.zone,
+        Zone::Battlefield,
+        "CR 701.66a: earthbent Forest exiled by Path to Exile must return to the battlefield"
+    );
+    assert!(
+        forest.incarnation > forest_incarnation_before,
+        "CR 400.7: returned Forest must be a new object incarnation"
+    );
+    assert!(
+        forest.tapped,
+        "CR 701.66a: returned Forest must enter tapped"
+    );
+    assert_eq!(
+        forest.controller, P0,
+        "CR 701.66a: returned Forest must enter under its earthbender's (P0's) control"
+    );
+    assert_eq!(
+        forest
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "CR 400.7: returned Forest is a new object with no +1/+1 counters"
+    );
+
+    let food = &runner.state().objects[&food_id];
+    assert_eq!(
+        food.zone,
+        Zone::Battlefield,
+        "Food token created by Bumi's Feast Lecture must stay on the battlefield"
+    );
+    assert_eq!(food.controller, P0);
+    assert_eq!(runner.state().objects[&path_id].zone, Zone::Graveyard);
+}
+
+/// CR 701.66a + CR 603.2 + CR 603.3 + CR 608.2d (issue #11406): when P0 accepts
+/// Path to Exile's optional basic land search and finds a Plains, the earthbend
+/// delayed trigger parked across both the OptionalEffectChoice and SearchChoice
+/// pauses still resolves once Path to Exile finishes, returning the earthbent
+/// Forest tapped alongside the searched Plains.
+#[test]
+fn bumis_feast_lecture_returns_earthbent_forest_tapped_after_path_to_exile_accept_search() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let BumisFeastRemovalSetup {
+        mut runner,
+        land_id: forest_id,
+        land_incarnation_before: forest_incarnation_before,
+        food_id,
+        removal_id: path_id,
+        p0_library_ids,
+    } = setup_bumis_feast_lecture_with_opponent_removal(
+        db,
+        "Forest",
+        "Path to Exile",
+        &[ManaType::White],
+        &["Plains"],
+        &[],
+    );
+    let plains_id = p0_library_ids[0];
+
+    let path_outcome = runner
+        .cast(path_id)
+        .target_object(forest_id)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    assert_eq!(runner.state().objects[&forest_id].zone, Zone::Exile);
+    assert!(
+        matches!(
+            path_outcome.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
+        ),
+        "Path to Exile must prompt P0 for the optional search, got {:?}",
+        path_outcome.final_waiting_for()
+    );
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "earthbend delayed trigger must be collected at Path to Exile's optional pause"
+    );
+    assert_eq!(
+        runner.state().deferred_triggers.len(),
+        1,
+        "earthbend delayed trigger must be parked in deferred_triggers across the search"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 accepts Path to Exile's optional basic land search");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::SearchChoice { player, .. } if player == P0
+        ),
+        "accepting Path to Exile's optional search must open SearchChoice for P0, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![plains_id],
+        })
+        .expect("P0 selects Plains from Path to Exile's SearchChoice");
+    crate::support::advance_until_stack_empty_and_collect_events(&mut runner);
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Path to Exile and the delayed return trigger resolve"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority after Path to Exile search and return resolve, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().delayed_triggers.is_empty());
+    assert!(runner.state().deferred_triggers.is_empty());
+
+    let plains = &runner.state().objects[&plains_id];
+    assert_eq!(
+        plains.zone,
+        Zone::Battlefield,
+        "searched Plains must enter the battlefield"
+    );
+    assert!(
+        plains.tapped,
+        "Path to Exile puts the searched land onto the battlefield tapped"
+    );
+    assert_eq!(plains.controller, P0);
+
+    let forest = &runner.state().objects[&forest_id];
+    assert_eq!(
+        forest.zone,
+        Zone::Battlefield,
+        "CR 701.66a: earthbent Forest must return to the battlefield after P0 completes Path to Exile's search"
+    );
+    assert!(
+        forest.incarnation > forest_incarnation_before,
+        "CR 400.7: returned Forest must be a new object incarnation"
+    );
+    assert!(
+        forest.tapped,
+        "CR 701.66a: returned Forest must enter tapped"
+    );
+    assert_eq!(forest.controller, P0);
+    assert_eq!(
+        forest
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "CR 400.7: returned Forest is a new object with no +1/+1 counters"
+    );
+
+    let food = &runner.state().objects[&food_id];
+    assert_eq!(food.zone, Zone::Battlefield);
+    assert_eq!(food.controller, P0);
+    assert_eq!(runner.state().objects[&path_id].zone, Zone::Graveyard);
+}
+
+/// CR 701.66a + CR 603.2 + CR 603.3 + CR 608.2d (issue #11406): Artisan's Sorrow
+/// destroys an earthbent artifact land (Seat of the Synod) and then pauses on
+/// frameless `WaitingFor::ScryChoice` (empty `resolution_stack`). The paused-exit
+/// delayed collector must capture the earthbend trigger before the Scry answer
+/// runs on a fresh event buffer, so Seat of the Synod returns tapped once Scry 2
+/// finishes.
+#[test]
+fn earthbent_artifact_land_returns_after_artisans_sorrow_scry_pause() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let BumisFeastRemovalSetup {
+        mut runner,
+        land_id: seat_id,
+        land_incarnation_before: seat_incarnation_before,
+        food_id,
+        removal_id: sorrow_id,
+        ..
+    } = setup_bumis_feast_lecture_with_opponent_removal(
+        db,
+        "Seat of the Synod",
+        "Artisan's Sorrow",
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Green,
+        ],
+        &[],
+        &["Forest", "Forest"],
+    );
+
+    // Cast Artisan's Sorrow manually so we stop at the frameless `ScryChoice`
+    // without `drive_resolution` auto-answering it.
+    let sorrow_card_id = runner.state().objects[&sorrow_id].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: sorrow_id,
+            card_id: sorrow_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 begins casting Artisan's Sorrow");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(seat_id)),
+            })
+            .expect("P1 targets earthbent Seat of the Synod");
+    }
+    // Pass priority for both players so Artisan's Sorrow begins resolving and
+    // pauses on `ScryChoice`.
+    for _ in 0..4 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority to resolve Artisan's Sorrow");
+        } else {
+            break;
+        }
+    }
+
+    let scry_cards = match &runner.state().waiting_for {
+        WaitingFor::ScryChoice { player, cards } if *player == P1 => cards.clone(),
+        other => panic!(
+            "Artisan's Sorrow must pause on frameless ScryChoice for P1, got {:?}",
+            other
+        ),
+    };
+    assert_eq!(
+        scry_cards.len(),
+        2,
+        "Scry 2 with two cards in P1's library must present 2 cards"
+    );
+    assert!(
+        runner.state().resolution_stack.is_empty(),
+        "ScryChoice must be a frameless resolution pause (empty resolution_stack)"
+    );
+    assert_eq!(
+        runner.state().objects[&seat_id].zone,
+        Zone::Graveyard,
+        "Seat of the Synod must already be in the graveyard when Scry 2 pauses"
+    );
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "CR 603.2 + CR 603.7: earthbend delayed trigger must be collected at the frameless ScryChoice pause"
+    );
+    assert_eq!(
+        runner.state().deferred_triggers.len(),
+        1,
+        "CR 603.3: collected earthbend delayed trigger must wait in deferred_triggers while Scry 2 is paused"
+    );
+
+    runner
+        .act(GameAction::SelectCards { cards: scry_cards })
+        .expect("P1 completes Scry 2");
+    crate::support::advance_until_stack_empty_and_collect_events(&mut runner);
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must be empty after Artisan's Sorrow and the delayed return trigger resolve"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority after Artisan's Sorrow and return resolve, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().delayed_triggers.is_empty());
+    assert!(runner.state().deferred_triggers.is_empty());
+
+    let seat = &runner.state().objects[&seat_id];
+    assert_eq!(
+        seat.zone,
+        Zone::Battlefield,
+        "CR 701.66a: earthbent Seat of the Synod must return to the battlefield after Artisan's Sorrow's Scry 2 completes"
+    );
+    assert!(
+        seat.incarnation > seat_incarnation_before,
+        "CR 400.7: returned Seat of the Synod must be a new object incarnation"
+    );
+    assert!(
+        seat.tapped,
+        "CR 701.66a: returned Seat of the Synod must enter tapped"
+    );
+    assert_eq!(seat.controller, P0);
+    assert_eq!(
+        seat.counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "CR 400.7: returned Seat of the Synod is a new object with no +1/+1 counters"
+    );
+
+    let food = &runner.state().objects[&food_id];
+    assert_eq!(food.zone, Zone::Battlefield);
+    assert_eq!(food.controller, P0);
+    assert_eq!(runner.state().objects[&sorrow_id].zone, Zone::Graveyard);
+}

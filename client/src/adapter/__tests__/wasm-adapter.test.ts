@@ -867,6 +867,19 @@ describe("WasmAdapter", () => {
       );
     });
 
+    it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+      "preserves StackResolved outcome %s without inferring legacy success", async (outcome) => {
+        await adapter.initialize();
+        const events: GameEvent[] = [{
+          type: "StackResolved",
+          data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+        }];
+        mockWorkerClient.submitAction.mockResolvedValueOnce({ events, log_entries: [] });
+        const result = await adapter.submitAction({ type: "PassPriority" }, 0);
+        expect(result.events).toEqual(events);
+      },
+    );
+
     it("submits a zero-count debug create without loading the card database", async () => {
       await adapter.initialize();
 
@@ -1412,7 +1425,7 @@ describe("releaseHostSession", () => {
     expect(mockWorkerClient.dispose).not.toHaveBeenCalled();
   });
 
-  it("disposes a private host engine outright, as teardown always did", async () => {
+  it("releases a private worker in queue order before disposing it", async () => {
     const host = new WasmAdapter();
     await host.initialize();
 
@@ -1420,8 +1433,10 @@ describe("releaseHostSession", () => {
 
     expect(mockWorkerClient.dispose).toHaveBeenCalledOnce();
     await expect(host.getState()).rejects.toThrow(AdapterError);
-    // A private release must never post the shared engine's flag clear.
-    expect(mockWorkerClient.setMultiplayerMode).not.toHaveBeenCalled();
+    expect(mockWorkerClient.setMultiplayerMode).toHaveBeenCalledWith(false);
+    expect(mockWorkerClient.resetGame).toHaveBeenCalledOnce();
+    expect(mockWorkerClient.resetGame.mock.invocationCallOrder[0])
+      .toBeLessThan(mockWorkerClient.dispose.mock.invocationCallOrder[0]);
   });
 
   it("clears a claimed private main-thread fallback before disposing it", async () => {
@@ -1488,10 +1503,11 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     vi.clearAllMocks();
   });
 
-  it("forwards the engine-owned snapshot through the worker boundary", async () => {
+  it.each([undefined, 0, 2])("forwards the engine-owned snapshot through the worker boundary (normal total=%s)", async (normalTotal) => {
     const rawState = buildGameState({ turn_number: 4, phase: "PreCombatMain" });
+    const derived = normalTotal === undefined ? {} : { combat_damage_normal_total: normalTotal };
     const snapshot = {
-      state: { state: rawState, derived: {} },
+      state: { state: rawState, derived: { ...derived } },
       actions: [],
       autoPassRecommended: false,
       events: viewerTransitionEvents,
@@ -1508,7 +1524,27 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     );
     expect(result.events).toEqual(viewerTransitionEvents);
     expect(result.state).toMatchObject(rawState);
-    expect(result.state.derived).toEqual({});
+    expect(result.state.derived).toEqual(derived);
+  });
+
+  it("carries a populated teammates map through the worker boundary", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const teammates = { 0: [1], 1: [0], 2: [3], 3: [2] };
+    const snapshot = {
+      state: { state: rawState, derived: { teammates } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const result = await adapter.getViewerTransitionSnapshot(1, viewerTransitionEvents);
+
+    // Characterization: the merge passes whole-object derived payloads, so a
+    // populated map survives; the projection itself is proven engine-side.
+    expect(result.state.derived?.teammates).toEqual(teammates);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {

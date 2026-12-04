@@ -18,8 +18,7 @@ use crate::types::ability::{cost_has_component, ManaSpendRestriction};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, SacrificeRequirement, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    SacrificeCost, TargetFilter, TriggerDefinition, TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -1535,8 +1534,8 @@ pub(crate) fn has_unambiguous_self_sacrifice_component(cost: &Option<AbilityCost
                     leaf,
                     AbilityCost::Sacrifice(SacrificeCost {
                         target: TargetFilter::SelfRef,
-                        requirement: SacrificeRequirement::Count { count: 1 },
-                    })
+                        requirement,
+                    }) if requirement.fixed_count() == Some(1)
                 )
             }) == 1
             // CR 118.3: a permanent that's already tapped can't be tapped to pay
@@ -6437,7 +6436,10 @@ mod tests {
                 cost,
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::SelfRef,
-                    requirement: SacrificeRequirement::Count { count: 1 },
+                    requirement: SacrificeRequirement::ObjectCount {
+                        bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                    },
+                    ..
                 })
             )
         };
@@ -8051,6 +8053,7 @@ mod tests {
             &Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             }
         ));
         // Self-scoped each-player damage (would hit the tapper) → pass.
@@ -8058,6 +8061,7 @@ mod tests {
             &Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Controller,
+                damage_source: None,
             }
         ));
         // "Deals damage to target opponent" (opponent player scope) → benefit.
@@ -8135,6 +8139,7 @@ mod tests {
             &taps_for_mana_trigger_with(Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             })
         ));
         // Beneficial effect nested in a sub_ability link is still found.
@@ -8164,6 +8169,7 @@ mod tests {
             Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             }
         )));
         // Pure-mana TapsForMana (Wild Growth aura) → false (it IS a mana ability).
@@ -8199,6 +8205,7 @@ mod tests {
                 Effect::DamageEachPlayer {
                     amount: fixed(1),
                     player_filter: PlayerFilter::Opponent,
+                    damage_source: None,
                 },
             ));
         assert!(!is_non_mana_tap_trigger(&wrong_mode));
@@ -8223,6 +8230,7 @@ mod tests {
             .push(taps_for_mana_trigger_with(Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             }));
         // An opponent-controlled copy of the same shape must NOT appear for P0.
         let opp_dork = create_object(
@@ -8240,6 +8248,7 @@ mod tests {
             .push(taps_for_mana_trigger_with(Effect::DamageEachPlayer {
                 amount: fixed(1),
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             }));
 
         let sources = beneficial_non_mana_tap_trigger_sources(&state, PlayerId(0));

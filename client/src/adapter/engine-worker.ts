@@ -35,6 +35,7 @@ import init, {
   get_legal_actions_for_viewer_js,
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
+  import_game_state,
   restore_game_state,
   resume_restored_game_state,
   resume_multiplayer_host_state,
@@ -44,6 +45,9 @@ import init, {
   evaluate_deck_compatibility_js,
   evaluateDeckFormatGate,
   checkDeckPrintingsBounds,
+  resolveDeckPrintingFinishes,
+  admitDeckPrintings,
+  decodeDeckSleeve,
   customFormatFromLobbyConfig,
   formatConfigForCustomRules,
   apply_seat_mutation,
@@ -114,6 +118,7 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
   | {
@@ -169,7 +174,7 @@ type EngineRequest =
       clock: LlmClockReading;
     }
   | { type: "llmProviderCatalog"; id: number }
-  | { type: "restoreState"; id: number; stateJson: string }
+  | { type: "restoreState"; id: number; stateJson: string; source?: "external" }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -178,6 +183,9 @@ type EngineRequest =
   | { type: "evaluateDeckCompatibility"; id: number; request: unknown }
   | { type: "evaluateDeckFormatGate"; id: number; request: unknown }
   | { type: "checkDeckPrintingsBounds"; id: number; printings: unknown }
+  | { type: "resolveDeckPrintingFinishes"; id: number; inputs: unknown }
+  | { type: "admitDeckPrintings"; id: number; printings: unknown }
+  | { type: "decodeDeckSleeve"; id: number; sleeve: unknown }
   | { type: "customFormatFromLobbyConfig"; id: number; name: string; formatConfig: unknown }
   | { type: "formatConfigForCustomRules"; id: number; customRules: unknown }
   | { type: "getCardFaceData"; id: number; cardName: string }
@@ -389,6 +397,18 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         result(msg.id, null);
         break;
       }
+      case "resolveDeckPrintingFinishes": {
+        result(msg.id, resolveDeckPrintingFinishes(msg.inputs));
+        break;
+      }
+      case "admitDeckPrintings": {
+        result(msg.id, admitDeckPrintings(msg.printings));
+        break;
+      }
+      case "decodeDeckSleeve": {
+        result(msg.id, decodeDeckSleeve(msg.sleeve));
+        break;
+      }
 
       // Custom-format save/select. Neither call touches the card database —
       // they are pure format-schema conversions — so neither gates on it.
@@ -497,6 +517,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
+            msg.retainedDeckPrintings,
           )
           : initialize_draft_match_host_game(
             msg.deckData ?? null,
@@ -823,7 +844,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        restore_game_state(msg.stateJson);
+        if (msg.source === "external") import_game_state(msg.stateJson);
+        else restore_game_state(msg.stateJson);
         result(msg.id, null);
         break;
       }

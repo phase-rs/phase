@@ -1632,8 +1632,8 @@ fn a_mandatory_loop_draw_retires_the_final_parts_replacement_choice() {
 /// CR 104.3a + CR 614.1a: the resolution's own optional sacrifice, paid
 /// by its controller, is paused on its second move by P0's Graveyard Warden; P1
 /// concedes. The parked cursor and its replacement choice go with the finished
-/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and an
-/// empty stack.
+/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and the
+/// resolving spell stays on the stack.
 #[test]
 fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() {
     let (mut runner, _first, second, life_before) =
@@ -1650,7 +1650,48 @@ fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() 
     // CR 104.1: no payoff, no further sacrifice.
     assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
     assert!(runner.state().deferred_triggers.is_empty());
-    assert!(runner.state().stack.is_empty());
+    // CR 104.1 + CR 800.4: the resolving spell remains on the stack in the final state.
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
+    assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
+}
+
+/// CR 104.3a + CR 104.1 + CR 800.4: sibling of the P1 concession above — the
+/// spell's own controller and sacrifice payer (P0) concedes while the optional
+/// sacrifice is paused on its second move. Source-bound cleanup must not move
+/// the spell off the stack or settle the parked sacrifice; P1 wins immediately
+/// with the resolving spell still on the stack and the carrier retired.
+#[test]
+fn caster_conceding_under_a_replacement_paused_optional_sacrifice_keeps_spell_on_stack() {
+    let (mut runner, _first, second, life_before) =
+        optional_sacrifice_paused_on_its_second_move(2, true, None);
+
+    let result = apply(
+        runner.state_mut(),
+        P0,
+        GameAction::Concede { player_id: P0 },
+    )
+    .expect("caster concession is accepted");
+
+    assert_finished_game_retired_its_resolution(&runner, Some(P1));
+    assert!(
+        !result
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })),
+        "CR 104.1 + CR 800.4: duel concession must not move objects: {:?}",
+        result.events
+    );
+    assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
+    assert!(runner.state().deferred_triggers.is_empty());
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
 }
 
@@ -1896,8 +1937,17 @@ fn conceding_inside_a_cascaded_casts_paused_sacrifice_retires_the_cast() {
     concede(&mut runner, P1);
 
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
-    // CR 104.1: nothing moves.
-    assert_eq!(runner.state().stack.len(), 2);
+    // CR 104.1 + CR 109.1 + CR 405.2 + CR 608.2g + CR 608.2n: nothing moves, and
+    // the resolving cascade trigger is preserved between Violent Outburst and the
+    // cascaded Village Rites cast during its resolution.
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(runner.state().stack[0].id, outburst);
+    assert!(matches!(
+        runner.state().stack[1].kind,
+        engine::types::game_state::StackEntryKind::TriggeredAbility { source_id, .. }
+            if source_id == outburst
+    ));
+    assert_eq!(runner.state().stack[2].id, rites);
     assert_eq!(runner.state().objects[&outburst].zone, Zone::Stack);
     assert!(announced_spell_on_stack(runner.state(), rites));
     assert_eq!(runner.state().objects[&rites].zone, Zone::Exile);
@@ -2433,10 +2483,10 @@ fn nonterminal_concession_preserves_a_queued_miracle_offer() {
 }
 
 /// CR 104.1: Divination draws a miracle, then Laboratory Maniac replaces its
-/// empty-library second draw with a win. Its queued offer must retire even
-/// when the spell's carrier has already completed.
+/// empty-library second draw with a win. Its queued offer must retire, and the
+/// unfinished spell's carrier retires with it while Divination stays on the stack.
 #[test]
-fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
+fn an_effect_win_retires_a_miracle_offer_before_the_spell_finishes() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let miracle = add_miracle_to_library(&mut scenario);
@@ -2458,8 +2508,15 @@ fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
         GameEvent::CardDrawn { object_id, nth_in_turn: 1, .. } if *object_id == miracle
     )));
     assert_eq!(runner.state().objects[&miracle].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&divination].zone, Zone::Graveyard);
-    assert!(!carrier_is_live(&runner), "the drawing spell has completed");
+    // CR 104.1 + CR 800.4: Divination remains on the stack when Laboratory Maniac's
+    // replacement win ends the duel before the CR 608.2n graveyard move.
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, divination);
+    assert!(
+        !carrier_is_live(&runner),
+        "the drawing spell carrier is retired"
+    );
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
 }
 
@@ -2639,7 +2696,7 @@ fn enable_spoken_actions(runner: &mut GameRunner, players: &[PlayerId]) {
 /// Both printed permanents enter through fixture setup. Public activation,
 /// targeting and priority passes reach the Rod's spoken payment; P1's public
 /// tell then matches a real graveyard card while that payment choice is pending.
-fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
+fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = board(players);
     let rod = scenario
         .add_artifact_from_oracle(P0, "Rod of Spanking", ROD_OF_SPANKING)
@@ -2692,7 +2749,11 @@ fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
             target: Some(engine::types::ability::TargetRef::Player(P1)),
         })
         .unwrap();
-    pass_until_prompt(&mut runner);
+    let entry = runner.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, rod);
+    let activation = entry.id;
+    let offer = pass_until_prompt(&mut runner);
+    assert!(rod_outcomes(&offer, activation).is_empty());
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::UnlessPayment {
@@ -2727,27 +2788,44 @@ fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
         "the Rod's pending spoken payment outlives its resolution carrier"
     );
     assert_round_trips(&runner);
-    (runner, source, returns)
+    (runner, source, returns, activation)
+}
+
+fn rod_outcomes(
+    events: &[GameEvent],
+    entry: ObjectId,
+) -> Vec<engine::types::events::StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// CR 104.1 + CR 104.3a: a tell made under an unresolved printed ability
 /// cannot leave a Gotcha offer waiting for priority after terminal concession.
 #[test]
 fn terminal_concession_retires_a_queued_gotcha_offer() {
-    let (mut runner, _, returns) = rod_with_a_queued_gotcha(2);
-    concede(&mut runner, P1);
+    let (mut runner, _, returns, activation) = rod_with_a_queued_gotcha(2);
+    let end = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(rod_outcomes(&end.events, activation).is_empty());
     assert_eq!(runner.state().objects[&returns].zone, Zone::Graveyard);
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
 }
 
 #[test]
 fn sideboarding_retires_a_queued_gotcha_offer() {
-    let (mut runner, _, _) = rod_with_a_queued_gotcha(2);
+    let (mut runner, _, _, activation) = rod_with_a_queued_gotcha(2);
     runner.state_mut().set_match_config(MatchConfig {
         match_type: MatchType::Bo3,
         ..Default::default()
     });
-    concede(&mut runner, P1);
+    let end = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(rod_outcomes(&end.events, activation).is_empty());
     assert_eq!(runner.state().match_phase, MatchPhase::BetweenGames);
     assert!(matches!(
         runner.state().waiting_for,
@@ -2760,9 +2838,10 @@ fn sideboarding_retires_a_queued_gotcha_offer() {
 /// queued offer, which can subsequently be announced and actually return the card.
 #[test]
 fn nonterminal_concession_preserves_a_queued_gotcha_offer() {
-    let (mut runner, source, returns) = rod_with_a_queued_gotcha(3);
+    let (mut runner, source, returns, activation) = rod_with_a_queued_gotcha(3);
     let pending = runner.state().un_actions.pending_offers.clone();
-    concede(&mut runner, P2);
+    let bystander = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    assert!(rod_outcomes(&bystander.events, activation).is_empty());
     assert!(runner.state().game_end.is_none());
     assert!(matches!(
         runner.state().waiting_for,
@@ -2770,9 +2849,13 @@ fn nonterminal_concession_preserves_a_queued_gotcha_offer() {
     ));
     assert_eq!(runner.state().un_actions.pending_offers, pending);
     assert_round_trips(&runner);
-    runner
+    let answered = runner
         .act(GameAction::PayUnlessCost { pay: false })
         .unwrap();
+    assert_eq!(
+        rod_outcomes(&answered.events, activation),
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     assert!(runner.state().un_actions.pending_offers.is_empty());
     assert_eq!(runner.state().un_actions.gotcha_offers.len(), 1);
     assert_eq!(

@@ -1405,7 +1405,6 @@ pub(crate) fn pay_ability_cost_for_turn_face_up(
             // CR 603.2 + CR 603.3b: Retain ordinary cost observers across the
             // interactive pause until priority can drain them.
             crate::game::triggers::park_observer_triggers_if_paused(state, events, 0);
-            crate::game::triggers::park_delayed_observer_triggers_if_paused(state, events, 0);
             Ok(state.waiting_for.clone())
         }
         PaymentOutcome::Failed { reason } => Err(EngineError::ActionNotAllowed(reason.reason)),
@@ -1776,7 +1775,10 @@ fn pay_ability_cost_inner(
         // have been announced/resolved upstream (error). At resolution it
         // resolves the dynamic generic against the payer-adjusted ability and
         // pays it via the effect-context auto-tap path.
-        AbilityCost::ManaDynamic { quantity } => match scope {
+        AbilityCost::ManaDynamic { printed: Some(_), .. } => {
+            return Ok(payment_failed("Defined activation cost must be priced at announcement"));
+        }
+        AbilityCost::ManaDynamic { quantity, printed: None } => match scope {
             PaymentScope::Activation { .. } => {
                 return Ok(payment_failed(
                     "ManaDynamic cost should be resolved upstream",
@@ -2718,14 +2720,13 @@ fn pay_ability_cost_inner(
                 return Ok(payment_failed("Not enough energy"));
             }
             if amount > 0 {
-                state
-                    .resolve_and_apply_player_edit(
-                        player,
-                        crate::types::resolved_commands::ResolvedPlayerEdit::Energy {
-                            delta: -(amount as i32),
-                        },
-                    )
-                    .expect("preflighted energy payment must apply");
+                super::effects::life::apply_final_player_resource_edit(
+                    state,
+                    player,
+                    crate::types::resolved_commands::ResolvedPlayerEdit::Energy {
+                        delta: -(amount as i32),
+                    },
+                )?;
             }
             events.push(GameEvent::EnergyChanged {
                 player,
@@ -4047,14 +4048,14 @@ pub(crate) enum SingleChoicePayment<'a> {
 /// The closed classifier of single-choice unless costs. Every other cost kind
 /// is listed explicitly, so a new one fails closed at compile time.
 pub(crate) fn single_choice_payment(cost: &AbilityCost) -> Option<SingleChoicePayment<'_>> {
-    use crate::types::ability::{
-        CardSelectionMode, DiscardSelfScope, SacrificeCost, SacrificeRequirement,
-    };
+    use crate::types::ability::{CardSelectionMode, DiscardSelfScope, SacrificeCost};
     match cost {
         AbilityCost::Sacrifice(SacrificeCost {
             target,
-            requirement: SacrificeRequirement::Count { count: 1 },
-        }) => Some(SingleChoicePayment::SacrificeOne { target }),
+            requirement,
+        }) if requirement.fixed_count() == Some(1) => {
+            Some(SingleChoicePayment::SacrificeOne { target })
+        }
         AbilityCost::Discard {
             count: QuantityExpr::Fixed { value: 1 },
             filter: None,
@@ -4327,7 +4328,8 @@ fn can_pay_resolution(
         // amount, then check mana payability. Dynamic-generic ability costs
         // appear primarily in unless-pay contexts; activation paths normally
         // pre-resolve to `Mana { cost }` upstream.
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic { printed: Some(_), .. } => false,
+        AbilityCost::ManaDynamic { quantity, printed: None } => {
             let amount = resolve_quantity_with_targets(state, quantity, ability);
             let mana = crate::types::mana::ManaCost::generic(amount.max(0) as u32);
             can_pay_effect_mana_cost_after_auto_tap(
@@ -5009,6 +5011,7 @@ mod tests {
                 cost: ManaCost::zero(),
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 2 },
             },
             // CR 701.67a: waterbend pays a mana cost.
@@ -5096,6 +5099,7 @@ mod tests {
                 cost: ManaCost::NoCost,
             },
             AbilityCost::ManaDynamic { .. } => AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: life.clone(),
             },
             AbilityCost::Tap => AbilityCost::Tap,
@@ -5227,6 +5231,7 @@ mod tests {
                 cost: ManaCost::NoCost,
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 0 },
             },
             AbilityCost::Tap,
@@ -5856,6 +5861,7 @@ mod tests {
                 cost: ManaCost::generic(3),
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 3 },
             },
         ] {

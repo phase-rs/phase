@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
-    AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef, DamageKindFilter,
-    DestinationConstraint, DieResultFilter, EffectKind, ManaAbilityProducedFilter,
-    OriginConstraint, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
+    DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
+    ManaAbilityProducedFilter, OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef,
+    TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -150,7 +153,7 @@ fn trigger_route(mode: &TriggerMode) -> Option<TriggerRoute> {
         }
         TriggerMode::BecomesTarget | TriggerMode::BecomesTargetOnce => silent(match_becomes_target),
         TriggerMode::LandPlayed => silent(match_land_played),
-        TriggerMode::PlayCard => silent(match_play_card),
+        TriggerMode::PlayCard => silent(match_play_card_without_reader),
         TriggerMode::ManaAdded => silent(match_mana_added),
         TriggerMode::ManaAbilityProduced => silent(match_mana_ability_produced),
         TriggerMode::SearchedLibrary
@@ -396,7 +399,7 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     r.insert(TriggerMode::BecomesTarget, match_becomes_target);
     r.insert(TriggerMode::BecomesTargetOnce, match_becomes_target);
     r.insert(TriggerMode::LandPlayed, match_land_played);
-    r.insert(TriggerMode::PlayCard, match_play_card);
+    r.insert(TriggerMode::PlayCard, match_play_card_without_reader);
     r.insert(TriggerMode::SpellCopy, match_spell_cast);
     r.insert(TriggerMode::ManaAdded, match_mana_added);
     r.insert(
@@ -1083,6 +1086,10 @@ fn is_player_scope_damage_filter(filter: &TargetFilter) -> bool {
 /// CR 120.3 + CR 102.2: True when a damage-recipient `valid_target` *can* be
 /// satisfied by a player recipient.
 ///
+/// Also the authority for attachment hosts (CR 303.4b): an Attached/Unattach
+/// trigger's host filter matches a player host only when this holds, so an
+/// object host phrase ("a creature you control") never matches a Curse's player.
+///
 /// This is the player-arm dual of [`is_player_scope_damage_filter`]: a player
 /// recipient must be rejected only when the filter names an object and could
 /// never be a player (e.g. `Typed([Creature])`, `Typed([Planeswalker])`). A
@@ -1523,6 +1530,7 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::PowerToughnessChanged { .. }
         | GameEvent::CascadeMissed { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::DebugActionUsed { .. }
         | GameEvent::DebugPermissionGranted { .. }
         | GameEvent::DebugPermissionRevoked { .. }
@@ -2109,6 +2117,7 @@ pub(super) fn matching_damage_done_events(
         // CR 400.7: the source as it dealt the damage, not a later object
         // at the same id.
         source_incarnation: combat_source_incarnation(source_incarnations, src),
+        target_incarnation: None,
     })
     .collect()
 }
@@ -2415,16 +2424,22 @@ pub(super) fn match_spell_cast(
         }
     }
 
-    // Check valid_card filter on the spell object.
-    if trigger.valid_card.is_some()
-        && !valid_card_matches(trigger, state, *object_id, source_context)
-    {
+    // CR 108.3 + CR 601.2a: Bind ownership qualifiers to the caster named by the
+    // event before comparing the spell's owner.
+    let valid_card = trigger.valid_card.as_ref().map(|filter| match class {
+        SpellOnStackClass::Cast => {
+            Cow::Owned(bind_triggering_player_controller(filter, *controller))
+        }
+        SpellOnStackClass::Copy => Cow::Borrowed(filter),
+    });
+    if valid_card.as_deref().is_some_and(|filter| {
+        !target_filter_matches_object(state, *object_id, filter, source_context)
+    }) {
         return false;
     }
     // CR 115.9a / CR 115.9c: a single target, counted as the requirement says.
-    if let Some(count) = trigger
-        .valid_card
-        .as_ref()
+    if let Some(count) = valid_card
+        .as_deref()
         .and_then(super::filter::single_target_count)
     {
         let targets = state
@@ -2439,9 +2454,8 @@ pub(super) fn match_spell_cast(
         }
     }
     // CR 115.9b: Check "that targets [X]" constraint (.any() semantics).
-    if let Some(targets_filter) = trigger
-        .valid_card
-        .as_ref()
+    if let Some(targets_filter) = valid_card
+        .as_deref()
         .and_then(super::filter::extract_targets)
     {
         if !stack_entry_targets_any(state, *object_id, &targets_filter, source_context) {
@@ -4038,6 +4052,7 @@ pub(super) fn match_land_played(
         object_id,
         player_id,
         from_zone,
+        ..
     } = event
     {
         // CR 305.1 + CR 603.2: Scope the trigger to the acting player.
@@ -4067,12 +4082,37 @@ pub(super) fn match_land_played(
 /// `SpellCast` event by the relevant player — the union of the two underlying
 /// matchers. (A spell *copy* is not played — CR 707.10 — and is rejected by
 /// `match_spell_cast`'s class gate for the `PlayCard` mode.)
-pub(super) fn match_play_card(
+fn match_play_card_without_reader(
     event: &GameEvent,
     trigger: &TriggerDefinition,
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
+    match_play_card(event, trigger, source_context, state, None)
+}
+
+pub(super) fn match_play_card(
+    event: &GameEvent,
+    trigger: &TriggerDefinition,
+    source_context: &TriggerSourceContext,
+    state: &GameState,
+    reader: Option<LinkedAbilitySource>,
+) -> bool {
+    // CR 607.2a + CR 603.2: Test the pair captured by the play itself.
+    // The permission used to play the card is independent of this link.
+    match trigger.play_origin_qualifier {
+        None => {}
+        Some(PlayOriginQualifier::ExiledWithSource) => {
+            let linked_exile = match event {
+                GameEvent::SpellCast { linked_exile, .. }
+                | GameEvent::LandPlayed { linked_exile, .. } => linked_exile,
+                _ => return false,
+            };
+            if !reader.is_some_and(|reader| linked_exile.contains(&reader)) {
+                return false;
+            }
+        }
+    }
     if match_spell_cast(event, trigger, source_context, state) {
         return true;
     }
@@ -4266,6 +4306,12 @@ pub(super) fn match_exiled(
 
 /// CR 701.3a + CR 603.2e: Attached triggers compare the object that became attached
 /// (`valid_card`) with the host it is attached to (`valid_target`).
+///
+/// A trigger whose subject is not its own source ("Whenever an Aura you control
+/// becomes attached to a creature you control") must declare a host filter. Both
+/// filters are evaluated on the state the trigger scan passes in. CR 603.10 reads
+/// the objects immediately after the attach; when more instructions of the same
+/// resolution run before the scan, they can change the answer.
 pub(super) fn match_attached(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -4282,7 +4328,10 @@ pub(super) fn match_attached(
     };
     let attachment_id = *attachment_id;
 
-    if attachment_id != source_id && !matches!(trigger.valid_target, Some(TargetFilter::SelfRef)) {
+    // Fail closed (engine convention, not a CR rule): a trigger whose subject is
+    // another object must name the host it watches (CR 701.3a); only the
+    // source's own attachment may omit it.
+    if attachment_id != source_id && trigger.valid_target.is_none() {
         return false;
     }
 
@@ -4305,9 +4354,10 @@ fn target_ref_matches_filter(
             target_filter_matches_object(state, *object_id, filter, source_context)
         }
         TargetRef::Player(player_id) => {
-            // CR 603.2e + CR 201.5: An object-source SelfRef ("this creature", "this permanent")
-            // requires an object host and can never match a player host.
-            if matches!(filter, TargetFilter::SelfRef) {
+            // CR 303.4b: an Aura may be attached to a player, but an object host
+            // phrase ("this creature", "a creature you control") never describes
+            // one; only a filter that can name a player may match a player host.
+            if !damage_recipient_filter_can_match_player(filter) {
                 return false;
             }
             player_matches_filter(filter, state, *player_id, source_context)
@@ -5095,9 +5145,21 @@ pub(super) fn match_turn_face_up(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let GameEvent::TurnedFaceUp { object_id } = event else {
+    let GameEvent::TurnedFaceUp {
+        object_id, zone, ..
+    } = event
+    else {
         return false;
     };
+    // CR 109.2: only face-down permanents on the battlefield can
+    // match "whenever a creature/permanent is turned face up". Cards revealed
+    // face up in exile (Clone Shell, The Creation of Avacyn) or in the command
+    // zone (Conspiracy hidden agenda) keep emitting `TurnedFaceUp` for their
+    // own consumers without firing battlefield triggers.
+    let face_up_zone = (*zone).or_else(|| state.objects.get(object_id).map(|o| o.zone));
+    if face_up_zone != Some(Zone::Battlefield) {
+        return false;
+    }
     // CR 603.2a: Filter on the face-up object when a subject filter is present
     // (e.g. "a creature"). No filter → any face-up permanent matches.
     if trigger.valid_card.is_some()
@@ -6578,32 +6640,39 @@ fn activation_valid_card(
     Some(filter)
 }
 
-/// CR 109.4 + CR 602.2a: Lower a filter's `ControllerRef::TriggeringPlayer` to
-/// the concrete player the triggering event names (the documented lowered form,
-/// `ControllerRef::SpecificPlayer`). Distributes through `Or` / `And` / `Not`.
+/// CR 108.3 + CR 601.2a + CR 602.2a: Bind event-relative ownership and control
+/// to the concrete player who cast the spell or activated the ability.
 fn bind_triggering_player_controller(filter: &TargetFilter, player: PlayerId) -> TargetFilter {
-    match filter {
-        TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::TriggeringPlayer) => {
-            let mut typed = typed.clone();
-            typed.controller = Some(ControllerRef::SpecificPlayer { id: player });
-            TargetFilter::Typed(typed)
-        }
-        TargetFilter::Or { filters } => TargetFilter::Or {
-            filters: filters
-                .iter()
-                .map(|filter| bind_triggering_player_controller(filter, player))
-                .collect(),
+    let mut bound = filter.clone();
+    let mut complete = true;
+    rewrite_filter_props::<()>(
+        &mut bound,
+        &mut |node, _, _| {
+            if let TargetFilter::Typed(TypedFilter {
+                controller: Some(controller @ ControllerRef::TriggeringPlayer),
+                ..
+            }) = node
+            {
+                *controller = ControllerRef::SpecificPlayer { id: player };
+            }
         },
-        TargetFilter::And { filters } => TargetFilter::And {
-            filters: filters
-                .iter()
-                .map(|filter| bind_triggering_player_controller(filter, player))
-                .collect(),
+        &mut |prop| {
+            if let FilterProp::Owned {
+                controller: controller @ ControllerRef::TriggeringPlayer,
+            } = prop
+            {
+                *controller = ControllerRef::SpecificPlayer { id: player };
+            }
         },
-        TargetFilter::Not { filter } => TargetFilter::Not {
-            filter: Box::new(bind_triggering_player_controller(filter, player)),
-        },
-        other => other.clone(),
+        &mut |_| {},
+        &mut complete,
+        false,
+        None,
+    );
+    if complete {
+        bound
+    } else {
+        TargetFilter::None
     }
 }
 
@@ -7007,6 +7076,24 @@ mod tests {
     use crate::types::keywords::Keyword;
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::zones::Zone;
+
+    #[test]
+    fn bind_triggering_player_controller_rewrites_negated_ownership() {
+        let player = PlayerId(2);
+        let not_owned_by = |controller| {
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Not {
+                prop: Box::new(FilterProp::Owned { controller }),
+            }]))
+        };
+
+        assert_eq!(
+            bind_triggering_player_controller(
+                &not_owned_by(ControllerRef::TriggeringPlayer),
+                player
+            ),
+            not_owned_by(ControllerRef::SpecificPlayer { id: player }),
+        );
+    }
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
@@ -7474,6 +7561,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             },
             &trigger,
             &ctx,
@@ -8752,7 +8840,105 @@ mod tests {
                 &test_trigger_source_context(&state, host),
                 &state
             ),
-            "external attachment events must declare the trigger source host"
+            "external attachment events must declare a host filter"
+        );
+    }
+
+    /// CR 701.3a + CR 303.4b: "Whenever an Aura you control becomes attached to
+    /// a creature you control" (Siona, Captain of the Pyleas) fires for an
+    /// external Aura attaching to a matching object host, and never for a player
+    /// host — an object host phrase cannot describe a player.
+    #[test]
+    fn attached_typed_host_fires_on_object_host_never_on_player_host() {
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Siona, Captain of the Pyleas".to_string(),
+            Zone::Battlefield,
+        );
+        let host = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&host)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        let aura = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Holy Strength".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&aura).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types.subtypes.push("Aura".to_string());
+            obj.attached_to = Some(host.into());
+        }
+
+        let mut trigger = make_trigger(TriggerMode::Attached);
+        trigger.valid_card = Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .subtype("Aura".to_string())
+                .controller(ControllerRef::You),
+        ));
+        trigger.valid_target = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+        let ctx = test_trigger_source_context(&state, source);
+
+        let object_event = GameEvent::Attached {
+            attachment_id: aura,
+            target: TargetRef::Object(host),
+        };
+        assert!(
+            match_attached(&object_event, &trigger, &ctx, &state),
+            "an external Aura attaching to a matching object host must fire"
+        );
+
+        let curse = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Curse of the Pierced Heart".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&curse).unwrap();
+            obj.card_types.core_types.push(CoreType::Enchantment);
+            obj.card_types
+                .subtypes
+                .extend(["Aura".to_string(), "Curse".to_string()]);
+            obj.attached_to = Some(AttachTarget::Player(PlayerId(0)));
+        }
+        let player_event = GameEvent::Attached {
+            attachment_id: curse,
+            target: TargetRef::Player(PlayerId(0)),
+        };
+        assert!(
+            !match_attached(&player_event, &trigger, &ctx, &state),
+            "an object host filter must never match a player host"
+        );
+
+        // Reach guard: a player-compatible host filter does match the same
+        // player-host event, so the rejection above is the object-host check.
+        // Synthetic filter: no printed attach trigger names a player host.
+        trigger.valid_target = Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::You),
+        ));
+        assert!(
+            match_attached(&player_event, &trigger, &ctx, &state),
+            "a controller-only host filter may match a player host"
         );
     }
 
@@ -8960,6 +9146,7 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Exile,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -8970,11 +9157,77 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
             &state,
         ));
+    }
+
+    #[test]
+    fn linked_play_card_reads_only_the_observing_characteristic_set() {
+        use crate::types::ability::{
+            CharacteristicSetRef, CopyEffectInstanceRef, TriggerBaseSetInstanceRef,
+            TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerGrantInstanceRef,
+        };
+
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Linked observer".to_string(),
+            Zone::Battlefield,
+        );
+        let context = test_trigger_source_context(&state, source);
+        let mut trigger = make_trigger(TriggerMode::PlayCard);
+        trigger.play_origin_qualifier = Some(PlayOriginQualifier::ExiledWithSource);
+        let reference = |occurrence| TriggerDefinitionRef {
+            source: context.identity.reference,
+            occurrence,
+        };
+        let printed = reference(TriggerDefinitionOccurrenceRef::Printed {
+            base_set: TriggerBaseSetInstanceRef(1),
+            printed_index: 0,
+        });
+        let granted = reference(TriggerDefinitionOccurrenceRef::Granted {
+            grant_instance: TriggerGrantInstanceRef(1),
+        });
+        let copy = |continuous_effect_id| CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        };
+        let copied = reference(TriggerDefinitionOccurrenceRef::CopiedValue {
+            copy_effect: copy(1),
+            copied_slot: 0,
+            printed_origin: None,
+        });
+        let matches = |supplier, definition_ref: Option<&TriggerDefinitionRef>| {
+            let event = GameEvent::LandPlayed {
+                object_id: ObjectId(10),
+                player_id: PlayerId(0),
+                from_zone: Zone::Exile,
+                linked_exile: vec![LinkedAbilitySource {
+                    creator: context.identity.reference,
+                    characteristic_set: supplier,
+                }],
+            };
+            let reader = super::super::triggers::linked_play_reader(definition_ref);
+            match_play_card(&event, &trigger, &context, &state, reader)
+        };
+        assert!(matches(CharacteristicSetRef::Own, Some(&printed)));
+        assert!(!matches(CharacteristicSetRef::Own, Some(&granted)));
+        assert!(!matches(CharacteristicSetRef::Own, None));
+        assert!(matches(
+            CharacteristicSetRef::Copied(copy(1)),
+            Some(&copied)
+        ));
+        assert!(!matches(
+            CharacteristicSetRef::Copied(copy(2)),
+            Some(&copied)
+        ));
+        assert!(!matches(CharacteristicSetRef::Own, Some(&copied)));
     }
 
     // CR 601.1a + CR 701.18b: "Whenever you play a card" fires on BOTH casting a
@@ -9002,8 +9255,9 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
-        assert!(match_play_card(
+        assert!(match_play_card_without_reader(
             &spell_event,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9017,7 +9271,7 @@ mod tests {
             object_id: ObjectId(11),
             original_id: ObjectId(10),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &copied_spell,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9036,8 +9290,9 @@ mod tests {
             object_id: land,
             player_id: PlayerId(0),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
-        assert!(match_play_card(
+        assert!(match_play_card_without_reader(
             &land_event,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9049,7 +9304,7 @@ mod tests {
             player_id: PlayerId(0),
             count: 1,
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &unrelated,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9078,8 +9333,9 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &opponent_spell,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9097,8 +9353,9 @@ mod tests {
             object_id: land,
             player_id: PlayerId(1),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &opponent_land,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9217,6 +9474,7 @@ mod tests {
                 object_id: city,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9227,6 +9485,7 @@ mod tests {
                 object_id: other_land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9237,6 +9496,7 @@ mod tests {
                 object_id: opponent_land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9665,6 +9925,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -11526,6 +11787,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &event,
@@ -11595,6 +11857,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let blocker_damage = GameEvent::DamageDealt {
             source_id: source,
@@ -11603,6 +11866,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let nonblocking_creature_damage = GameEvent::DamageDealt {
             source_id: source,
@@ -11611,6 +11875,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         assert!(
@@ -11719,6 +11984,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let trigger_source_context = test_trigger_source_context(&state, trigger_source);
 
@@ -11785,6 +12051,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let trigger_source_context = test_trigger_source_context(&state, trigger_source);
 
@@ -11842,6 +12109,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let trigger_source_context = test_trigger_source_context(&state, trigger_source);
 
@@ -12103,6 +12371,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_done(
@@ -12352,6 +12621,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &to_creature,
@@ -12369,6 +12639,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &to_player,
@@ -12385,6 +12656,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &to_noncreature,
@@ -12434,6 +12706,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &to_pw,
@@ -12449,6 +12722,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &to_player,
@@ -12523,6 +12797,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_done(
@@ -12542,6 +12817,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_done(
@@ -12561,6 +12837,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_done(
@@ -12616,6 +12893,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &to_opp,
@@ -12631,6 +12909,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &to_opp_creature,
@@ -12689,6 +12968,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &to_player,
@@ -12705,6 +12985,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &to_creature,
@@ -12873,6 +13154,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -12949,6 +13231,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,
@@ -12990,6 +13273,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13027,6 +13311,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13045,6 +13330,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,
@@ -16584,6 +16870,7 @@ mod tests {
                 is_combat,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert!(match_damage_done(
                 &event,
@@ -16607,6 +16894,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &event,
@@ -16629,6 +16917,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &event,
@@ -16651,6 +16940,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &event,
@@ -16681,6 +16971,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         assert!(!match_damage_received(
@@ -16712,6 +17003,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         assert!(match_damage_received(
@@ -16746,6 +17038,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &event,
@@ -16762,6 +17055,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_done(
             &event_opp,
@@ -16810,6 +17104,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_done(
@@ -16829,6 +17124,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_done(
@@ -16866,6 +17162,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_done(
             &event,
@@ -16893,6 +17190,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert!(
                 match_damage_done(
@@ -16920,6 +17218,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert!(match_damage_done(
                 &event,
@@ -16962,6 +17261,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert_eq!(
                 match_damage_received(
@@ -17016,6 +17316,7 @@ mod tests {
                 is_combat: true,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert_eq!(
                 match_damage_received(
@@ -17063,6 +17364,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17081,6 +17383,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_received(
             &self_damage,
@@ -17134,6 +17437,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_received(
@@ -17152,6 +17456,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17200,6 +17505,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17248,6 +17554,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_received(
@@ -17274,6 +17581,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17293,6 +17601,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17383,6 +17692,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             match_damage_received(
                 &event,
@@ -17521,6 +17831,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: Some(incarnation),
+            target_incarnation: None,
         };
 
         let ctx = test_trigger_source_context(&state, watcher);
@@ -17640,6 +17951,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17658,6 +17970,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_received(
@@ -17692,6 +18005,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             !match_damage_received(
@@ -17710,6 +18024,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(
             match_damage_received(
@@ -17761,6 +18076,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_damage_received(
             &event,
@@ -17776,6 +18092,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_damage_received(
             &own_event,
@@ -17803,6 +18120,7 @@ mod tests {
                 is_combat: false,
                 excess: 0,
                 source_incarnation: None,
+                target_incarnation: None,
             };
             assert_eq!(
                 match_damage_done(
@@ -18370,6 +18688,7 @@ mod tests {
             is_combat: false,
             excess: 3,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_excess_damage(
             &event,
@@ -18391,6 +18710,7 @@ mod tests {
             is_combat: false,
             excess: 3,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_excess_damage(
             &event,
@@ -18412,6 +18732,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_excess_damage(
             &event,
@@ -18433,6 +18754,7 @@ mod tests {
             is_combat: true,
             excess: 1,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(match_excess_damage_all(
             &event,
@@ -18454,6 +18776,7 @@ mod tests {
             is_combat: false,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_excess_damage_all(
             &event,
@@ -18476,6 +18799,7 @@ mod tests {
             is_combat: true,
             excess: 2,
             source_incarnation: None,
+            target_incarnation: None,
         };
         assert!(!match_excess_damage_all(
             &event,
@@ -18528,6 +18852,7 @@ mod tests {
             is_combat: false,
             excess: 2,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let non_matching = GameEvent::DamageDealt {
             source_id: ObjectId(99),
@@ -18536,6 +18861,7 @@ mod tests {
             is_combat: false,
             excess: 2,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         assert!(match_excess_damage_all(
@@ -18601,6 +18927,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let to_planeswalker = GameEvent::DamageDealt {
             source_id,
@@ -18609,6 +18936,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let to_player = GameEvent::DamageDealt {
             source_id,
@@ -18617,6 +18945,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
 
         assert!(
@@ -19507,7 +19836,11 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::Any);
         trigger.valid_target = Some(TargetFilter::Controller);
 
-        let event = GameEvent::TurnedFaceUp { object_id: flipped };
+        let event = GameEvent::TurnedFaceUp {
+            object_id: flipped,
+            incarnation: None,
+            zone: Some(Zone::Battlefield),
+        };
         assert!(match_turn_face_up(
             &event,
             &trigger,
@@ -19536,13 +19869,73 @@ mod tests {
         let mut trigger = make_trigger(TriggerMode::TurnFaceUp);
         trigger.valid_target = Some(TargetFilter::Controller);
 
-        let event = GameEvent::TurnedFaceUp { object_id: flipped };
+        let event = GameEvent::TurnedFaceUp {
+            object_id: flipped,
+            incarnation: None,
+            zone: Some(Zone::Battlefield),
+        };
         assert!(!match_turn_face_up(
             &event,
             &trigger,
             &test_trigger_source_context(&state, trigger_source),
             &state
         ));
+    }
+
+    /// CR 109.2: Turning a face-down card face up in exile (Clone
+    /// Shell / The Creation of Avacyn) must NOT match a battlefield
+    /// "whenever a creature/permanent is turned face up" trigger (e.g.,
+    /// Pyrotechnic Performer), whether `zone` is explicitly `Some(Zone::Exile)`
+    /// or omitted on a legacy event whose live object sits in exile.
+    #[test]
+    fn match_turn_face_up_rejects_exiled_card_turned_face_up() {
+        let mut state = setup();
+        let trigger_source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Pyrotechnic Performer".to_string(),
+            Zone::Battlefield,
+        );
+        let exiled = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Exiled Creature".to_string(),
+            Zone::Exile,
+        );
+        state
+            .objects
+            .get_mut(&exiled)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(crate::types::card_type::CoreType::Creature);
+        let mut trigger = make_trigger(TriggerMode::TurnFaceUp);
+        trigger.valid_card = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+
+        let ctx = test_trigger_source_context(&state, trigger_source);
+        let exiled_stamped = GameEvent::TurnedFaceUp {
+            object_id: exiled,
+            incarnation: Some(state.objects[&exiled].incarnation),
+            zone: Some(Zone::Exile),
+        };
+        assert!(
+            !match_turn_face_up(&exiled_stamped, &trigger, &ctx, &state),
+            "CR 109.2: TurnedFaceUp in Exile must not fire battlefield TurnFaceUp trigger"
+        );
+
+        let exiled_legacy = GameEvent::TurnedFaceUp {
+            object_id: exiled,
+            incarnation: None,
+            zone: None,
+        };
+        assert!(
+            !match_turn_face_up(&exiled_legacy, &trigger, &ctx, &state),
+            "CR 109.2: legacy TurnedFaceUp without zone must check live object's zone"
+        );
     }
 
     #[test]

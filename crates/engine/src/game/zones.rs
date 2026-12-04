@@ -2165,27 +2165,9 @@ pub(crate) fn move_to_zone_with_entry_flags(
     // proposes the cheap mark when the mutation site itself has nothing
     // else forcing a full re-evaluation; it is not the safety net.
     //
-    // Hand and Exile are excluded UNCONDITIONALLY here, not merely folded
-    // into static_dependency_before/after, because both have a proven blind
-    // spot in that check:
-    //   - CR 611.3a + CR 400.3: hand size affects continuous effects gated
-    //     on the controller's hand (Carnage Interpreter, issue #3991), and
-    //     `layers.rs`'s `quantity_ref_reads_zone` classifier maps
-    //     `QuantityRef::HandSize` to a hardcoded `false` — a live
-    //     HandSize-gated static is not detected as a zone dependency at all.
-    //   - CR 613.1: characteristics set by "for each card exiled with/by
-    //     [this]"-style statics (`QuantityRef::CardsExiledBySource`,
-    //     `ExiledCardPower`, `TrackedSetSize`, `FilteredTrackedSetSize`,
-    //     `TrackedSetAggregate` — e.g. Unlicensed Hearse, Veteran Survivor,
-    //     Sutured Ghoul) have the identical blind spot: the same classifier
-    //     maps all of them to `false`, and the count is live-filtered on
-    //     `obj.zone == Zone::Exile` (see `linked_exile_for_context` /
-    //     `players.rs`), so it changes the instant a linked card leaves
-    //     Exile for the Battlefield. Neither axis has a Axis-2 analog in
-    //     `prepare_incremental_flush` (which is exclusively board-population
-    //     framed), so there is no flush-time safety net for either — the
-    //     unconditional mark at this mutation site is these statics' ONLY
-    //     protection, exactly as it is today.
+    // Hand moves keep the conservative full pass used for hand-size effects.
+    // Exile also needs it because source-linked exile quantities and tracked
+    // sets can change without reporting an exile-membership dependency.
     if to == Zone::Battlefield
         && from != Zone::Hand
         && from != Zone::Exile
@@ -2307,12 +2289,31 @@ pub(crate) fn move_to_zone_with_entry_flags(
     if from == Zone::Battlefield {
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
+    stamp_library_pile_seat(state, &mut zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),
         to,
         record: Box::new(zone_change_record),
     });
+}
+
+/// Attach the display pile key to the delivered move. Only the event carries it,
+/// so a snapshot of a hidden library never assigns a back to its individual slots.
+fn stamp_library_pile_seat(state: &GameState, record: &mut ZoneChangeRecord) {
+    if state.shared_zone_holder(Zone::Library).is_some() {
+        return;
+    }
+    let seat = if record.from_zone == Some(Zone::Library) {
+        Some(record.owner)
+    } else if record.to_zone == Zone::Library {
+        Some(record.arrival.owner)
+    } else {
+        None
+    };
+    record.library_pile_seat = crate::types::display_only::DisplayOnly::new(
+        seat.map(|seat| state.zone_storage_seat(Zone::Library, seat)),
+    );
 }
 
 /// CR 400.7 + CR 608.2i + CR 603.6a: record AND emit the battlefield entry of an object that came
@@ -3918,6 +3919,7 @@ pub fn move_to_library_at_index(
     if from == Zone::Battlefield {
         stamp_departure_instruction_lead(state, &mut zone_change_record, events.len());
     }
+    stamp_library_pile_seat(state, &mut zone_change_record);
     events.push(GameEvent::ZoneChanged {
         object_id,
         from: Some(from),
@@ -7814,17 +7816,23 @@ mod tests {
             Zone::Battlefield,
         );
         let incarnation = state.objects[&source].incarnation;
-        let own_pair = ExileSupplier::Paired(LinkedAbilitySource {
-            creator: ObjectIncarnationRef::of(source, incarnation),
-            characteristic_set: CharacteristicSetRef::Own,
-        });
-        let copied_pair = ExileSupplier::Paired(LinkedAbilitySource {
-            creator: ObjectIncarnationRef::of(source, incarnation),
-            characteristic_set: CharacteristicSetRef::Copied(CopyEffectInstanceRef {
-                continuous_effect_id: 7,
-                modification_index: 0,
-            }),
-        });
+        let own_pair = ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source, incarnation),
+                characteristic_set: CharacteristicSetRef::Own,
+            }
+            .into(),
+        );
+        let copied_pair = ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source, incarnation),
+                characteristic_set: CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+                    continuous_effect_id: 7,
+                    modification_index: 0,
+                }),
+            }
+            .into(),
+        );
         let supplier_preserved = |actual, expected| match (actual, expected) {
             (None, None) | (Some(ExileSupplier::Granted), Some(ExileSupplier::Granted)) => true,
             (Some(ExileSupplier::Paired(actual)), Some(ExileSupplier::Paired(expected))) => {

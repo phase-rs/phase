@@ -1423,6 +1423,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -1533,6 +1534,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountersCantBeRemoved { .. }

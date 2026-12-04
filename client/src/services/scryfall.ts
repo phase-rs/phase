@@ -127,12 +127,18 @@ export interface PrintingEntry {
   set: string;
   set_name: string;
   collector_number: string;
+  finishes?: string[];
+  promo_types?: string[];
+  games?: string[];
+  frame?: string | null;
   released_at: string;
   border_color: string;
   frame_effects: string[];
   full_art: boolean;
   faces: ScryfallImageFace[];
 }
+
+export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games" | "frame">;
 
 type ScryfallDataMap = Record<string, ScryfallDataEntry>;
 type PrintingsDataMap = Record<string, PrintingEntry[]>;
@@ -197,6 +203,7 @@ function isPrintingEntry(value: unknown): value is PrintingEntry {
     && typeof entry.collector_number === "string"
     && typeof entry.released_at === "string"
     && typeof entry.border_color === "string"
+    && (entry.frame == null || typeof entry.frame === "string")
     && isStringArray(entry.frame_effects)
     && typeof entry.full_art === "boolean"
     && Array.isArray(entry.faces)
@@ -421,6 +428,45 @@ export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[
   return printingsForOracle(await loadPrintingsData(), oracleId);
 }
 
+let singletonPrintingsPromise: Promise<Record<string, unknown> | null> | undefined;
+let singletonPrintingsResolved: Record<string, unknown> | null = null;
+
+function singletonPrinting(catalog: Record<string, unknown> | null, oracleId: string) {
+  const entry = catalog?.[oracleId.toLowerCase()];
+  return isPrintingEntry(entry) && isStringArray(entry.games) && isStringArray(entry.finishes)
+    && (entry.promo_types === undefined || isStringArray(entry.promo_types)) ? entry : undefined;
+}
+
+async function loadSingletonPrintings() {
+  if (!singletonPrintingsPromise) {
+    singletonPrintingsPromise = (async () => {
+      const response = await fetch(__SCRYFALL_PRINTINGS_SINGLETONS_URL__);
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isNonEmptyRecord(data) ? data : null;
+    })().catch(() => null).then((catalog) => {
+      singletonPrintingsResolved = catalog;
+      if (catalog) notifyOwnerArtReadiness();
+      else singletonPrintingsPromise = undefined;
+      return catalog;
+    });
+  }
+  return singletonPrintingsPromise;
+}
+
+/** Finish metadata for the image rendered when the stored art selector falls through. */
+export async function getCanonicalFinishPrinting(oracleId: string, printings: PrintingEntry[]) {
+  const entry = (await loadScryfallData())?.[oracleId.toLowerCase()];
+  if (!entry) return undefined;
+  const art = await resolveImageAssetWithPrintingFallback(entry, 0, "normal", entry.name, null).catch(() => null);
+  const id = art?.semantic.englishPrintingId ?? imagePrintingId(splitSizedImageUrl(art?.src));
+  if (!id) return undefined;
+  const match = findPrintingById(printings, id);
+  if (match) return match;
+  const singleton = singletonPrinting(await loadSingletonPrintings(), oracleId);
+  return singleton?.id === id ? singleton : undefined;
+}
+
 export async function getCardPrintingsByName(cardName: string): Promise<PrintingEntry[]> {
   await loadScryfallData();
   const entry = lookupEntryByName(cardName);
@@ -611,6 +657,13 @@ export function deriveImageUrl(url: string, size: ImageSize): string {
   return `${parsed.scheme}://${segments.join("/")}`;
 }
 
+function imagePrintingId(parsed: ReturnType<typeof splitSizedImageUrl>): string | undefined {
+  const filename = parsed?.segments[5];
+  if (!filename) return undefined;
+  const dot = filename.indexOf(".");
+  return dot < 0 ? undefined : filename.slice(0, dot);
+}
+
 /**
  * Rewrite a Scryfall image URL to the active locale's printing of the same card,
  * returning the input unchanged when there is no locale loaded, the URL is not a
@@ -634,12 +687,9 @@ function localizeImageUrl(
   if (!localeMap) return url;
   const parsed = splitSizedImageUrl(url);
   if (!parsed) return url;
-  // segments: [host, size, face, id[0], id[1], "<id>.jpg?<timestamp>"]
-  const filename = parsed.segments[5];
-  // A UUID contains no `.`, so the first dot always ends the id.
-  const dot = filename.indexOf(".");
-  if (dot < 0) return url;
-  const localized = localeMap.get(filename.slice(0, dot));
+  const id = imagePrintingId(parsed);
+  if (!id) return url;
+  const localized = localeMap.get(id);
   if (!localized) return url;
   const faceIndex = parsed.segments[2] === "back" ? 1 : 0;
   const face = localized.faces[faceIndex] ?? localized.faces[0];
@@ -1079,8 +1129,9 @@ function resolveImageAsset(
   faceIndex: number,
   size: ImageSize,
   diagnosticName: string,
+  localeMap?: Map<string, LocalizedArtEntry> | null,
 ): CardImageAsset {
-  const src = resolveImageUrl(entry, faceIndex, size, diagnosticName);
+  const src = resolveImageUrl(entry, faceIndex, size, diagnosticName, localeMap);
   const remote = remoteImageSource(src, size);
   return {
     src,
@@ -1117,8 +1168,9 @@ async function resolveImageAssetWithPrintingFallback(
   faceIndex: number,
   size: ImageSize,
   diagnosticName: string,
+  localeMap?: Map<string, LocalizedArtEntry> | null,
 ): Promise<CardImageAsset> {
-  const asset = resolveImageAsset(entry, faceIndex, size, diagnosticName);
+  const asset = resolveImageAsset(entry, faceIndex, size, diagnosticName, localeMap);
   if (!isPlaceholderImageUrl(asset.src)) return asset;
 
   await loadPrintingsData();
@@ -1137,9 +1189,10 @@ function resolveImageUrl(
   faceIndex: number,
   size: ImageSize,
   diagnosticName: string,
+  localeMap?: Map<string, LocalizedArtEntry> | null,
 ): string {
   const face = entry.faces[faceIndex] ?? entry.faces[0];
-  const url = localFaceImageUrl(face, size);
+  const url = localFaceImageUrl(face, size, localeMap);
   if (!url) {
     throw new Error(`No ${size} image for "${diagnosticName}"`);
   }
@@ -1426,6 +1479,7 @@ export interface OwnerArtLookup {
   faceIndex: number;
   language?: string;
   offline: boolean;
+  finishedPrinting?: { setCode: string; collectorNumber: string };
 }
 
 export interface OwnerArtAuthority {
@@ -1433,6 +1487,7 @@ export interface OwnerArtAuthority {
   oracleId: string | null;
   faceIndex: number;
   printings: PrintingEntry[] | null;
+  singleton: PrintingEntry | undefined;
   isRotated: boolean;
   isFlip: boolean;
 }
@@ -1455,6 +1510,7 @@ function notifyOwnerArtReadiness(): void {
     ownerFoldedIndex = null;
   }
   if (printingsDataResolved) ownerPrintings.snapshot = null;
+  if (singletonPrintingsResolved) ownerSingletons.snapshot = null;
   if (localeArtResolved) {
     const resource = ownerLocales.get(localeArtResolved.lang);
     if (resource) resource.snapshot = null;
@@ -1486,6 +1542,7 @@ function emptyOwnerResource<T>(): OwnerResource<T> {
 
 const ownerMain = emptyOwnerResource<ScryfallDataMap>();
 const ownerPrintings = emptyOwnerResource<PrintingsDataMap>();
+const ownerSingletons = emptyOwnerResource<Record<string, unknown>>();
 const ownerLocales = new Map<string, OwnerResource<Map<string, LocalizedArtEntry>>>();
 const ownerSnapshotIds = new WeakMap<object, number>();
 let nextOwnerSnapshotId = 0;
@@ -1659,9 +1716,13 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       const entry = oracleId ? main?.[oracleId] : undefined;
       const namedFace = input.faceName ? entry?.face_names.indexOf(input.faceName.toLowerCase()) : undefined;
       const faceIndex = namedFace !== undefined && namedFace >= 0 ? namedFace : input.faceIndex;
+      const singleton = input.finishedPrinting && oracleId
+        ? singletonPrinting(singletonPrintingsResolved ?? ownerSingletons.snapshot, oracleId)
+        : undefined;
       return {
         key: JSON.stringify([oracleId, faceIndex, ownerSnapshotId(main), ownerSnapshotId(catalog),
-          ownerSnapshotId(localeSnapshot(input.language ?? "en"))]),
+          ownerSnapshotId(localeSnapshot(input.language ?? "en")), ownerSnapshotId(singleton ?? null)]),
+        singleton,
         oracleId,
         faceIndex,
         printings: oracleId && catalog ? printingsForOracle(catalog, oracleId) : null,
@@ -1682,6 +1743,14 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
         prepareOwnerResource(ownerPrintings, __SCRYFALL_PRINTINGS_URL__, input.offline,
           () => printingsDataResolved, (value) => isPrintingsDataMap(value) ? value : null),
       ]);
+      const source = input.finishedPrinting;
+      if (!source || printingsForOracle(catalogSnapshot(), input.oracleId?.toLowerCase() ?? "").some(
+        (printing) => printing.set === source.setCode && printing.collector_number === source.collectorNumber,
+      )) return;
+      if (!leases.has(ownerMain)) return;
+      retain(ownerSingletons, () => {});
+      await prepareOwnerResource(ownerSingletons, __SCRYFALL_PRINTINGS_SINGLETONS_URL__, input.offline,
+        () => singletonPrintingsResolved, (value) => isNonEmptyRecord(value) ? value : null);
     },
     async prepareLocale(language, effectiveOffline) {
       offline = effectiveOffline;

@@ -2754,6 +2754,33 @@ impl ResourceVector {
         }
     }
 
+    /// CR 119.3 + CR 704.3: this vector with its `life` axis replaced by each seat's per-period
+    /// life DIP — how far below the period's starting total the seat's life stands at its lowest
+    /// frame. The life-total PATH, where [`ResourceVector::with_frame_wise_life_loss`] is the
+    /// GROSS loss: a period that loses 3, regains 3 and loses 3 again has a gross loss of 6 and a
+    /// dip of 3, and only the dip is what CR 704.5a reads at a priority beat.
+    ///
+    /// The dip is never below the period's net loss (the last frame is one of the frames), and
+    /// never above its gross loss. Same NEGATIVE-as-loss convention as that sibling, so
+    /// [`ResourceVector::seat_life_charges`] consumes either.
+    #[cfg(test)]
+    pub(crate) fn with_frame_wise_life_dip(&self, frames: &[&GameState]) -> ResourceVector {
+        let mut life: BTreeMap<PlayerId, i64> = BTreeMap::new();
+        if let Some((&first, rest)) = frames.split_first() {
+            for &frame in rest {
+                for (seat, change) in Self::period(first, frame).life {
+                    let deepest = life.entry(seat).or_insert(0);
+                    *deepest = (*deepest).min(change);
+                }
+            }
+        }
+        life.retain(|_, dip| *dip < 0);
+        ResourceVector {
+            life,
+            ..self.clone()
+        }
+    }
+
     /// Iterate every scalar component of this vector as a signed value, paired
     /// with whether that axis is **consumed** (may legitimately be spent inside a
     /// beneficial loop, e.g. mana and life) — see [`Self::is_net_progress`].
@@ -3327,10 +3354,34 @@ impl ResourceVector {
 
     /// CR 732.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
     /// derivation; the rest (an opponent's drained life, CR 704.5a; a shrinking library) falls.
-    pub fn rising_unbounded_axes_for(&self, controller: PlayerId) -> Vec<ResourceAxis> {
+    pub fn rising_unbounded_axes_for(
+        &self,
+        controller: PlayerId,
+        state: &GameState,
+    ) -> Vec<ResourceAxis> {
         self.signed_unbounded_axes_for(controller)
             .into_iter()
-            .filter(|&(_, n)| n > 0)
+            .filter(|&(axis, n)| {
+                if n <= 0 {
+                    return false;
+                }
+                let ResourceAxis::Life(player) = axis else {
+                    return true;
+                };
+                if !crate::game::topology::has_shared_life(state, player) {
+                    return true;
+                }
+                // CR 810.9a: the displayed pool rises only on net signed growth.
+                let key = crate::game::topology::shared_life_dedup_key(state, player);
+                self.life
+                    .iter()
+                    .filter(|(seat, _)| {
+                        crate::game::topology::shared_life_dedup_key(state, **seat) == key
+                    })
+                    .map(|(_, delta)| i128::from(*delta))
+                    .sum::<i128>()
+                    > 0
+            })
             .map(|(axis, _)| axis)
             .collect()
     }
@@ -3811,6 +3862,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -3917,6 +3969,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountsAsNamed { .. }
@@ -7976,6 +8029,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -8085,6 +8139,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::CanBlockShadow
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
         | StaticMode::MaxUntapPerType { .. }
         | StaticMode::EntersWithAdditionalCounters { .. }
         | StaticMode::CountsAsNamed { .. }
@@ -9248,6 +9303,7 @@ fn project_out_player_consumables(p: &mut Player) {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     // CR 119: life is monotone in a drain/lifegain loop.
     *life = 0;
@@ -9866,6 +9922,7 @@ fn projected_player_axes(p: &Player) -> Vec<i64> {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![
         *poison_counters as i64,
@@ -9931,6 +9988,7 @@ fn projected_player_maps(
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![player_counters]
 }
@@ -10384,6 +10442,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: source,
                         source_incarnation: incarnation,
+                        target_incarnation: None,
                         target,
                         amount: 1,
                         is_combat: false,
@@ -11823,6 +11882,7 @@ mod tests {
             let event = GameEvent::DamageDealt {
                 source_id: dealer,
                 source_incarnation: Some(3),
+                target_incarnation: None,
                 target: TargetRef::Object(doll),
                 amount: 3,
                 is_combat: false,
@@ -12171,6 +12231,7 @@ mod tests {
         let second_event = GameEvent::DamageDealt {
             source_id: ObjectId(20),
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Object(other),
             amount: 2,
             is_combat: true,
@@ -15492,6 +15553,7 @@ mod tests {
         *trigger_event = Some(GameEvent::DamageDealt {
             source_id: dealer,
             source_incarnation: Some(3),
+            target_incarnation: None,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
             is_combat: true,
@@ -17494,6 +17556,7 @@ mod tests {
         let event = GameEvent::DamageDealt {
             source_id: grown,
             source_incarnation: Some(incarnation),
+            target_incarnation: None,
             target: TargetRef::Object(grown),
             amount: 1,
             is_combat: false,
@@ -17573,6 +17636,7 @@ mod tests {
                     trigger_event: Some(GameEvent::DamageDealt {
                         source_id: target,
                         source_incarnation: Some(stamp),
+                        target_incarnation: None,
                         target: TargetRef::Object(target),
                         amount: 1,
                         is_combat: false,
@@ -21871,6 +21935,36 @@ mod tests {
         );
     }
 
+    /// CR 119.3 + CR 704.3: the life DIP follows the life-total path where the gross loss sums
+    /// every fall. P1 falls 4 then 5 and never recovers, so both read 9. P2 rises 4 then falls 4,
+    /// a gross loss of 4 that never takes it below where it started: no dip at all. P3 falls 3,
+    /// recovers 3 and falls 3 again, a gross loss of 6 and a dip of 3. The gross edits split each
+    /// seat's movement into what it gained and what it lost, neither netted against the other.
+    #[test]
+    fn frame_wise_life_dip_reads_the_path() {
+        let walk = [
+            bound_board(&[40, 100, 100, 100]),
+            bound_board(&[40, 96, 104, 97]),
+            bound_board(&[40, 91, 100, 100]),
+            bound_board(&[40, 91, 100, 97]),
+        ];
+        let frames: Vec<&GameState> = walk.iter().collect();
+        assert_eq!(
+            ResourceVector::default()
+                .with_frame_wise_life_loss(&frames)
+                .life,
+            BTreeMap::from([(PlayerId(1), -9), (PlayerId(2), -4), (PlayerId(3), -6)]),
+            "reach guard: the gross loss sums every fall"
+        );
+        assert_eq!(
+            ResourceVector::default()
+                .with_frame_wise_life_dip(&frames)
+                .life,
+            BTreeMap::from([(PlayerId(1), -9), (PlayerId(3), -3)]),
+            "the dip is the deepest point below the start, and a seat never below it has none"
+        );
+    }
+
     /// **V5 — CR 119.3: the admitted member the class must REFUSE. A single-LEG accumulation
     /// publishes exactly what the endpoint pair does.**
     ///
@@ -23346,7 +23440,8 @@ mod tests {
             unbounded: vec![],
             rising: vec![],
             win_kind: Some(WinKind::LethalDamage),
-            win_kind_at: None,
+            // A populated crossing rides the wire beside the populated signature.
+            win_kind_at: Some(1),
             template: None,
             per_cycle: Some(PeriodSignature::EveryRepetition(PeriodicDelta {
                 delta,
@@ -23366,6 +23461,7 @@ mod tests {
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(crate::game::engine::MAX_SHORTCUT_CYCLES),
         };
         let wait = WaitingFor::RespondToShortcut {
             player: PlayerId(1),
@@ -27531,6 +27627,7 @@ mod tests {
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),

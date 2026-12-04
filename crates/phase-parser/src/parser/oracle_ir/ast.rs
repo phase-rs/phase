@@ -694,6 +694,13 @@ pub(crate) enum ContinuationAst {
         /// action-agnostic (`None`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caused_by: Option<ThisWayCause>,
+        /// CR 122.6 + CR 614.1c: entry counters from a "with [N] [type]
+        /// counter(s) on it" tail on the keep clause ("... onto the
+        /// battlefield with an indestructible counter on it" — Wakanda
+        /// Forever!). Patched onto the Dig's `enter_with_counters` (first
+        /// keep) or the second keep's, matching the clause that carried it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
     },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
@@ -1884,6 +1891,8 @@ pub(crate) enum UtilityImperativeAst {
     },
     Copy {
         target: TargetFilter,
+        /// CR 601.2c + CR 115.6: announced target cardinality.
+        multi_target: Option<MultiTargetSpec>,
         /// CR 707.10c: set when the imperative remainder is a copy-retarget grant.
         retarget: CopyRetargetPermission,
         /// CR 707.9a + CR 707.10: typed modifications declared by a trailing
@@ -2205,6 +2214,12 @@ pub(crate) enum PutImperativeAst {
         /// (e.g., "with two additional +1/+1 counters on it"). Each entry is
         /// `(counter_type, count)`.
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 303.4i + CR 608.2c: the object the moved permanent enters
+        /// attached to ("… onto the battlefield attached to it"), mirroring
+        /// `TargetedImperativeAst::ReturnToBattlefield.attach_host`. `Some`
+        /// only for the iteration member of a per-member for-each
+        /// (`ParseContext::iterated_member_ref`); lowered as an `Attach` sub.
+        attach_host: Option<TargetFilter>,
     },
     /// CR 400.7 + CR 110.2a: Mass put effects ("put all creature cards from all
     /// graveyards onto the battlefield") lower to `Effect::ChangeZoneAll`.
@@ -2519,6 +2534,10 @@ pub(crate) enum ZoneCounterImperativeAst {
         mode: crate::types::ability::CounterTransferMode,
         selection: crate::types::ability::CounterMoveSelection,
         target: TargetFilter,
+        /// CR 115.6: a recipient quantifier ("up to one target …", Heroic
+        /// Sacrifice) announces a zero-inclusive slot; `None` for a single
+        /// required target (modular).
+        multi_target: Option<MultiTargetSpec>,
     },
     /// CR 122.1 + CR 603.2c: "put the same number and kind of counters" / "put
     /// one of each of those kinds of counters" — reproduce the triggering
@@ -2946,6 +2965,22 @@ pub(crate) fn is_graveyard_permission_grant(effect: &Effect) -> bool {
                 crate::types::statics::StaticMode::GraveyardCastPermission { .. }
             )
     )
+}
+
+/// CR 601.3: the choice under a standing graveyard permission occurs when
+/// the player later casts the spell, so resolution installs the grant.
+pub(crate) fn graveyard_permission_may_is_later_cast(effect: &Effect) -> bool {
+    is_graveyard_permission_grant(effect)
+        || matches!(
+            effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    provenance: crate::types::ability::PlayFromExileProvenance::GraveyardAdventure,
+                    ..
+                },
+                ..
+            }
+        )
 }
 
 /// CR 611.2a: stamp the sentence's duration on one cast grant and reconcile its
@@ -3959,9 +3994,12 @@ pub(crate) struct ModalHeaderAst {
     /// CR 700.2e: The player who chooses the mode(s). `Controller` (CR 700.2a)
     /// for standard `Choose one —` headers and the `you choose —` alias.
     pub(crate) chooser: PlayerFilter,
-    /// CR 700.2b (override) + CR 701.9b (analogous): `Random` for "choose one at
-    /// random" headers (Cult of Skaro) — the game selects the mode(s), not the
-    /// chooser. `Chosen` for all standard modal headers.
+    /// CR 701.9b (analogous): `Random` for "choose one at random"
+    /// headers (Cult of Skaro) — the game draws the mode(s). Ruling 2025-06-06
+    /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
+    /// random", so the controller is the mode chooser and the choice faces a
+    /// dilemma. `Chosen` for all
+    /// standard modal headers.
     pub(crate) selection: crate::types::ability::TargetSelectionMode,
     /// CR 700.2 + CR 107.3m: Dynamic max ("choose up to X —") — `Some` carries
     /// the cost {X} reference resolved live at runtime; `None` for fixed caps.

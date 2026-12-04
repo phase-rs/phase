@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "これまでの選択",
+    "declined": "選択しなかった",
+    "object": "オブジェクト #{{id}}"
+  },
   "playerLatency": {
     "host": "ホスト",
     "waiting": "待機中",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "対戦相手{{seat}}",
+    "seat": "席 {{seat}}",
     "cardsInHand": "手札",
     "hand": "手札",
     "creaturesAbbr": "クリーチャー",
@@ -454,6 +460,7 @@
     "playerTarget": "{{name}}（プレイヤー — ライフ{{life}}）",
     "playerTargetProjected": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}}）",
     "playerTargetLethal": "{{name}}（プレイヤー — ライフ{{life}} → {{projectedLife}} · 致死）",
+    "hordeTarget": "{{name}}（Horde — 残り{{library}}枚）",
     "planeswalkerTarget": "{{name}}（プレインズウォーカー）",
     "battleTarget": "{{name}}（バトル）",
     "you": "あなた",
@@ -498,8 +505,13 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共有チームライフ",
     "libraryLabel": "CARDS",
-    "libraryTooltip": "The Horde has no life total. Damage and life loss mill it instead — it's defeated when its library runs out, so this count is its real clock."
+    "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
+    "creaturesLeft_one": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_few": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_many": "残り{{count}}体のクリーチャー",
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
@@ -869,8 +881,12 @@
     "unsatisfiedMustBlock_one": "クリーチャー{{count}}体はブロックしなければならない",
     "unsatisfiedMustBlock_other": "クリーチャー{{count}}体はブロックしなければならない",
     "assignDamageTitle": "戦闘ダメージ{{amount}}点を割り振り",
+    "noDamageToAssignTitle": "割り振る戦闘ダメージなし",
     "assignDamageSubtitle": "{{name}} — 残り: {{remaining}}",
     "assignDamageButton": "ダメージを割り振る",
+    "damageAssignmentMode": "ダメージの割り振り方法",
+    "assignDamageNormally": "通常どおりにダメージを割り振る",
+    "assignDamageAsThoughUnblocked": "ブロックされなかったかのようにダメージを割り振る",
     "lethalLabel": "致死: {{amount}}",
     "lethalBadge": "致死",
     "planeswalkerLoyalty": "プレインズウォーカー（忠誠度: {{loyalty}}）",
@@ -901,7 +917,12 @@
     "readAbility": "能力の原文とカード本文を見る",
     "title": "スタック",
     "collapsePanel": "スタックパネルを折りたたむ",
-    "expandPanel": "スタックパネルを展開",
+    "expandPanelWithCount": "スタックを表示（{{count}}件）、次: {{next}}",
+    "allTargets": "すべての対象",
+    "moreTargets_one": "他{{count}}件",
+    "moreTargets_other": "他{{count}}件",
+    "moreTargets_few": "他{{count}}件",
+    "moreTargets_many": "他{{count}}件",
     "dockLeft": "スタックを左に固定",
     "dockRight": "スタックを右に固定",
     "casting": "唱えています…",
@@ -910,10 +931,6 @@
     "triggered": "誘発",
     "triggeredFrom": "誘発 — {{source}}から",
     "selectedModes": "選択したモード",
-    "controllerYou": "あなた",
-    "controllerOpp": "対戦相手",
-    "controllerInitialYou": "自",
-    "controllerInitialOpp": "P{{seat}}",
     "targetingLabel": "{{label}}を対象指定中",
     "titleTargets": "対象: {{targets}}",
     "titlePaid": "支払い: {{paid}}",
@@ -1769,6 +1786,7 @@
       "labelConfirm": "確認 ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "{{min}}～{{max}}個のパーマネントを生け贄に捧げる",
       "title": "生け贄に捧げる",
       "subtitle_one": "{{count}}個のパーマネントを生け贄に捧げるものを選択",
       "subtitle_other": "{{count}}個のパーマネントを生け贄に捧げるものを選択"
@@ -1880,7 +1898,8 @@
     },
     "spellCopyOrder": {
       "title": "コピーの順番",
-      "subtitle": "次にコピーをスタックに置く呪文を選ぶ"
+      "subtitle": "次にコピーをスタックに置く呪文や能力を選ぶ",
+      "unknownEntry": "呪文や能力"
     },
     "memberOrder": {
       "title": "カードの順序",
@@ -2231,6 +2250,10 @@
     "title": "戦場に出る際のコントローラーを選択",
     "subtitle": "このパーマネントが戦場に出る際にコントロールする対戦相手を選択"
   },
+  "drawStepOrder": {
+    "title": "ドロー順を選択",
+    "subtitle": "このドローステップで次にカードを引くチームメイトを選択"
+  },
   "replacementDecisionOrder": {
     "title": "先に行う選択を選ぶ",
     "subtitle": "これらの置換の選択は同時に行われます。先に行う選択を選んでください。",
@@ -2268,7 +2291,7 @@
     "title": "対戦相手を選択",
     "subtitle": "選択を行う対戦相手を選択",
     "orderTitle": "次のプレイヤーを選択",
-    "orderSubtitle": "次に選択を行う対象のプレイヤーを選択",
+    "orderSubtitle": "次に誰の選択を処理するか選んでください。",
     "substituteTitle": "プレイヤーを選択",
     "substituteSubtitle": "この選択を行うプレイヤーを選択"
   },
@@ -2569,6 +2592,10 @@
     "dontAskAgainForSameCard": "このゲームではこのカードのすべてのコピーにこの選択を使用"
   },
   "keywordDetail": {
+    "protectionOr": "または",
+    "protectionYouControl": "あなたがコントロールする{{quality}}",
+    "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",
+    "protectionFrom": "{{quality}}からの",
     "selfManaCost": "そのマナ・コスト",
     "selfManaValue": "そのマナ総量",
     "manaCostReduced": "そのマナ・コストから{{reduction}}少ないコスト",

@@ -2306,6 +2306,7 @@ impl GameRunner {
             WaitingFor::BetweenGamesSideboard { .. } => "BetweenGamesSideboard",
             WaitingFor::BetweenGamesChoosePlayDraw { .. } => "BetweenGamesChoosePlayDraw",
             WaitingFor::ChooseStartingPlayer { .. } => "ChooseStartingPlayer",
+            WaitingFor::ChooseDrawStepOrder { .. } => "ChooseDrawStepOrder",
             WaitingFor::NamedChoice { .. } => "NamedChoice",
             WaitingFor::OpponentGuess { .. } => "OpponentGuess",
             WaitingFor::SpellbookDraft { .. } => "SpellbookDraft",
@@ -4943,6 +4944,7 @@ mod tests {
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             })
             .id();
@@ -4994,6 +4996,7 @@ mod tests {
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             })
             .id();

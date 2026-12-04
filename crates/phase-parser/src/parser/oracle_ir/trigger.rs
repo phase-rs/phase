@@ -105,35 +105,48 @@ pub(crate) struct TriggerIr {
 }
 
 impl TriggerIr {
-    /// Whether the body ends in the typed die-roll node that owns a result table.
-    pub(crate) fn has_terminal_roll_die(&self) -> bool {
+    /// CR 706.3b: Returns the effect chain that owns a terminal die roll in
+    /// this trigger, if any. For reflexive triggers, checks the reflexive
+    /// `effect_chain` first and then the parent instruction with the same
+    /// precedence as [`Self::has_terminal_roll_die`].
+    pub(crate) fn terminal_roll_die_chain(&self) -> Option<&EffectChainIr> {
         match &self.body {
-            Some(TriggerBody::EffectChain(chain)) => effect_chain_has_terminal_roll_die(chain),
+            Some(TriggerBody::EffectChain(chain)) => {
+                effect_chain_has_terminal_roll_die(chain).then_some(chain)
+            }
             // CR 706.3b: the table belongs to the printed die-roll instruction,
             // not the reflexive `WhenYouDo` body it creates. A modal reflexive
             // body contains only the mode marker, so looking there drops rows
             // for a parent such as "roll a d20. When you do, choose one".
             Some(TriggerBody::Reflexive(reflexive)) => {
-                effect_chain_has_terminal_roll_die(&reflexive.effect_chain)
-                    || match &reflexive.parent {
+                if effect_chain_has_terminal_roll_die(&reflexive.effect_chain) {
+                    Some(&reflexive.effect_chain)
+                } else {
+                    match &reflexive.parent {
                         ReflexiveParent::MayPay {
                             payment_chain: Some(chain),
                             ..
-                        } => effect_chain_has_terminal_roll_die(chain),
+                        } => effect_chain_has_terminal_roll_die(chain).then_some(chain),
                         ReflexiveParent::MayPay {
                             payment_chain: None,
                             ..
-                        } => false,
+                        } => None,
                         ReflexiveParent::Mandatory { instruction } => {
-                            effect_chain_has_terminal_roll_die(instruction)
+                            effect_chain_has_terminal_roll_die(instruction).then_some(instruction)
                         }
                     }
+                }
             }
             Some(TriggerBody::Modal(_))
             | Some(TriggerBody::Vote(_))
             | Some(TriggerBody::Pile(_))
-            | None => false,
+            | None => None,
         }
+    }
+
+    /// Whether the body ends in the typed die-roll node that owns a result table.
+    pub(crate) fn has_terminal_roll_die(&self) -> bool {
+        self.terminal_roll_die_chain().is_some()
     }
 }
 

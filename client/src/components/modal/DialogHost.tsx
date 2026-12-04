@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -133,6 +134,9 @@ export function DialogHost({ children }: { children: ReactNode }) {
   const hasUiDialog = useUiStore(
     (s) => s.pendingAbilityChoice != null || s.enchantmentsDialogPlayer != null,
   );
+  // Each opened chooser is a new prompt, even when it names the same object and
+  // `hasUiDialog` stays true; the peek must reset for it too.
+  const abilityChoicePromptSeq = useUiStore((s) => s.abilityChoicePromptSeq);
   const [peeked, setPeeked] = useState(false);
   const shouldReduceMotion = useReducedMotion();
 
@@ -141,7 +145,15 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // engine update), reset peek so the player isn't shown a hidden dialog.
   useEffect(() => {
     setPeeked(false);
-  }, [waitingFor, hasUiDialog]);
+  }, [waitingFor, hasUiDialog, abilityChoicePromptSeq]);
+
+  // The keyboard hook must know when the chooser is slid away.
+  const choicePending = useUiStore((s) => s.pendingAbilityChoice != null);
+  const setAbilityChoicePeeked = useUiStore((s) => s.setAbilityChoicePeeked);
+  useEffect(() => {
+    setAbilityChoicePeeked(peeked && choicePending);
+    return () => setAbilityChoicePeeked(false);
+  }, [peeked, choicePending, setAbilityChoicePeeked]);
 
   const dialogVisible =
     (isDialogVisibleFor(waitingFor) && canActForWaitingState) || hasUiDialog;
@@ -261,7 +273,9 @@ export function PeekRestoreTab({
   return (
     <motion.button
       type="button"
+      data-peek-restore=""
       onClick={onClick}
+      onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}
       title={t("dialogShell.restoreDialog")}
       initial={{ opacity: 0, scale: 0.9 }}

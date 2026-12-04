@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Scelte precedenti",
+    "declined": "Ha rinunciato",
+    "object": "Oggetto n. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "In attesa",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Avv {{seat}}",
+    "seat": "Posto {{seat}}",
     "cardsInHand": "Carte in mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -418,6 +424,7 @@
     "playerTarget": "{{name}} (Giocatore — {{life}} punti vita)",
     "playerTargetProjected": "{{name}} (Giocatore — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Giocatore — {{life}} → {{projectedLife}} · Letale)",
+    "hordeTarget": "{{name}} (Orda — {{library}} carte)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Battaglia)",
     "you": "Tu",
@@ -462,8 +469,13 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
-    "libraryTooltip": "L'Orda non ha punti vita. I danni e la perdita di punti vita le fanno invece macinare carte dal grimorio: è sconfitta quando il suo grimorio finisce, quindi questo numero è il suo vero orologio."
+    "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
+    "creaturesLeft_one": "{{count}} creatura rimasta",
+    "creaturesLeft_few": "{{count}} creature rimaste",
+    "creaturesLeft_many": "{{count}} creature rimaste",
+    "creaturesLeft_other": "{{count}} creature rimaste"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -833,8 +845,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Assegna {{amount}} danno da combattimento",
+    "noDamageToAssignTitle": "Nessun danno da combattimento da assegnare",
     "assignDamageSubtitle": "{{name}} — Rimanente: {{remaining}}",
     "assignDamageButton": "Assegna danno",
+    "damageAssignmentMode": "Modalità di assegnazione del danno",
+    "assignDamageNormally": "Assegna il danno normalmente",
+    "assignDamageAsThoughUnblocked": "Assegna il danno come se la creatura non fosse bloccata",
     "lethalLabel": "letale: {{amount}}",
     "lethalBadge": "Letale",
     "planeswalkerLoyalty": "Planeswalker (lealtà: {{loyalty}})",
@@ -865,7 +881,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Comprimi il pannello della pila",
-    "expandPanel": "Espandi il pannello della pila",
+    "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
+    "allTargets": "Tutti i bersagli",
+    "moreTargets_one": "+{{count}} altro",
+    "moreTargets_other": "+{{count}} altri",
+    "moreTargets_few": "+{{count}} altri",
+    "moreTargets_many": "+{{count}} altri",
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",
@@ -874,10 +895,6 @@
     "activated": "Attivata",
     "triggered": "Innescata",
     "triggeredFrom": "Innescata — Da {{source}}",
-    "controllerYou": "Tu",
-    "controllerOpp": "Avv",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "G{{seat}}",
     "targetingLabel": "Bersaglia {{label}}",
     "titleTargets": "Bersagli: {{targets}}",
     "titlePaid": "Pagato: {{paid}}",
@@ -1728,6 +1745,7 @@
       "labelConfirm": "Conferma ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Scegli da {{min}} a {{max}} permanenti da sacrificare",
       "title": "Sacrifica",
       "subtitle_one": "Scegli {{count}} permanente da sacrificare",
       "subtitle_other": "Scegli {{count}} permanenti da sacrificare"
@@ -1839,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordina le copie",
-      "subtitle": "Scegli la magia la cui copia va successivamente in pila"
+      "subtitle": "Scegli la magia o l’abilità la cui copia va successivamente in pila",
+      "unknownEntry": "Magia o abilità"
     },
     "memberOrder": {
       "title": "Ordina le carte",
@@ -2190,6 +2209,10 @@
     "title": "Scegli il controllore all'entrata",
     "subtitle": "Scegli quale avversario controlla questo permanente mentre entra."
   },
+  "drawStepOrder": {
+    "title": "Scegli l'ordine di pescata",
+    "subtitle": "Scegli quale compagno di squadra pesca per prossimo durante questa sottofase di acquisizione."
+  },
   "replacementDecisionOrder": {
     "title": "Scegli quale decisione prendere prima",
     "subtitle": "Queste scelte di sostituzione avvengono nello stesso momento. Scegli quale fare per prima.",
@@ -2227,7 +2250,7 @@
     "title": "Scegli avversario",
     "subtitle": "Scegli quale avversario effettua la scelta.",
     "orderTitle": "Scegli il giocatore successivo",
-    "orderSubtitle": "Scegli per chi effettuare la prossima selezione.",
+    "orderSubtitle": "Scegli a chi spetta la prossima selezione.",
     "substituteTitle": "Scegli giocatore",
     "substituteSubtitle": "Scegli chi effettua questa scelta."
   },
@@ -2528,6 +2551,10 @@
     "dontAskAgainForSameCard": "Usa questa scelta per ogni copia di questa carta in questa partita"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} che controlli",
+    "protectionOpponentsControl": "{{quality}} che i tuoi avversari controllano",
+    "protectionFrom": "da {{quality}}",
     "selfManaCost": "il suo costo di mana",
     "selfManaValue": "il suo valore di mana",
     "manaCostReduced": "il suo costo di mana ridotto di {{reduction}}",

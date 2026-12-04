@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo } from "react";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -20,6 +21,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
+import { FocusScope } from "../ui/FocusScope.tsx";
 import { StormCopyBadge } from "./StormCopyBadge.tsx";
 
 // Stable empty lookup so an undefined `objects` (pre-game) never busts the
@@ -33,6 +35,9 @@ interface MobileHandDrawerProps {
 
 export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDrawerProps) {
   const { t } = useTranslation(["game", "common"]);
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const isOpen = useUiStore((s) => s.mobileHandOpen);
   const setOpen = useUiStore((s) => s.setMobileHandOpen);
   const playerId = usePerspectivePlayerId();
@@ -78,6 +83,9 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     }
   }, [waitingForType, setOpen]);
 
+  // FocusScope owns Escape while focus is in the drawer. The sticky card
+  // preview renders outside it, so Escape from the preview's buttons still
+  // needs this listener to close the drawer.
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -149,93 +157,112 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   if (interactionDisabled || !player || !objects) return null;
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <>
-          <motion.div
-            className="fixed inset-0 z-[90] bg-black/60"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            onPointerDown={() => setOpen(false)}
-          />
-
-          <motion.div
-            className="fixed inset-x-0 top-0 bottom-0 z-[91] flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
-            style={{
-              paddingTop: "env(safe-area-inset-top)",
-              paddingBottom: "env(safe-area-inset-bottom)",
-            }}
-            initial={{ y: "100%" }}
-            animate={{ y: 0 }}
-            exit={{ y: "100%" }}
-            transition={{ type: "spring", damping: 28, stiffness: 300 }}
-            drag="y"
-            dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0, bottom: 0.4 }}
-            onDragEnd={(_, info) => {
-              if (info.offset.y > 120 || info.velocity.y > 600) {
-                setOpen(false);
-              }
-            }}
-          >
-            <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-white/80">
-                  {t("hand.handTitle", { count: handCardIds.length })}
-                </span>
-                <button
-                  onClick={() => setOpen(false)}
-                  className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20"
-                >
-                  {t("common:actions.close")}
-                </button>
-              </div>
-              <CardOrganizerToolbar
-                sort={organizer.sort}
-                onSortChange={organizer.setSort}
-                filter={organizer.filter}
-                onFilterChange={organizer.setFilter}
-                showSort
-                showFilter
-                disabled={pendingObjectId != null}
+    <FocusScope
+      active={isOpen}
+      containerRef={panelRef}
+      initialFocusRef={closeRef}
+      onEscape={() => setOpen(false)}
+    >
+      {({ onKeyDown }) => (
+        <AnimatePresence>
+          {isOpen && (
+            <>
+              <motion.div
+                className="fixed inset-0 z-[90] bg-black/60"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onPointerDown={() => setOpen(false)}
               />
-            </div>
 
-            <div
-              className="grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
-              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" }}
-            >
-              {organizer.ordered.map((id) => {
-                const obj = objects[id];
-                if (!obj) return null;
-                const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
-                return (
-                  <DrawerCard
-                    key={obj.id}
-                    objectId={obj.id}
-                    cardName={obj.name}
-                    oracleId={obj.printed_ref?.oracle_id}
-                    faceName={obj.printed_ref?.face_name}
-                    ownerPrinting={obj.printing}
-                    isToken={obj.display_source === "Token"}
-                    tokenImageRef={obj.token_image_ref}
-                    manaCost={obj.mana_cost}
-                    backFaceManaCost={obj.back_face?.mana_cost}
-                    isPlayable={isPlayable}
-                    hasPriority={hasPriority}
-                    stormCopyCount={prospectiveStormCounts[String(obj.id)]}
-                    onPlay={playCard}
-                    onDebugOpen={handleDebugOpen}
+              {/* Covers the board until closed, so it is a modal dialog; that also
+                  keeps Enter/Space on its controls instead of the game shortcuts. */}
+              <motion.div
+                ref={panelRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={titleId}
+                tabIndex={-1}
+                onKeyDown={onKeyDown}
+                className="fixed inset-x-0 top-0 bottom-0 z-[91] flex flex-col border-t border-white/10 bg-[#0b1020]/96 backdrop-blur-md"
+                style={{
+                  paddingTop: "env(safe-area-inset-top)",
+                  paddingBottom: "env(safe-area-inset-bottom)",
+                }}
+                initial={{ y: "100%" }}
+                animate={{ y: 0 }}
+                exit={{ y: "100%" }}
+                transition={{ type: "spring", damping: 28, stiffness: 300 }}
+                drag="y"
+                dragConstraints={{ top: 0, bottom: 0 }}
+                dragElastic={{ top: 0, bottom: 0.4 }}
+                onDragEnd={(_, info) => {
+                  if (info.offset.y > 120 || info.velocity.y > 600) {
+                    setOpen(false);
+                  }
+                }}
+              >
+                <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
+                  <div className="flex items-center justify-between">
+                    <span id={titleId} className="text-sm font-semibold text-white/80">
+                      {t("hand.handTitle", { count: handCardIds.length })}
+                    </span>
+                    <button
+                      ref={closeRef}
+                      type="button"
+                      onClick={() => setOpen(false)}
+                      className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20"
+                    >
+                      {t("common:actions.close")}
+                    </button>
+                  </div>
+                  <CardOrganizerToolbar
+                    sort={organizer.sort}
+                    onSortChange={organizer.setSort}
+                    filter={organizer.filter}
+                    onFilterChange={organizer.setFilter}
+                    showSort
+                    showFilter
+                    disabled={pendingObjectId != null}
                   />
-                );
-              })}
-            </div>
-          </motion.div>
-        </>
+                </div>
+
+                <div
+                  className="grid gap-3 overflow-y-auto overscroll-contain px-3 pb-4"
+                  style={{ gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))" }}
+                >
+                  {organizer.ordered.map((id) => {
+                    const obj = objects[id];
+                    if (!obj) return null;
+                    const isPlayable = hasPriority && playableObjectIds.has(Number(obj.id));
+                    return (
+                      <DrawerCard
+                        key={obj.id}
+                        objectId={obj.id}
+                        cardName={obj.name}
+                        oracleId={obj.printed_ref?.oracle_id}
+                        faceName={obj.printed_ref?.face_name}
+                        ownerPrinting={obj.printing}
+                        isToken={obj.display_source === "Token"}
+                        tokenImageRef={obj.token_image_ref}
+                        manaCost={obj.mana_cost}
+                        backFaceManaCost={obj.back_face?.mana_cost}
+                        isPlayable={isPlayable}
+                        hasPriority={hasPriority}
+                        stormCopyCount={prospectiveStormCounts[String(obj.id)]}
+                        onPlay={playCard}
+                        onDebugOpen={handleDebugOpen}
+                      />
+                    );
+                  })}
+                </div>
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
       )}
-    </AnimatePresence>
+    </FocusScope>
   );
 }
 
@@ -275,7 +302,7 @@ const DrawerCard = memo(function DrawerCard({
   const inspectObject = useUiStore((s) => s.inspectObject);
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
-  const { src, rungs, advanceFailedSource } = useCardImage(cardName, {
+  const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
     size: "normal",
     oracleId,
     faceName,
@@ -331,7 +358,9 @@ const DrawerCard = memo(function DrawerCard({
       {...handlers}
     >
       {src ? (
-        <img
+        <CardFoilImage
+          ownerFace={ownerFace}
+          foilObjectId={objectId}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
           alt={cardName}

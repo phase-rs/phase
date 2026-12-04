@@ -64,6 +64,20 @@ describe("resizeBand", () => {
     // A negative viewport would otherwise yield a negative pxCap.
     expect(resizeBand(track, 50, -100).pxCap).toBeGreaterThan(0);
   });
+
+  it("inverts the painted scale on repeated drags and snaps in viewport pixels", () => {
+    const home = { pct: 12, pxCap: 100 };
+    const first = resizeBand(home, 50, 2160, home, 2);
+    expect(first).toEqual({ pct: 11.6, pxCap: 125 });
+    expect(resizeBand(first, 50, 2160, home, 2)).toEqual({ pct: 13.9, pxCap: 150 });
+    expect(resizeBand(first, -45, 2160, home, 2)).toEqual(home);
+  });
+
+  it("does not round a fractional percentage below the painted pixel cap", () => {
+    const next = resizeBand({ pct: 12, pxCap: 100 }, 51, 1440, undefined, 4 / 3);
+    expect(next).toEqual({ pct: 12.9, pxCap: 138 });
+    expect(next.pct / 100 * 1440).toBeGreaterThanOrEqual(next.pxCap * 4 / 3);
+  });
 });
 
 describe("ratioFromPointerX", () => {
@@ -124,10 +138,10 @@ describe("saved grid boundary", () => {
       moveY: 550,
       track: { pct: 15, pxCap: 150 },
       sibling: { pct: 30, pxCap: 240 },
-      normal: "minmax(0,min(15%,150px)) 1fr minmax(0,min(30%,240px))",
-      split: "0px 1fr minmax(0,min(30%,240px))",
-      homeNormal: "minmax(0,min(12%,100px)) 1fr minmax(0,min(30%,240px))",
-      homeSplit: "0px 1fr minmax(0,min(30%,240px))",
+      normal: "minmax(0,min(15%,calc(150px * var(--screen-scale, 1)))) 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
+      split: "0px 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
+      homeNormal: "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
+      homeSplit: "0px 1fr minmax(0,min(30%,calc(240px * var(--screen-scale, 1))))",
     },
     {
       name: "null bottom with custom top",
@@ -136,10 +150,10 @@ describe("saved grid boundary", () => {
       moveY: 450,
       track: { pct: 20, pxCap: 200 },
       sibling: { pct: 8, pxCap: 60 },
-      normal: "minmax(0,min(8%,60px)) 1fr minmax(0,min(20%,200px))",
-      split: "0px 1fr minmax(0,min(20%,200px))",
-      homeNormal: "minmax(0,min(8%,60px)) 1fr minmax(0,min(18%,150px))",
-      homeSplit: "0px 1fr minmax(0,min(18%,150px))",
+      normal: "minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,min(20%,calc(200px * var(--screen-scale, 1))))",
+      split: "0px 1fr minmax(0,min(20%,calc(200px * var(--screen-scale, 1))))",
+      homeNormal: "minmax(0,min(8%,calc(60px * var(--screen-scale, 1)))) 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
+      homeSplit: "0px 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
     },
     {
       name: "null layout",
@@ -148,10 +162,10 @@ describe("saved grid boundary", () => {
       moveY: 550,
       track: { pct: 15, pxCap: 150 },
       sibling: { pct: 18, pxCap: 150 },
-      normal: "minmax(0,min(15%,150px)) 1fr minmax(0,min(18%,150px))",
-      split: "0px 1fr minmax(0,min(18%,150px))",
-      homeNormal: "minmax(0,min(12%,100px)) 1fr minmax(0,min(18%,150px))",
-      homeSplit: "0px 1fr minmax(0,min(18%,150px))",
+      normal: "minmax(0,min(15%,calc(150px * var(--screen-scale, 1)))) 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
+      split: "0px 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
+      homeNormal: "minmax(0,min(12%,calc(100px * var(--screen-scale, 1)))) 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
+      homeSplit: "0px 1fr minmax(0,min(18%,calc(150px * var(--screen-scale, 1))))",
     },
   ] as const)("resizes $name through the mounted splitter", async (test) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
@@ -185,5 +199,31 @@ describe("saved grid boundary", () => {
     expect(usePreferencesStore.getState().flexLayout.gridBands[
       test.side === "top" ? "bottom" : "top"
     ]).toEqual(test.sibling);
+  });
+
+  it("stores reference caps through a real 4K splitter drag, not doubled pixels", () => {
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 3840 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 2160 });
+      render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+      const separator = screen.getByRole("separator");
+      Object.defineProperties(separator, {
+        setPointerCapture: { configurable: true, value: vi.fn() },
+        releasePointerCapture: { configurable: true, value: vi.fn() },
+      });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 500 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 550 });
+      fireEvent.pointerUp(separator, { pointerId: 1, clientY: 550 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual({ pct: 11.6, pxCap: 125 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+      fireEvent.pointerDown(separator, { pointerId: 2, clientY: 550 });
+      fireEvent.pointerMove(separator, { pointerId: 2, clientY: 600 });
+      fireEvent.pointerUp(separator, { pointerId: 2, clientY: 600 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual({ pct: 13.9, pxCap: 150 });
+    } finally {
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+    }
   });
 });

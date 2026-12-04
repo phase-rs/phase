@@ -34,7 +34,6 @@ const NON_VISUAL_EVENTS = new Set([
   "ExtraTurnCreated",
   "ManaAdded",
   "DamageCleared",
-  "PowerToughnessChanged",
   "CardsDrawn",
   "CardDrawn",
   "PermanentTapped",
@@ -68,6 +67,8 @@ const NON_VISUAL_EVENTS = new Set([
   // Engine bookkeeping with nothing on the board to show: the repetition's own events animate.
   "ResolutionHalted",
   "ShortcutRepetition",
+  // Placement adds a game-log entry after the mode choice.
+  "FaceDilemmaPlaced",
 ]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
@@ -75,8 +76,14 @@ const NON_VISUAL_EVENTS = new Set([
  *  so tapping a land plays no ability-activation step or sound. The `kind`
  *  field is supplied by the engine. */
 function isNonVisualEvent(event: GameEvent): boolean {
+  if (event.type === "PowerToughnessChanged") {
+    return event.data.kind !== "BoundaryPresentation"
+      || !Number.isSafeInteger(event.data.incarnation)
+      || (event.data.incarnation ?? -1) < 0;
+  }
   return NON_VISUAL_EVENTS.has(event.type)
-    || (event.type === "AbilityActivated" && event.data.kind === "Mana");
+    || (event.type === "AbilityActivated" && event.data.kind === "Mana")
+    || (event.type === "PlayerPerformedAction" && event.data.action === "FaceDilemma");
 }
 
 /** Events that always begin a new step, regardless of context. */
@@ -127,6 +134,11 @@ function sameTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boolean 
     ({ event }) => event.type === effect.event.type || leavesBattlefield(event)
       || ((effect.event.type === "CreatureDestroyed" || effect.event.type === "PermanentSacrificed") && libraryShuffle(event)),
   );
+}
+
+/** Only consecutive P/T effects share a step; departures are independent. */
+function sameEventTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boolean {
+  return lastStep.effects.every(({ event }) => event.type === effect.event.type);
 }
 
 type DestructionType = "CreatureDestroyed" | "PermanentSacrificed";
@@ -192,6 +204,7 @@ function findCombatPairMatch(
  * To add a new grouping behavior, register it here.
  */
 const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
+  ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
 ]);
@@ -239,6 +252,7 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
 
 function toEffect(
   event: GameEvent,
+  sourceEventOrder: number,
   pacingMultipliers: Record<PacingCategory, number>,
   strikeBand?: CombatStrikeBand,
 ): StepEffect {
@@ -250,6 +264,7 @@ function toEffect(
     duration: strikeBand ? combatStrikeStepMs(strikeBand, pacedMs) : pacedMs,
   };
   if (strikeBand) effect.strikeBand = strikeBand;
+  if (event.type === "LifeChanged") effect.sourceEventOrder = sourceEventOrder;
   return effect;
 }
 
@@ -436,6 +451,7 @@ function buildGroupedStep(
       },
       duration: EVENT_DURATIONS.LifeChanged,
       displayOnly: true,
+      sourceEventOrder: change.sourceEventOrder,
     });
   }
 
@@ -449,8 +465,9 @@ function buildGroupedStep(
  *  sequence, or an earlier total when the final event came from a pre-field peer. */
 interface AggregatedLifeChange {
   amount: number;
-  /** `undefined` when the final consumed event came from a pre-field peer. */
+  /** `undefined` when the chronologically latest event came from a pre-field peer. */
   newTotal: number | undefined;
+  sourceEventOrder: number;
 }
 
 function addLifeChange(
@@ -458,11 +475,13 @@ function addLifeChange(
   playerId: number,
   amount: number,
   newTotal: number | undefined,
+  sourceEventOrder: number,
 ): void {
   const previous = changes.get(playerId);
   changes.set(playerId, {
     amount: (previous?.amount ?? 0) + amount,
-    newTotal,
+    newTotal: previous && previous.sourceEventOrder > sourceEventOrder ? previous.newTotal : newTotal,
+    sourceEventOrder: Math.max(previous?.sourceEventOrder ?? -1, sourceEventOrder),
   });
 }
 
@@ -477,6 +496,7 @@ function buildLifeChangeStep(lifeChanges: Map<number, AggregatedLifeChange>): An
       },
       duration: EVENT_DURATIONS.LifeChanged,
       displayOnly: true,
+      sourceEventOrder: change.sourceEventOrder,
     });
   }
   return { effects, duration: stepDuration(effects) };
@@ -505,7 +525,7 @@ function findPositiveLifeChanges(
     const event = events[index];
     if (consumed.has(index) || event.type !== "LifeChanged" || event.data.amount <= 0) continue;
     indices.add(index);
-    addLifeChange(changes, event.data.player_id, event.data.amount, event.data.new_total);
+    addLifeChange(changes, event.data.player_id, event.data.amount, event.data.new_total, index);
   }
   return { indices, changes };
 }
@@ -577,6 +597,7 @@ function findAggregateReplacements(
             lifeEvent.data.player_id,
             lifeEvent.data.amount,
             lifeEvent.data.new_total,
+            lifeChange.lifeIndex,
           );
         }
       }
@@ -652,6 +673,7 @@ function findAggregateReplacements(
               },
               duration: EVENT_DURATIONS.LifeChanged,
               displayOnly: true,
+              sourceEventOrder: change.sourceEventOrder,
             });
           }
           groupedStep.duration = stepDuration(groupedStep.effects);
@@ -732,7 +754,7 @@ function findCollapsedEventRun(
     unitCount++;
     if (unitCount <= rule.maxAnimatedUnits) {
       for (let offset = 0; offset < unitLength; offset++) {
-        effects.push(toEffect(events[index + offset], pacingMultipliers));
+        effects.push(toEffect(events[index + offset], index + offset, pacingMultipliers));
       }
     }
     index += unitLength;
@@ -767,6 +789,7 @@ function matchingAdjacentDamageUnit(
   consumed: number[];
   lifeDelta: number;
   lifeNewTotal: number | undefined;
+  lifeEventOrder: number | undefined;
 } | null {
   const leadingSideEffects: number[] = [];
   let firstIndex = index;
@@ -793,6 +816,7 @@ function matchingAdjacentDamageUnit(
         consumed: [...leadingSideEffects, firstIndex, ...interveningSideEffects, nextIndex],
         lifeDelta: first.data.amount,
         lifeNewTotal: first.data.new_total,
+        lifeEventOrder: firstIndex,
       };
     }
   }
@@ -816,9 +840,10 @@ function matchingAdjacentDamageUnit(
         consumed: [...consumed, lifeIndex],
         lifeDelta: lifeEvent.data.amount,
         lifeNewTotal: lifeEvent.data.new_total,
+        lifeEventOrder: lifeIndex,
       };
     }
-    return { damage: first, consumed, lifeDelta: 0, lifeNewTotal: undefined };
+    return { damage: first, consumed, lifeDelta: 0, lifeNewTotal: undefined, lifeEventOrder: undefined };
   }
 
   return null;
@@ -844,8 +869,8 @@ function findFallbackRun(
     if (!unit) break;
     sourceIds.push(unit.damage.data.source_id);
     totalDamage += unit.damage.data.amount;
-    if (unit.lifeDelta !== 0) {
-      addLifeChange(lifeChanges, playerId, unit.lifeDelta, unit.lifeNewTotal);
+    if (unit.lifeEventOrder !== undefined) {
+      addLifeChange(lifeChanges, playerId, unit.lifeDelta, unit.lifeNewTotal, unit.lifeEventOrder);
     }
     hitCount++;
     index += unit.consumed.length;
@@ -859,7 +884,7 @@ function findFallbackRun(
   const segmentEnd = aggregateIndex === -1 ? index - 1 : aggregateIndex - 1;
   const positiveLife = findPositiveLifeChanges(events, index, segmentEnd, new Set());
   for (const [lifePlayerId, change] of positiveLife.changes) {
-    addLifeChange(lifeChanges, lifePlayerId, change.amount, change.newTotal);
+    addLifeChange(lifeChanges, lifePlayerId, change.amount, change.newTotal, change.sourceEventOrder);
   }
 
   return {
@@ -943,7 +968,7 @@ export function normalizeEvents(
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
     if (isNonVisualEvent(event) && !isAnnouncement) continue;
 
-    const effect = toEffect(event, pacingMultipliers, strikeBands.get(event));
+    const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
 
     if (destructionTail && index <= destructionTail.until) {
       destructionTail.step.effects.push(effect);
@@ -973,7 +998,10 @@ export function normalizeEvents(
       continue;
     }
 
-    if (MERGE_TYPES.has(event.type) && steps.length > 0) {
+    if (MERGE_TYPES.has(event.type) && steps.length > 0
+        && !(leavesBattlefield(event) && steps[steps.length - 1].effects.every(
+          ({ event: previous }) => previous.type === "PowerToughnessChanged",
+        ))) {
       const lastStep = steps[steps.length - 1];
       lastStep.effects.push(effect);
       lastStep.duration = stepDuration(lastStep.effects);
@@ -998,7 +1026,8 @@ export function normalizeEvents(
     if (grouping && steps.length > 0 && grouping(effect, steps[steps.length - 1])) {
       const lastStep = steps[steps.length - 1];
       lastStep.effects.push(effect);
-      lastStep.duration = stepDuration(lastStep.effects);
+      // The step was already the longest of its effects, so one more only needs comparing with it.
+      lastStep.duration = Math.max(lastStep.duration, effect.duration);
       continue;
     }
 

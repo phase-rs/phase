@@ -70,6 +70,7 @@ const {
     gameMode: null as unknown,
     waitingFor: null as unknown,
     activationBlockReasons: {} as Record<string, Array<{ ability_index: number; type: string }>>,
+    legalActionsByObject: {} as Record<string, unknown[]>,
   },
 }));
 
@@ -172,11 +173,13 @@ vi.mock("../../stores/gameStore", async () => {
     gameState: storeOverrides.gameState,
     gameMode: storeOverrides.gameMode,
     waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
     legalActions: [],
     endContinuousEffectOffers: [],
     autoPassRecommended: false,
     spellCosts: {},
-    legalActionsByObject: {},
+    legalActionsByObject: storeOverrides.legalActionsByObject,
     // CR 118.3: the acting-player "can't pay this cost right now" read-out.
     // Mutable so a test can seed it; reset in `beforeEach` alongside the
     // other `storeOverrides` fields.
@@ -191,7 +194,12 @@ vi.mock("../../stores/gameStore", async () => {
     useGameStore: Object.assign(
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
-      { getState: snapshot, setState: mockSetGameState },
+      {
+        getState: snapshot,
+        setState: mockSetGameState,
+        // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        subscribe: vi.fn(() => vi.fn()),
+      },
     ),
     clearGame: vi.fn(),
     // The real predicate, and `importActual` is what makes that claim true.
@@ -476,6 +484,7 @@ beforeEach(() => {
   storeOverrides.gameMode = null;
   storeOverrides.waitingFor = null;
   storeOverrides.activationBlockReasons = {};
+  storeOverrides.legalActionsByObject = {};
   useUiStore.setState({ pendingAbilityChoice: null });
   mockIsMobile.mockReturnValue(false);
   usePreferencesStore.setState({
@@ -773,14 +782,14 @@ describe("GamePage — Room unlock labels", () => {
       });
     storeOverrides.gameState = gameState;
     storeOverrides.waitingFor = gameState.waiting_for;
+    const roomActions = [
+      { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Left" } },
+      { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Right" } },
+    ] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    storeOverrides.legalActionsByObject = { [String(roomCopy.id)]: roomActions };
     useUiStore.setState({
-      pendingAbilityChoice: {
-        objectId: roomCopy.id,
-        actions: [
-          { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Left" } },
-          { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Right" } },
-        ],
-      },
+      pendingAbilityChoice: { objectId: roomCopy.id, actions: roomActions },
     });
 
     renderGamePage();
@@ -824,14 +833,12 @@ describe("GamePage — CR 118.3 unaffordable-ability rows in the ability picker"
     storeOverrides.gameState = gameState;
     storeOverrides.waitingFor = gameState.waiting_for;
     storeOverrides.activationBlockReasons = activationBlockReasons;
-    useUiStore.setState({
-      pendingAbilityChoice: {
-        objectId: ENGINE_ID,
-        actions: [
-          { type: "ActivateAbility", data: { source_id: ENGINE_ID, ability_index: 0 } },
-        ],
-      },
-    });
+    const actions = [
+      { type: "ActivateAbility", data: { source_id: ENGINE_ID, ability_index: 0 } },
+    ] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    storeOverrides.legalActionsByObject = { [String(ENGINE_ID)]: actions };
+    useUiStore.setState({ pendingAbilityChoice: { objectId: ENGINE_ID, actions } });
     renderGamePage();
   }
 

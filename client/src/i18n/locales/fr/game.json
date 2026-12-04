@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Choix précédents",
+    "declined": "A décliné",
+    "object": "Objet n° {{id}}"
+  },
   "playerLatency": {
     "host": "Hôte",
     "waiting": "En attente",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Adv {{seat}}",
+    "seat": "Siège {{seat}}",
     "cardsInHand": "Cartes en main",
     "hand": "Main",
     "creaturesAbbr": "Cré",
@@ -418,6 +424,7 @@
     "playerTarget": "{{name}} (Joueur — {{life}} points de vie)",
     "playerTargetProjected": "{{name}} (Joueur — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Joueur — {{life}} → {{projectedLife}} · Létal)",
+    "hordeTarget": "{{name}} (Horde — {{library}} cartes)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Bataille)",
     "you": "Vous",
@@ -462,8 +469,13 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vie d'équipe partagée",
     "libraryLabel": "CARTES",
-    "libraryTooltip": "La Horde n'a pas de total de points de vie. Les blessures et les pertes de points de vie la font meuler à la place — elle est vaincue lorsque sa bibliothèque est épuisée, donc ce nombre est son véritable compte à rebours."
+    "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
+    "creaturesLeft_one": "{{count}} créature restante",
+    "creaturesLeft_few": "{{count}} créatures restantes",
+    "creaturesLeft_many": "{{count}} créatures restantes",
+    "creaturesLeft_other": "{{count}} créatures restantes"
   },
   "phaseStop": {
     "untapLabel": "Étape de dégagement",
@@ -833,8 +845,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Assigner {{amount}} blessures de combat",
+    "noDamageToAssignTitle": "Aucune blessure de combat à assigner",
     "assignDamageSubtitle": "{{name}} — Restant : {{remaining}}",
     "assignDamageButton": "Assigner les blessures",
+    "damageAssignmentMode": "Mode d’assignation des blessures",
+    "assignDamageNormally": "Assigner les blessures normalement",
+    "assignDamageAsThoughUnblocked": "Assigner les blessures comme si la créature n’était pas bloquée",
     "lethalLabel": "létal : {{amount}}",
     "lethalBadge": "Létal",
     "planeswalkerLoyalty": "Planeswalker (loyauté : {{loyalty}})",
@@ -865,7 +881,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pile",
     "collapsePanel": "Réduire le panneau de la pile",
-    "expandPanel": "Développer le panneau de la pile",
+    "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
+    "allTargets": "Toutes les cibles",
+    "moreTargets_one": "+{{count}} de plus",
+    "moreTargets_other": "+{{count}} de plus",
+    "moreTargets_few": "+{{count}} de plus",
+    "moreTargets_many": "+{{count}} de plus",
     "dockLeft": "Ancrer la pile à gauche",
     "dockRight": "Ancrer la pile à droite",
     "casting": "Lancement…",
@@ -874,10 +895,6 @@
     "activated": "Activée",
     "triggered": "Déclenchée",
     "triggeredFrom": "Déclenchée — Depuis {{source}}",
-    "controllerYou": "Vous",
-    "controllerOpp": "Adv",
-    "controllerInitialYou": "V",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Cible {{label}}",
     "titleTargets": "Cibles : {{targets}}",
     "titlePaid": "Payé : {{paid}}",
@@ -1728,6 +1745,7 @@
       "labelConfirm": "Confirmer ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Choisissez entre {{min}} et {{max}} permanents à sacrifier",
       "title": "Sacrifier",
       "subtitle_one": "Choisissez {{count}} permanent à sacrifier",
       "subtitle_other": "Choisissez {{count}} permanents à sacrifier"
@@ -1839,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordonner les copies",
-      "subtitle": "Choisissez le sort dont la copie va ensuite sur la pile"
+      "subtitle": "Choisissez le sort ou la capacité dont la copie va ensuite sur la pile",
+      "unknownEntry": "Sort ou capacité"
     },
     "memberOrder": {
       "title": "Ordonnez les cartes",
@@ -2190,6 +2209,10 @@
     "title": "Choisir le contrôleur à l'arrivée",
     "subtitle": "Choisissez quel adversaire contrôle ce permanent à son arrivée."
   },
+  "drawStepOrder": {
+    "title": "Choisir l'ordre de pioche",
+    "subtitle": "Choisissez quel coéquipier pioche ensuite durant cette étape de pioche."
+  },
   "replacementDecisionOrder": {
     "title": "Choisissez la première décision",
     "subtitle": "Ces choix de remplacement ont lieu en même temps. Choisissez celui à faire en premier.",
@@ -2227,7 +2250,7 @@
     "title": "Choisir un adversaire",
     "subtitle": "Choisissez quel adversaire fait le choix.",
     "orderTitle": "Choisir le joueur suivant",
-    "orderSubtitle": "Choisissez pour qui faire la prochaine sélection.",
+    "orderSubtitle": "Choisissez à qui revient la prochaine sélection.",
     "substituteTitle": "Choisir un joueur",
     "substituteSubtitle": "Choisissez qui fait ce choix."
   },
@@ -2528,6 +2551,10 @@
     "dontAskAgainForSameCard": "Utiliser ce choix pour chaque copie de cette carte dans cette partie"
   },
   "keywordDetail": {
+    "protectionOr": " ou ",
+    "protectionYouControl": "{{quality}} que vous contrôlez",
+    "protectionOpponentsControl": "{{quality}} que vos adversaires contrôlent",
+    "protectionFrom": "contre {{quality}}",
     "selfManaCost": "son coût de mana",
     "selfManaValue": "sa valeur de mana",
     "manaCostReduced": "son coût de mana réduit de {{reduction}}",

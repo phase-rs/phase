@@ -15,6 +15,7 @@ use crate::analysis::decision_template::{
     ChoicePoint, DecisionSlot, DecisionTemplate, MayChoiceOption, PinnedDecision,
     ShortcutDecisionSchema, TargetPin,
 };
+use crate::analysis::headroom::PeriodExcursions;
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     certify_instructed_library_departure, driving_resources_non_decreasing_carried, frame_without,
@@ -441,6 +442,11 @@ pub(crate) struct Confirmation {
     /// measured it on the replayed frames (CR 704.5a), or a spend period's as the counting replay
     /// performed it; `None` on the unbounded road.
     pub(crate) bounded: Option<BoundedOfferParts>,
+    /// The repetitions, up to the shortcut budget, the confirmed frame can represent
+    /// (`analysis::headroom`); `None` when the whole budget fits. An engine limit, so the
+    /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
+    /// one performed only what fit.
+    pub(crate) representable: Option<u32>,
 }
 
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
@@ -1278,7 +1284,7 @@ fn step(
     let before = outcomes_admitted().then(|| BeforeStep::of(replay));
     let from = events.len();
     events.extend(
-        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::Immediate)
+        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::RulesOnly)
             .map_err(|error| match error {
                 crate::game::engine::EngineError::LifeChangeUnrepresentable { player } => {
                     OfferRefusal::LifeChangeUnrepresentable { player }
@@ -1793,7 +1799,7 @@ fn decision_paths(prompt: &GameState, limit: usize) -> Option<(PromptKey, Vec<Ke
     for answer in answers {
         let mut next = prompt.clone();
         let action = answer_action(&next, &answer)?;
-        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::Immediate).ok()?;
+        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::RulesOnly).ok()?;
         let tails = if next.waiting_for.option_point().is_some() {
             decision_paths(&next, limit)?.1
         } else {
@@ -2644,6 +2650,21 @@ fn period_floors(
 }
 
 impl ReplayedPeriod {
+    /// The repetitions of this period, up to the shortcut budget, that `frame` can represent,
+    /// stepped from both replayed cycles; `None` when the whole budget fits. An engine limit, not
+    /// a rules one — see `analysis::headroom`.
+    fn representable_repetitions(&self, frame: &GameState) -> Option<u32> {
+        let excursions = [
+            PeriodExcursions::of_events(&self.events[..self.second_from]),
+            PeriodExcursions::of_events(&self.events[self.second_from..]),
+        ];
+        PeriodExcursions::representable_repetitions(
+            &excursions,
+            frame,
+            crate::game::engine::MAX_SHORTCUT_CYCLES,
+        )
+    }
+
     /// Each replayed frame's floor; the closing frame's needs a third cycle.
     fn floors(&self) -> [usize; 3] {
         let mut next = self.replay.clone();
@@ -2816,6 +2837,7 @@ fn executed_sources(frames: &[GameState], events: &[GameEvent]) -> ExecutedSourc
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     let replayed = replay_period(frame, span)?;
+    let representable = replayed.representable_repetitions(frame);
     // CR 405.5 + CR 608.1: the cover reads the floors the replayed frames keep.
     let floors = replayed.floors();
     let ReplayedPeriod {
@@ -2954,12 +2976,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // self-copying tokens each trigger again, grows past the last repetition every time, so only
     // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
     // is.
-    let resolutions = |events: &[GameEvent]| {
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-            .count()
-    };
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
             if second == CycleEnd::CameRound
@@ -2967,8 +2983,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     != ObjectGrowthVerdict::ResourceRecurrence(Some(
                         RecurrenceCover::GrowthRead,
                     ))
-                && resolutions(&events[second_from..])
-                    > resolutions(&events[first_from..second_from]) =>
+                && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
+                    > super::engine_resolve_batch::stack_resolved_count(
+                        &events[first_from..second_from],
+                    ) =>
         {
             Ok(PeriodSign::Spend)
         }
@@ -3185,6 +3203,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded,
+        representable,
     })
 }
 
@@ -3220,6 +3239,7 @@ fn counted_confirmation(
         #[cfg(any(test, feature = "test-support"))]
         performed,
         bounded: Some(parts),
+        representable: None,
     }
 }
 

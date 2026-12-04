@@ -239,7 +239,7 @@ fn living_library_does_not_shuffle_after_its_target_becomes_illegal() {
         .iter()
         .position(|event| {
             matches!(
-                event, GameEvent::StackResolved { object_id } if *object_id == activation
+                event, GameEvent::StackResolved { object_id, .. } if *object_id == activation
             )
         })
         .expect("Living Library's activation leaves the stack");

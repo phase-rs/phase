@@ -1006,6 +1006,12 @@ fn finalized_root_matches(
     baseline: &WitnessBaseline,
     events: &[GameEvent],
 ) -> bool {
+    // CR 104.1: a step that ends the game finalizes nothing an offer can stand
+    // on, whether or not the departure moved the root's object (in a two-player
+    // game it stays on the stack, CR 800.1), so such a branch makes no claim.
+    if state.game_end.is_some() {
+        return false;
+    }
     match (&baseline.completion, root) {
         (CompletionBaseline::Suspend { source, payer }, PaymentContinuationRoot::Activation { .. }) => {
             match suspend_cost_destination(state, *source) {
@@ -1178,6 +1184,7 @@ fn classify_parked_cost_move_root(state: &GameState) -> PaymentContinuationState
         // no mana-ability cursor — the game picks the cards with no player
         // input — so like its counter-addition sibling it affiliates with no
         // payment-continuation root.
+        | PendingCostMoveResume::ChosenDiscardUnlessPayment(..)
         | PendingCostMoveResume::RandomDiscardUnlessPayment(..)
         | PendingCostMoveResume::PlayerScopeUnlessSettlement(..)
         | PendingCostMoveResume::LoyaltyActivation { .. }
@@ -1473,6 +1480,7 @@ fn pending_cost_move_contains_root(
         | Some(PendingCostMoveResume::UnlessBouncePayment { .. })
         | Some(PendingCostMoveResume::CounterAdditionUnlessPayment { .. })
         // CR 701.9b: holds no pending cast, so it can contain no root.
+        | Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(..))
         | Some(PendingCostMoveResume::RandomDiscardUnlessPayment(..))
         | Some(PendingCostMoveResume::PlayerScopeUnlessSettlement(..))
         | Some(PendingCostMoveResume::LoyaltyActivation { .. })

@@ -1945,6 +1945,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
     scenario.add_creature_to_exile(P0, "Zone Opponent Chooser Card", 1, 1);
     let mut runner = scenario.build();
     runner.state_mut().waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
         player: P0,
         candidates: vec![P1, PlayerId(2)],
         ability: Box::new(ResolvedAbility::new(
@@ -2758,7 +2759,7 @@ fn sequential_ward_projection_submits_one_object_and_rotates_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -2829,7 +2830,7 @@ fn aggregate_ward_projects_and_submits_a_multi_object_power_witness() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2873,7 +2874,7 @@ fn aggregate_ward_threshold_zero_still_rejects_an_empty_selection() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![zero],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(0),
         trigger_event: None,
@@ -2915,7 +2916,7 @@ fn aggregate_ward_counts_negative_power_and_keeps_a_valid_positive_sibling() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents: vec![positive, negative],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -2980,7 +2981,7 @@ fn aggregate_ward_does_not_publish_a_witness_larger_than_the_contract_cap() {
     runner.state_mut().waiting_for = WaitingFor::WardSacrificeChoice {
         player: P0,
         permanents,
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 1,
         min_total_power: Some(threshold),
         trigger_event: None,
@@ -3080,7 +3081,7 @@ fn sequential_unless_bounce_projection_submits_one_object_before_reprompt() {
     runner.state_mut().waiting_for = WaitingFor::UnlessBounceChoice {
         player: P0,
         permanents: vec![first, second],
-        pending_effect: gain_life_effect(source),
+        pending_effect: gain_life_effect(source).into(),
         remaining: 2,
     };
     bind(runner.state_mut(), "bounce-sequential");
@@ -3456,6 +3457,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
                 deliverable_capacity,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
                 ..Default::default()
             },
             declaration: None,
@@ -3524,6 +3526,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(9),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Measured,
             deliverable_capacity: 3,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3577,6 +3580,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
             // No narrowed CR 732.2a bound — `Default` carries the global cap.
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             ..Default::default()
         },
         declaration: None,
@@ -3690,6 +3694,7 @@ fn preview_offer_with_points(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points,
             ..Default::default()
         },
@@ -4332,6 +4337,7 @@ fn the_preview_list_and_its_allocation_default_when_absent_and_are_omitted_when_
         points: Vec::new(),
         allow_decline: true,
         preview,
+        outcome: None,
         confirm: engine::types::interaction::ConfirmSemantics::Explicit,
     };
 
@@ -4405,6 +4411,7 @@ fn respond_window_on(
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     bind(&mut state, "respond-declared");
@@ -6144,6 +6151,7 @@ fn the_respond_side_points_and_declared_default_when_absent_and_are_omitted_when
             points,
             declared,
             allocation_group,
+            outcome: None,
             confirm: engine::types::interaction::ConfirmSemantics::Explicit,
         }
     };
@@ -7004,6 +7012,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             // a capacity at the global cap.
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![
                 DecisionPoint {
                     slot: slot(ChoicePoint::AnnouncedTarget),
@@ -7235,6 +7244,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             iteration_count: IterationCount::Fixed(2),
             repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
             deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: vec![DecisionPoint {
                 slot: slot.clone(),
                 kind: DecisionPointKind::Targets {
@@ -8562,7 +8572,9 @@ fn stage_sequenced_offer(
             unbounded: Vec::new(),
             rising: Vec::new(),
             win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
-            win_kind_at: None,
+            // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
+            // take ends at, as every production mint does.
+            win_kind_at: Some(1_000),
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
@@ -8580,6 +8592,7 @@ fn stage_sequenced_offer(
                 ShortcutDecisionSchema::default().deliverable_capacity,
                 |m| m.min(ShortcutDecisionSchema::default().deliverable_capacity),
             ),
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
             points: slots
                 .iter()
                 .cloned()
@@ -11259,6 +11272,7 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
             leading_aims: Vec::new(),
             counted_take: Default::default(),
             period: Default::default(),
+            deliverable_capacity: Some(1000),
         },
     };
     let wire = serde_json::to_string(&carrying).expect("serialize the pending proposal");

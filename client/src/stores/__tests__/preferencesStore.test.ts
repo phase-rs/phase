@@ -5,6 +5,44 @@ import { usePreferencesStore } from "../preferencesStore";
 import { emptyPoolSelection } from "../../services/randomPoolSelection";
 
 describe("preferencesStore", () => {
+  it("persists a profile sleeve and viewer preference and ignores unknown gallery IDs", async () => {
+    const store = usePreferencesStore;
+    const initial = store.getState();
+    const key = "phase-preferences";
+    const previous = localStorage.getItem(key);
+    try {
+      expect(store.getInitialState().showOpponentsSleeves).toBe(true);
+      initial.setDefaultSleeve({ pattern: "Orbit", color: "#1b183e" });
+      initial.setShowOpponentsSleeves(false);
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      expect(saved.state).toMatchObject({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" }, showOpponentsSleeves: false });
+
+      store.setState(store.getInitialState());
+      localStorage.setItem(key, JSON.stringify(saved));
+      await store.persist.rehydrate();
+      expect(store.getState()).toMatchObject({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" }, showOpponentsSleeves: false });
+
+      expect(saved.version).toBe(42);
+      localStorage.setItem(key, JSON.stringify({ version: 41, state: { defaultSleeve: "moss" } }));
+      await store.persist.rehydrate();
+      expect(store.getState().defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
+
+      const custom = "a".repeat(64);
+      localStorage.setItem(key, JSON.stringify({ version: 41, state: { defaultSleeve: { custom } } }));
+      await store.persist.rehydrate();
+      expect(store.getState().defaultSleeve).toEqual({ pattern: "Panel", color: "#171e2a", custom });
+
+      saved.state.defaultSleeve = "future";
+      localStorage.setItem(key, JSON.stringify(saved));
+      await store.persist.rehydrate();
+      expect(store.getState().defaultSleeve).toBeNull();
+    } finally {
+      store.setState(initial);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
   it.each([
     ["water_frozen_aurora", "water_moonlit_ocean_temple"],
     ["shadow_haunted_graveyard", "shadow_moon_coven_sanctum"],
@@ -357,6 +395,38 @@ describe("preferencesStore", () => {
     expect(usePreferencesStore.getState().showCardPreviewFooter).toBe(false);
     const stored = JSON.parse(localStorage.getItem("phase-preferences")!);
     expect(stored.state.showCardPreviewFooter).toBe(false);
+  });
+
+  it("defaults foil effects on, persists an opt-out and normalizes malformed settings", async () => {
+    const store = usePreferencesStore;
+    const key = "phase-preferences";
+    const previous = localStorage.getItem(key);
+    const initial = store.getState();
+    try {
+      expect(store.getInitialState().showFoilEffects).toBe(true);
+      store.getState().setShowFoilEffects(false);
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      expect(saved.state.showFoilEffects).toBe(false);
+
+      store.setState(store.getInitialState());
+      localStorage.setItem(key, JSON.stringify(saved));
+      await store.persist.rehydrate();
+      expect(store.getState().showFoilEffects).toBe(false);
+
+      for (const invalid of [undefined, "false", null, 0]) {
+        localStorage.setItem(key, JSON.stringify({
+          version: saved.version,
+          state: { showFoilEffects: invalid, showOwnerPrintings: false },
+        }));
+        await store.persist.rehydrate();
+        expect(store.getState().showFoilEffects).toBe(true);
+        expect(store.getState().showOwnerPrintings).toBe(false);
+      }
+    } finally {
+      store.setState(initial);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
   });
 
   describe("owner printing preference", () => {

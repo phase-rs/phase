@@ -110,7 +110,8 @@ pub fn check_spell_timing(
         || obj.card_types.core_types.contains(&CoreType::Instant)
         || obj.has_keyword(&Keyword::Flash);
 
-    // CR 307.1 / CR 116.1: Sorcery-speed spells can only be cast during controller's main phase with empty stack.
+    // CR 117.1a + CR 805.4a: Noninstant spells require the caster's main phase
+    // and an empty stack. A shared main phase belongs to the whole active team.
     // Permanent spells with no spell ability (ability_def is None) are still sorcery-speed.
     let is_spell_kind = ability_def
         .map(|a| a.kind == crate::types::ability::AbilityKind::Spell)
@@ -129,9 +130,9 @@ pub fn check_spell_timing(
                 "Sorcery-speed spells can only be cast when the stack is empty".to_string(),
             ));
         }
-        if state.active_player != player {
+        if !acts_on_active_turn(state, player) {
             return Err(EngineError::ActionNotAllowed(
-                "Sorcery-speed spells can only be cast by the active player".to_string(),
+                "Sorcery-speed spells can only be cast on the caster's own turn".to_string(),
             ));
         }
     }
@@ -414,6 +415,7 @@ pub(crate) fn spell_cast_record_for(
 ) -> SpellCastRecord {
     let fused = fused_hint || obj.fused_split_spell;
     SpellCastRecord {
+        linked_exile: Vec::new(),
         name: obj.name.clone(),
         core_types: obj.card_types.core_types.clone(),
         supertypes: obj.card_types.supertypes.clone(),
@@ -2719,9 +2721,14 @@ pub(crate) fn target_dependent_flash_permission_feasible(
 /// side takes shared team turns (the turn-structure predicate in
 /// `topology::side_takes_shared_turn`, so a future individual-turn team
 /// format stays correctly excluded).
-/// The single membership authority behind `is_sorcery_speed_window` and the
-/// teammate-aware special-action gates (foretell, ninjutsu-family offers,
-/// room unlocks): one spelling, so offer and enforcement cannot drift.
+/// The single membership authority behind spell timing,
+/// `is_sorcery_speed_window`, the teammate-aware special-action gates
+/// (foretell, ninjutsu-family offers, room unlocks), and the auto-pass
+/// recommendation rungs: one spelling, so offer and enforcement cannot drift.
+/// (Phase-stop scope used to consult this too; `GameState::phase_stop_hit`
+/// now matches `PhaseStopScope` against `is_turn_player`/`is_opponents_turn`
+/// so a turn without an active player quiets both directional scopes per
+/// CR 800.4j.)
 pub(crate) fn acts_on_active_turn(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
@@ -4730,6 +4737,7 @@ mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![crate::types::game_state::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: Vec::new(),
@@ -4769,6 +4777,7 @@ mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: Vec::new(),
@@ -4786,6 +4795,7 @@ mod tests {
                     prepared_copy_source: None,
                 },
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: Vec::new(),
@@ -4803,6 +4813,7 @@ mod tests {
                     prepared_copy_source: None,
                 },
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: Vec::new(),

@@ -4,7 +4,10 @@ import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
+import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { CardImage } from "../card/CardImage.tsx";
+import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
+import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
@@ -245,7 +248,18 @@ export function CardChoiceModal() {
       return <DieKeepModal data={waitingFor.data} />;
     case "DigChoice":
       if (!canActForWaitingState) return null;
-      return <DigModal data={waitingFor.data} />;
+      // Prompt-identity key, same as `DigRestSplitChoice` below: the modal
+      // seeds its selection from `data` at mount, so two consecutive dig
+      // prompts (a double-keep dig's first and second selection) must
+      // REMOUNT it rather than re-render with the first prompt's stale ids
+      // still selected. Destination + count join the card list so prompts
+      // over overlapping piles still differ.
+      return (
+        <DigModal
+          key={`${waitingFor.data.player}:${waitingFor.data.kept_destination}:${waitingFor.data.keep_count}:${waitingFor.data.cards.join(",")}`}
+          data={waitingFor.data}
+        />
+      );
     case "DigRestSplitChoice":
       if (!canActForWaitingState) return null;
       // Prompt-identity key, same as `RippleBottomOrder` above: the modal
@@ -1148,6 +1162,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
+      <PriorZoneChoices choices={data.prior_choices} />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];
@@ -1173,6 +1188,11 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
                 size="normal"
                 className={CHOICE_CARD_IMAGE_CLASS}
               />
+              {!!data.prior_choices?.length && (
+                <span className="relative z-10 block rounded bg-black/80 px-2 py-1 text-xs text-white">
+                  {t("priorZoneChoices.object", { id })}
+                </span>
+              )}
               {isSelected && (
                 <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-emerald-500/20">
                   <span className="rounded-full bg-emerald-500/90 px-3 py-1 text-xs font-bold text-white">
@@ -1264,17 +1284,60 @@ function EmpowerJaceChoiceModal({ data }: { data: EmpowerJaceChoice["data"] }) {
 // SelectCards.
 function MemberOrderChoiceModal({ data }: { data: MemberOrderChoice["data"] }) {
   const { t } = useTranslation("game");
-  const copyBatch = data.purpose === "SpellCopies";
+  if (data.purpose === "SpellCopies") {
+    return <CopyOrderChoiceModal choices={data.choices} />;
+  }
   return (
     <SingleObjectPickModal
-      title={t(
-        copyBatch ? "cardChoice.spellCopyOrder.title" : "cardChoice.memberOrder.title",
-      )}
-      subtitle={t(
-        copyBatch ? "cardChoice.spellCopyOrder.subtitle" : "cardChoice.memberOrder.subtitle",
-      )}
+      title={t("cardChoice.memberOrder.title")}
+      subtitle={t("cardChoice.memberOrder.subtitle")}
       choices={data.choices}
     />
+  );
+}
+
+function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
+  const { t } = useTranslation("game");
+  const dispatch = useGameDispatch();
+  const derived = useGameStore((s) => s.gameState?.derived);
+
+  return (
+    <ChoiceOverlay
+      title={t("cardChoice.spellCopyOrder.title")}
+      subtitle={t("cardChoice.spellCopyOrder.subtitle")}
+    >
+      <ScrollableCardStrip>
+        {choices.map((id) => {
+          const live = derived?.stack_entry_details?.[id];
+          const row = live ?? derived?.departed_copy_order_details?.[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              className={menuButtonClass({
+                tone: "slate",
+                className: "w-56 shrink-0 flex-col !items-start gap-1 whitespace-normal text-left",
+              })}
+              onClick={() => dispatch({ type: "SelectCards", data: { cards: [id] } })}
+            >
+              <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
+              {row && <span className="text-xs">
+                {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
+              </span>}
+              {row?.ability_description && (
+                <span className="text-sm">{row.ability_description}</span>
+              )}
+              {live?.targets?.map(({ label }, index) => (
+                <span key={index} className="text-sm">{label}</span>
+              ))}
+              {live?.trigger_context?.map(({ label }, index) => (
+                <TriggerContextLabel key={index} label={label} />
+              ))}
+            </button>
+          );
+        })}
+      </ScrollableCardStrip>
+    </ChoiceOverlay>
   );
 }
 
@@ -1732,13 +1795,20 @@ function DrawnThisTurnTopdeckModal({
 
 function SacrificeModal({ data }: { data: PayCost["data"] }) {
   const { t } = useTranslation("game");
-  const isVariable = data.min_count !== data.count;
-  const subtitle = isVariable
-    ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
-    : t("cardChoice.sacrifice.subtitle", { count: data.count });
+  let subtitle = t("cardChoice.sacrifice.subtitle", { count: data.count });
+  if (data.min_count < data.count) {
+    subtitle =
+      data.min_count === 0
+        ? t("cardChoice.effectZone.subtitleSacrificeUpTo", { count: data.count })
+        : t("cardChoice.sacrifice.subtitleRange", {
+            min: data.min_count,
+            max: data.count,
+          });
+  }
   return (
     <PermanentCostModal
       data={data}
+      minSelections={data.min_count}
       choices={data.choices}
       title={t("cardChoice.sacrifice.title")}
       subtitle={subtitle}

@@ -22,6 +22,7 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::ResolvedRulesCommand;
+use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
 use engine::types::zones::Zone;
 
 use crate::source_census::code_lines;
@@ -115,6 +116,30 @@ fn v1_boot_loads_one_pile_into_the_canonical_seat() {
         state.seats_with_empty_library().is_empty(),
         "the boot guard admits the seat whose library is the shared pile"
     );
+}
+
+#[test]
+fn shared_pile_replacement_keeps_each_submitted_seat_sleeve() {
+    let Some(db) = shared_card_db() else { return };
+    let mut state = GameState::new(FormatConfig::dandan(), 2, 7);
+    let mut submitted = DeckPayload::default();
+    submitted.player.sleeve = Some(SleeveRef::Pattern {
+        pattern: SleevePattern::Panel,
+        color: SleeveColor::from_rgb(0x171e2a),
+    });
+    submitted.opponent.sleeve = Some(SleeveRef::Pattern {
+        pattern: SleevePattern::Slash,
+        color: SleeveColor::from_rgb(0x763137),
+    });
+
+    load_and_hydrate_decks(&mut state, &submitted, Some(db));
+
+    assert_eq!(state.library_of(P0).len(), 80);
+    assert_eq!(*state.players[0].sleeve.get(), submitted.player.sleeve);
+    assert_eq!(*state.players[1].sleeve.get(), submitted.opponent.sleeve);
+    let view = engine::game::derived_views::ClientGameStateRef::wrap(&state, Some(P0));
+    let wire = serde_json::to_value(view).unwrap();
+    assert_eq!(wire["derived"]["shared_piles"]["library"], 0);
 }
 
 #[test]
@@ -732,6 +757,7 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
         library_owner: P1,
         cards: looked_at.clone(),
         keep_count: 3,
+        public_keep_count: Some(3),
         up_to: false,
         selectable_cards: looked_at.clone(),
         kept_destination: Some(Zone::Library),
@@ -742,6 +768,9 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
         source_id: None,
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
     let chosen = vec![looked_at[2], looked_at[0], looked_at[1]];
 

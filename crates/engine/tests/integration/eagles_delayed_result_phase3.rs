@@ -1204,7 +1204,7 @@ fn all_invalid_eagles_targets_fizzle_without_installing_a_delayed_reader() {
     );
     let outcome = committed.resolve();
     assert!(outcome.events().iter().any(|event| matches!(
-        event, GameEvent::StackResolved { object_id } if *object_id == spell
+        event, GameEvent::StackResolved { object_id, .. } if *object_id == spell
     )));
     outcome.assert_zone(&[first, second], Zone::Graveyard);
     assert!(outcome.state().delayed_triggers.is_empty());

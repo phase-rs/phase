@@ -1,179 +1,31 @@
 //! Issue #11470: Loop shortcut not offered when a self-copying token loop also has a yield that
 //! scales with the copy count.
 
-use engine::analysis::decision_template::IterationCount;
-use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{add_to_zone, remove_from_zone};
-use engine::types::ability::{Effect, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::ability::Effect;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
+use engine::types::game_state::{GameState, LoopDetectionMode, PendingTriggerSummary};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
 
-use crate::support::shared_card_db;
+use crate::support::{
+    accept_shortcut, named_on_battlefield, offered_shortcut_count, repeat_until_shortcut_offered,
+    shared_card_db, LoopPromptAnswers,
+};
 
-/// How the driver answers the prompts one repetition raises.
-struct Answers {
-    /// The creature Retreat to Coralhelm untaps.
-    untap: Option<ObjectId>,
-    /// The land Azorius Chancery returns.
-    bounce: Option<ObjectId>,
-    /// An ordering prompt of `n` triggers is answered with `order(n)`.
-    order: fn(usize) -> Vec<usize>,
+fn identity(triggers: &[PendingTriggerSummary]) -> Vec<usize> {
+    (0..triggers.len()).collect()
 }
 
-fn identity(n: usize) -> Vec<usize> {
-    (0..n).collect()
-}
-
-fn reversed(n: usize) -> Vec<usize> {
-    (0..n).rev().collect()
-}
-
-/// Answers prompts until the stack settles at a priority window or a loop shortcut is offered;
-/// whether it was offered.
-fn settle(runner: &mut GameRunner, answers: &Answers) -> bool {
-    for _ in 0..2_000 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::LoopShortcut { .. } => return true,
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return false,
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass");
-            }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept the optional effect");
-            }
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                runner
-                    .act(GameAction::OrderTriggers {
-                        order: (answers.order)(triggers.len()),
-                    })
-                    .expect("order the triggers");
-            }
-            // Retreat to Coralhelm: "You may tap or untap target creature."
-            WaitingFor::AbilityModeChoice { .. } => {
-                runner
-                    .act(GameAction::SelectModes { indices: vec![0] })
-                    .expect("choose the tap-or-untap mode");
-            }
-            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: answers.untap.map(TargetRef::Object),
-                    })
-                    .expect("target the creature to untap");
-            }
-            WaitingFor::EffectZoneChoice { cards, .. } => {
-                let land = answers
-                    .bounce
-                    .filter(|land| cards.contains(land))
-                    .unwrap_or(cards[0]);
-                runner
-                    .act(GameAction::SelectCards { cards: vec![land] })
-                    .expect("return the land");
-            }
-            WaitingFor::ChooseOneOfBranch { branches, .. } => {
-                let untap = branches
-                    .iter()
-                    .position(|branch| {
-                        branch
-                            .description
-                            .as_deref()
-                            .is_some_and(|text| text.to_lowercase().contains("untap"))
-                    })
-                    .expect("an untap branch");
-                runner
-                    .act(GameAction::ChooseBranch { index: untap })
-                    .expect("choose untap");
-            }
-            other => panic!("unhandled prompt: {other:?}"),
-        }
-    }
-    panic!("the repetition did not settle");
-}
-
-/// Activates `source`'s ability `ability_index` and settles; whether a shortcut was offered.
-fn repetition(
-    runner: &mut GameRunner,
-    source: ObjectId,
-    ability_index: usize,
-    answers: &Answers,
-) -> bool {
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: source,
-            ability_index,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("activate the loop's ability");
-    settle(runner, answers)
-}
-
-/// Repeats until a shortcut is offered, at most `limit` times; the repetitions performed by hand.
-fn until_offered(
-    runner: &mut GameRunner,
-    source: ObjectId,
-    ability_index: usize,
-    answers: &Answers,
-    limit: usize,
-) -> usize {
-    for performed in 1..=limit {
-        if repetition(runner, source, ability_index, answers) {
-            return performed;
-        }
-    }
-    panic!("no loop shortcut was offered in {limit} repetitions");
-}
-
-/// The count the open offer states.
-fn offered_count(state: &GameState) -> u32 {
-    let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
-        panic!(
-            "expected a loop shortcut offer, got {:?}",
-            state.waiting_for
-        );
-    };
-    match schema.iteration_count {
-        IterationCount::Fixed(n) => n,
-        IterationCount::WithoutEnd => panic!("the offer states no count"),
-    }
-}
-
-/// CR 732.2b + CR 732.2c: P0 proposes `n` repetitions and P1 accepts; the take's events.
-fn take(runner: &mut GameRunner, n: u32) -> Vec<GameEvent> {
-    runner
-        .act(GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(n),
-            template: None,
-        })
-        .expect("P0 proposes the shortcut");
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::RespondToShortcut { player, .. } if player == P1),
-        "P1 responds: {:?}",
-        runner.state().waiting_for
-    );
-    let events = runner
-        .act(GameAction::RespondToShortcut {
-            response: ShortcutResponse::Accept,
-        })
-        .expect("P1 accepts the shortcut")
-        .events;
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-        "the take ends with P0's priority: {:?}",
-        runner.state().waiting_for
-    );
-    events
+fn reversed(triggers: &[PendingTriggerSummary]) -> Vec<usize> {
+    (0..triggers.len()).rev().collect()
 }
 
 /// The repetitions a take performed.
@@ -188,27 +40,21 @@ fn repetitions(events: &[GameEvent]) -> u32 {
         .unwrap_or(0)
 }
 
-fn named_on_battlefield(state: &GameState, name: &str) -> usize {
-    state
-        .battlefield
-        .iter()
-        .filter(|id| state.objects[id].name == name)
-        .count()
-}
-
 fn library_size(state: &GameState, player: PlayerId) -> usize {
     state.players[player.0 as usize].library.len()
 }
 
+type TriggerOrderFn = fn(&[PendingTriggerSummary]) -> Vec<usize>;
+
 struct ScuteBoard {
     runner: GameRunner,
     gardener: ObjectId,
-    answers: Answers,
+    answers: LoopPromptAnswers<TriggerOrderFn>,
 }
 
 /// Scute Swarm, Retreat to Coralhelm, Budoka Gardener and six Forests, with Azorius Chancery in
 /// hand, beside `extra`; P1's library holds 300 cards.
-fn scute_board(extra: &str, order: fn(usize) -> Vec<usize>, db: &CardDatabase) -> ScuteBoard {
+fn scute_board(extra: &str, order: TriggerOrderFn, db: &CardDatabase) -> ScuteBoard {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Scute Swarm", Zone::Battlefield, db);
@@ -227,7 +73,7 @@ fn scute_board(extra: &str, order: fn(usize) -> Vec<usize>, db: &CardDatabase) -
     ScuteBoard {
         runner,
         gardener,
-        answers: Answers {
+        answers: LoopPromptAnswers {
             untap: Some(gardener),
             bounce: Some(chancery),
             order,
@@ -238,12 +84,12 @@ fn scute_board(extra: &str, order: fn(usize) -> Vec<usize>, db: &CardDatabase) -
 /// Performs one repetition of `board` by hand and reads the offer it gets: CR 732.2a, the count
 /// is the repetitions its take performs.
 fn scute_offer(board: &mut ScuteBoard) -> u32 {
-    until_offered(&mut board.runner, board.gardener, 0, &board.answers, 1);
+    repeat_until_shortcut_offered(&mut board.runner, board.gardener, 0, &mut board.answers, 1);
     assert!(
         board.runner.state().stack.is_empty(),
         "offered at the end of a repetition"
     );
-    let n = offered_count(board.runner.state());
+    let n = offered_shortcut_count(board.runner.state());
     assert!(n >= 2, "the offer repeats the loop: {n}");
     n
 }
@@ -262,7 +108,7 @@ fn doubling_season_scute_loop_takes_the_offered_count() {
     let mut board = scute_board("Doubling Season", identity, db);
     let n = scute_offer(&mut board);
     let before = scutes(board.runner.state());
-    let events = take(&mut board.runner, n);
+    let events = accept_shortcut(&mut board.runner, n);
     assert_eq!(repetitions(&events), n);
     assert_eq!(scutes(board.runner.state()), before * 3usize.pow(n));
 }
@@ -279,7 +125,7 @@ fn altar_of_the_brood_scute_loop_mills_for_each_copy_of_the_offered_count() {
         scutes(board.runner.state()),
         library_size(board.runner.state(), P1),
     );
-    let events = take(&mut board.runner, n);
+    let events = accept_shortcut(&mut board.runner, n);
     assert_eq!(repetitions(&events), n);
     let made = before * (2usize.pow(n) - 1);
     assert_eq!(scutes(board.runner.state()), before + made);
@@ -301,7 +147,7 @@ fn chatterfang_scute_loop_makes_a_squirrel_per_copy_of_the_offered_count() {
         scutes(board.runner.state()),
         named_on_battlefield(board.runner.state(), "Squirrel"),
     );
-    let events = take(&mut board.runner, n);
+    let events = accept_shortcut(&mut board.runner, n);
     assert_eq!(repetitions(&events), n);
     let made = before * (2usize.pow(n) - 1);
     assert_eq!(scutes(board.runner.state()), before + made);
@@ -348,13 +194,13 @@ fn a_shortcut_minting_two_token_classes_delivers_both() {
         .iter()
         .position(|def| matches!(&*def.effect, Effect::Token { .. }))
         .expect("Presence of Gond grants the token ability");
-    let answers = Answers {
+    let mut answers = LoopPromptAnswers {
         untap: None,
         bounce: None,
         order: identity,
     };
-    until_offered(&mut runner, guard, ability, &answers, 1);
-    assert!(offered_count(runner.state()) >= 5);
+    repeat_until_shortcut_offered(&mut runner, guard, ability, &mut answers, 1);
+    assert!(offered_shortcut_count(runner.state()) >= 5);
     let count = |state: &GameState| {
         (
             named_on_battlefield(state, "Elf Warrior"),
@@ -362,7 +208,7 @@ fn a_shortcut_minting_two_token_classes_delivers_both() {
         )
     };
     let (elves, squirrels) = count(runner.state());
-    let events = take(&mut runner, 5);
+    let events = accept_shortcut(&mut runner, 5);
     assert_eq!(repetitions(&events), 5);
     assert_eq!(count(runner.state()), (elves + 5, squirrels + 5));
 }
@@ -399,12 +245,12 @@ fn a_grown_ordering_prompt_keeps_the_recorded_order_of_its_triggers() {
     scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db);
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    let answers = Answers {
+    let mut answers = LoopPromptAnswers {
         untap: None,
         bounce: None,
         order: reversed,
     };
-    until_offered(&mut runner, krenko, 0, &answers, 1);
+    repeat_until_shortcut_offered(&mut runner, krenko, 0, &mut answers, 1);
     let recorded = ["Intruder Alarm", "Soul Warden"];
     let confirmed = engine::game::period_confirm::performed_for_tests(runner.state())
         .expect("an offer")
@@ -412,12 +258,12 @@ fn a_grown_ordering_prompt_keeps_the_recorded_order_of_its_triggers() {
     assert_eq!(confirmed.len(), 4, "two Goblins enter: {confirmed:?}");
     assert_eq!(confirmed[2..], recorded, "{confirmed:?}");
 
-    let n = offered_count(runner.state());
+    let n = offered_shortcut_count(runner.state());
     let (goblins, life) = (
         named_on_battlefield(runner.state(), "Goblin"),
         runner.state().players[0].life,
     );
-    let events = take(&mut runner, n);
+    let events = accept_shortcut(&mut runner, n);
     assert_eq!(repetitions(&events), n);
     let performed = resolutions(runner.state(), &events, krenko);
     let each: Vec<&[Option<String>]> = performed.split(Option::is_none).skip(1).collect();

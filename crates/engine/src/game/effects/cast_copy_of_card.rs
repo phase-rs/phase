@@ -104,6 +104,7 @@ pub fn resolve(
             resume.repeat_for = None;
             super::append_to_pending_continuation(state, Some(Box::new(resume)));
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 cards: source_ids,
                 count: choose,

@@ -36,12 +36,12 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
     CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ContinuousModification,
     ControllerRef, CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder,
-    DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody,
-    FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition, ManaSpendRestriction,
-    MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue, QuantityExpr,
-    QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause, TokenAttackDestination,
-    TypeFilter, TypedFilter,
+    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
+    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
+    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
+    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
+    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
+    TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -280,6 +280,46 @@ fn parse_search_result_put_onto_battlefield_restatement(
     let (input, _) = tag("onto the battlefield").parse(input)?;
     let (input, tapped) = opt(tag(" tapped")).parse(input)?;
     Ok((input, (agreement, referent, tapped.is_some())))
+}
+
+/// CR 701.23a + CR 608.2c: The common prefix of a search-result hand delivery,
+/// retaining agreement and referent for destination-rider cohesion.
+fn parse_search_result_put_into_hand_restatement(
+    input: &str,
+) -> OracleResult<'_, (PutAgreement, SearchResultReferent)> {
+    let (input, agreement) = alt((
+        value(PutAgreement::Bare, tag("put ")),
+        value(PutAgreement::ThirdPerson, tag("puts ")),
+    ))
+    .parse(input)?;
+    let (input, referent) = parse_search_result_referent(input)?;
+    let (input, _) = alt((tag("into your hand"), tag("into their hand"))).parse(input)?;
+    Ok((input, (agreement, referent)))
+}
+
+/// CR 701.23a + CR 608.2c: True when the bare-`and` remainder is a search-result
+/// destination rider ("put(s) <referent> onto the battlefield [tapped] / into
+/// your|their hand") closed by a clause or sentence terminator (EOF, `.`, `,`,
+/// or `;`) rather than a trailing unrelated clause.
+fn is_search_result_put_destination_rider(remainder_trimmed: &str) -> bool {
+    let lower = remainder_trimmed.trim_start().to_ascii_lowercase();
+    let bare = strip_search_result_subject(&lower);
+    let Ok((rest, _)) = alt((
+        value((), parse_search_result_put_onto_battlefield_restatement),
+        value((), parse_search_result_put_into_hand_restatement),
+    ))
+    .parse(bare) else {
+        return false;
+    };
+    let matched = alt((
+        value((), eof::<_, OracleError<'_>>),
+        value((), tag(".")),
+        value((), tag(",")),
+        value((), tag(";")),
+    ))
+    .parse(rest.trim_start())
+    .is_ok();
+    matched
 }
 
 pub(super) fn inherited_search_delivery_counters(
@@ -1397,10 +1437,7 @@ fn condition_uses_chosen_card_predicate(condition: &AbilityCondition) -> bool {
         | AbilityCondition::SourceMatchesFilter { filter }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { filter, .. }
         | AbilityCondition::ControllerControlsMatching { filter }
-        | AbilityCondition::ZoneChangedThisWay {
-            filter,
-            destination: _,
-        }
+        | AbilityCondition::ZoneChangedThisWay { filter, .. }
         | AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             target_filter_uses_chosen_card_predicate(filter)
         }
@@ -1698,45 +1735,6 @@ fn parse_exile_n_of_them_face_down(lower: &str) -> Option<(u32, Vec<(CounterType
     }
 }
 
-// CR 603.7b + CR 608.2c: keep both life instructions in the creature-entry
-// watcher. The recursive body split sees no event head and splits them normally.
-fn keeps_delayed_entry_life_body(before: TextPair<'_>, after: &str) -> bool {
-    if terminated(
-        tag::<_, _, OracleError<'_>>("whenever"),
-        nom::character::complete::space1,
-    )
-    .parse(before.lower)
-    .is_err()
-    {
-        return false;
-    }
-    let Some((head, loss)) = super::parse_delayed_this_turn_head(before) else {
-        return false;
-    };
-    if !super::super::oracle_trigger::is_singular_controlled_creature_entry_head(head) {
-        return false;
-    }
-    let gain = take_until::<_, _, OracleError<'_>>(". ")
-        .parse(after)
-        .map_or(after, |(_, sentence)| sentence);
-    // allow-noncombinator: remove sentence punctuation after isolating the clause.
-    let gain = gain.strip_suffix('.').unwrap_or(gain);
-    let (scope, loss) = super::lower::strip_player_scope_subject(loss, false);
-    scope == Some(PlayerFilter::Opponent)
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("lose "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(loss.trim())
-        .is_ok()
-        && all_consuming(preceded(
-            nom::bytes::complete::tag_no_case("you gain "),
-            super::imperative::parse_fixed_life_amount,
-        ))
-        .parse(gain.trim())
-        .is_ok()
-}
-
 // CR 603.7b + CR 608.2c: the installer owns the complete damage-trigger body,
 // including unsupported instructions that must prevent a partial installation.
 fn keeps_delayed_player_damage_body(text: TextPair<'_>) -> bool {
@@ -2028,15 +2026,16 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                             && tag::<_, _, OracleError<'_>>("exile them")
                                 .parse(remainder_trimmed)
                                 .is_ok();
-                        // CR 701.23a + CR 701.18a: "search [library and/or graveyard]
-                        // for … and put it onto the battlefield" is one search
-                        // compound (The Hunger Tide Rises). Without this guard the
+                        // CR 701.23a + CR 608.2c: "search [library and/or graveyard]
+                        // for … and put <referent> onto the battlefield [tapped] /
+                        // into your|their hand" is one search compound (The Hunger
+                        // Tide Rises, Increasing Ambition). Without this guard the
                         // bare-`and` splitter peels the put-step into a sibling
-                        // ChangeZone that duplicates the SearchDestination
-                        // continuation — and multi-zone puts use `origin: None`,
-                        // so the follow-up absorber's library-only arm misses them.
+                        // ChangeZone — duplicating SearchDestination on battlefield
+                        // puts or stranding plural "put those cards into your hand"
+                        // into an exile-origin ChangeZoneAll.
                         let search_put_destination = has_search_prefix
-                            && is_search_result_put_onto_battlefield_restatement(remainder_trimmed);
+                            && is_search_result_put_destination_rider(remainder_trimmed);
                         // CR 608.2c: "draft a card from [X]'s spellbook and put it
                         // onto the battlefield [tapped]" (Brood Astronomer) /
                         // "draft a card from [X]'s spellbook and exile it"
@@ -2291,10 +2290,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         let suppress = (nom_primitives::scan_contains(&before_lower, "from among")
                         && !sacrifice_rest_remainder)
                         || is_inside_temporal_prefix(&before_lower)
-                        || keeps_delayed_entry_life_body(
-                            TextPair::new(before_and, &before_lower),
-                            remainder_trimmed,
-                        )
+                        || is_inside_when_delayed_body(&before_lower)
                         || keeps_delayed_player_damage_body(TextPair::new(before_and, &before_lower))
                         || targeted_compound_continuation
                         || prevent_then_put_continuation
@@ -3697,6 +3693,28 @@ fn is_inside_temporal_prefix(lower: &str) -> bool {
     .is_ok()
 }
 
+/// CR 603.7a + CR 608.2c: a bare " and " past the head comma of a
+/// when/whenever-headed clause is an internal conjunct of the delayed
+/// trigger's payload, not a clause boundary (Heroic Sacrifice: "When that
+/// creature dies this turn, put its counters on up to one target creature you
+/// control and draw a card" — the draw belongs inside the delayed payload, not
+/// as a sibling that resolves immediately). An " and " before the head comma
+/// (inside the head itself) still splits. Mirrors the ", and" suppression
+/// `inside_prefix_comma_and_continuation`, which already keeps comma-joined
+/// conjuncts of prefix heads intact.
+fn is_inside_when_delayed_body(lower: &str) -> bool {
+    let trimmed = lower.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+    if alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
+        .parse(trimmed)
+        .is_err()
+    {
+        return false;
+    }
+    take_until::<_, _, OracleError<'_>>(", ")
+        .parse(trimmed)
+        .is_ok()
+}
+
 /// CR 109.5 + CR 115.1 + CR 608.2c: Detect that the remainder after the first
 /// subject ("you and" / "~ and") starts a compound-subject distribution clause:
 /// "<noun> each <body>".
@@ -3943,9 +3961,9 @@ fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
 /// player-scoped half is dropped (Tataru/Mindculling) or mis-bound as a
 /// controller-scoped sub-ability (Brink).
 ///
-/// The predicate axis is the optional modal (`may draw`, pinned by
-/// `subject::parse_player_action_verb` to the corpus-proven may-axis verb) or a
-/// third-person player-action verb. A genuine noun-phrase continuation ("… and
+/// The predicate axis is the optional modal (`may draw`, `may sacrifice`, pinned
+/// by `subject::parse_player_action_verb` to the corpus-proven may-axis verbs) or
+/// a third-person player-action verb. A genuine noun-phrase continuation ("… and
 /// target opponent") has no such predicate and is left un-split. Player-scope
 /// sibling of `starts_target_continuous_clause_lower`.
 fn starts_targeted_opponent_predicate_clause_lower(s: &str) -> OracleResult<'_, ()> {
@@ -5918,9 +5936,13 @@ pub(super) fn dig_patch_represents_from_among(
     enters_under.is_none() && face_down_profile.is_none()
 }
 
+/// Apply a clause's continuation to the defs built so far. `gated_by` is the
+/// condition of the clause that owns the continuation text — the
+/// conditional-second-keep fence reads only its presence.
 pub(super) fn apply_clause_continuation(
     defs: &mut Vec<AbilityDefinition>,
     continuation: ContinuationAst,
+    gated_by: Option<&AbilityCondition>,
     kind: AbilityKind,
     env: &super::assembly::AssemblyEnv,
 ) {
@@ -6662,6 +6684,7 @@ pub(super) fn apply_clause_continuation(
             enters_attacking,
             reveal_verb,
             caused_by,
+            enter_with_counters,
         } => {
             // CR 608.2c: the "from among those cards" continuation patches the
             // earlier "look at the top N" instruction. When a transparent
@@ -6688,6 +6711,33 @@ pub(super) fn apply_clause_continuation(
                 None,
                 super::assembly::OnMiss::Ignore,
             );
+            // CR 608.2c + CR 701.20e: a CONDITIONAL second keep ("If you don't,
+            // put a card from among them into your hand" — Planar Genesis)
+            // must not enter the unconditional second-keep path — the resolver
+            // would offer the keep unconditionally. Fence it to an explicit
+            // sibling receipt and return, skipping keep store, rest patch,
+            // remainder, and validation entirely. Only `.is_some()` is read —
+            // the gate VALUE is ignored by documented decision (the sibling
+            // receipt is unconditional like the existing receipt family).
+            // Gated FIRST keeps (`keep_count: None`) fall through to existing
+            // handling below.
+            if gated_by.is_some()
+                && dig_pos.is_some_and(|pos| {
+                    matches!(
+                        &*defs[pos].effect,
+                        Effect::Dig {
+                            keep_count: Some(_),
+                            ..
+                        }
+                    )
+                })
+            {
+                defs.push(AbilityDefinition::new(
+                    kind,
+                    conditional_second_keep_effect(),
+                ));
+                return;
+            }
             if let Some(dig_pos) = dig_pos {
                 if matches!(&*defs[dig_pos].effect, Effect::Dig { .. }) {
                     // U6-C3 `Between { anchor }` — a LOOKBACK-TRANSPARENT INTERVENING
@@ -6769,6 +6819,8 @@ pub(super) fn apply_clause_continuation(
                                 enter_tapped: false,
                                 enters_attacking: false,
                                 source: DigSource::PriorLook,
+                                enter_with_counters: vec![],
+                                second_keep: None,
                             },
                         );
 
@@ -6794,6 +6846,8 @@ pub(super) fn apply_clause_continuation(
                                 enter_tapped,
                                 enters_attacking,
                                 source: DigSource::PriorLook,
+                                enter_with_counters,
+                                second_keep: None,
                             },
                         );
                         // Gate on sacrifice having been performed.
@@ -6827,6 +6881,7 @@ pub(super) fn apply_clause_continuation(
             };
             let previous = &mut defs[dig_pos];
             let mut unsupported_split = false;
+            let mut unsupported_double_keep = false;
             if let Effect::Dig {
                 count: dig_count,
                 keep_count,
@@ -6841,6 +6896,8 @@ pub(super) fn apply_clause_continuation(
                 reveal,
                 enter_tapped: dig_enter_tapped,
                 enters_attacking: dig_enters_attacking,
+                enter_with_counters: dig_enter_with_counters,
+                second_keep,
                 ..
             } = &mut *previous.effect
             {
@@ -6868,23 +6925,65 @@ pub(super) fn apply_clause_continuation(
                 // seen cards, preserving "all" and "any number" without the old
                 // arbitrary 255 cap or overloading `None`'s default meaning.
                 let (new_keep, new_keep_expr, new_up_to) = quantity.to_dig_keep();
-                *keep_count = new_keep;
-                *keep_count_expr = new_keep_expr;
-                *up_to = new_up_to;
-                *filter = card_filter;
-                // CR 701.20b + CR 608.2c: When `destination` is None the kept
-                // cards are NOT auto-routed by the Dig resolver; downstream sub_abilities
-                // read the tracked set and route by type. Also promote the
-                // Dig to reveal:true — "from among them" is a reveal-form.
-                //
-                // CR 701.20a vs 701.20e: a "reveal ... from among them" clause is
-                // public, so promote to reveal:true even when the kept card routes
-                // to a fixed library position (Fertile Thicket: reveal_verb=true,
-                // kept_dest=Some(Library)). Look-only digs (reveal_verb=false,
-                // kept_dest=Some(...)) keep reveal=false (private look, CR 701.20e).
-                *destination = kept_dest;
-                if kept_dest.is_none() || reveal_verb {
-                    *reveal = true;
+                // CR 608.2c: a SECOND from-among keep clause names a second
+                // selection from the remainder, not a replacement of the first
+                // ("... onto the battlefield ... You may put ... into your
+                // hand" — Wakanda Forever!). Route it to the Dig's second
+                // keep. Fail closed when the existing keep is not a real
+                // routed keep (a demoted look-only root, a reveal-only form)
+                // or a second keep is already set (a third keep — no printed
+                // card).
+                let is_second_keep = keep_count.is_some();
+                if is_second_keep {
+                    // A reorder-form first keep (kept back to the library) is
+                    // delivered inline by the resolver with no remainder left
+                    // to select a second keep from — no printed card pairs it
+                    // with a second keep, so it fails closed here.
+                    let first_is_routed = matches!(destination, Some(dest) if *dest != Zone::Library)
+                        && matches!(keep_count, Some(n) if *n > 0);
+                    // A dynamic second-keep count has no carrier
+                    // (`DigSecondKeep` keeps only the fixed count — no printed
+                    // second-keep clause needs more), so it fails closed rather
+                    // than dropping the expression.
+                    if !first_is_routed || second_keep.is_some() || new_keep_expr.is_some() {
+                        unsupported_double_keep = true;
+                    }
+                }
+                if !unsupported_double_keep {
+                    if is_second_keep {
+                        *second_keep = Some(DigSecondKeep {
+                            destination: kept_dest,
+                            keep_count: new_keep,
+                            up_to: new_up_to,
+                            filter: card_filter,
+                            enter_tapped,
+                            enters_attacking,
+                            enter_with_counters,
+                        });
+                    } else {
+                        *keep_count = new_keep;
+                        *keep_count_expr = new_keep_expr;
+                        *up_to = new_up_to;
+                        *filter = card_filter;
+                        // CR 701.20b + CR 608.2c: When `destination` is None the kept
+                        // cards are NOT auto-routed by the Dig resolver; downstream sub_abilities
+                        // read the tracked set and route by type. Also promote the
+                        // Dig to reveal:true — "from among them" is a reveal-form.
+                        *destination = kept_dest;
+                        *dig_enter_tapped = enter_tapped;
+                        *dig_enters_attacking = enters_attacking;
+                        *dig_enter_with_counters = enter_with_counters;
+                    }
+                    // CR 701.20a vs 701.20e: a "reveal ... from among them" clause is
+                    // public, so promote to reveal:true even when the kept card routes
+                    // to a fixed destination (Fertile Thicket: reveal_verb=true,
+                    // kept_dest=Some(Library)). Look-only digs (reveal_verb=false,
+                    // kept_dest=Some(...)) keep reveal=false (private look, CR 701.20e).
+                    // Applies to either keep: a second reveal-verb clause re-opens
+                    // the public window for the shared pile.
+                    if kept_dest.is_none() || reveal_verb {
+                        *reveal = true;
+                    }
                 }
                 if let Some(rd) = rest_dest {
                     *rest_destination = Some(rd);
@@ -6921,19 +7020,25 @@ pub(super) fn apply_clause_continuation(
                     *rest_destination,
                     rest_split_top_count.is_some(),
                 );
-                *dig_enter_tapped = enter_tapped;
-                *dig_enters_attacking = enters_attacking;
                 // CR 401.4: validate the EFFECTIVE remainder this clause
                 // leaves on the Dig (see `unsupported_rest_split`). "Any
                 // number" lowers to `up_to == true`, which takes the ordinary
                 // selection route and carries the split, so only the
-                // deterministic mass route is rejected.
+                // deterministic mass route is rejected. A second keep
+                // validates against ITS OWN keep params (the shared split it
+                // may have just set); the first keep's were validated when
+                // its own clause patched.
+                let (eff_keep, eff_up_to, eff_dest) = if is_second_keep {
+                    (new_keep, new_up_to, kept_dest)
+                } else {
+                    (*keep_count, *up_to, *destination)
+                };
                 unsupported_split = unsupported_rest_split(
                     rest_split_top_count.is_some(),
                     *rest_order,
-                    *keep_count,
-                    *up_to,
-                    *destination,
+                    eff_keep,
+                    eff_up_to,
+                    eff_dest,
                 );
             } else if let Effect::Mill {
                 destination: mill_destination,
@@ -6981,7 +7086,7 @@ pub(super) fn apply_clause_continuation(
                                     enter_tapped,
                                 ),
                                 enters_attacking,
-                                enter_with_counters: vec![],
+                                enter_with_counters,
                                 conditional_enter_with_counters: vec![],
                                 face_down_profile,
                                 library_position: None,
@@ -7023,7 +7128,7 @@ pub(super) fn apply_clause_continuation(
                                 ),
                                 enters_attacking,
                                 up_to: is_up_to,
-                                enter_with_counters: vec![],
+                                enter_with_counters,
                                 conditional_enter_with_counters: vec![],
                                 face_down_profile,
                                 enters_modified_if: None,
@@ -7041,6 +7146,13 @@ pub(super) fn apply_clause_continuation(
             if unsupported_split {
                 let previous = &mut defs[dig_pos];
                 *previous.effect = unsupported_rest_split_effect();
+                previous.sub_ability = None;
+                previous.else_ability = None;
+                previous.forward_result = false;
+            }
+            if unsupported_double_keep {
+                let previous = &mut defs[dig_pos];
+                *previous.effect = unsupported_double_keep_effect();
                 previous.sub_ability = None;
                 previous.else_ability = None;
                 previous.forward_result = false;
@@ -7854,6 +7966,26 @@ pub(super) fn apply_clause_continuation(
             // controller over the union of exiled cards.
             let d = &mut defs[bound_index];
             super::lift_distributive_exile_top_scope(&mut d.effect, &mut d.player_scope);
+            // CR 406.3: "instructed to look at a card and then exile it face
+            // down" — the looking player keeps the look. The rewrite above
+            // erased the Dig look step, so chain the conceal that re-binds it
+            // to the just-published exiled set; without it visibility redacts
+            // the cards from their own controller. Scope: look access only.
+            // Whether a trailing "cast from among them" can select and cast
+            // during resolution (CR 608.2g) is a separate, still-open engine
+            // defect, not claimed here. Face-up exile needs nothing (public).
+            // The grantee is the recorded exiler — the controller in the
+            // usual shape, the performing subject when one is named (Vulcan
+            // Mind-Meld's "Target opponent looks … then exiles it").
+            if face_down {
+                append_conceal_sub_ability(
+                    d,
+                    PermissionGrantee::ObjectExiler,
+                    TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    },
+                );
+            }
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" patches the
         // preceding private `Dig` into the Hideaway shape — the controller
@@ -7914,7 +8046,11 @@ pub(super) fn apply_clause_continuation(
                 _ => unreachable!(),
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
-            append_conceal_sub_ability(previous, PermissionGrantee::AbilityController);
+            append_conceal_sub_ability(
+                previous,
+                PermissionGrantee::AbilityController,
+                TargetFilter::ParentTarget,
+            );
             // CR 122.1: a "... face down with a <type> counter on it" rider (The
             // Dragon-Kami Reborn) places the counters on the CHOSEN dug card.
             // Append after the conceal so each `PutCounter { ParentTarget }`
@@ -7940,17 +8076,24 @@ pub(super) fn apply_clause_continuation(
     }
 }
 
-/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card
-/// face down and binds its look to `grantee`.
-fn append_conceal_sub_ability(dig: &mut AbilityDefinition, grantee: PermissionGrantee) {
+/// CR 406.3 + CR 608.2c: append at the deepest sub a conceal that flips the just-exiled card(s)
+/// face down and binds their look to `grantee`. `target` names the exiled cards:
+/// `ParentTarget` for the Dig-choice flow (the chosen card), the just-published
+/// set sentinel for the look-then-exile-all rewrite (ExileTop publishes a set
+/// but binds no targets).
+fn append_conceal_sub_ability(
+    previous: &mut AbilityDefinition,
+    grantee: PermissionGrantee,
+    target: TargetFilter,
+) {
     let conceal = Box::new(AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::HideawayConceal {
-            target: TargetFilter::ParentTarget,
+            target,
             grantee: Some(grantee),
         },
     ));
-    let mut cursor = dig;
+    let mut cursor = previous;
     while cursor.sub_ability.is_some() {
         cursor = cursor
             .sub_ability
@@ -8105,6 +8248,39 @@ pub(super) fn unsupported_rest_split_effect() -> Effect {
     Effect::unimplemented(
         "dig_rest_split_unsupported_shape",
         "put the rest on top of your library",
+    )
+}
+
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const DOUBLE_KEEP_UNSUPPORTED_SHAPE: &str = "dig_second_keep_unsupported_shape";
+
+/// The strict unsupported receipt for a further from-among keep clause the
+/// Dig cannot sequence: a second keep after a first keep that is not a real
+/// routed keep (a demoted look-only root, a reveal-only form), or a third
+/// keep (no printed card). Replaces the whole Dig so the card stays honestly
+/// red instead of silently dropping the later selection.
+pub(super) fn unsupported_double_keep_effect() -> Effect {
+    Effect::unimplemented(
+        DOUBLE_KEEP_UNSUPPORTED_SHAPE,
+        "a further from-among keep this dig cannot sequence",
+    )
+}
+
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE: &str =
+    "dig_conditional_second_keep_unsupported_shape";
+
+/// CR 608.2c: the strict unsupported receipt for a CONDITIONAL second keep
+/// ("If you don't, put a card from among them into your hand" — Planar
+/// Genesis): a sibling effect pushed beside the Dig — never stored on its
+/// unconditional `second_keep` carrier — so the card stays honestly red
+/// instead of silently offering the keep unconditionally. A sibling of
+/// [`DOUBLE_KEEP_UNSUPPORTED_SHAPE`], not a reuse — the conditional gap needs
+/// distinct coverage attribution.
+pub(super) fn conditional_second_keep_effect() -> Effect {
+    Effect::unimplemented(
+        CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+        "a conditional from-among second keep this dig cannot gate",
     )
 }
 
@@ -8413,8 +8589,10 @@ pub(super) fn parse_intrinsic_continuation_ast(
             // "search their library for a basic land card, put it onto the
             // battlefield, then shuffle"). Use full_lower so we scan across the
             // whole sentence rather than only the chunk containing "search".
+            // CR 701.23a: No stated destination means the found card is not moved.
+            let destination = super::search::parse_stated_search_destination(&full_lower)?;
             Some(ContinuationAst::SearchDestination {
-                destination: super::parse_search_destination(&full_lower),
+                destination,
                 enter_tapped,
                 // CR 110.2a: the SAME span (`full_lower`) as the
                 // single-literal `scan_contains` this replaces — no widening.
@@ -8515,6 +8693,10 @@ pub(super) fn parse_dig_from_among(
     // rest on the bottom" — the kept cards are NOT auto-routed; subsequent
     // sub_abilities route them by type via `TargetFilter::TrackedSetFiltered`.
     let (destination, enter_tapped, enters_attacking) = parse_dig_kept_destination(lower);
+    // CR 122.6 + CR 614.1c: entry counters from a "with ... counter(s) on it"
+    // tail on this keep clause — moved (not cloned) into whichever return
+    // below fires; exactly one can.
+    let enter_with_counters = parse_dig_keep_entry_counters(lower);
 
     // CR 701.17c + CR 608.2c: "return a card milled this way to your hand"
     // is the same tracked-set continuation as "from among the milled cards",
@@ -8638,6 +8820,7 @@ pub(super) fn parse_dig_from_among(
             enters_attacking,
             reveal_verb,
             caused_by: Some(ThisWayCause::Milled),
+            enter_with_counters,
         });
     }
 
@@ -8749,6 +8932,7 @@ pub(super) fn parse_dig_from_among(
             enters_attacking,
             reveal_verb,
             caused_by: None,
+            enter_with_counters,
         });
     }
 
@@ -8764,13 +8948,13 @@ pub(super) fn parse_dig_from_among(
     .parse(lower)
     {
         let before_of = before_of.trim();
-        if let Ok((after_put, _)) = alt((
-            tag::<_, _, OracleError<'_>>("you may put "),
-            tag("put "),
-            tag("you may reveal "),
-            tag("reveal "),
-            tag("you may return "),
-            tag("return "),
+        if let Ok((after_put, prefix_optional)) = alt((
+            value(true, tag::<_, _, OracleError<'_>>("you may put ")),
+            value(false, tag("put ")),
+            value(true, tag("you may reveal ")),
+            value(false, tag("reveal ")),
+            value(true, tag("you may return ")),
+            value(false, tag("return ")),
         ))
         .parse(before_of)
         {
@@ -8792,7 +8976,12 @@ pub(super) fn parse_dig_from_among(
                     .map_or(PutCount::up(1), |(_, n)| PutCount::up(n))
             } else if let Some((expr, _)) = parse_count_expr(after_put) {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
-                PutCount::Exactly(expr)
+                // CR 608.2d: a "you may" verb prefix makes the keep optional.
+                if prefix_optional {
+                    PutCount::Up(expr)
+                } else {
+                    PutCount::Exactly(expr)
+                }
             } else {
                 PutCount::up(1)
             };
@@ -8828,6 +9017,7 @@ pub(super) fn parse_dig_from_among(
                 enters_attacking,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters,
             });
         }
     }
@@ -8951,6 +9141,42 @@ fn parse_dig_destination_tail(input: &str) -> Option<(Option<Zone>, bool, bool)>
     }
 
     None
+}
+
+/// CR 122.6 + CR 614.1c: entry counters on a dig keep — a "with [N] [type]
+/// counter(s) on it" tail after "onto the battlefield" in a from-among keep
+/// clause ("... onto the battlefield with an indestructible counter on it" —
+/// Wakanda Forever!). Scoped to the post-battlefield tail of THIS sentence so
+/// a filter-side "with a +1/+1 counter" ("put a creature with a +1/+1 counter
+/// from among them onto the battlefield") is never misread as an entry
+/// counter. Tail-scoping also makes a non-battlefield keep with counters
+/// unreachable by construction (counters require the battlefield phrase the
+/// destination arms key on), so no fail-closed gate is needed here; the
+/// resolver additionally applies entry counters on battlefield entry only.
+/// Returns empty when the keep has no counter tail.
+fn parse_dig_keep_entry_counters(lower: &str) -> Vec<(CounterType, QuantityExpr)> {
+    // Mirror `parse_dig_destination_tail`'s battlefield arms: both "onto the
+    // battlefield" and "to the battlefield" spellings route here (longest
+    // first — "to the battlefield" is a substring of "onto the battlefield"),
+    // and the qualifier window ends at the sentence boundary.
+    let tail = alt((
+        preceded(
+            take_until::<_, _, OracleError<'_>>("onto the battlefield"),
+            tag::<_, _, OracleError<'_>>("onto the battlefield"),
+        ),
+        preceded(
+            take_until::<_, _, OracleError<'_>>("to the battlefield"),
+            tag::<_, _, OracleError<'_>>("to the battlefield"),
+        ),
+    ))
+    .parse(lower)
+    .map(|(rest, _)| rest)
+    .unwrap_or("");
+    let sentence_tail = take_till::<_, _, OracleError<'_>>(|character| character == '.')
+        .parse(tail)
+        .map(|(_, head)| head)
+        .unwrap_or(tail);
+    super::lower::parse_with_counters_suffix(sentence_tail)
 }
 
 /// CR 708.2a + CR 205.1a: Parse a "They're N/M [types] [subtypes] creatures."
@@ -10207,6 +10433,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 // "put one of those cards onto the battlefield" — a put, not a reveal.
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         }
         // "You may put one of those cards back on top of your library" after
@@ -10231,6 +10458,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 // "put one ... back on top" — a put, not a reveal.
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         }
         // "put them back in any order" after Dig means all looked-at cards
@@ -12003,7 +12231,8 @@ mod tests {
             "Each player reveals it.",
             "Draw a card. Reveal it.",
         ] {
-            let text = format!("Search your library for a basic land card. {tail}");
+            let text =
+                format!("Search your library for a basic land card, put it into your hand. {tail}");
             let ir = super::super::parse_effect_chain_ir(
                 &text,
                 AbilityKind::Spell,
@@ -12024,7 +12253,7 @@ mod tests {
         // CR 608.2c: the existing splitter separates this conjunction, so the
         // pure reveal may bind while its independent life-gain instruction stays.
         let ir = super::super::parse_effect_chain_ir(
-            "Search your library for a basic land card. Reveal it and gain 2 life.",
+            "Search your library for a basic land card, put it into your hand. Reveal it and gain 2 life.",
             AbilityKind::Spell,
             &mut ParseContext::default(),
         );
@@ -12209,6 +12438,35 @@ mod tests {
         assert_eq!(split_clause_sequence(waltz).len(), 2, "{waltz}");
         let plain = "Draw a card. It gains flying until end of turn.";
         assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
+    }
+
+    /// CR 603.7a + CR 608.2c: a bare "and" past the head comma of a
+    /// when/whenever-headed clause stays inside it — Heroic Sacrifice's draw
+    /// belongs to the delayed payload. An "and" with no when head, or before
+    /// the head comma, still splits.
+    #[test]
+    fn when_delayed_body_keeps_its_bare_and_conjuncts() {
+        // Verbatim Heroic Sacrifice third sentence (Scryfall).
+        let heroic = "When that creature dies this turn, put its counters on up to one target creature you control and draw a card.";
+        let chunks = split_clause_sequence(heroic);
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0].text, heroic.trim_end_matches('.'));
+        // Nearest printed grammar: Cruel Celebrant ("Whenever this creature or
+        // another creature or planeswalker you control dies, each opponent
+        // loses 1 life and you gain 1 life.") — whenever-dies head with a
+        // bare-and payload; the exile-and-gain verbs here are unmatched.
+        let whenever = "Whenever a creature dies this turn, exile it and you gain 1 life.";
+        assert_eq!(split_clause_sequence(whenever).len(), 1, "{whenever}");
+        // No when head: still splits.
+        let plain = "Put a +1/+1 counter on target creature you control and draw a card.";
+        assert_eq!(split_clause_sequence(plain).len(), 2, "{plain}");
+        // Before the head comma (inside the head itself): still splits.
+        assert!(!is_inside_when_delayed_body(
+            "when that creature dies this turn"
+        ));
+        assert!(!is_inside_when_delayed_body(
+            "put a counter on target creature you control"
+        ));
     }
 
     #[test]
@@ -12938,6 +13196,38 @@ mod tests {
     }
 
     #[test]
+    fn bare_and_keeps_portal_lose_body_together() {
+        // CR 705.2 + CR 608.2c: Negative Zone Portal's lose sentence holds
+        // both conjuncts — splitting would sever the return from the branch
+        // and it would resolve unconditionally. (Win-side holding is pinned
+        // by coin_flip_outcome_sentence_stays_one_chunk.)
+        let chunks =
+            clause_texts("If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand.");
+        assert_eq!(
+            chunks,
+            vec!["If you lose the flip, sacrifice ~ and return a card exiled with it at random to its owner's hand"]
+        );
+    }
+
+    #[test]
+    fn bare_and_still_splits_outside_coin_flip_branches() {
+        // The flip-branch hold is scoped to sentences opening with the
+        // branch head: neighboring sentences keep splitting normally.
+        let chunks = clause_texts(
+            "Flip a coin. If you lose the flip, sacrifice ~ and draw a card. Untap all lands you control and draw a card.",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "Flip a coin",
+                "If you lose the flip, sacrifice ~ and draw a card",
+                "Untap all lands you control",
+                "draw a card",
+            ]
+        );
+    }
+
+    #[test]
     fn bare_and_splits_lose_life_and_amass() {
         // CR 701.47a + CR 608.2c (issue #5341): Dreadhorde Invasion —
         // "you lose 1 life and amass Zombies 1". Without splitting the Amass
@@ -13248,7 +13538,10 @@ mod tests {
 
         // Positive reach guard for the negative grammar case: an ordinary
         // search still receives the intrinsic Library -> Hand destination.
-        let ordinary = parse_effect_chain("Search your library for a card.", AbilityKind::Spell);
+        let ordinary = parse_effect_chain(
+            "Search your library for a card and put it into your hand.",
+            AbilityKind::Spell,
+        );
         let effects = effects_in_order(&ordinary);
         assert_eq!(
             effects.len(),
@@ -14508,6 +14801,20 @@ mod tests {
         );
     }
 
+    /// CR 705 + CR 608.2c: a coin-flip branch head holds its whole sentence —
+    /// the retarget conjunct stays inside the win branch for the fold to
+    /// consume (no printed flip card uses this bare form; Krark's real comma
+    /// form is pinned by krark_coin_flip_win_branch_stays_single_chunk).
+    #[test]
+    fn if_clause_bare_and_copy_retarget_stays_whole() {
+        let text = "if you win the flip, copy that spell and may choose new targets for the copy";
+        let chunks = clause_texts(text);
+        assert_eq!(
+            chunks,
+            vec!["if you win the flip, copy that spell and may choose new targets for the copy"]
+        );
+    }
+
     /// CR 705.2 + CR 608.2c: an inline coin-flip outcome owns its whole sentence,
     /// so a bare " and " inside the outcome body never splits it (printed ability
     /// bodies, cost stripped).
@@ -14736,6 +15043,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         }
     }
 
@@ -14930,6 +15239,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -14959,6 +15269,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -14993,6 +15304,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -15021,6 +15333,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -15049,6 +15362,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -15079,6 +15393,7 @@ mod tests {
                     enters_attacking: false,
                     reveal_verb: false,
                     caused_by: None,
+                    enter_with_counters: vec![],
                 }),
                 "{text}"
             );
@@ -15386,7 +15701,9 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15405,6 +15722,374 @@ mod tests {
         assert!(*up_to);
         assert_eq!(*destination, Some(Zone::Hand));
         assert_eq!(*rest_destination, Some(Zone::Library));
+    }
+
+    /// CR 122.6 + CR 614.1c: a "with [N] [type] counter(s) on it" tail after
+    /// "onto the battlefield" in a from-among keep clause lowers to entry
+    /// counters — for keyword counters (indestructible), named counters
+    /// (shield), and multi-count forms alike.
+    #[test]
+    fn dig_keep_entry_counters_reads_battlefield_tail() {
+        use crate::types::keywords::KeywordKind;
+        let counters = parse_dig_keep_entry_counters(
+            "you may put a permanent card from among them onto the battlefield with an indestructible counter on it",
+        );
+        assert_eq!(counters.len(), 1);
+        assert!(matches!(
+            &counters[0],
+            (CounterType::Keyword(kind), QuantityExpr::Fixed { value: 1 })
+                if *kind == KeywordKind::Indestructible
+        ));
+
+        let counters = parse_dig_keep_entry_counters(
+            "you may put a permanent card from among them onto the battlefield with a shield counter on it",
+        );
+        assert_eq!(counters.len(), 1);
+        assert!(matches!(
+            &counters[0],
+            (CounterType::Shield, QuantityExpr::Fixed { value: 1 })
+        ));
+
+        let counters = parse_dig_keep_entry_counters(
+            "put all creature cards from among them onto the battlefield with two +1/+1 counters on each of them",
+        );
+        // Distributive plural: each kept object enters with two.
+        assert_eq!(counters.len(), 1);
+        assert!(matches!(
+            &counters[0],
+            (CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 2 })
+        ));
+    }
+
+    /// CR 122.6: tail-scoping — a filter-side "with a +1/+1 counter" ("put a
+    /// creature WITH a +1/+1 counter from among them onto the battlefield")
+    /// selects WHICH cards to keep; it must never be misread as counters the
+    /// kept cards enter with. Likewise a non-battlefield keep has no tail.
+    #[test]
+    fn dig_keep_entry_counters_ignores_filter_side_and_non_battlefield() {
+        let counters = parse_dig_keep_entry_counters(
+            "put a creature card with a +1/+1 counter on it from among them onto the battlefield",
+        );
+        assert!(
+            counters.is_empty(),
+            "filter-side counter must not read as entry counters, got {counters:?}"
+        );
+
+        let counters = parse_dig_keep_entry_counters(
+            "you may put a permanent card from among them into your hand",
+        );
+        assert!(counters.is_empty());
+    }
+
+    fn dig_from_among_patch(destination: Option<Zone>, quantity: PutCount) -> ContinuationAst {
+        ContinuationAst::DigFromAmong {
+            quantity,
+            filter: TargetFilter::Any,
+            destination,
+            rest_destination: None,
+            rest_split_top_count: None,
+            rest_order: DigRestOrder::Preserve,
+            rest_library_position: None,
+            enters_under: None,
+            face_down_profile: None,
+            enter_tapped: false,
+            enters_attacking: false,
+            reveal_verb: false,
+            caused_by: None,
+            enter_with_counters: vec![],
+        }
+    }
+
+    /// CR 608.2c: a SECOND from-among keep clause routes to the Dig's second
+    /// keep — the first keep (destination, count, filter) is untouched.
+    #[test]
+    fn dig_second_from_among_keep_routes_to_second_keep() {
+        let mut defs = vec![AbilityDefinition::new(
+            AbilityKind::Spell,
+            make_dig_effect(),
+        )];
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+            None,
+            AbilityKind::Spell,
+            &env,
+        );
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+            None,
+            AbilityKind::Spell,
+            &env,
+        );
+
+        let Effect::Dig {
+            destination,
+            keep_count,
+            second_keep,
+            ..
+        } = &*defs[0].effect
+        else {
+            panic!("expected patched Dig, got {:?}", defs[0].effect);
+        };
+        assert_eq!(*destination, Some(Zone::Battlefield));
+        assert_eq!(*keep_count, Some(1));
+        let second = second_keep.as_ref().expect("second keep must be set");
+        assert_eq!(second.destination, Some(Zone::Hand));
+        assert_eq!(second.keep_count, Some(1));
+        assert!(second.up_to);
+    }
+
+    /// CR 608.2c: a THIRD from-among keep clause fails closed — the whole Dig
+    /// becomes an honest `Unimplemented` instead of silently dropping a
+    /// selection. No printed card has three keeps.
+    #[test]
+    fn dig_third_from_among_keep_fails_closed() {
+        let mut defs = vec![AbilityDefinition::new(
+            AbilityKind::Spell,
+            make_dig_effect(),
+        )];
+        for destination in [Some(Zone::Battlefield), Some(Zone::Hand), Some(Zone::Exile)] {
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                dig_from_among_patch(destination, PutCount::up(1)),
+                None,
+                AbilityKind::Spell,
+                &env,
+            );
+        }
+
+        assert!(
+            matches!(&*defs[0].effect, Effect::Unimplemented { .. }),
+            "third keep must fail closed, got {:?}",
+            defs[0].effect
+        );
+        let Effect::Unimplemented { name, .. } = &*defs[0].effect else {
+            panic!("third keep must fail closed, got {:?}", defs[0].effect);
+        };
+        assert_eq!(
+            name, DOUBLE_KEEP_UNSUPPORTED_SHAPE,
+            "third keep must mint the double-keep receipt"
+        );
+    }
+
+    /// A second keep after a reorder-form first keep (kept back to the
+    /// library — delivered inline with no remainder left) fails closed.
+    #[test]
+    fn dig_second_keep_after_library_first_keep_fails_closed() {
+        let mut defs = vec![AbilityDefinition::new(
+            AbilityKind::Spell,
+            make_dig_effect(),
+        )];
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Library), PutCount::up(1)),
+            None,
+            AbilityKind::Spell,
+            &env,
+        );
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+            None,
+            AbilityKind::Spell,
+            &env,
+        );
+
+        assert!(
+            matches!(&*defs[0].effect, Effect::Unimplemented { .. }),
+            "library-first second keep must fail closed, got {:?}",
+            defs[0].effect
+        );
+    }
+
+    /// CR 608.2c + CR 701.20e: a CONDITIONAL second keep fences to an explicit
+    /// sibling receipt — the unconditional `second_keep` carrier stays `None`
+    /// and the first keep is untouched. Both measured gate values (Planar's
+    /// `Not{EffectOutcome}` and See the Truth's cast-origin And-wrap) fence
+    /// identically: the fence reads only the gate's presence.
+    #[test]
+    fn dig_gated_second_keep_fences_to_sibling_receipt() {
+        use crate::types::ability::EffectOutcomeSignal;
+        let gates = [
+            AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::EffectOutcome {
+                    signal: EffectOutcomeSignal::OptionalEffectPerformed,
+                }),
+            },
+            AbilityCondition::And {
+                conditions: vec![
+                    AbilityCondition::WasCast { zone: None },
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::WasCast {
+                            zone: Some(Zone::Hand),
+                        }),
+                    },
+                ],
+            },
+        ];
+        for gate in &gates {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+                None,
+                AbilityKind::Spell,
+                &env,
+            );
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                dig_from_among_patch(Some(Zone::Hand), PutCount::up(1)),
+                Some(gate),
+                AbilityKind::Spell,
+                &env,
+            );
+
+            assert_eq!(defs.len(), 2, "fence pushes a sibling, got {defs:?}");
+            let Effect::Dig {
+                destination,
+                keep_count,
+                second_keep,
+                ..
+            } = &*defs[0].effect
+            else {
+                panic!(
+                    "expected the first-keep Dig to survive, got {:?}",
+                    defs[0].effect
+                );
+            };
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(
+                second_keep.is_none(),
+                "the conditional keep must not enter the unconditional carrier, got {second_keep:?}"
+            );
+            let Effect::Unimplemented { name, .. } = &*defs[1].effect else {
+                panic!(
+                    "sibling must be the fence receipt, got {:?}",
+                    defs[1].effect
+                );
+            };
+            assert_eq!(
+                name, CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+                "sibling must mint the conditional-second-keep receipt"
+            );
+        }
+    }
+
+    /// CR 608.2c: a gated FIRST keep still stores through existing handling —
+    /// the fence only guards the second-keep carrier. (Birthing Ritual pin:
+    /// its conditional "If you do, you may put ... from among those cards"
+    /// first keep routes here; the known first-keep silent drop stays a filed
+    /// follow-up.)
+    #[test]
+    fn dig_gated_first_keep_stores_unchanged() {
+        use crate::types::ability::EffectOutcomeSignal;
+        let gate = AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+        };
+        let mut defs = vec![AbilityDefinition::new(
+            AbilityKind::Spell,
+            make_dig_effect(),
+        )];
+        let env = env_for(&defs);
+        apply_clause_continuation(
+            &mut defs,
+            dig_from_among_patch(Some(Zone::Battlefield), PutCount::up(1)),
+            Some(&gate),
+            AbilityKind::Spell,
+            &env,
+        );
+
+        assert_eq!(
+            defs.len(),
+            1,
+            "no sibling on the first-keep path, got {defs:?}"
+        );
+        let Effect::Dig {
+            destination,
+            keep_count,
+            second_keep,
+            ..
+        } = &*defs[0].effect
+        else {
+            panic!("expected patched Dig, got {:?}", defs[0].effect);
+        };
+        assert_eq!(*destination, Some(Zone::Battlefield));
+        assert_eq!(*keep_count, Some(1));
+        assert!(second_keep.is_none());
+    }
+
+    /// Parse one bare keep fragment through `parse_dig_from_among` and return
+    /// its lowered quantity plus kept destination.
+    fn bare_keep_quantity(fragment: &str) -> (PutCount, Option<Zone>) {
+        let mut ctx = ParseContext::default();
+        match parse_dig_from_among(fragment, fragment, &mut ctx) {
+            Some(ContinuationAst::DigFromAmong {
+                quantity,
+                destination,
+                ..
+            }) => (quantity, destination),
+            other => panic!("{fragment:?} must route to the bare arm, got {other:?}"),
+        }
+    }
+
+    /// CR 608.2d + CR 701.20e: Choco's clause shape — the optional bare keep
+    /// lowers to `Up(1)`.
+    #[test]
+    fn bare_dig_keep_you_may_put_maps_to_up() {
+        let (quantity, destination) = bare_keep_quantity("you may put one of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::up(1));
+    }
+
+    /// The mandatory sibling stays `Exactly(1)` (anti-overcorrection; nearest
+    /// printed: See the Truth clause 1).
+    #[test]
+    fn bare_dig_keep_bare_put_maps_to_exactly() {
+        let (quantity, destination) = bare_keep_quantity("put one of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::exactly(1));
+    }
+
+    /// The up-to arm stays prefix-insensitive (synthetic; nearest printed:
+    /// Shadow Prophecy's mandatory "up to two").
+    #[test]
+    fn bare_dig_keep_you_may_up_to_maps_to_up() {
+        let (quantity, destination) =
+            bare_keep_quantity("you may put up to two of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::up(2));
+    }
+
+    /// The any-number arm is untouched (Blex clause shape).
+    #[test]
+    fn bare_dig_keep_any_number_maps_to_any_number() {
+        let (quantity, destination) =
+            bare_keep_quantity("you may put any number of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::AnyNumber);
+    }
+
+    /// The all/each arm is untouched (synthetic; nearest printed: Search for
+    /// Blex, the any-number sibling mass arm).
+    #[test]
+    fn bare_dig_keep_all_maps_to_all() {
+        let (quantity, destination) = bare_keep_quantity("you may put all of them into your hand");
+        assert_eq!(destination, Some(Zone::Hand));
+        assert_eq!(quantity, PutCount::All);
     }
 
     // ---- U20: the walk-back's ONLY witnesses -------------------------------
@@ -15466,6 +16151,7 @@ mod tests {
             ContinuationAst::ExcessDamageToController {
                 source_keyword_condition: None,
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15503,6 +16189,7 @@ mod tests {
                 count: 1,
                 enter_with_counters: Vec::new(),
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15553,6 +16240,7 @@ mod tests {
                 count: 1,
                 enter_with_counters: vec![(hatching.clone(), QuantityExpr::Fixed { value: 1 })],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15626,6 +16314,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 1 },
                 face_down: true,
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15641,6 +16330,58 @@ mod tests {
             "the intervening def must be left untouched, got {:?}",
             defs[1].effect
         );
+    }
+
+    /// CR 406.3: a face-down look-then-exile-all fold keeps the controller's
+    /// look via a conceal on the just-published set; face-up exile (public)
+    /// chains no conceal.
+    #[test]
+    fn exile_looked_at_card_face_down_chains_conceal_on_published_set() {
+        for face_down in [true, false] {
+            let mut defs = vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                make_dig_effect(),
+            )];
+            let env = env_for(&defs);
+            apply_clause_continuation(
+                &mut defs,
+                ContinuationAst::ExileLookedAtCard {
+                    player: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    face_down,
+                },
+                None,
+                AbilityKind::Spell,
+                &env,
+            );
+            assert!(
+                matches!(
+                    &*defs[0].effect,
+                    Effect::ExileTop {
+                        face_down: rewritten,
+                        ..
+                    } if *rewritten == face_down
+                ),
+                "the Dig must rewrite into an ExileTop carrying face_down={face_down}"
+            );
+            let conceal = defs[0].sub_ability.as_deref();
+            if face_down {
+                let conceal = conceal.expect("face-down fold must chain a conceal");
+                assert!(
+                    matches!(
+                        &*conceal.effect,
+                        Effect::HideawayConceal {
+                            target: TargetFilter::TrackedSet { id },
+                            grantee: Some(PermissionGrantee::ObjectExiler),
+                        } if id.0 == 0
+                    ),
+                    "conceal binds the just-published set, got {:?}",
+                    conceal.effect
+                );
+            } else {
+                assert!(conceal.is_none(), "face-up fold chains no conceal");
+            }
+        }
     }
 
     #[test]
@@ -15671,7 +16412,9 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15725,7 +16468,9 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -15797,7 +16542,9 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -17105,6 +17852,7 @@ mod tests {
                 enters_attacking: false,
                 reveal_verb: false,
                 caused_by: None,
+                enter_with_counters: vec![],
             })
         );
     }
@@ -17121,26 +17869,43 @@ mod tests {
         );
     }
 
+    /// CR 603.7a + CR 608.2c: every when/whenever-headed delayed body stays
+    /// whole — the whenever parser lowers each kept body end to end (plural
+    /// heads batch, "from your hand" binds origin Hand, "instead" raises an
+    /// honest swallow warning), so the old singular-only keeper is subsumed.
+    /// The same body without the event head still splits.
+    /// Printed analogues: the Berserker line is verbatim Bloodsky Massacre II
+    /// (Scryfall); the counter-and-haste line is verbatim The Naked Time II
+    /// (Scryfall); the plural-entry line mirrors Raven's Warning II (one-or-more
+    /// head with a bare-and payload, damage flavor unmatched); the from-hand
+    /// line mirrors Thousand-Faced Shadow (the only printed "enters from your
+    /// hand" head in Magic — self-head where the probe is an observer); the
+    /// instead lines mirror Rumor Gatherer (trigger body with a trailing
+    /// instead tail; closest compositional match). The singular-entry line is
+    /// verbatim Thunder of Unity II and III. The synthetic per-player line
+    /// combines that chapter body with Benediction of Moons' 'You gain 1 life
+    /// for each player.'
     #[test]
-    fn delayed_entry_life_body_shape_preserves_only_a_singular_complete_watcher() {
-        let admitted = "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.";
-        assert_eq!(split_clause_sequence(admitted).len(), 1);
-        assert_eq!(
-            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
-            2
-        );
-        for refused in [
+    fn delayed_entry_life_bodies_stay_whole() {
+        for kept in [
+            "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life.",
             "Whenever one or more creatures you control enter this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirrors Thousand-Faced Shadow ("When this creature enters from
+            // your hand, ...") — self-head where this probe is an observer.
             "Whenever a creature you control enters from your hand this turn, each opponent loses 1 life and you gain 1 life.",
+            // Mirror Rumor Gatherer (trigger body with a trailing instead tail).
             "Whenever a creature you control enters this turn, each opponent loses 1 life instead and you gain 1 life.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life instead.",
             "Whenever a creature you control enters this turn, each opponent loses 1 life and you gain 1 life for each player.",
+            // Verbatim Bloodsky Massacre II (Scryfall).
             "Whenever a Berserker attacks this turn, you draw a card and you lose 1 life.",
+            // Verbatim The Naked Time II (Scryfall).
+            "Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.",
         ] {
-            assert_eq!(split_clause_sequence(refused).len(), 2, "{refused}");
+            assert_eq!(split_clause_sequence(kept).len(), 1, "{kept}");
         }
         assert_eq!(
-            split_clause_sequence("Whenever a creature you control enters this turn, put a +1/+1 counter on it and it gains haste until end of turn.").len(),
+            split_clause_sequence("each opponent loses 1 life and you gain 1 life.").len(),
             2
         );
     }
@@ -17551,6 +18316,7 @@ mod tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: QuantityExpr::Fixed { value: 3 },
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -18787,6 +19553,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         }
     }
 
@@ -18956,6 +19724,7 @@ mod tests {
                 count: 2,
                 enter_with_counters: Vec::new(),
             },
+            None,
             AbilityKind::Spell,
             &env,
         );
@@ -19632,5 +20401,46 @@ mod loyalty_symbol_clause_start_tests {
             2,
             "unmodeled rider must split: {face_down:?}"
         );
+    }
+
+    /// CR 701.23a + CR 608.2c: `is_search_result_put_destination_rider` accepts
+    /// every (subject × verb × referent × hand/battlefield × terminator)
+    /// combination and rejects trailing unrelated clauses or unknown destinations.
+    #[test]
+    fn is_search_result_put_destination_rider_covers_matrix_and_rejects_trailing_clauses() {
+        for subject in ["", "that player ", "those players ", "each player "] {
+            for verb in ["put ", "puts "] {
+                for referent in ["that card ", "it ", "them ", "those cards "] {
+                    for dest in [
+                        "into your hand",
+                        "into their hand",
+                        "onto the battlefield",
+                        "onto the battlefield tapped",
+                    ] {
+                        for terminator in ["", ".", ", then shuffle.", "; shuffle."] {
+                            let sample = format!("{subject}{verb}{referent}{dest}{terminator}");
+                            assert!(
+                                is_search_result_put_destination_rider(&sample),
+                                "expected destination rider match for: {sample:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Negative cases: trailing coordinated action or non-hand/battlefield zone.
+        for rejected in [
+            "put those cards into your hand and draw a card.",
+            "put it into your hand with a counter.",
+            "put that card into your graveyard.",
+            "put those cards onto the battlefield tapped under your control.",
+            "draw two cards.",
+        ] {
+            assert!(
+                !is_search_result_put_destination_rider(rejected),
+                "expected destination rider rejection for: {rejected:?}"
+            );
+        }
     }
 }

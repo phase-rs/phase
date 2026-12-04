@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Elecciones anteriores",
+    "declined": "No eligió ninguno",
+    "object": "Objeto n.º {{id}}"
+  },
   "playerLatency": {
     "host": "Anfitrión",
     "waiting": "Esperando",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Op {{seat}}",
+    "seat": "Asiento {{seat}}",
     "cardsInHand": "Cartas en la mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -418,6 +424,7 @@
     "playerTarget": "{{name}} (Jugador — {{life}} vidas)",
     "playerTargetProjected": "{{name}} (Jugador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jugador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalla)",
     "you": "Tú",
@@ -462,8 +469,13 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartida del equipo",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "La Horda no tiene total de vidas. El daño y la pérdida de vidas la hacen descartar cartas de su biblioteca en su lugar: es derrotada cuando su biblioteca se agota, así que este número es su verdadero reloj."
+    "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -833,8 +845,12 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Asignar {{amount}} de daño de combate",
+    "noDamageToAssignTitle": "No hay daño de combate que asignar",
     "assignDamageSubtitle": "{{name}} — Restante: {{remaining}}",
     "assignDamageButton": "Asignar daño",
+    "damageAssignmentMode": "Modo de asignación de daño",
+    "assignDamageNormally": "Asignar daño normalmente",
+    "assignDamageAsThoughUnblocked": "Asignar daño como si la criatura no hubiera sido bloqueada",
     "lethalLabel": "letal: {{amount}}",
     "lethalBadge": "Letal",
     "planeswalkerLoyalty": "Planeswalker (lealtad: {{loyalty}})",
@@ -865,7 +881,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Contraer el panel de la pila",
-    "expandPanel": "Expandir el panel de la pila",
+    "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
+    "allTargets": "Todos los objetivos",
+    "moreTargets_one": "+{{count}} más",
+    "moreTargets_other": "+{{count}} más",
+    "moreTargets_few": "+{{count}} más",
+    "moreTargets_many": "+{{count}} más",
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
@@ -874,10 +895,6 @@
     "activated": "Activada",
     "triggered": "Disparada",
     "triggeredFrom": "Disparada — De {{source}}",
-    "controllerYou": "Tú",
-    "controllerOpp": "Op",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Apuntando a {{label}}",
     "titleTargets": "Objetivos: {{targets}}",
     "titlePaid": "Pagado: {{paid}}",
@@ -1728,6 +1745,7 @@
       "labelConfirm": "Confirmar ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Elige de {{min}} a {{max}} permanentes para sacrificar",
       "title": "Sacrificar",
       "subtitle_one": "Elige {{count}} permanente para sacrificar",
       "subtitle_other": "Elige {{count}} permanentes para sacrificar"
@@ -1839,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar las copias",
-      "subtitle": "Elige el hechizo cuya copia se pone a continuación en la pila"
+      "subtitle": "Elige el hechizo o la habilidad cuya copia se pone a continuación en la pila",
+      "unknownEntry": "Hechizo o habilidad"
     },
     "memberOrder": {
       "title": "Ordena las cartas",
@@ -2190,6 +2209,10 @@
     "title": "Elegir controlador al entrar",
     "subtitle": "Elige qué oponente controla este permanente al entrar."
   },
+  "drawStepOrder": {
+    "title": "Elegir orden de robo",
+    "subtitle": "Elige qué compañero de equipo roba a continuación durante este paso de robar."
+  },
   "replacementDecisionOrder": {
     "title": "Elige qué decisión tomar primero",
     "subtitle": "Estas elecciones de reemplazo ocurren a la vez. Elige cuál tomar primero.",
@@ -2227,7 +2250,7 @@
     "title": "Elegir oponente",
     "subtitle": "Elige qué oponente hace la elección.",
     "orderTitle": "Elegir siguiente jugador",
-    "orderSubtitle": "Elige para quién harás la siguiente selección.",
+    "orderSubtitle": "Elige a quién le corresponde la siguiente selección.",
     "substituteTitle": "Elegir jugador",
     "substituteSubtitle": "Elige quién hace esta elección."
   },
@@ -2528,6 +2551,10 @@
     "dontAskAgainForSameCard": "Usar esta elección para cada copia de esta carta en esta partida"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} que controlas",
+    "protectionOpponentsControl": "{{quality}} que controlan tus oponentes",
+    "protectionFrom": "contra {{quality}}",
     "selfManaCost": "su coste de maná",
     "selfManaValue": "su valor de maná",
     "manaCostReduced": "su coste de maná reducido en {{reduction}}",

@@ -916,6 +916,18 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
                 )
             })
             .collect(),
+        WaitingFor::ChooseDrawStepOrder {
+            player, candidates, ..
+        } => candidates
+            .iter()
+            .map(|seat| {
+                candidate(
+                    GameAction::ChooseDrawStepPlayer { player: *seat },
+                    TacticalClass::Selection,
+                    Some(*player),
+                )
+            })
+            .collect(),
         // CR 103.5 + 103.5b: For simultaneous mulligan, generate candidates
         // for each pending player. AI search iterates over the cross-product;
         // the engine accepts them in any arrival order. Serum Powder and
@@ -1042,7 +1054,7 @@ pub fn candidate_actions_broad_with_probe(
             crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
                 // CR 805.5a: A player may cast a spell, activate an ability, or
                 // take a special action when their team has priority. The window
-                // is parked on the representative, but every living member needs
+                // names one member at a time, but every living member needs
                 // their own candidates with their own semantic owner. The shared
                 // cast probe belongs to the holder; teammates enumerate without
                 // it (direct castability, same result, no wrong-player reuse).
@@ -3915,6 +3927,7 @@ pub fn candidate_actions_broad_with_probe(
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::OrderTriggers { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. } => Vec::new(),
@@ -4049,9 +4062,16 @@ pub fn candidate_actions_broad_with_probe(
             proposer,
             schema,
             declaration,
+            certificate,
             period,
             ..
         } => {
+            let unprovable = schema.headroom
+                == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+                && certificate.per_cycle.is_none()
+                && period.is_empty()
+                && schema.iteration_count
+                    != crate::analysis::decision_template::IterationCount::WithoutEnd;
             // Emit only the quantity choices the offer can actually take. A bounded offer gets
             // `Fixed` at the published capacity below when its pin set permits a
             // `template: None` declaration; where neither applies, `DeclineShortcut` really is
@@ -4107,7 +4127,8 @@ pub fn candidate_actions_broad_with_probe(
                 crate::analysis::decision_template::IterationCount::WithoutEnd => None,
             };
             if let Some(n) = suggested.filter(|_| {
-                schema.is_bounded()
+                !unprovable
+                    && schema.is_bounded()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -4619,11 +4640,13 @@ pub fn retarget_actions(
     )
     .into_iter()
     .filter(|new_targets| {
+        let Some(entry) = state.stack.get(stack_entry_index) else {
+            return false;
+        };
         crate::game::engine::validate_retarget_submission(
             state,
+            entry,
             &crate::game::engine::RetargetProposal {
-                stack_entry_index,
-                stack_entry_id: state.stack.get(stack_entry_index).map(|entry| entry.id),
                 scope,
                 current_targets,
                 slots,
@@ -4662,11 +4685,13 @@ pub(crate) fn retarget_response_exists(
     )
     .iter()
     .any(|new_targets| {
+        let Some(entry) = state.stack.get(stack_entry_index) else {
+            return false;
+        };
         crate::game::engine::validate_retarget_submission(
             state,
+            entry,
             &crate::game::engine::RetargetProposal {
-                stack_entry_index,
-                stack_entry_id: state.stack.get(stack_entry_index).map(|entry| entry.id),
                 scope,
                 current_targets,
                 slots,
@@ -9360,6 +9385,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let cards: Vec<ObjectId> = (1..=30).map(ObjectId).collect();
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(0),
             cards,
             count: 4,
@@ -11002,6 +11028,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(5),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 5,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: DecisionSlot::first(d6n_source(), ChoicePoint::AnnouncedTarget),
                     kind: DecisionPointKind::Targets {

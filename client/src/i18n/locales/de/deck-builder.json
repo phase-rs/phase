@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Zusatzdecks",
+    "section": "Bereich",
+    "attraction_deck": "Attraktionen",
+    "contraption_deck": "Geräte",
+    "sticker_sheets": "Stickerbögen",
+    "chooseEntry": "Eintrag auswählen",
+    "add": "Hinzufügen"
+  },
   "search": {
     "title": "Suche",
     "subtitle": "Füge der aktuellen Liste Karten hinzu.",
@@ -74,6 +83,9 @@
     "saveMine": "Meine Version speichern"
   },
   "card": {
+    "finishFoil": "Foil",
+    "finishEtched": "Etched-Foil",
+    "finishSurge": "Surge-Foil",
     "moveToSideboard": "Ein {{name}} ins Sideboard verschieben",
     "moveToMain": "Ein {{name}} ins Hauptdeck verschieben",
     "removeOne": "Ein {{name}} entfernen",
@@ -260,6 +272,10 @@
     "banned": "Verboten",
     "restricted": "Eingeschränkt",
     "notLegal": "Nicht legal"
+  },
+  "finish": {
+    "label": "Veredelung",
+    "normal": "Normal"
   },
   "contextMenu": {
     "chooseArt": "Artwork wählen…",

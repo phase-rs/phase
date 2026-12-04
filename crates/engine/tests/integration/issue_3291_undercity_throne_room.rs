@@ -62,16 +62,35 @@ fn assert_throne_room_chain(ability: &ResolvedAbility) {
         "Throne must reveal top ten, got {:?}",
         ability.effect
     );
+    // The "with three +1/+1 counters on it" tail rides the Dig's
+    // `enter_with_counters` (applied once at entry) — never a separate
+    // PutCounter sub-ability (which would double-apply).
+    let Effect::Dig {
+        enter_with_counters,
+        ..
+    } = &ability.effect
+    else {
+        panic!("Throne root must be a Dig, got {:?}", ability.effect);
+    };
+    assert_eq!(
+        enter_with_counters.len(),
+        1,
+        "one entry-counter clause, got {enter_with_counters:?}"
+    );
     assert!(
-        resolved_chain_contains(ability, |effect| matches!(
+        matches!(
+            &enter_with_counters[0],
+            (CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 3 })
+        ),
+        "three +1/+1 entry counters, got {:?}",
+        enter_with_counters[0]
+    );
+    assert!(
+        !resolved_chain_contains(ability, |effect| matches!(
             effect,
-            Effect::PutCounter {
-                counter_type: CounterType::Plus1Plus1,
-                count: QuantityExpr::Fixed { value: 3 },
-                target: TargetFilter::ParentTarget,
-            }
+            Effect::PutCounter { .. }
         )),
-        "Throne must put three +1/+1 counters on the dug creature"
+        "no PutCounter sub-ability: entry counters apply exactly once"
     );
     assert!(
         resolved_chain_contains(ability, |effect| {

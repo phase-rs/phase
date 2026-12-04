@@ -382,7 +382,7 @@ fn assert_staged_umbra_prompt(state: &GameState, spell: ObjectId, host: ObjectId
     assert_eq!(staged.asking, Some(member.identity));
     assert!(matches!(
         member.operation,
-        StagedMemberOperation::Destroy(destroy) if destroy.source == spell
+        StagedMemberOperation::Destroy(destroy) if destroy.source == Some(spell)
     ));
 }
 

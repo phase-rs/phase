@@ -9,8 +9,8 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DistributionScope, GameState, LibraryKnowledgeStamp, PayCostKind,
-    StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
+    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -189,6 +189,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
         | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
@@ -1332,6 +1333,7 @@ fn redact_activation_records(filtered: &mut GameState) {
             | PendingCostMoveResume::UnlessBouncePayment { .. }
             | PendingCostMoveResume::ManaAbilityPayment { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. } => {}
@@ -1553,6 +1555,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SubmitSideboard { .. }
         | GameAction::ChoosePlayDraw { .. }
         | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
@@ -2006,7 +2009,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // private object identities, trigger source contexts, and resolved ability
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
-    filtered.resolution_stack = Default::default();
+    *filtered.resolution_stack = Default::default();
+    filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
     filtered.next_return_result_occurrence_id = 1;
@@ -2028,9 +2032,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.next_delayed_trigger_instance = 0;
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
+    filtered.next_attach_operation_id = 0;
     filtered.pending_trigger_firing = None;
     filtered.stack_trigger_firings.clear();
     filtered.resolving_trigger_firing = None;
+    filtered.resolving_stack_metadata = None;
     // CR 400.2 + CR 401.2: trigger-limit ledgers and the batched zone-change replay
     // guard are rules-execution authority keyed by stable ObjectIds (position handles
     // once hidden), and their occurrences can name a printed card. No viewer consumer
@@ -2135,6 +2141,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        pending.redact_terminal_spell_report();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
@@ -2883,6 +2890,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // only hidden-info legal targets are rewritten above.
                     repetition_bound: schema.repetition_bound,
                     deliverable_capacity: schema.deliverable_capacity,
+                    // Whether that capacity was measured is a fact about the engine's own
+                    // derivation, public for the same reason.
+                    headroom: schema.headroom,
                     points,
                     convoke_tappable_count,
                 },
@@ -2942,6 +2952,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         library_owner,
         ref cards,
         keep_count,
+        public_keep_count,
         up_to,
         ref selectable_cards,
         kept_destination,
@@ -2952,28 +2963,96 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         source_id,
         enter_tapped,
         enters_attacking,
+        ref enter_with_counters,
+        ref second_keep,
+        ref prior_kept,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
-            filtered.waiting_for = WaitingFor::DigChoice {
-                player,
-                library_owner,
-                cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                keep_count,
-                up_to,
-                selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
-                kept_destination,
-                rest_destination,
-                rest_remainder,
-                // The split SIZE is public (it is printed on the card); only
-                // the identities of the cards are private, and those are
-                // blanked above.
-                rest_split_top_count,
-                rest_order,
-                source_id,
-                enter_tapped,
-                enters_attacking,
-            };
+            // CR 701.20a + CR 701.20e: a pile every card of which was
+            // revealed to every seat projects with eligibility lengths
+            // intact (public knowledge); a private pile projects the full
+            // pile with the carried public count, so the projection's shape
+            // cannot encode private-pile eligibility. The `.all()` is the
+            // fail-closed choice: a mixed pile projects private, and the
+            // vacuous-true empty pile leaks nothing since all lengths are 0
+            // either way.
+            let pile_public = cards
+                .iter()
+                .all(|id| revealed_to_every_seat(state, &state.revealed_cards, *id));
+            if pile_public {
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count,
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    // Blank the second keep's card identities like the first's.
+                    second_keep: second_keep.as_ref().map(|pending| {
+                        Box::new(DigSecondKeepPrompt {
+                            selectable_cards: pending
+                                .selectable_cards
+                                .iter()
+                                .map(|_| ObjectId(0))
+                                .collect(),
+                            prior_kept: pending.prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                            ..(**pending).clone()
+                        })
+                    }),
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            } else {
+                // CR 701.20e + CR 608.2h: private pile — every other viewer
+                // sees a pile of the right SIZE with no identities, and the
+                // carried public keep count instead of the authoritative
+                // eligibility-derived count. The pending second keep's
+                // existence is printed but its contents are secret, so the
+                // payload is stripped wholesale. CR 400.2 + CR 402.3: the
+                // settled `prior_kept` length stays public (kept-to-hand
+                // counts are countable; kept-to-public-zone contents are
+                // visible) with identities blanked. A saved prompt from before
+                // the carried count existed shows the public pile size: its
+                // `keep_count` can encode how many hidden cards match.
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count: public_keep_count.unwrap_or(cards.len()),
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    second_keep: None,
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            }
         }
     }
 
@@ -3481,6 +3560,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::ChooseFromZoneChoice {
+        ref prior_choices,
         player,
         ref cards,
         count,
@@ -3492,6 +3572,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         if !can_view_private_for_player(player) {
             filtered.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: prior_choices.clone(),
                 player,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
                 count,
@@ -3676,7 +3757,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 400.2: the candidate hand cards are hidden information; only the
     // choosing player (or an authorized viewer) receives them. Applies to every
     // WardDiscardChoice, ward included.
-    if let WaitingFor::WardDiscardChoice { player, cards, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::WardDiscardChoice {
+        player,
+        cards,
+        trigger_event,
+        ..
+    } = &mut filtered.waiting_for
+    {
+        // Only the rules engine resumes the instruction using its original cause.
+        *trigger_event = None;
         if !can_view_private_for_player(*player) {
             cards.clear();
         }
@@ -3960,6 +4049,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             pool.registered_planar_deck = Arc::new(Vec::new());
             pool.registered_scheme_deck = Arc::new(Vec::new());
             pool.current_scheme_deck = Arc::new(Vec::new());
+            pool.registered_attraction_deck = Arc::default();
+            pool.registered_contraption_deck = Arc::default();
+            // CR 103.2d: constructed players reveal the full registration. Limited players
+            // reveal only their chosen sheets, which remain on the player.
+            if state.format_config.format.uses_limited_construction()
+                || (Some(pool.player) != viewer
+                    && !state.players.iter().any(|player| {
+                        player.id == pool.player && !player.sticker_sheets.is_empty()
+                    }))
+            {
+                pool.registered_sticker_sheets = None;
+            }
             // CR 400.2 + CR 100.4: the record names this seat's library and sideboard
             // cards, so it leaves with the lists it annotates.
             pool.printings = DisplayOnly::new(None);
@@ -4093,6 +4194,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
     filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &mut entry.kind
+        {
+            redact_cast(event);
+        }
+    }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
@@ -4148,7 +4258,40 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// Views reference seat metadata directly so unchanged back assignments can be
+/// retained independently of changing interaction and derived-view fields.
+fn project_card_back_seats(state: &GameState) -> Option<BTreeMap<ObjectId, PlayerId>> {
+    let sleeved: HashSet<_> = state
+        .players
+        .iter()
+        .filter(|player| player.sleeve.get().is_some())
+        .map(|player| player.id)
+        .collect();
+    if sleeved.is_empty() {
+        return None;
+    }
+    let shared_library = state.shared_zone_holder(Zone::Library).is_some();
+    let shared_graveyard = state.shared_zone_holder(Zone::Graveyard).is_some();
+    let seats: BTreeMap<_, _> = state
+        .objects
+        .iter()
+        .filter_map(|(id, object)| {
+            if (object.zone == Zone::Library
+                && (shared_library || !object.display_visible_to_viewer))
+                || (object.zone == Zone::Graveyard && shared_graveyard)
+            {
+                return None;
+            }
+            sleeved
+                .contains(&object.owner)
+                .then_some((*id, object.owner))
+        })
+        .collect();
+    (!seats.is_empty()).then_some(seats)
 }
 
 /// CR 401.2 + CR 401.4: Break the identity-to-position link in a hidden ordered
@@ -4353,11 +4496,6 @@ pub fn filter_events_for_viewer(
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
         .map(|(event, _)| match event {
-            GameEvent::SpellCast { .. } => {
-                let mut cast = event.clone();
-                redact_spell_cast_event(&mut cast, state, Some(viewer));
-                cast
-            }
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4399,6 +4537,10 @@ pub fn filter_events_for_viewer(
                 causes: Vec::new(),
             },
             other => other.clone(),
+        })
+        .map(|mut event| {
+            redact_spell_cast_event(&mut event, state, Some(viewer));
+            event
         })
         .collect()
 }
@@ -4888,20 +5030,25 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             cast_mana_value,
             cast_mana_spent,
             cast_incarnation,
-        } if !viewer.is_some_and(|viewer| {
-            viewer_has_private_access_to_player(state, viewer, *controller)
-        }) && (viewer
-            .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
-            || state
-                .objects
-                .get(object_id)
-                .is_some_and(|object| object.face_down)) =>
-        {
-            *card_id = CardId(0);
-            *cast_mana_value = None;
-            *cast_mana_spent = None;
-            *cast_incarnation = None;
+            linked_exile,
+        } => {
+            linked_exile.clear();
+            if !viewer.is_some_and(|viewer| {
+                viewer_has_private_access_to_player(state, viewer, *controller)
+            }) && (viewer
+                .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                || state
+                    .objects
+                    .get(object_id)
+                    .is_some_and(|object| object.face_down))
+            {
+                *card_id = CardId(0);
+                *cast_mana_value = None;
+                *cast_mana_spent = None;
+                *cast_incarnation = None;
+            }
         }
+        GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
                 redact_spell_cast_event(cause, state, viewer);
@@ -5181,6 +5328,7 @@ fn redact_pending_cast_payment(
     hidden_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.linked_exile.clear();
     pending.prepaid_finalization = None;
 }
 
@@ -5228,6 +5376,7 @@ fn redact_mana_ability_resume_payment(
             trigger_event,
             ..
         } => {
+            pending_effect.terminal_report = None;
             redact_ability_payment(pending_effect, hidden_ids);
             if let Some(event) = trigger_event.as_mut() {
                 redact_hidden_zone_change_event(event, hidden_ids);
@@ -5312,7 +5461,11 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         | WaitingFor::WardSacrificeChoice { pending_effect, .. }
         | WaitingFor::UnlessBounceChoice { pending_effect, .. }
         | WaitingFor::UnlessBlightChoice { pending_effect, .. }
-        | WaitingFor::ExploreChoice { pending_effect, .. }
+        => {
+            pending_effect.terminal_report = None;
+            redact_ability_payment(pending_effect, hidden_ids);
+        }
+        WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
         | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
@@ -5419,12 +5572,14 @@ fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<Obj
         redact_ability_payment(&mut choice.ability, hidden_ids);
     }
     if let Some(pending) = state.pending_player_scope_unless_payment.as_deref_mut() {
+        pending.pending_effect.terminal_report = None;
         redact_ability_payment(&mut pending.pending_effect, hidden_ids);
     }
     if let Some(poll) = state.pending_simultaneous_unless.as_deref_mut() {
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref_mut() {
+        poll.terminal_report = None;
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
@@ -5745,6 +5900,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         .chain(state.spells_cast_this_game_by_player.values_mut())
     {
         for record in records.iter_mut() {
+            record.linked_exile.clear();
             if record
                 .spell_object_id
                 .is_some_and(|id| hidden_ids.contains(&id))
@@ -5842,6 +5998,7 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
 /// link (no name, characteristics or LKI) and is kept; stable-id tracking is out of scope.
 fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastRecord) {
     let crate::types::game_state::SpellCastRecord {
+        linked_exile: _,
         name,
         core_types: _,
         supertypes: _,
@@ -5977,6 +6134,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
 }
 
 fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRecord) {
+    record.library_pile_seat = Default::default();
     record.name = HIDDEN_CARD_NAME.to_string();
     record.core_types.clear();
     record.subtypes.clear();
@@ -7826,7 +7984,7 @@ mod tests {
                     cost: AbilityCost::PayLife {
                         amount: QuantityExpr::Fixed { value: 2 },
                     },
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -7839,7 +7997,7 @@ mod tests {
                 WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8152,6 +8310,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn discard_picker_projects_choices_and_keeps_its_resume_event_in_the_save() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::PersistedGameState;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        // Drekavac: “When this creature enters, sacrifice it unless you discard a
+        // noncreature card.” CR 118.12a: the controller can choose to pay the cost.
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let drekavac = scenario.add_real_card(P0, "Drekavac", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+        let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(drekavac).commit();
+        for _ in 0..4 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::UnlessPayment {
+                player: P0,
+                trigger_event: Some(GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }),
+                ..
+            } if *object_id == drekavac
+        ));
+        runner.act(GameAction::PayUnlessCost { pay: true }).unwrap();
+        let state = runner.state();
+        let WaitingFor::WardDiscardChoice {
+            cards,
+            trigger_event:
+                Some(GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                }),
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("the discard selection must carry the entry event for its continuation")
+        };
+        assert_eq!(*object_id, drekavac);
+        assert!(cards.contains(&forest) && cards.contains(&island));
+        for (view, sees_hand) in [
+            (filter_state_for_viewer(state, P0), true),
+            (filter_state_for_viewer(state, P1), false),
+            (filter_state_for_unseated_viewer(state), false),
+        ] {
+            let wire = serde_json::to_value(&view.waiting_for).unwrap();
+            assert_eq!(wire["type"], "WardDiscardChoice");
+            assert!(wire["data"].get("trigger_event").is_none());
+            let WaitingFor::WardDiscardChoice {
+                cards: visible,
+                remaining: 1,
+                ..
+            } = view.waiting_for
+            else {
+                panic!("the public prompt must still select one card")
+            };
+            if sees_hand {
+                assert_eq!(&visible, cards);
+            } else {
+                assert!(visible.is_empty());
+            }
+        }
+        let bytes = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
+        let restored = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        assert_eq!(restored.waiting_for, state.waiting_for);
+    }
+
     /// The payment fixture shared by the paused-ability carrier rows: a hidden mana source
     /// (`Secret Island`, in its owner's hand), a visible one (`Public Forest`), and a public
     /// paid permanent whose two-node ability latches both payment entries, and both members
@@ -8404,7 +8643,7 @@ mod tests {
             cost: Box::new(AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             }),
-            pending_effect: Box::new(fixture.ability.clone()),
+            pending_effect: Box::new(fixture.ability.clone().into()),
             trigger_event: Some(fixture.event.clone()),
             effect_description: None,
             remaining: Vec::new(),
@@ -8472,7 +8711,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPayment {
                     player: opponent_id,
                     cost: pay_life(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining: Vec::new(),
@@ -8487,7 +8726,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8502,7 +8741,8 @@ mod tests {
                 prompt(WaitingFor::WardDiscardChoice {
                     player: opponent_id,
                     cards: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
+                    trigger_event: None,
                     remaining: 1,
                     filter: None,
                 }),
@@ -8514,7 +8754,7 @@ mod tests {
                 prompt(WaitingFor::WardSacrificeChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                     min_total_power: None,
                     trigger_event: None,
@@ -8527,7 +8767,7 @@ mod tests {
                 prompt(WaitingFor::UnlessBounceChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                 }),
             ),
@@ -8634,6 +8874,7 @@ mod tests {
                 "/waiting_for/".to_string(),
                 2,
                 prompt(WaitingFor::ChooseFromZoneOpponentChooser {
+                    prior_choices: Default::default(),
                     player: owner,
                     candidates: vec![opponent_id],
                     ability: effect(),
@@ -8871,7 +9112,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_payment =
                         Some(Box::new(PendingPlayerScopeUnlessPayment {
-                            pending_effect: effect(),
+                            pending_effect: effect().into(),
                             remaining_players: Vec::new(),
                             declining_players: Vec::new(),
                             current_player: opponent_id,
@@ -8887,6 +9128,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_punishment =
                         Some(Box::new(PendingPlayerScopeUnlessPunishment {
+                            terminal_report: None,
                             ability: effect(),
                             current_player: opponent_id,
                             remaining_players: Vec::new(),
@@ -9537,6 +9779,7 @@ mod tests {
         caster: PlayerId,
     ) -> Box<PendingCast> {
         Box::new(PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id,
             card_id,
@@ -9573,6 +9816,8 @@ mod tests {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -9622,7 +9867,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -10327,7 +10572,7 @@ mod tests {
                 }
                 spell.mana_spent_to_cast_amount = spent;
                 spell.incarnation = incarnation;
-                let event = GameEvent::spell_cast(spell, controller);
+                let event = GameEvent::spell_cast(&state, &state.objects[&object_id], controller);
                 assert_eq!(
                     event,
                     GameEvent::SpellCast {
@@ -10337,6 +10582,7 @@ mod tests {
                         cast_mana_value: Some(mana_value),
                         cast_mana_spent: Some(spent),
                         cast_incarnation: Some(incarnation),
+                        linked_exile: Vec::new(),
                     }
                 );
                 event
@@ -10361,6 +10607,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }
     }
 
@@ -12943,6 +13190,7 @@ mod tests {
         state.active_player = PlayerId(1);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(1),
             cards: vec![card_id],
             count: 1,
@@ -12996,6 +13244,7 @@ mod tests {
         state.active_player = PlayerId(0);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![card_id],
             count: 1,
@@ -13052,6 +13301,7 @@ mod tests {
             is_combat: true,
             excess: 0,
             source_incarnation: None,
+            target_incarnation: None,
         };
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::TriggerTargetSelection {
@@ -13986,6 +14236,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
                 member_pool: vec![hand_candidate],
             },
@@ -14688,6 +14939,7 @@ mod tests {
                 prevention_tally: Vec::new(),
                 sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                 replacement: None,
+                unpreventable_counter_riders: Vec::new(),
                 phase_c_remnant: None,
             }));
 
@@ -15741,6 +15993,7 @@ mod tests {
                 iteration_count: IterationCount::Fixed(3),
                 repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
                 deliverable_capacity: 3,
+                headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
                 points: vec![DecisionPoint {
                     slot: slot.clone(),
                     kind: DecisionPointKind::Targets {
@@ -16170,6 +16423,7 @@ mod tests {
                 leading_aims: Vec::new(),
                 counted_take: Default::default(),
                 period: Default::default(),
+                deliverable_capacity: Some(3),
             },
         };
         state
@@ -16424,6 +16678,7 @@ mod tests {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         });
         def.affected = Some(TargetFilter::Any);
         def

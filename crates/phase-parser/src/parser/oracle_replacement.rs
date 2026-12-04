@@ -9191,28 +9191,15 @@ fn filter_names_only_permanent_type(filter: &TargetFilter) -> bool {
     )
 }
 
-/// CR 614.6: clear the tracked-set binding on every delayed trigger created in a
-/// replacement's consequent.
-///
-/// A replacement modifies ONE event, and a `Moved` event names exactly one
-/// object, so the consequent's "it" has no parent SET to bind. Left set, the
-/// flag makes `delayed_trigger::resolve` reach for whatever tracked set the game
-/// last published (`latest_tracked_set_id`) and re-target the trigger at
-/// unrelated objects. The parser emits the flag because the enclosing chain
-/// looks plural at parse time; the replacement seam is where that is known to be
-/// wrong.
-fn clear_consequent_tracked_set_binding(def: &mut AbilityDefinition) {
-    if let Effect::CreateDelayedTrigger {
-        uses_tracked_set,
-        effect,
-        ..
-    } = &mut *def.effect
-    {
-        *uses_tracked_set = false;
-        clear_consequent_tracked_set_binding(effect);
+/// CR 614.6: each redirected zone change supplies one event object. The
+/// consequent's contextual "it" therefore has no creating instruction's set.
+fn bind_consequent_delayed_referents(def: &mut AbilityDefinition) {
+    if let Effect::CreateDelayedTrigger { effect, .. } = &mut *def.effect {
+        bind_consequent_delayed_referents(effect);
+        def.effect.refresh_delayed_creation_demand(None);
     }
     if let Some(sub) = def.sub_ability.as_mut() {
-        clear_consequent_tracked_set_binding(sub);
+        bind_consequent_delayed_referents(sub);
     }
 }
 
@@ -9594,7 +9581,7 @@ fn parse_graveyard_redirect_replacement(
     let consequent = consequent.trim_start_matches(['.', ' ']).trim();
     let consequent = (!consequent.is_empty()).then(|| {
         let mut chain = parse_effect_chain(consequent, AbilityKind::Spell);
-        clear_consequent_tracked_set_binding(&mut chain);
+        bind_consequent_delayed_referents(&mut chain);
         chain
     });
 
@@ -13471,6 +13458,34 @@ fn amount_reads_only_controller_life(amount: &QuantityExpr) -> bool {
     })
 }
 
+/// CR 502.3 + CR 614.1a: parse the step-owner possessive preceding `"untap step"`
+/// in an untap-step replacement (`"its controller's untap step"`, `"your untap step"`,
+/// `"an opponent's untap step"`, or an unqualified `"an/each/the untap step"`).
+/// Unrecognized step-owner qualifiers fail closed so a restriction is never dropped.
+fn parse_untap_step_owner(input: &str) -> nom::IResult<&str, Option<PlayerScope>, OracleError<'_>> {
+    terminated(
+        alt((
+            value(
+                Some(PlayerScope::RecipientController),
+                alt((
+                    tag("its controller's "),
+                    tag("that permanent's controller's "),
+                )),
+            ),
+            value(Some(PlayerScope::Controller), tag("your ")),
+            value(
+                Some(PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                }),
+                alt((tag("an opponent's "), tag("each opponent's "))),
+            ),
+            value(None, alt((tag("an "), tag("each "), tag("the ")))),
+        )),
+        tag("untap step"),
+    )
+    .parse(input)
+}
+
 fn parse_untap_step_replacement_with_provenance(
     original_text: &str,
     lower: &str,
@@ -13498,10 +13513,11 @@ fn parse_untap_step_replacement_with_provenance(
         return None;
     }
 
-    // Skip past "[its controller's | your] untap step" to the alternative effect.
-    let after_would_lc = after_would.to_ascii_lowercase();
-    let (_step_owner, after_step) =
-        split_once_on_lower(after_would, &after_would_lc, "untap step")?;
+    // Preserve the printed step-owner restriction before "untap step".
+    let after_would_trimmed = after_would.trim_start();
+    let after_would_lc = after_would_trimmed.to_ascii_lowercase();
+    let (step_owner, after_step) =
+        nom_on_lower(after_would_trimmed, &after_would_lc, parse_untap_step_owner)?;
     let after_step = after_step.trim_start_matches([',', ' ']);
 
     // Effect is the text before " instead".
@@ -13517,7 +13533,7 @@ fn parse_untap_step_replacement_with_provenance(
     Some(Lowered {
         value: ReplacementDefinition::new(ReplacementEvent::Untap)
             .valid_card(filter)
-            .condition(ReplacementCondition::DuringUntapStep)
+            .condition(ReplacementCondition::DuringUntapStep { step_owner })
             .execute(lowered.value)
             .description(original_text.to_string()),
         history: lowered.history,
@@ -19210,7 +19226,12 @@ mod tests {
         )
         .expect("untap-step replacement should parse");
         assert_eq!(def.event, ReplacementEvent::Untap);
-        assert_eq!(def.condition, Some(ReplacementCondition::DuringUntapStep));
+        assert_eq!(
+            def.condition,
+            Some(ReplacementCondition::DuringUntapStep {
+                step_owner: Some(PlayerScope::Controller),
+            })
+        );
         assert!(
             def.execute.is_some(),
             "alternative effect (+1/+1 counters) must not be dropped"
@@ -19233,7 +19254,12 @@ mod tests {
         )
         .expect("counter-filtered untap-step replacement should parse");
         assert_eq!(def.event, ReplacementEvent::Untap);
-        assert_eq!(def.condition, Some(ReplacementCondition::DuringUntapStep));
+        assert_eq!(
+            def.condition,
+            Some(ReplacementCondition::DuringUntapStep {
+                step_owner: Some(PlayerScope::RecipientController),
+            })
+        );
         assert!(def.execute.is_some());
     }
 

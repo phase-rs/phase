@@ -222,9 +222,8 @@ pub fn resolve(
         if let Some(post) = accepted {
             // CR 115.7b: exactly one position changed; every other position
             // keeps its target and pin.
-            if let Some(stack_ability_mut) = state.stack[stack_entry_index].ability_mut() {
-                *stack_ability_mut = post;
-            }
+            post.write_to(&mut state.stack[stack_entry_index])
+                .expect("retarget completion belongs to the same stack entry");
         }
         // CR 115.7a: if no candidate change is legal, keep every target.
         events.push(GameEvent::EffectResolved {
@@ -722,23 +721,12 @@ fn legal_new_targets_for_entry(
         }
     }
 
-    // CR 115.1 + CR 115.7d: a per-opponent fanout ("for each opponent, choose
-    // up to one target permanent that opponent controls") announces one slot
-    // per opponent, each legal only for the opponent its header names. The
-    // printed filter's controller is the anaphoric `You`/unbound, which the
-    // generic branch below would read against `pool_controller` — i.e. the
-    // retargeting spell's controller — offering the CASTER's permanents. The
-    // flat pool is instead the union of every opponent's own legal set.
-    // Positions themselves are non-exact at the addressing layer, so this
-    // superset cannot authorize an illegal application.
-    // Never fall through when the union is empty: the generic branch below reads
-    // the printed filter against `pool_controller`, which for a fanout is the
-    // retargeting spell's controller and offers the whole table. An empty union
-    // is the honest answer, and `retarget_prompt_is_dischargeable` then resolves
-    // the prompt as a no-change (CR 115.7a: a target that cannot be changed to
-    // another legal target is unchanged).
-    if crate::game::ability_utils::is_per_opponent_target_fanout(active_ability) {
-        return crate::game::ability_utils::per_opponent_fanout_retarget_options(
+    // CR 115.1 + CR 115.7d: the flat fanout pool is the union of the legal
+    // object pools for the seats in the fanout. The addressing layer enforces
+    // the original seat binding per position. An empty union still belongs
+    // to this branch so the generic filter cannot offer unrelated objects.
+    if crate::game::ability_utils::per_player_target_fanout_population(active_ability).is_some() {
+        return crate::game::ability_utils::per_player_fanout_retarget_options(
             state,
             active_ability,
         );
@@ -823,7 +811,7 @@ fn legal_new_targets_for_entry(
 /// so retargeting an Aura spell (CR 115.7) enumerates the permanents it could
 /// legally enchant. Mirrors the Aura branch of `casting::spell_has_legal_targets`.
 pub(crate) fn aura_enchant_filter(state: &GameState, source_id: ObjectId) -> Option<TargetFilter> {
-    let obj = state.objects.get(&source_id)?;
+    let obj = state.targeting_source_object(source_id)?;
     if !obj.card_types.subtypes.iter().any(|s| s == "Aura") {
         return None;
     }

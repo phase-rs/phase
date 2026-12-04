@@ -2211,7 +2211,6 @@ fn map_self_cost_graveyard_keyword(word: &str) -> Option<Keyword> {
     Some(keyword)
 }
 
-/// Map a keyword text to a Keyword enum variant using the FromStr impl.
 /// CR 205.3 + CR 613.1d: "all creature types" as the object of a grant ("gains
 /// all creature types", "with all creature types") is a type-changing effect
 /// (layer 4), not the Changeling keyword (layer 6). The phrase must be the whole
@@ -2224,7 +2223,7 @@ pub(crate) fn is_all_creature_types_phrase(text: &str) -> bool {
     matched
 }
 
-/// Returns None only for `Keyword::Unknown`.
+/// Map a keyword grant to its typed form, declining unsupported payloads.
 pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     let word = text.trim().trim_end_matches('.').trim();
     if word.is_empty() {
@@ -2249,14 +2248,13 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     if let Some(keyword) = parse_landwalk_keyword(word) {
         return Some(keyword);
     }
-    match Keyword::from_str(word) {
-        Ok(Keyword::Unknown(_)) => {
+    match super::oracle_keyword::parse_oracle_keyword_from_str(word) {
+        Some(Keyword::Unknown(_)) => {
             // Fall through to Oracle-format parser for parameterized keywords
             // like "protection from red" that use spaces instead of colons.
             super::oracle_keyword::parse_granted_keyword_fragment(word)
         }
-        Ok(kw) => Some(kw),
-        Err(_) => None, // Infallible, but satisfy the compiler
+        keyword => keyword,
     }
 }
 

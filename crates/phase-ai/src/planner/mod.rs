@@ -4078,6 +4078,7 @@ pub(crate) mod tests {
                 leading_aims: Vec::new(),
                 counted_take: Default::default(),
                 period: Default::default(),
+                deliverable_capacity: Some(1_000),
             },
         };
         let accept = GameAction::RespondToShortcut {

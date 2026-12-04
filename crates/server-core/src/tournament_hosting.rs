@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
-use engine::game::deck_validation::validate_name_deck_for_format_full;
+use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::types::format::FormatConfig;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
@@ -265,15 +265,9 @@ fn spawn_one(
     // other format rule are enforced there, not re-derived here.
     for seat in &hostable.seats {
         let deck = &seat.deck;
-        validate_name_deck_for_format_full(
+        validate_player_deck_for_format(
             db,
-            &deck.main_deck,
-            &deck.sideboard,
-            &deck.commander,
-            &deck.companion,
-            &deck.planar_deck,
-            &deck.scheme_deck,
-            &deck.signature_spell,
+            deck.clone().into(),
             &[],
             &format_config,
             Some(match_config.match_type),
@@ -482,6 +476,97 @@ mod tests {
             )
             .expect("the same legal deck can be resolved below capacity"),
         )
+    }
+
+    #[test]
+    fn supplementary_gate_rejects_the_submitting_tournament_seat_before_spawn() {
+        let env = FakeEnv::new();
+        let mut pairing = ready_tournament(&env, 2)
+            .hostable_pairings("T")
+            .pop()
+            .unwrap();
+        let mut games = SessionManager::new();
+        let db = forest_db();
+        let combos = ComboTable::default();
+        pairing.seats[1]
+            .deck
+            .sticker_sheets
+            .push("Unknown sheet".into());
+        let refusal = spawn_one("T", &pairing, &mut games, &db, &combos).unwrap_err();
+        assert!(
+            refusal.contains(&pairing.seats[1].player_key)
+                && refusal.contains("Sticker sheets: unknown sheet"),
+            "{refusal}"
+        );
+        assert_eq!(games.game_count(), 0);
+        pairing.seats[1].deck.sticker_sheets.clear();
+        spawn_one("T", &pairing, &mut games, &db, &combos).unwrap();
+        assert_eq!(games.game_count(), 1);
+    }
+
+    #[test]
+    fn tournament_submitted_sleeves_reach_the_hosted_game() {
+        use engine::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+        use serde_json::json;
+
+        let env = FakeEnv::new();
+        let db = forest_db();
+        let combos = ComboTable::default();
+        let hosting = TournamentHostingManager::new();
+        for (sleeve, expected) in [
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": "#171E2A"})),
+                Some(SleeveRef::Pattern {
+                    pattern: SleevePattern::Panel,
+                    color: SleeveColor::from_rgb(0x171e2a),
+                }),
+            ),
+            (None, None),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Future", "color": "#171e2a"})),
+                None,
+            ),
+            (
+                Some(json!({"type": "Pattern", "pattern": "Panel", "color": null})),
+                None,
+            ),
+        ] {
+            let mut tournaments = ready_tournament(&env, 2);
+            let mut submitted =
+                json!({"main_deck": vec!["Forest"; 60], "sideboard": vec!["Forest"; 15]});
+            if let Some(sleeve) = sleeve {
+                submitted["sleeve"] = sleeve;
+            }
+            tournaments
+                .submit_deck("T", "p00", serde_json::from_value(submitted).unwrap(), &env)
+                .unwrap();
+            let mut game_mgr = SessionManager::new();
+            let spawns = TournamentHostingManager::spawn_ready_matches(
+                "T",
+                hosting.unserved_ready_matches("T", &tournaments),
+                &mut game_mgr,
+                &db,
+                &combos,
+                1,
+            );
+            let [spawn] = spawns.as_slice() else {
+                panic!("expected one hosted pairing")
+            };
+            let session = game_mgr.try_session(&spawn.game_code).unwrap();
+            for seat in &spawn.seats {
+                let expected = if seat.player_key == "p00" {
+                    expected
+                } else {
+                    None
+                };
+                let viewer = PlayerId(1 - seat.game_player.0);
+                let state = crate::filter::filter_state_for_player(&session.state, viewer);
+                assert_eq!(
+                    *state.players[seat.game_player.0 as usize].sleeve.get(),
+                    expected
+                );
+            }
+        }
     }
 
     /// Capacity is enforced against the live registry: at the ceiling, no game

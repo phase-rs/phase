@@ -29,19 +29,21 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
     ActivationRestriction, AdditionalCost, AggregateFunction, AttachmentReferent, AttackSubject,
     AttackedYouScope, AttackerBlockStatus, AttackersDeclaredCountSubject, CardTypeSetSource,
-    ChoiceAssignmentSide, ChoiceType, CoinFlipResult, CoinFlipRun, CombatHistoryScope,
-    CommanderOwnership, Comparator, ContinuousEffectOnset, ContinuousModification, ControllerRef,
-    CountScope, CounterKindChooser, CounterKindDomain, CounterSourceRider, DelayedTriggerCondition,
-    DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal,
-    EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
-    LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
+    CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
+    ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
+    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity, PtStat,
-    PtValue, PtValueScope, QuantityExpr, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, SeatDirection, SharedQuality, SharedQualityRelation, SourceExclusion,
-    SpeedDelta, SpellCastingOption, SpellCastingOptionKind, SpellStackToGraveyardReplacement,
-    StackAbilityKind, StaticCondition, StaticDefinition, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
+    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
+    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
+    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
+    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+    ZoneRef,
 };
 use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
@@ -50,7 +52,7 @@ use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{Keyword, ProtectionTarget};
+use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -88,6 +90,7 @@ pub(crate) fn is_data_carrying_static(mode: &StaticMode) -> bool {
             // carrying this static. The `affected` filter scopes the protected
             // permanents. Not registry-keyed (mirrors the marker cluster).
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::ReduceAbilityCost { .. }
             // CR 118.9 + CR 602.2b: runtime enforcement is
             // `casting::activation_cost_with_alternative_keyword_costs`, which
@@ -2107,7 +2110,20 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 }
             }
         }
-        QuantityRef::CardsExiledBySource => "cards exiled with source".into(),
+        QuantityRef::CardsExiledBySource { card_types } => {
+            if card_types.is_empty() {
+                "cards exiled with source".into()
+            } else {
+                format!(
+                    "{} cards exiled with source",
+                    card_types
+                        .iter()
+                        .map(fmt_type_filter)
+                        .collect::<Vec<_>>()
+                        .join("/")
+                )
+            }
+        }
         QuantityRef::DeployedBossCount => "deployed bosses".into(),
         QuantityRef::ExiledCardPower { index } => format!("power of exiled card {index}"),
         QuantityRef::ZoneCardCount {
@@ -2369,11 +2385,17 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         QuantityRef::AdditionalCostPaymentCountFor {
             origin,
             origin_ordinal,
+            measure,
         } => {
+            use crate::types::ability::AdditionalCostPaymentMeasure;
+            let metric = match measure {
+                AdditionalCostPaymentMeasure::Elections => "additional cost payments",
+                AdditionalCostPaymentMeasure::ObjectsPaid => "objects paid for additional cost",
+            };
             if let Some(ordinal) = origin_ordinal {
-                format!("{origin:?} additional cost payments for instance {ordinal}")
+                format!("{origin:?} {metric} for instance {ordinal}")
             } else {
-                format!("{origin:?} additional cost payments for this spell")
+                format!("{origin:?} {metric} for this spell")
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
@@ -2451,6 +2473,16 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 fmt_target(filter)
             )
         }
+    }
+}
+
+fn fmt_damage_source(source: DamageSource) -> String {
+    match source {
+        DamageSource::Target => "target".into(),
+        DamageSource::TriggeringSource => "event source".into(),
+        DamageSource::EventTarget => "event target".into(),
+        DamageSource::Referent { .. } => "earlier object".into(),
+        DamageSource::EachTarget => "each target".into(),
     }
 }
 
@@ -3376,12 +3408,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             if let Effect::DamageAll {
                 amount,
                 player_filter,
+                damage_source,
                 ..
             } = effect
             {
                 d.push(("amount".into(), fmt_quantity(amount)));
                 if let Some(pf) = player_filter {
                     d.push(("player_filter".into(), format!("{pf:?}")));
+                }
+                if let Some(source) = damage_source {
+                    d.push(("source".into(), fmt_damage_source(*source)));
                 }
             }
             if let Effect::BounceAll {
@@ -3395,9 +3431,13 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
+            damage_source,
         } => {
             d.push(("amount".into(), fmt_quantity(amount)));
             d.push(("players".into(), fmt_player_filter(player_filter)));
+            if let Some(source) = damage_source {
+                d.push(("source".into(), fmt_damage_source(*source)));
+            }
         }
         Effect::Counter {
             target,
@@ -3788,7 +3828,20 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             filter,
             rest_destination,
             reveal,
-            ..
+            enter_with_counters,
+            second_keep,
+            // The remaining fields are bound with leading underscores rather
+            // than projected; the pattern is fully destructured (no `..`) so a
+            // newly added parser field is a compile error, not a silent
+            // omission.
+            player: _player,
+            keep_count_expr: _keep_count_expr,
+            rest_remainder: _rest_remainder,
+            rest_split_top_count: _rest_split_top_count,
+            rest_order: _rest_order,
+            source: _source,
+            enter_tapped: _enter_tapped,
+            enters_attacking: _enters_attacking,
         } => {
             d.push(("count".into(), fmt_qty(count)));
             if let Some(dest) = destination {
@@ -3808,6 +3861,48 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             }
             if *reveal {
                 d.push(("reveal".into(), "true".into()));
+            }
+            // The keep clause's "with ... counter(s) on it" tail (Wakanda
+            // Forever!'s indestructible / Elspeth Resplendent -3's shield) is
+            // parser-alterable and must be signature-visible. The ChangeZone
+            // convention verbatim: same key, same `Debug`, same non-empty
+            // guard.
+            if !enter_with_counters.is_empty() {
+                d.push((
+                    "enter_with_counters".into(),
+                    format!("{enter_with_counters:?}"),
+                ));
+            }
+            // The second from-among selection (Wakanda Forever!'s hand
+            // keep, Choco's land keep) projects one row per active sub-field
+            // in struct order, mirroring the first-keep row shapes with a
+            // `second_` prefix. Inactive sub-fields emit nothing, so
+            // single-keep signatures stay byte-identical.
+            if let Some(second) = second_keep {
+                if let Some(dest) = second.destination {
+                    d.push(("second_to".into(), fmt_zone(&dest)));
+                }
+                if let Some(kc) = second.keep_count {
+                    d.push(("second_keep_count".into(), kc.to_string()));
+                }
+                if second.up_to {
+                    d.push(("second_up_to".into(), "true".into()));
+                }
+                if !matches!(second.filter, TargetFilter::Any) {
+                    d.push(("second_filter".into(), fmt_target(&second.filter)));
+                }
+                if second.enter_tapped {
+                    d.push(("second_enter_tapped".into(), "true".into()));
+                }
+                if second.enters_attacking {
+                    d.push(("second_enters_attacking".into(), "true".into()));
+                }
+                if !second.enter_with_counters.is_empty() {
+                    d.push((
+                        "second_enter_with_counters".into(),
+                        format!("{:?}", second.enter_with_counters),
+                    ));
+                }
             }
         }
         Effect::Bounce {
@@ -5320,10 +5415,21 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         AbilityCondition::ZoneChangedThisWay {
             filter,
             destination,
-        } => match destination {
-            Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
-            None => format!("{} changed zones this way", fmt_target(filter)),
-        },
+            arrival_controller,
+        } => {
+            if let Some(controller) = arrival_controller {
+                format!(
+                    "{} entered with controller matching ({})",
+                    fmt_target(filter),
+                    fmt_controller(controller)
+                )
+            } else {
+                match destination {
+                    Some(zone) => format!("{} was put into {zone:?} this way", fmt_target(filter)),
+                    None => format!("{} changed zones this way", fmt_target(filter)),
+                }
+            }
+        }
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
             format!("cost-paid object is {}", fmt_target(filter))
         }
@@ -5397,7 +5503,12 @@ fn fmt_trigger_condition(
         }
         TC::SourceEnteredThisTurn => "source entered this turn".into(),
         TC::EchoDue => "echo due".into(),
-        TC::MinCoAttackers { minimum, .. } => format!("with {minimum}+ other attackers"),
+        TC::MinCoAttackers { minimum, scope, .. } => match scope {
+            CoAttackerScope::Any => format!("with {minimum}+ other attackers"),
+            CoAttackerScope::SameAttackTarget => {
+                format!("with {minimum}+ other attackers attacking the same target")
+            }
+        },
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
@@ -11651,44 +11762,37 @@ fn counter_exile_rider_drops_its_tail(def: &AbilityDefinition) -> bool {
 /// and grants nothing at runtime. ("that player" no longer lands here: it is
 /// typed as `FromPlayer(TargetPlayer)` and fixed to the declared target.)
 ///
-/// The predicate below mirrors `source_matches_card_type`'s two acceptance paths
-/// exactly, so the two cannot drift.
-fn protection_card_type_is_satisfiable(quality: &str) -> bool {
-    const CORE_TYPE_WORDS: [&str; 14] = [
-        "artifact",
-        "artifacts",
-        "creature",
-        "creatures",
-        "enchantment",
-        "enchantments",
-        "instant",
-        "instants",
-        "sorcery",
-        "sorceries",
-        "planeswalker",
-        "planeswalkers",
-        "land",
-        "lands",
-    ];
-    if CORE_TYPE_WORDS
-        .iter()
-        .any(|word| quality.eq_ignore_ascii_case(word))
-    {
-        return true;
-    }
-    // Same subtype gate `source_subtype_matches_protection_quality` applies:
-    // the quality must parse as a subtype and be fully consumed.
-    let lowered = quality.to_ascii_lowercase();
-    crate::parser::oracle_util::parse_subtype(&lowered)
-        .is_some_and(|(_, consumed)| consumed == lowered.len())
-}
-
+/// The predicate (`protection_card_type_is_satisfiable`, shared with the parser's
+/// lowering) mirrors `source_matches_card_type`'s two acceptance paths exactly,
+/// so the two cannot drift.
+///
+/// CR 702.16a: a typed `ProtectionTarget::Filter` quality is honoured only when
+/// every part of it is something `matching_protection_quality` reads from the
+/// protection source (`TypedFilter::protection_source_read`); any other filter
+/// shape matches nothing and is inert for the same reason.
 fn keyword_is_inert_protection_grant(keyword: &Keyword) -> bool {
-    matches!(
-        keyword,
-        Keyword::Protection(ProtectionTarget::CardType(quality))
-            if !protection_card_type_is_satisfiable(quality)
-    )
+    let Keyword::Protection(quality) = keyword else {
+        return false;
+    };
+    match quality {
+        ProtectionTarget::CardType(quality) => !protection_card_type_is_satisfiable(quality),
+        ProtectionTarget::Filter(filter) => !matches!(
+            filter,
+            TargetFilter::Typed(typed)
+                if typed.protection_source_read() == ProtectionSourceRead::SourceIntrinsic
+        ),
+        ProtectionTarget::Color(_)
+        | ProtectionTarget::Quality(_)
+        | ProtectionTarget::Multicolored
+        | ProtectionTarget::ChosenColor
+        | ProtectionTarget::ChosenCardType
+        | ProtectionTarget::ChosenCardName
+        | ProtectionTarget::ChosenPlayer
+        | ProtectionTarget::Everything
+        | ProtectionTarget::FromPlayer(_)
+        | ProtectionTarget::RingBearers
+        | ProtectionTarget::EachColor(_) => false,
+    }
 }
 
 /// The per-card feature map's only write path. A key minted by several sites
@@ -12344,7 +12448,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctCardTypes { .. }
         | QuantityRef::SharedCardTypes { .. }
         | QuantityRef::DistinctSubtypes { .. }
-        | QuantityRef::CardsExiledBySource
+        | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -12881,7 +12985,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctSubtypes { source, .. } => {
             ("DistinctSubtypes", batch_filter_support(source))
         }
-        QuantityRef::CardsExiledBySource => ("CardsExiledBySource", Handled),
+        QuantityRef::CardsExiledBySource { .. } => ("CardsExiledBySource", Handled),
         QuantityRef::DeployedBossCount => ("DeployedBossCount", Handled),
         QuantityRef::ExiledCardPower { .. } => ("ExiledCardPower", Handled),
         QuantityRef::ZoneCardCount { .. } => ("ZoneCardCount", Handled),
@@ -13323,6 +13427,25 @@ fn ability_carries_duration(def: &AbilityDefinition) -> bool {
                 if **duration != Duration::Permanent
         )
     })
+}
+
+/// CR 611.3d: a cast-permission static whose "If you cast a
+/// <quality> spell this way, it gains … until end of turn" rider states a
+/// duration (Thundermane Dragon). The duration lives on the rider carried by
+/// the permission (installed at cast finalization), not on the static itself,
+/// so it credits the line's duration text.
+fn static_cast_rider_states_duration(mode: &StaticMode) -> bool {
+    match mode {
+        StaticMode::TopOfLibraryCastPermission {
+            enters_modifications,
+            ..
+        }
+        | StaticMode::GraveyardCastPermission {
+            enters_modifications,
+            ..
+        } => enters_modifications.duration.is_some(),
+        _ => false,
+    }
 }
 
 fn oracle_line_mentions_counter_type(lower: &str, counter_type: &CounterType) -> bool {
@@ -14046,7 +14169,11 @@ impl<'a> ParsedElement<'a> {
                 .execute
                 .as_ref()
                 .is_some_and(|e| ability_tree_any(e, &ability_carries_duration)),
-            ParsedElement::Static(s) => s.condition.is_some(), // ForAsLongAs uses condition
+            // ForAsLongAs uses condition; a cast-permission static's "this way"
+            // gains rider carries its own stated duration.
+            ParsedElement::Static(s) => {
+                s.condition.is_some() || static_cast_rider_states_duration(&s.mode)
+            }
             ParsedElement::Replacement(_) => false,
         }
     }
@@ -14632,6 +14759,7 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
             }
             // CR 701.60a + CR 701.60d: Airtight Alibi's "can't become suspected".
             StaticMode::CantBecomeSuspected => effective_lower.contains("can't become suspected"),
+            StaticMode::CantBeAttacked => effective_lower.contains("can't be attacked"),
             StaticMode::CantCrew => {
                 effective_lower.contains("can't crew") || effective_lower.contains("cannot crew")
             }
@@ -20278,6 +20406,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_each_player_and_damage_all_signatures_expose_explicit_damage_source() {
+        let each_player_details = |ds: Option<DamageSource>| {
+            effect_details(&Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 2 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: ds,
+            })
+        };
+        let damage_all_details = |ds: Option<DamageSource>| {
+            effect_details(&Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                player_filter: Some(PlayerFilter::Opponent),
+                damage_source: ds,
+            })
+        };
+
+        assert!(
+            !each_player_details(None).iter().any(|(k, _)| k == "source"),
+            "implicit self-sourced DamageEachPlayer must omit the source detail"
+        );
+        assert!(
+            !damage_all_details(None).iter().any(|(k, _)| k == "source"),
+            "implicit self-sourced DamageAll must omit the source detail"
+        );
+
+        for (source, expected) in [
+            (DamageSource::Target, "target"),
+            (DamageSource::TriggeringSource, "event source"),
+            (DamageSource::EventTarget, "event target"),
+        ] {
+            let ep = each_player_details(Some(source));
+            assert!(
+                ep.iter().any(|(k, v)| k == "source" && v == expected),
+                "explicit DamageEachPlayer damage_source {source:?} must appear as ({expected}), got {ep:?}"
+            );
+            assert_ne!(
+                ep,
+                each_player_details(None),
+                "explicit DamageEachPlayer damage_source {source:?} must change signature"
+            );
+
+            let da = damage_all_details(Some(source));
+            assert!(
+                da.iter().any(|(k, v)| k == "source" && v == expected),
+                "explicit DamageAll damage_source {source:?} must appear as ({expected}), got {da:?}"
+            );
+            assert_ne!(
+                da,
+                damage_all_details(None),
+                "explicit DamageAll damage_source {source:?} must change signature"
+            );
+        }
+    }
+
     /// CR 115.10a: the parse-diff signature keys a declared recipient as
     /// `target` and an untargeted population as `filter`, so a Single -> All
     /// reclassification is visible to `coverage-parse-diff`.
@@ -20672,6 +20856,400 @@ mod tests {
         assert!(
             !signature_keys(vec![]).iter().any(|k| k == "grants"),
             "an empty grants list must not appear (unqualified mana signature unchanged)",
+        );
+    }
+
+    /// Elspeth Resplendent's −3 ("... onto the battlefield with a shield
+    /// counter on it") / Wakanda Forever!'s first keep ("with an
+    /// indestructible counter on it") — a non-empty
+    /// `Effect::Dig.enter_with_counters` must project an `enter_with_counters`
+    /// row rendering byte-identically to the `ChangeZone` convention; an
+    /// empty vec emits nothing. (Mirrors `mana_signature_exposes_grants`.)
+    #[test]
+    fn dig_signature_exposes_first_keep_counters() {
+        use crate::types::ability::{
+            DigRestOrder, DigRestRemainder, DigSource, LibraryInstructionActor,
+        };
+
+        let shield = || vec![(CounterType::Shield, QuantityExpr::Fixed { value: 1 })];
+        let signature = |counters: Vec<(CounterType, QuantityExpr)>| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 7 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Typed(TypedFilter::permanent()),
+                rest_destination: Some(Zone::Library),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Random,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: counters,
+                second_keep: None,
+            })
+        };
+        let rows = signature(shield());
+        // Reach-guard: the first-keep rows fire on this Dig, so a presence
+        // failure below names the counter row, not a gutted arm.
+        for key in ["keep_count", "to", "filter"] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "first-keep row {key} must be present, got {rows:?}"
+            );
+        }
+        let counter_value = rows
+            .iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("a set counter vec must project an enter_with_counters row")
+            .1
+            .clone();
+        // Same type + same format string as the ChangeZone arm — the
+        // value must read identically to the convention row.
+        let twin = effect_details(&Effect::ChangeZone {
+            actor: LibraryInstructionActor::Controller,
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::Any,
+            owner_library: false,
+            library_shuffle: LibraryShuffleMode::PerObject,
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: shield(),
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        });
+        let twin_value = twin
+            .iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("the convention arm emits the row for the same vec")
+            .1
+            .clone();
+        assert_eq!(
+            counter_value, twin_value,
+            "the Dig counter row must render byte-identically to ChangeZone"
+        );
+        // Hostile: an empty vec emits nothing.
+        assert!(
+            !signature(vec![])
+                .iter()
+                .any(|(k, _)| k == "enter_with_counters"),
+            "an empty counter vec must not project a row"
+        );
+        // Hostile: a two-entry vec renders the WHOLE vec, not a first-only
+        // slip.
+        let two = vec![
+            (CounterType::Shield, QuantityExpr::Fixed { value: 1 }),
+            (
+                CounterType::Keyword(KeywordKind::Indestructible),
+                QuantityExpr::Fixed { value: 1 },
+            ),
+        ];
+        let two_value = signature(two)
+            .into_iter()
+            .find(|(k, _)| k == "enter_with_counters")
+            .expect("two counters project a row")
+            .1;
+        assert!(
+            two_value.contains("Shield") && two_value.contains("Indestructible"),
+            "both entries must render, got {two_value:?}"
+        );
+    }
+
+    /// Wakanda Forever!'s second "You may put a permanent card from among
+    /// them into your hand" — `second_keep: Some` emits one row per active
+    /// sub-field; `None` emits zero `second_*` rows.
+    #[test]
+    fn dig_signature_exposes_second_keep() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource};
+
+        // Wakanda-shaped second keep: hand / 1 / up-to / permanent.
+        let wakanda_second = || DigSecondKeep {
+            destination: Some(Zone::Hand),
+            keep_count: Some(1),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::permanent()),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let signature = |second: Option<DigSecondKeep>| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 6 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Typed(TypedFilter::permanent()),
+                rest_destination: Some(Zone::Graveyard),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Preserve,
+                reveal: true,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: vec![(
+                    CounterType::Keyword(KeywordKind::Indestructible),
+                    QuantityExpr::Fixed { value: 1 },
+                )],
+                second_keep: second,
+            })
+        };
+        let rows = signature(Some(wakanda_second()));
+        // Reach-guard: the first-keep family fires on this Dig.
+        for key in ["keep_count", "to", "filter", "enter_with_counters"] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "first-keep row {key} must be present, got {rows:?}"
+            );
+        }
+        // The 4 active sub-fields emit; the 3 inactive stay silent.
+        for key in [
+            "second_to",
+            "second_keep_count",
+            "second_up_to",
+            "second_filter",
+        ] {
+            assert!(
+                rows.iter().any(|(k, _)| k == key),
+                "active sub-field row {key} must be present, got {rows:?}"
+            );
+        }
+        for key in [
+            "second_enter_tapped",
+            "second_enters_attacking",
+            "second_enter_with_counters",
+        ] {
+            assert!(
+                !rows.iter().any(|(k, _)| k == key),
+                "inactive sub-field row {key} must be absent, got {rows:?}"
+            );
+        }
+        // Hostile: `None` emits zero `second_*` rows (reaches the gate).
+        let none_rows = signature(None);
+        assert!(
+            !none_rows.iter().any(|(k, _)| k.starts_with("second_")),
+            "no second_* row without a second keep, got {none_rows:?}"
+        );
+        // Hostile: `destination: None` omits `second_to` (the reveal-only
+        // meaning) while its siblings still emit.
+        let mut reveal_only = wakanda_second();
+        reveal_only.destination = None;
+        let reveal_rows = signature(Some(reveal_only));
+        assert!(
+            !reveal_rows.iter().any(|(k, _)| k == "second_to"),
+            "no second_to without a destination, got {reveal_rows:?}"
+        );
+        assert!(
+            reveal_rows.iter().any(|(k, _)| k == "second_keep_count"),
+            "siblings still emit, got {reveal_rows:?}"
+        );
+    }
+
+    /// Byte-identity: a single-keep Dig with empty counters + `None`
+    /// second emits EXACTLY the pre-change rows — the new projection is
+    /// purely additive. (Mirrors the `sacrifice_details_report_entire_referent_only`
+    /// full-vec precedent.)
+    #[test]
+    fn dig_signature_single_keep_byte_identical() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSource};
+
+        // Hostile: every pre-existing `..`-swallowed field is SET, pinning the
+        // recorded non-goal that they still emit nothing.
+        let rows = effect_details(&Effect::Dig {
+            player: TargetFilter::Player,
+            count: QuantityExpr::Fixed { value: 3 },
+            destination: Some(Zone::Hand),
+            keep_count: Some(1),
+            keep_count_expr: Some(QuantityExpr::Fixed { value: 2 }),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::permanent()),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: DigRestRemainder::StayInLibrary,
+            rest_split_top_count: Some(QuantityExpr::Fixed { value: 1 }),
+            rest_order: DigRestOrder::Random,
+            reveal: true,
+            enter_tapped: true,
+            enters_attacking: true,
+            source: DigSource::PriorLook,
+            enter_with_counters: vec![],
+            second_keep: None,
+        });
+        // Reach-guard: the arm fired (a gutted arm fails here, not
+        // vacuously).
+        assert!(
+            !rows.is_empty() && rows.iter().any(|(k, _)| k == "keep_count"),
+            "the arm must fire, got {rows:?}"
+        );
+        assert_eq!(
+            rows,
+            vec![
+                ("count".to_string(), "3".to_string()),
+                ("to".to_string(), "hand".to_string()),
+                ("keep_count".to_string(), "1".to_string()),
+                ("up_to".to_string(), "true".to_string()),
+                ("filter".to_string(), "permanent".to_string()),
+                ("rest_to".to_string(), "graveyard".to_string()),
+                ("reveal".to_string(), "true".to_string()),
+            ],
+            "an inactive-shape Dig must emit exactly the pre-change rows"
+        );
+        for key in [
+            "enter_with_counters",
+            "second_to",
+            "second_keep_count",
+            "second_up_to",
+            "second_filter",
+            "second_enter_tapped",
+            "second_enters_attacking",
+            "second_enter_with_counters",
+        ] {
+            assert!(
+                !rows.iter().any(|(k, _)| k == key),
+                "new key {key} must be absent on an inactive shape, got {rows:?}"
+            );
+        }
+    }
+
+    /// Sub-field matrix incl. the Choco, Seeker of Paradise shape
+    /// ("Then put any number of land cards from among them onto the
+    /// battlefield tapped"): the MAX count renders `4294967295`,
+    /// `second_enter_tapped` emits iff true, and second-keep counters
+    /// render.
+    #[test]
+    fn dig_signature_second_keep_subfields() {
+        use crate::types::ability::{DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource};
+
+        let signature = |second: DigSecondKeep| {
+            effect_details(&Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 4 },
+                destination: Some(Zone::Hand),
+                keep_count: Some(1),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Any,
+                rest_destination: Some(Zone::Graveyard),
+                rest_remainder: DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: DigRestOrder::Preserve,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: Some(second),
+            })
+        };
+        // Choco-shaped second: battlefield / MAX / up-to / land / tapped.
+        let choco = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: Some(u32::MAX),
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::land()),
+            enter_tapped: true,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let rows = signature(choco);
+        // Reach-guard: `second_to` proves the block fired.
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "the block must fire, got {rows:?}"
+        );
+        let count_value = rows
+            .iter()
+            .find(|(k, _)| k == "second_keep_count")
+            .expect("MAX keep count projects")
+            .1
+            .clone();
+        assert_eq!(
+            count_value,
+            u32::MAX.to_string(),
+            "the unbounded count renders 4294967295"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_up_to"),
+            "up_to projects, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_filter"),
+            "the land filter projects, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enter_tapped"),
+            "enter_tapped projects, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_enters_attacking"),
+            "inactive enters_attacking stays silent, got {rows:?}"
+        );
+        // Attacker-shaped second with counters.
+        let attacker = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: Some(2),
+            up_to: false,
+            filter: TargetFilter::Any,
+            enter_tapped: false,
+            enters_attacking: true,
+            enter_with_counters: vec![(CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 1 })],
+        };
+        let rows = signature(attacker);
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "the block must fire, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enter_with_counters"),
+            "second-keep counters project, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_enters_attacking"),
+            "enters_attacking projects, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_up_to"),
+            "inactive up_to stays silent, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_enter_tapped"),
+            "inactive enter_tapped stays silent, got {rows:?}"
+        );
+        // Hostile: `filter: Any` omits `second_filter` (the `matches!`
+        // gate) while its siblings emit.
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_filter"),
+            "an Any filter omits second_filter, got {rows:?}"
+        );
+        // Hostile: `keep_count: None` omits `second_keep_count` (the
+        // `Option` gate) while its siblings emit.
+        let uncounted = DigSecondKeep {
+            destination: Some(Zone::Battlefield),
+            keep_count: None,
+            up_to: true,
+            filter: TargetFilter::Typed(TypedFilter::land()),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+        };
+        let rows = signature(uncounted);
+        assert!(
+            !rows.iter().any(|(k, _)| k == "second_keep_count"),
+            "a None keep count omits second_keep_count, got {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(k, _)| k == "second_to"),
+            "siblings still emit, got {rows:?}"
         );
     }
 
@@ -22694,6 +23272,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                         }]),
                 )),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
         face
@@ -24196,6 +24775,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             cost: AbilityCost::Unimplemented {
                 description: "mystery cost".to_string(),
             },
+            printed_additional_cost_ordinal: None,
             repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
         });
 
@@ -26768,6 +27348,74 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         );
     }
 
+    /// CR 611.3d: Thundermane Dragon's "If you cast a creature spell
+    /// this way, it gains haste until end of turn." states its duration on the
+    /// top-of-library permission's rider, not on an ability. The audit must
+    /// credit that carried duration, and must still flag the line when the rider
+    /// carries none.
+    #[test]
+    fn test_audit_per_line_credits_static_cast_rider_duration() {
+        const NAME: &str = "Thundermane Dragon";
+        const ORACLE: &str = "Flying\nYou may look at the top card of your library any time.\n\
+                              You may cast creature spells with power 4 or greater from the top \
+                              of your library. If you cast a creature spell this way, it gains \
+                              haste until end of turn.";
+        let parsed = crate::parser::parse_oracle_text(
+            ORACLE,
+            NAME,
+            &[],
+            &["Creature".to_string()],
+            &["Dragon".to_string()],
+        );
+        let mut face = make_face();
+        face.name = NAME.to_string();
+        face.oracle_text = Some(ORACLE.to_string());
+        face.abilities = parsed.abilities;
+        face.static_abilities = parsed.statics;
+
+        let rider_durations = |face: &CardFace| -> Vec<Option<Duration>> {
+            face.static_abilities
+                .iter()
+                .filter_map(|def| match &def.mode {
+                    StaticMode::TopOfLibraryCastPermission {
+                        enters_modifications,
+                        ..
+                    } => Some(enters_modifications.duration.as_deref().cloned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let has_dropped_duration = |face: &CardFace| {
+            audit_card_lines(ORACLE, face)
+                .iter()
+                .any(|finding| matches!(finding, SemanticFinding::DroppedDuration { .. }))
+        };
+
+        // Reach guard: the permission parsed with its rider's stated duration.
+        assert_eq!(rider_durations(&face), vec![Some(Duration::UntilEndOfTurn)]);
+        assert!(
+            !has_dropped_duration(&face),
+            "the rider's carried \"until end of turn\" must satisfy the line's duration text",
+        );
+
+        // Negative control: the same face with the rider's duration removed is
+        // flagged, proving the audit reaches the static arm.
+        for def in &mut face.static_abilities {
+            if let StaticMode::TopOfLibraryCastPermission {
+                enters_modifications,
+                ..
+            } = &mut def.mode
+            {
+                enters_modifications.duration = None;
+            }
+        }
+        assert_eq!(rider_durations(&face), vec![None]);
+        assert!(
+            has_dropped_duration(&face),
+            "a rider without a stated duration drops the line's \"until end of turn\"",
+        );
+    }
+
     #[test]
     fn test_audit_split_line_accepts_duration_and_pump_on_matching_clause() {
         let mut face = make_face();
@@ -28564,6 +29212,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityCondition::ZoneChangedThisWay {
                     filter: TargetFilter::Any,
                     destination: None,
+                    arrival_controller: None,
                 },
                 "ZoneChangedThisWay",
             ),
@@ -30360,6 +31009,337 @@ mod unpublished_event_source_tests {
             "{:?}",
             card_face_gaps(&kain)
         );
+    }
+}
+
+/// CR 702.16a: the coverage fence for typed protection qualities. A protection
+/// the parser lowered to a typed `Filter` is honoured exactly when every part of
+/// it is read from the protection source (`TypedFilter::protection_source_read`);
+/// every other shape, and every raw `CardType` text the matcher cannot read,
+/// stays flagged `structural:inert_protection_quality_grant`.
+#[cfg(test)]
+mod typed_protection_fence_tests {
+    use super::*;
+    use crate::types::counter::{CounterMatch, CounterType};
+
+    const TAG: &str = "structural:inert_protection_quality_grant";
+
+    fn parsed_face(
+        name: &str,
+        oracle: &str,
+        keywords: &[&str],
+        types: &[&str],
+        subtypes: &[&str],
+    ) -> CardFace {
+        let keywords: Vec<String> = keywords.iter().map(|k| k.to_string()).collect();
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = crate::parser::parse_oracle_text(oracle, name, &keywords, &types, &subtypes);
+        CardFace {
+            name: name.to_string(),
+            oracle_text: Some(oracle.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            keywords: parsed.extracted_keywords,
+            ..Default::default()
+        }
+    }
+
+    fn features_of(face: &CardFace) -> HashMap<String, FeatureSupport> {
+        let mut features = HashMap::new();
+        extract_card_features(face, &mut features);
+        features
+    }
+
+    fn filter_keyword(filter: TypedFilter) -> Keyword {
+        Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))
+    }
+
+    /// A face whose quality is a typed object description the matcher reads
+    /// from the source is no longer flagged. A granted quality and the
+    /// hidden-zone-fragile printed qualities are FENCED (asserted below); every
+    /// inline face carries a neutral label because the name is only a label.
+    #[test]
+    fn lowered_typed_qualities_are_not_flagged_inert() {
+        use crate::types::card_type::Supertype;
+
+        // (name, Oracle text, keyword names, card types, subtypes, protection quality)
+        type PrintedCard<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+            TypedFilter,
+        );
+        let cases: [PrintedCard<'_>; 1] = [
+            (
+                // Printed text of Ronom Hulk.
+                "Synthetic Snow Protection Face",
+                "Protection from snow\nCumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)",
+                &["Cumulative upkeep", "Protection"],
+                &["Creature"],
+                &["Beast"],
+                TypedFilter {
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Snow,
+                    }],
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, oracle, keywords, types, subtypes, expected) in cases {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let protection = filter_keyword(expected);
+            assert!(
+                face.keywords.contains(&protection), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: production parse must retain {protection:?}"
+            );
+            let features = features_of(&face);
+            assert!(
+                !features.contains_key(TAG),
+                "{name}: a lowered typed protection quality must not be flagged inert"
+            );
+        }
+        // CR 702.16a + CR 400.7 + CR 608.2h: a granted "non-Human creatures"
+        // quality is FENCED — the parser's hidden-zone fence keeps it raw, so
+        // coverage keeps flagging it instead of claiming a protection the
+        // matcher cannot read from a source that never sat on the battlefield
+        // and left no exit last-known information.
+        let spare = parsed_face(
+            // Printed text of Spare from Evil.
+            "Fenced Protection Spell",
+            "Creatures you control gain protection from non-Human creatures until end of turn.",
+            &[],
+            &["Instant"],
+            &[],
+        );
+        let fenced = Keyword::Protection(ProtectionTarget::CardType(
+            "non-human creatures".to_string(),
+        ));
+        let mut fenced_granted = false;
+        for ability in &spare.abilities {
+            if let Effect::GenericEffect {
+                static_abilities,
+                duration: _,
+                target: _,
+                end_cost: _,
+            } = ability.effect.as_ref()
+            {
+                for definition in static_abilities {
+                    fenced_granted |= definition.modifications.iter().any(|modification| {
+                        matches!(
+                            modification,
+                            ContinuousModification::AddKeyword { keyword } if keyword == &fenced
+                        )
+                    });
+                }
+            }
+        }
+        assert!(
+            fenced_granted,
+            "the fenced grant must keep the raw non-Human quality"
+        );
+        assert!(
+            features_of(&spare).contains_key(TAG),
+            "the fenced grant must stay flagged {TAG}"
+        );
+        // CR 810: "creatures your opponents control" needs the team topology the
+        // protection check lacks, so the opponent-controller quality stays raw
+        // text and flagged.
+        assert!(
+            features_of(&parsed_face(
+                // Printed text of Crypsis.
+                "Synthetic Opponent-Controller Quality Face",
+                "Target creature you control gains protection from creatures your opponents control until end of turn. Untap it.",
+                &[],
+                &["Instant"],
+                &[],
+            ))
+            .contains_key(TAG),
+            "an opponent-controller quality is not team-aware and must stay flagged"
+        );
+        // Reach guard: a quality that stays raw text is still flagged.
+        let features = features_of(&parsed_face(
+            // Printed text of Devoted Caretaker.
+            "Fenced Spell-Scoped Grant",
+            "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
+            &[],
+            &["Creature"],
+            &["Human", "Cleric"],
+        ));
+        assert!(
+            features.contains_key(TAG),
+            "a spell-scoped quality is not read by the matcher and must stay flagged"
+        );
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: the printed qualities below stay the
+    /// raw `CardType` text, and coverage keeps flagging them instead of claiming
+    /// a protection the matcher cannot read from a source in a hidden zone — an
+    /// ability activated from hand and discarded as a cost can still deal
+    /// damage, but it leaves no characteristics to read (the hand-source damage
+    /// gap). The face names are neutral so no fixture entry is needed; the
+    /// Oracle texts are the printed ones.
+    #[test]
+    fn dropped_qualities_stay_flagged_inert() {
+        for (name, oracle, keywords, types, subtypes, quality) in [
+            (
+                // Printed text of Harbinger of Spring.
+                "Non-Spirit-protection fence case",
+                "Protection from non-Spirit creatures\nSoulshift 4 (When this creature dies, you may return target Spirit card with mana value 4 or less from your graveyard to your hand.)",
+                &["Protection", "Soulshift"][..],
+                &["Creature"][..],
+                &["Spirit"][..],
+                "non-spirit creatures",
+            ),
+            (
+                // Printed text of Tsabo Tavoc.
+                "Legend-protection fence case",
+                "First strike, protection from legendary creatures\n{B}{B}, {T}: Destroy target legendary creature. It can't be regenerated.",
+                &["First strike", "Protection"][..],
+                &["Creature"][..],
+                &["Phyrexian", "Horror"][..],
+                "legendary creatures",
+            ),
+        ] {
+            let face = parsed_face(name, oracle, keywords, types, subtypes);
+            let raw = Keyword::Protection(ProtectionTarget::CardType(quality.to_string()));
+            assert!(
+                face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: production parse must retain the raw {raw:?}, got {:?}",
+                face.keywords
+            );
+            assert!(
+                features_of(&face).contains_key(TAG),
+                "{name}: a fenced quality must stay flagged {TAG}"
+            );
+        }
+    }
+
+    /// CR 702.16a + CR 400.7 + CR 608.2h: a positive subtype quality is decided
+    /// from a type line a continuous effect (Changeling plus Maskwood Nexus) can
+    /// give a hidden-zone card, and the live read then honours it, so the parser
+    /// keeps it raw text and coverage flags the grant instead of claiming a
+    /// protection answered from the wrong characteristics. The face name is
+    /// neutral so no fixture entry is needed.
+    #[test]
+    fn god_subtype_quality_stays_flagged_inert() {
+        let face = parsed_face(
+            // Excerpt of Sigrid, God-Favored's printed text.
+            "God-protection fence case",
+            "Protection from God creatures",
+            &["Protection"],
+            &["Creature"],
+            &[],
+        );
+        let raw = Keyword::Protection(ProtectionTarget::CardType("god creatures".to_string()));
+        assert!(
+            face.keywords.contains(&raw), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+            "production parse must retain the raw {raw:?}, got {:?}",
+            face.keywords
+        );
+        assert!(
+            features_of(&face).contains_key(TAG),
+            "a positive subtype quality must stay flagged {TAG}"
+        );
+    }
+
+    #[test]
+    fn typed_filter_qualities_are_flagged_unless_every_part_is_source_intrinsic() {
+        let creature = || TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: None,
+            properties: vec![],
+        };
+        // Readable: types, subtypes, supertypes, colors, controller you.
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                controller: Some(ControllerRef::You),
+                ..creature()
+            }
+        )));
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string()))),
+                ],
+                ..creature()
+            }
+        )));
+        // A mana-value filter keeps working (Mistmeadow Skulk, Reaver Titan).
+        assert!(!keyword_is_inert_protection_grant(&filter_keyword(
+            TypedFilter {
+                type_filters: vec![],
+                controller: None,
+                properties: vec![FilterProp::Cmc {
+                    comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 3 },
+                }],
+            }
+        )));
+        // Unreadable parts.
+        for unreadable in [
+            TypedFilter {
+                properties: vec![FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Plus1Plus1),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::Modified],
+                ..creature()
+            },
+            TypedFilter {
+                properties: vec![FilterProp::IsChosenCreatureType],
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Subtype("Squirrels".to_string())],
+                ..creature()
+            },
+            TypedFilter {
+                controller: Some(ControllerRef::TargetPlayer),
+                ..creature()
+            },
+            TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                ..creature()
+            },
+        ] {
+            assert!(
+                keyword_is_inert_protection_grant(&filter_keyword(unreadable.clone())),
+                "{unreadable:?} is read from more than the source and must stay flagged"
+            );
+        }
+        assert!(keyword_is_inert_protection_grant(&Keyword::Protection(
+            ProtectionTarget::Filter(TargetFilter::Any)
+        )));
+    }
+
+    #[test]
+    fn card_type_qualities_keep_their_fence_verdict() {
+        for readable in ["artifacts", "creatures", "elves", "sorceries"] {
+            assert!(
+                !keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(readable.to_string())
+                )),
+                "{readable} is read by the matcher"
+            );
+        }
+        for unreadable in ["each color", "the chosen type", "wordy"] {
+            assert!(
+                keyword_is_inert_protection_grant(&Keyword::Protection(
+                    ProtectionTarget::CardType(unreadable.to_string())
+                )),
+                "{unreadable} is not read by the matcher"
+            );
+        }
     }
 }
 

@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject } from "../../../adapter/types.ts";
+import type { GameAction, GameObject } from "../../../adapter/types.ts";
+import { dispatchAction } from "../../../game/dispatch.ts";
 import { useCardBackImage, useCardImage } from "../../../hooks/useCardImage.ts";
 import { useCardHover } from "../../../hooks/useCardHover.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
@@ -13,6 +15,10 @@ import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
 import { OpponentHand } from "../OpponentHand.tsx";
 
+vi.mock("../../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(),
+  dispatchInteraction: vi.fn(),
+}));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "installed-back.png", isLoading: false })),
   useCardImage: vi.fn(),
@@ -283,5 +289,149 @@ describe("visual-pack owned hand surfaces", () => {
     expect(screen.queryByRole("img", { name: "Mobile Hand Card" })).not.toBeInTheDocument();
     expect(useUiStore.getState().mobileHandOpen).toBe(false);
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+});
+
+it("gates the drawer face before pickup and the companion face while admitted", () => {
+  const name = "Lurrus of the Dream-Den";
+  const oracleId = "3bc757c1-3adb-4321-8832-8e1cc9e687f7";
+  const printingId = "c2c9065c-54e5-473b-b2cd-f2826d92bc17";
+  const src = `https://cards.scryfall.io/normal/front/c/2/${printingId}.jpg?1783916788`;
+  const printing = { set_code: "mul", collector_number: "181z", resolved_finish: { foil: "standard" } } as const;
+  const hand = buildGameObject({
+    id: 31, owner: 0, controller: 0, zone: "Hand", name, printing,
+    printed_ref: { oracle_id: oracleId, face_name: name },
+  });
+  useGameStore.setState({
+    gameMode: "local", gameState: buildGameState({
+      players: buildPlayers([{ id: 0, hand: [hand.id] }, 1]), objects: buildObjectMap(hand), seat_order: [0, 1],
+    }),
+    legalActionsByObject: {}, spellCosts: {},
+  });
+  useUiStore.setState({ mobileHandOpen: true });
+  mockUseCardImage.mockImplementation((_name, options) => ({
+    src, isLoading: false, isRotated: false, isFlip: false,
+    ownerFace: options?.ownerPrinting ? {
+      oracleId, printingId, faceIndex: 0, generation: name, printing: options.ownerPrinting, source: { kind: "remote", src },
+    } : undefined,
+  }));
+  const complete = () => {
+    const node = screen.getByRole("img", { name });
+    expect(node).toHaveAttribute("src", src);
+    expect(node.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(node, {
+      decode: { value: undefined }, currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+    });
+    fireEvent.load(node);
+    expect(node.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+  };
+  const drawer = render(<MobileHandDrawer />);
+  complete();
+  drawer.unmount();
+  const companion = (projected: boolean) => (
+    <CompanionFanCard
+      companion={{ card: { card: { name, scryfall_oracle_id: oracleId }, count: 1 }, used: false, printing: projected ? printing : undefined }}
+      canActivate={false} theme={ZONE_THEME.companion} rotation={0} arcOffset={0} restingY={0} hoverY={0} marginLeft={0} zIndex={1}
+    />
+  );
+  const { rerender, container } = render(companion(true));
+  complete();
+  rerender(companion(false));
+  expect(screen.getByRole("img", { name })).toHaveAttribute("src", src);
+  expect(container.querySelector("[data-card-foil]")).toBeNull();
+});
+
+describe("mobile hand drawer activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ mobileHandOpen: false, pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes Pride of the Clouds Forecast with confirmation %s", (confirmActivations) => {
+    const flyingCount = {
+      type: "Ref", qty: {
+        type: "ObjectCount", filter: {
+          type: "Typed", type_filters: ["Creature"], controller: null,
+          properties: [{ type: "Another" }, { type: "WithKeyword", value: "Flying" }],
+        },
+      },
+    };
+    const card = buildGameObject({
+      id: 33, owner: 0, controller: 0, zone: "Hand", name: "Pride of the Clouds",
+      card_types: { core_types: ["Creature"], supertypes: [], subtypes: ["Elemental", "Cat"] },
+      mana_cost: { type: "Cost", shards: ["White", "Blue"], generic: 0 },
+      power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      color: ["White", "Blue"], base_color: ["White", "Blue"],
+      keywords: ["Flying"], base_keywords: ["Flying"],
+      abilities: [{
+        kind: "Activated",
+        effect: {
+          type: "Token", name: "Bird",
+          power: { type: "Fixed", value: 1 }, toughness: { type: "Fixed", value: 1 },
+          types: ["Creature", "Bird"], colors: ["White", "Blue"], keywords: ["Flying"],
+          tapped: false, count: { type: "Fixed", value: 1 },
+          owner: { type: "Controller" }, enters_attacking: false,
+        },
+        cost: { type: "Composite", costs: [
+          { type: "Mana", cost: { type: "Cost", shards: ["White", "Blue"], generic: 2 } },
+          { type: "Reveal", count: { type: "Fixed", value: 1 } },
+        ] },
+        description: "Forecast — {2}{W}{U}, Reveal Pride of the Clouds from your hand: Create a 1/1 white and blue Bird creature token with flying.",
+        activation_restrictions: [{ type: "DuringYourUpkeep" }, { type: "OnlyOnceEachTurn" }],
+        activation_zone: "Hand",
+      }],
+      static_definitions: [{
+        mode: "Continuous", affected: { type: "SelfRef" },
+        modifications: [
+          { type: "AddDynamicPower", value: flyingCount },
+          { type: "AddDynamicToughness", value: flyingCount },
+        ],
+        description: "Pride of the Clouds gets +1/+1 for each other creature on the battlefield with flying.",
+      }],
+    });
+    const action: GameAction = {
+      type: "ActivateAbility", data: { source_id: card.id, ability_index: 0 },
+    };
+    const gameState = buildGameState({
+      players: buildPlayers([{
+        id: 0, hand: [card.id],
+        mana_pool: { mana: [
+          { color: "White", source_id: 1, pip_id: 1, snow: false, restrictions: [] },
+          { color: "Blue", source_id: 2, pip_id: 2, snow: false, restrictions: [] },
+          { color: "Colorless", source_id: 3, pip_id: 3, snow: false, restrictions: [] },
+          { color: "Colorless", source_id: 4, pip_id: 4, snow: false, restrictions: [] },
+        ] },
+      }, 1]),
+      objects: buildObjectMap(card), seat_order: [0, 1],
+      phase: "Upkeep", active_player: 0, priority_player: 0,
+      waiting_for: { type: "Priority", data: { player: 0 } },
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [action], legalActionsByObject: { [card.id]: [action] }, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    usePreferencesStore.setState({ confirmActivations });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+
+    const { container } = render(<MobileHandDrawer />);
+    fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: card.id, actions: [action] });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
   });
 });

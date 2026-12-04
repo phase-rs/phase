@@ -1244,6 +1244,8 @@ pub enum ProposedEvent {
     Attach {
         attachment_id: ObjectId,
         target_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<crate::types::identifiers::AttachOperationId>,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },

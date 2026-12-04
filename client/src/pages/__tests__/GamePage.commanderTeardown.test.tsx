@@ -112,28 +112,35 @@ vi.mock("../../game/dispatch.ts", () => ({
   currentSnapshot: new Map(),
 }));
 
-vi.mock("../../stores/gameStore", async () => ({
+vi.mock("../../stores/gameStore", async () => {
+  const snapshot = (): Record<string, unknown> => ({
+    gameState: storeOverrides.gameState,
+    gameMode: null,
+    waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
+    gameId: "pod-game-1",
+    legalActions: [],
+    endContinuousEffectOffers: [],
+    autoPassRecommended: false,
+    spellCosts: {},
+    legalActionsByObject: {},
+    activationBlockReasons: {},
+    events: [],
+    eventHistory: [],
+    logHistory: [],
+    adapter: null,
+    lobbyProgress: null,
+  });
+  return {
   useGameStore: Object.assign(
-    vi.fn((selector: (s: Record<string, unknown>) => unknown) =>
-      selector({
-        gameState: storeOverrides.gameState,
-        gameMode: null,
-        waitingFor: storeOverrides.waitingFor,
-        gameId: "pod-game-1",
-        legalActions: [],
-        endContinuousEffectOffers: [],
-        autoPassRecommended: false,
-        spellCosts: {},
-        legalActionsByObject: {},
-        activationBlockReasons: {},
-        events: [],
-        eventHistory: [],
-        logHistory: [],
-        adapter: null,
-        lobbyProgress: null,
-      }),
-    ),
-    { setState: mockSetGameState },
+    vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
+    {
+      getState: snapshot,
+      setState: mockSetGameState,
+      // Snapshot-only fixture: no store publications, but subscriptions can be released.
+      subscribe: vi.fn(() => vi.fn()),
+    },
   ),
   clearGame: vi.fn(),
   hasRemoteHumans: (
@@ -150,7 +157,8 @@ vi.mock("../../stores/gameStore", async () => ({
   clearActiveGame: vi.fn(),
   loadGame: vi.fn(() => Promise.resolve(null)),
   loadCheckpoints: vi.fn(() => Promise.resolve([])),
-}));
+  };
+});
 
 // SYNCHRONOUS factory, as in the sibling suite: an async one reorders module
 // evaluation and the real `dispatch.ts` top-level runs before happy-dom exists.
@@ -411,6 +419,29 @@ describe("GamePage — game-over life summary", () => {
     renderGameOver();
 
     expect(await screen.findByText(/You:/)).toHaveTextContent("You: ∞ / Opponent: 20");
+  });
+
+  it("shows a Horde seat's remaining library instead of its frozen life", async () => {
+    MotionGlobalConfig.skipAnimations = true;
+    const gameState = gameStateFactory.withPlayers(
+      { id: 0, life: 24 },
+      {
+        id: 1,
+        // Frozen starting value — the summary must never show it.
+        life: 100,
+        has_no_life_total: true,
+        library: Array.from({ length: 12 }, (_, n) => n + 1),
+      },
+    ).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+    mockMultiplayerState.activePlayerId = 0;
+
+    renderGameOver();
+
+    // REVERT-FAILING: restore the prior life formatter in the result screen
+    // and this reds with "Opponent: 100".
+    expect(await screen.findByText(/You:/)).toHaveTextContent("You: 24 / Opponent: Library (12 cards)");
   });
 });
 

@@ -1337,6 +1337,9 @@ pub enum StaticMode {
     /// become suspected again": this prohibits the designation even while the
     /// permanent is NOT suspected.
     CantBecomeSuspected,
+    /// CR 506.3 + CR 508.1b/c: The affected permanent cannot be chosen
+    /// as a destination when attackers are declared.
+    CantBeAttacked,
     /// CR 508.1c: No more than `max` creatures can be declared as attackers
     /// each combat. `defender` scopes *which declarations* the cap restricts:
     /// `None` is a global per-combat cap (no more than `max` creatures can
@@ -1965,6 +1968,15 @@ pub enum StaticMode {
         /// zeros the spell's mana cost and routes this cost through
         /// `pay_additional_cost` (mirrors the `ExileWithAltAbilityCost` flow).
         alt_cost: Option<AbilityCost>,
+        /// CR 611.3d + CR 400.7b + CR 400.7h: "If you cast a <quality> spell this way,
+        /// it gains <modifications> [<duration>]" (Thundermane Dragon). Latched at
+        /// announcement and applied at finalization by the same rider loop as
+        /// `GraveyardCastPermission::enters_modifications`.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::types::ability::PendingEntersModifications::is_empty"
+        )]
+        enters_modifications: crate::types::ability::PendingEntersModifications,
     },
     /// CR 702.170a + CR 702.170f: GRANT half of plot-from-library — "The top
     /// card of your library has plot." The top card of the controller's library
@@ -2691,15 +2703,29 @@ pub enum StaticMode {
     /// Used for creatures like Ornithopter of Paradise and various Walls that can
     /// attack/block but deal 0 combat damage.
     AssignNoCombatDamage,
-    /// CR 502.3 + CR 113.6: Continuous static that grants a second untap pass
-    /// during each OTHER player's untap step. The source's controller untaps
-    /// the permanents matching `StaticDefinition.affected` — NOT the active
-    /// player's permanents. Canonical card: Seedborn Muse ("Untap all
-    /// permanents you control during each other player's untap step.").
-    /// Runtime: `turns::execute_untap` runs a second pass after the active
-    /// player's normal untap, scanning the battlefield for this variant on
-    /// permanents whose controller != active_player.
+    /// CR 502.3 + CR 113.6: Continuous static that adds the source controller's
+    /// permanents matching `StaticDefinition.affected` to the untap of each
+    /// untap step that is not that controller's own (CR 805.4a: on a shared
+    /// team turn the step belongs to every member of the active team). Canonical
+    /// card: Seedborn Muse ("Untap all permanents you control during each other
+    /// player's untap step.").
+    ///
+    /// CR 102.3: the printed "each opponent's untap step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, so a teammate's untap step is
+    /// excluded while "each other player's" keeps it.
+    /// Runtime: `turns::untap_permanents` folds these grants into the single
+    /// CR 502.3 untap together with the active player's own permanents.
     UntapsDuringEachOtherPlayersUntapStep,
+    /// CR 504.1 + CR 113.6: Continuous static that makes its controller draw a
+    /// card during each draw step that is not that controller's own.
+    /// CR 102.3: the printed "each opponent's draw step" form (Teferi, Who
+    /// Slows the Sunset's emblem) is this mode gated by
+    /// `StaticCondition::DuringOpponentsTurn`, the same scope axis as
+    /// `UntapsDuringEachOtherPlayersUntapStep`.
+    /// Runtime: `turns::execute_draw` queues each granted draw after the active
+    /// player's (team's) draws, in turn order (CR 121.2c + CR 805.6a).
+    DrawsDuringEachOtherPlayersDrawStep,
     /// CR 502.3: "Players can't untap more than `max` `filter` during their
     /// untap steps." A continuous restriction on the untap turn-based action:
     /// while any source with this static is on the battlefield, the active
@@ -2787,6 +2813,7 @@ pub enum StaticModeKind {
     CantBlock,
     CantAttackOrBlock,
     CantBecomeSuspected,
+    CantBeAttacked,
     MaxAttackersEachCombat,
     MaxBlockersEachCombat,
     CantBeTargeted,
@@ -2902,6 +2929,7 @@ pub enum StaticModeKind {
     CanBlockShadow,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
+    DrawsDuringEachOtherPlayersDrawStep,
     MaxUntapPerType,
     EntersWithAdditionalCounters,
     CountersCantBeRemoved,
@@ -2949,6 +2977,7 @@ impl StaticMode {
             StaticMode::CantBlock => StaticModeKind::CantBlock,
             StaticMode::CantAttackOrBlock => StaticModeKind::CantAttackOrBlock,
             StaticMode::CantBecomeSuspected => StaticModeKind::CantBecomeSuspected,
+            StaticMode::CantBeAttacked => StaticModeKind::CantBeAttacked,
             StaticMode::MaxAttackersEachCombat { .. } => StaticModeKind::MaxAttackersEachCombat,
             StaticMode::MaxBlockersEachCombat { .. } => StaticModeKind::MaxBlockersEachCombat,
             StaticMode::CantBeTargeted { .. } => StaticModeKind::CantBeTargeted,
@@ -3084,6 +3113,9 @@ impl StaticMode {
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
             }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                StaticModeKind::DrawsDuringEachOtherPlayersDrawStep
+            }
             StaticMode::MaxUntapPerType { .. } => StaticModeKind::MaxUntapPerType,
             StaticMode::EntersWithAdditionalCounters { .. } => {
                 StaticModeKind::EntersWithAdditionalCounters
@@ -3129,6 +3161,7 @@ impl StaticMode {
             | StaticMode::CantBlock
             | StaticMode::AttackOnlyNeighbor
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::MaxAttackersEachCombat { .. }
             | StaticMode::MaxBlockersEachCombat { .. }
             | StaticMode::CantBeTargeted { .. }
@@ -3230,6 +3263,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3517,6 +3551,7 @@ impl StaticMode {
             | StaticMode::CantAttackOrBlock
             | StaticMode::AttackOnlyNeighbor
             | StaticMode::CantBecomeSuspected
+            | StaticMode::CantBeAttacked
             | StaticMode::MaxAttackersEachCombat { .. }
             | StaticMode::MaxBlockersEachCombat { .. }
             | StaticMode::CantBeTargeted { .. }
@@ -3619,6 +3654,7 @@ impl StaticMode {
             | StaticMode::CanBlockShadow
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            | StaticMode::DrawsDuringEachOtherPlayersDrawStep
             | StaticMode::MaxUntapPerType { .. }
             | StaticMode::EntersWithAdditionalCounters { .. }
             | StaticMode::CountersCantBeRemoved { .. }
@@ -3647,6 +3683,7 @@ impl fmt::Display for StaticMode {
             StaticMode::CantAttackOrBlock => write!(f, "CantAttackOrBlock"),
             StaticMode::AttackOnlyNeighbor => write!(f, "AttackOnlyNeighbor"),
             StaticMode::CantBecomeSuspected => write!(f, "CantBecomeSuspected"),
+            StaticMode::CantBeAttacked => write!(f, "CantBeAttacked"),
             StaticMode::MaxAttackersEachCombat { max, defender } => match defender {
                 None => write!(f, "MaxAttackersEachCombat({max})"),
                 Some(AttackDefenderScope::Controller) => {
@@ -3830,6 +3867,10 @@ impl fmt::Display for StaticMode {
                 alt_cost,
                 library,
                 mana_spend_permission,
+                // CR 611.3d: the gains-rider payload rides on serde, not the
+                // Display round-trip (mirrors `GraveyardCastPermission`'s
+                // `enters_modifications`); FromStr defaults it to empty.
+                enters_modifications: _,
             } => {
                 if *library != ControllerRef::You || mana_spend_permission.is_some() {
                     let payload = serde_json::to_string(&(
@@ -4113,6 +4154,9 @@ impl fmt::Display for StaticMode {
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
             }
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep => {
+                write!(f, "DrawsDuringEachOtherPlayersDrawStep")
+            }
             // CR 502.3: Debug format, one-way (mirrors BlockRestriction). The
             // `filter` carries a TargetFilter, so no from_str reconstruction.
             StaticMode::MaxUntapPerType { filter, max } => {
@@ -4154,6 +4198,7 @@ impl FromStr for StaticMode {
             "CantAttackOrBlock" => StaticMode::CantAttackOrBlock,
             "AttackOnlyNeighbor" => StaticMode::AttackOnlyNeighbor,
             "CantBecomeSuspected" => StaticMode::CantBecomeSuspected,
+            "CantBeAttacked" => StaticMode::CantBeAttacked,
             "LinkedCollectionCounterPlayPermission" => {
                 StaticMode::LinkedCollectionCounterPlayPermission
             }
@@ -4421,6 +4466,7 @@ impl FromStr for StaticMode {
                 play_mode: CardPlayMode::Cast,
                 frequency: CastFrequency::Unlimited,
                 alt_cost: None,
+                enters_modifications: Default::default(),
             },
             s if s.starts_with("TopOfLibraryCastPermission(") => {
                 // Display form: "TopOfLibraryCastPermission(<play_mode>
@@ -4442,6 +4488,7 @@ impl FromStr for StaticMode {
                                 library,
                                 mana_spend_permission,
                                 alt_cost,
+                                enters_modifications: Default::default(),
                             }
                         },
                     ));
@@ -4464,6 +4511,7 @@ impl FromStr for StaticMode {
                     // CR 118.9: the alt_cost payload is preserved through serde,
                     // not the FromStr round-trip, so FromStr defaults to None.
                     alt_cost: None,
+                    enters_modifications: Default::default(),
                 }
             }
             // CR 702.170a grant + CR 702.170f permission markers; both nullary —
@@ -4657,6 +4705,9 @@ impl FromStr for StaticMode {
             "WinFirstCoinFlipSetEachTurn" => StaticMode::WinFirstCoinFlipSetEachTurn,
             "UntapsDuringEachOtherPlayersUntapStep" => {
                 StaticMode::UntapsDuringEachOtherPlayersUntapStep
+            }
+            "DrawsDuringEachOtherPlayersDrawStep" => {
+                StaticMode::DrawsDuringEachOtherPlayersDrawStep
             }
             // CR 701.38d: "While voting, you may vote an additional time."
             "GrantsExtraVote" => StaticMode::GrantsExtraVote,
@@ -5160,6 +5211,7 @@ mod tests {
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
             mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+            enters_modifications: Default::default(),
         };
         assert_eq!(play.to_string().parse::<StaticMode>().unwrap(), play);
     }
@@ -5382,6 +5434,14 @@ mod tests {
         assert_eq!(
             StaticMode::GrantsExtraVillainousChoice.to_string(),
             "GrantsExtraVillainousChoice"
+        );
+        assert_eq!(
+            StaticMode::from_str("DrawsDuringEachOtherPlayersDrawStep").unwrap(),
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        );
+        assert_eq!(
+            StaticMode::DrawsDuringEachOtherPlayersDrawStep.to_string(),
+            "DrawsDuringEachOtherPlayersDrawStep"
         );
     }
 

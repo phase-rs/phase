@@ -26,12 +26,13 @@ use crate::types::game_state::{
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
     PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest, PendingComponentDeliveryParent,
     PendingCounterPostAction, PendingLiminalEntryResume, PendingReplacement,
-    PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementSubtreeBoundary,
-    StagedArrangementStatus, StagedBatchDelivery, StagedBatchMember, StagedBatchMemberState,
-    StagedDestroyOperation, StagedDestroyOuterApproval, StagedLibraryArrangement,
-    StagedMemberOperation, StagedMemberOutcome, WaitingFor, ZoneChangeAnnouncement,
-    ZoneDeliveryExileTracking, ZoneMoveCompletion,
+    PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementDestructionConsult,
+    ReplacementSubtreeBoundary, StagedArrangementStatus, StagedBatchDelivery, StagedBatchMember,
+    StagedBatchMemberState, StagedDestroyOperation, StagedDestroyOuterApproval,
+    StagedLibraryArrangement, StagedMemberOperation, StagedMemberOutcome, WaitingFor,
+    ZoneChangeAnnouncement, ZoneDeliveryExileTracking, ZoneMoveCompletion,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::types::format::EntryOwnership;
@@ -1586,6 +1587,7 @@ fn move_batch_member_with_terminal(
                         attack_seat,
                         None,
                         owner,
+                        DeliveryAttachView::Unchecked,
                         events,
                     ) {
                         ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1661,6 +1663,7 @@ fn move_batch_member_with_terminal(
                     attack_seat,
                     None,
                     owner,
+                    DeliveryAttachView::Unchecked,
                     events,
                 ) {
                     ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1930,7 +1933,7 @@ impl PausedMoveOwner {
 /// Internal batch-loop result carrying the one logical zone-change owner until
 /// its true completion. A pause moves that exact owner into
 /// `PendingBatchDeliveries`, rather than reconstructing a tail-only group.
-enum BatchDeliveryResult {
+pub(crate) enum BatchDeliveryResult {
     Done(Box<LogicalZoneChangeGroup>),
     /// The exact checked boundary of the parked owner.
     NeedsChoice(crate::types::game_state::ParkedBatchOwner),
@@ -1967,10 +1970,57 @@ pub(crate) fn move_objects_simultaneously(
     reqs: Vec<ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
 ) -> SimultaneousMoveResult {
-    match deliver_simultaneous_batch(state, reqs, Vec::new(), None, &mut None, None, None, events) {
+    match move_objects_returning_group(state, reqs, events) {
         BatchDeliveryResult::Done(_) => SimultaneousMoveResult::Done,
         BatchDeliveryResult::NeedsChoice(parked) => SimultaneousMoveResult::NeedsChoice(parked),
     }
+}
+
+/// Keep the owning group on either result, for an instruction which must
+/// discharge a member obligation before it advances to its next request.
+pub(crate) fn move_objects_returning_group(
+    state: &mut GameState,
+    reqs: Vec<ZoneMoveRequest>,
+    events: &mut Vec<GameEvent>,
+) -> BatchDeliveryResult {
+    deliver_simultaneous_batch(
+        state,
+        reqs,
+        BatchAdmission::Ordinary,
+        Vec::new(),
+        None,
+        &mut None,
+        None,
+        None,
+        events,
+    )
+}
+
+/// CR 608.2f + CR 616.1: a single counter instruction consults its
+/// physical stack departures together, even when (for example) flashback
+/// sends one to exile and the others were announced for the graveyard.
+pub(crate) fn move_countered_population(
+    state: &mut GameState,
+    requests: Vec<ZoneMoveRequest>,
+    events: &mut Vec<GameEvent>,
+) -> BatchDeliveryResult {
+    deliver_simultaneous_batch(
+        state,
+        requests,
+        BatchAdmission::CounteredSpells,
+        Vec::new(),
+        None,
+        &mut None,
+        None,
+        None,
+        events,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchAdmission {
+    Ordinary,
+    CounteredSpells,
 }
 
 /// CR 603.10a + CR 616.1: As [`move_objects_simultaneously`], but runs a typed
@@ -2096,6 +2146,7 @@ fn move_arranged_batch_then(
     match deliver_simultaneous_batch(
         state,
         reqs,
+        BatchAdmission::Ordinary,
         arrangements,
         library_reorder,
         &mut completion,
@@ -2122,6 +2173,7 @@ fn move_arranged_batch_then(
 fn deliver_simultaneous_batch(
     state: &mut GameState,
     mut reqs: Vec<ZoneMoveRequest>,
+    admission: BatchAdmission,
     arrangements: Vec<StagedLibraryArrangement>,
     library_reorder: Option<crate::types::game_state::LibraryReorderOperation>,
     completion: &mut Option<BatchCompletion>,
@@ -2143,7 +2195,8 @@ fn deliver_simultaneous_batch(
         .map_or(arrangements.as_slice(), |link| {
             link.inherited_arrangements.as_slice()
         });
-    let staged_entry = if staged_batch_admission(state, &reqs)
+    let staged_entry = if (admission == BatchAdmission::CounteredSpells
+        || staged_batch_admission(state, &reqs))
         && (!delegated || component_family)
         && (!component_family
             || component_arrangement_admission(
@@ -2172,6 +2225,11 @@ fn deliver_simultaneous_batch(
             lead_with_merge_survivor(&mut reqs, departure.object_id);
         }
         let mut staged = new_staged_batch(state, &reqs, arrangements);
+        if admission == BatchAdmission::CounteredSpells {
+            for member in &mut staged.members {
+                member.expected_origin = Some(Zone::Stack);
+            }
+        }
         if let Some(departure) = merged_departure {
             for member in &mut staged.members {
                 member.merged_departure = Some(departure);
@@ -2876,12 +2934,23 @@ fn component_arrangement_admission(
     })
 }
 
+fn is_state_based_death_batch(owner: &PendingBatchDeliveries) -> bool {
+    matches!(
+        owner.completion.as_ref(),
+        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. })
+    )
+}
+
 fn staged_segment_collector(
     owner: &PendingBatchDeliveries,
 ) -> crate::game::triggers::EntryOccurrenceCollector {
     match owner.completion.as_ref() {
-        Some(BatchCompletion::DestroyPopulationSettled { .. }) => {
-            crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects
+        Some(
+            BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) => crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
+        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
+            crate::game::triggers::EntryOccurrenceCollector::RetainOnly
         }
         _ => crate::game::triggers::EntryOccurrenceCollector::Owner,
     }
@@ -2907,6 +2976,8 @@ fn new_staged_batch(
         arrangements,
         arrangement_cursor: 0,
         population_devour_snapshot: None,
+        replacement_destructions: Vec::new(),
+        destruction_member_index: None,
     }
 }
 
@@ -2923,6 +2994,7 @@ fn new_staged_member(state: &GameState, index: usize, req: &ZoneMoveRequest) -> 
         pending_outcome: None,
         terminal: None,
         operation: StagedMemberOperation::ZoneMove,
+        approved_outer: None,
         approved_post_replacement: None,
         held_decision: None,
         blocked: false,
@@ -2990,8 +3062,16 @@ fn sync_staged_requests(owner: &mut PendingBatchDeliveries) {
         && owner
             .requests
             .iter()
-            .zip(remaining.iter())
-            .all(|(request, object_id)| request.object_id == *object_id);
+            .zip(
+                owner
+                    .staged
+                    .as_ref()
+                    .expect("staged")
+                    .members
+                    .iter()
+                    .filter(|member| member.state == StagedBatchMemberState::Unconsulted),
+            )
+            .all(|(request, member)| request == &member.request);
     if exact {
         owner.remaining = remaining;
         return;
@@ -3098,6 +3178,165 @@ fn park_staged_run_events(
     owner.deferred_events.extend(events.drain(run_start..));
 }
 
+/// CR 702.89a + CR 400.6: a replacement contributes approval work to its
+/// lexical owner. Without such an owner, the scalar compatibility path remains.
+pub(crate) fn defer_replacement_destruction(
+    state: &mut GameState,
+    host: ObjectId,
+    proposed: ProposedEvent,
+) -> Option<ProposedEvent> {
+    let Some(output) = state.replacement_destructions.as_mut() else {
+        return Some(proposed);
+    };
+    let host = ObjectIncarnationRef::from_object(&state.objects[&host]);
+    let child = proposed.affected_object_id().expect("destruction subject");
+    let child = ObjectIncarnationRef::from_object(&state.objects[&child]);
+    output
+        .pending
+        .push((host, PendingZoneChangeDelivery::new(child, proposed)));
+    None
+}
+
+fn reconcile_replacement_destruction_population(staged: &mut StagedBatchDelivery) {
+    replacement::count_replacement_work(|work| {
+        work.reconciliation_entries += 1;
+        work.destruction_index_builds += 1;
+    });
+    staged.destruction_member_index = Some(
+        staged
+            .members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                replacement::count_replacement_work(|work| work.reconciliation_member_visits += 1);
+                (member.identity, index)
+            })
+            .collect(),
+    );
+}
+
+fn destruction_member_index(
+    staged: &mut StagedBatchDelivery,
+    identity: ObjectIncarnationRef,
+) -> Option<usize> {
+    if staged.destruction_member_index.is_none() {
+        reconcile_replacement_destruction_population(staged);
+    }
+    replacement::count_replacement_work(|work| work.destruction_index_lookups += 1);
+    staged
+        .destruction_member_index
+        .as_ref()
+        .expect("built")
+        .get(&identity)
+        .copied()
+}
+
+/// CR 400.6 + CR 702.89a: coalesce competing destructions, never deliver
+/// during approval or replace an outcome already decided for this incarnation.
+/// Returns whether admission withdrew an outstanding decision.
+fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDeliveries) -> bool {
+    replacement::count_replacement_work(|work| work.armor_admission_entries += 1);
+    let staged = owner
+        .staged
+        .as_mut()
+        .expect("replacement has a staged owner");
+    assert_eq!(staged.stage, BatchDeliveryStage::Approving);
+    let mut withdrew_held_decision = false;
+    for (host, child) in std::mem::take(&mut staged.replacement_destructions) {
+        let Some(host_index) = destruction_member_index(staged, host) else {
+            continue;
+        };
+        if staged.members[host_index].state == StagedBatchMemberState::Abandoned {
+            continue;
+        }
+        let ProposedEvent::Destroy {
+            object_id,
+            source,
+            cant_regenerate,
+            applied,
+        } = child.expected_event
+        else {
+            unreachable!("armor admits an exact destruction");
+        };
+        if !state.objects.get(&object_id).is_some_and(|object| {
+            object.zone == Zone::Battlefield
+                && ObjectIncarnationRef::from_object(object) == child.member
+        }) {
+            continue;
+        }
+        if let Some(index) = destruction_member_index(staged, child.member) {
+            let member = &mut staged.members[index];
+            match member.state {
+                StagedBatchMemberState::Unconsulted | StagedBatchMemberState::OuterConsulting => {
+                    if !matches!(member.operation, StagedMemberOperation::Destroy(_))
+                        || staged.asking == Some(member.identity)
+                        || member.approved_outer.is_some()
+                    {
+                        continue;
+                    }
+                    member.request.replacement_applied.extend(applied);
+                    withdrew_held_decision |= member.held_decision.take().is_some();
+                    member.blocked = false;
+                    member.pending_outcome = None;
+                    member.approved_post_replacement = None;
+                    member.state = StagedBatchMemberState::Unconsulted;
+                    invalidate_staged_member_approval(member);
+                    staged.cursor = staged.cursor.min(index);
+                }
+                StagedBatchMemberState::InnerConsulting
+                | StagedBatchMemberState::Approved
+                | StagedBatchMemberState::PreventedWithChild
+                | StagedBatchMemberState::Terminal
+                | StagedBatchMemberState::Abandoned => {}
+            }
+        } else {
+            let mut request = match source {
+                Some(source) => ZoneMoveRequest::effect(object_id, Zone::Graveyard, source),
+                None => ZoneMoveRequest::state_based_action(object_id, Zone::Graveyard),
+            };
+            request.replacement_applied = applied;
+            let index = staged.members.len();
+            let mut member = new_staged_member(state, index, &request);
+            member.expected_origin = Some(Zone::Battlefield);
+            member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
+                source,
+                cant_regenerate,
+                outer: StagedDestroyOuterApproval::Unapproved,
+            });
+            staged.members.push(member);
+            staged
+                .destruction_member_index
+                .as_mut()
+                .expect("built")
+                .insert(child.member, index);
+            owner.attempted.push(object_id);
+        }
+    }
+    withdrew_held_decision
+}
+
+/// CR 400.6: detached consultation hands child work back to the same owner.
+fn consult_staged_replacements(
+    state: &mut GameState,
+    owner: &mut PendingBatchDeliveries,
+    events: &mut Vec<GameEvent>,
+    consult: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
+) -> ReplacementResult {
+    let outer = state
+        .replacement_destructions
+        .replace(ReplacementDestructionConsult::default());
+    let result = consult(state, events);
+    let output =
+        std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
+    owner
+        .staged
+        .as_mut()
+        .expect("staged")
+        .replacement_destructions
+        .extend(output.pending);
+    result
+}
+
 /// Drive the staged lifecycle from its current stage to the next stop. The
 /// owner is detached from the resolution stack for this call: delivering while
 /// the batch frame were installed would let a delivery child bury it, so the
@@ -3149,6 +3388,13 @@ fn run_staged_batch(
             BatchDeliveryStage::Delivering => {
                 let approval_end = events.len();
                 let stop = deliver_staged_members(state, owner, events);
+                if owner
+                    .staged
+                    .as_ref()
+                    .is_some_and(|staged| staged.stage == BatchDeliveryStage::Approving)
+                {
+                    continue;
+                }
                 if stop != StagedStop::Delivered {
                     park_staged_run_events(state, owner, events, run_start, approval_end);
                 }
@@ -3223,6 +3469,14 @@ fn drive_staged_approval(
     events: &mut Vec<GameEvent>,
     run: &mut StagedApprovalRun,
 ) -> StagedConsult {
+    if owner
+        .staged
+        .as_ref()
+        .is_some_and(|staged| !staged.replacement_destructions.is_empty())
+        && admit_replacement_destructions(state, owner)
+    {
+        run.blocking_settled = false;
+    }
     // The asking member continues only its own consultation: an answered
     // outer Destroy runs its inner move next.
     if let Some(index) = staged_asking_index(owner) {
@@ -3244,6 +3498,13 @@ fn drive_staged_approval(
             // no approval to carry into delivery.
             owner.paused_current = None;
             release_staged_asking(owner, index);
+            if let Some(member) = owner
+                .staged
+                .as_mut()
+                .and_then(|staged| staged.members.get_mut(index))
+            {
+                invalidate_staged_member_approval(member);
+            }
             set_staged_member_state(owner, index, StagedBatchMemberState::Unconsulted);
             return StagedConsult::Continue;
         }
@@ -3430,7 +3691,7 @@ fn hold_parked_decision(
         boundary: if live_child { None } else { own_boundary },
         drain,
     };
-    withdraw_superseded_hold(owner, index, &decision);
+    withdraw_superseded_hold(state, owner, index, &decision);
     let member = &mut owner.staged.as_mut().expect("staged").members[index];
     member.held_decision = Some(Box::new(decision));
     state.pending_replacement = None;
@@ -3458,6 +3719,7 @@ fn decision_subject(pending: &PendingReplacement) -> Option<ObjectId> {
 /// object (a live child: Umbra armor destroying its Aura, CR 702.89a) replaces
 /// that member's own held decision: the member waits for it instead.
 fn withdraw_superseded_hold(
+    state: &GameState,
     owner: &mut PendingBatchDeliveries,
     index: usize,
     decision: &HeldReplacementDecision,
@@ -3465,26 +3727,29 @@ fn withdraw_superseded_hold(
     let Some(staged) = owner.staged.as_mut() else {
         return;
     };
-    let subject = decision_subject(&decision.pending);
-    for (other, member) in staged.members.iter_mut().enumerate() {
-        if other == index
-            || member.held_decision.is_none()
-            || subject != Some(member.identity.object_id)
-        {
-            continue;
-        }
-        member.held_decision = None;
-        member.state = StagedBatchMemberState::Unconsulted;
-        member.pending_outcome = None;
-        member.approved_post_replacement = None;
-        member.blocked = true;
-        if let StagedMemberOperation::Destroy(operation) = member.operation {
-            member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                outer: StagedDestroyOuterApproval::Unapproved,
-                ..operation
-            });
-        }
+    let Some(subject) = decision_subject(&decision.pending) else {
+        return;
+    };
+    if staged.members[index].identity.object_id == subject {
+        return;
     }
+    let Some(object) = state.objects.get(&subject) else {
+        return;
+    };
+    let identity = ObjectIncarnationRef::from_object(object);
+    let Some(other) = destruction_member_index(staged, identity) else {
+        return;
+    };
+    let member = &mut staged.members[other];
+    if member.identity != identity || member.held_decision.is_none() {
+        return;
+    }
+    member.held_decision = None;
+    member.state = StagedBatchMemberState::Unconsulted;
+    member.pending_outcome = None;
+    member.approved_post_replacement = None;
+    member.blocked = true;
+    invalidate_staged_member_approval(member);
 }
 
 /// CR 616.1: recompute which unconsulted members wait on an outstanding
@@ -3718,12 +3983,20 @@ fn reconsult_held_decision(
     let boundary_event = decision.pending.delivery_boundary_event().clone();
     let point = state.resolution_stack.consult_drain_point();
     let (_, prompt) = restore_held_decision(state, owner, index);
-    let result = match prompt {
+    let child_destroy_provenance = state
+        .pending_replacement
+        .as_ref()
+        .and_then(|pending| pending.destroy_provenance);
+    let result = consult_staged_replacements(state, owner, events, |state, events| match prompt {
         HeldDecisionPrompt::Replacement => {
+            replacement::count_replacement_work(|work| work.staged_held_reconsults += 1);
             replacement::reconsult_pending_replacement(state, events)
         }
-        HeldDecisionPrompt::Raised(_) => replacement::reraise_pending_entry_prompt(state, events),
-    };
+        HeldDecisionPrompt::Raised(_) => {
+            replacement::count_replacement_work(|work| work.staged_held_reconsults += 1);
+            replacement::reraise_pending_entry_prompt(state, events)
+        }
+    });
     if live_child {
         // CR 702.89a: the replacement that ordered the child was applied when
         // it was chosen, so the host is not consulted again. A child with no
@@ -3731,14 +4004,44 @@ fn reconsult_held_decision(
         // itself uses when nothing parks.
         match result {
             ReplacementResult::NeedsChoice(player) => {
+                if let (Some(provenance), Some(pending)) =
+                    (child_destroy_provenance, state.pending_replacement.as_mut())
+                {
+                    if pending.proposed.affected_object_id() == Some(provenance.object_id) {
+                        pending.destroy_provenance = Some(provenance);
+                    }
+                }
                 state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
             }
             ReplacementResult::Execute(event) => {
-                crate::game::effects::destroy::apply_destroy_after_replacement(
+                let completed = crate::game::effects::destroy::apply_destroy_after_replacement(
                     state, event, events,
                 );
+                if let Some(provenance) = child_destroy_provenance {
+                    // CR 701.8a: the nested move's terminal owes exactly one report.
+                    if completed {
+                        events.push(GameEvent::CreatureDestroyed {
+                            object_id: provenance.object_id,
+                            source_id: provenance.source_id,
+                        });
+                    } else if let Some(pending) = state.pending_replacement.as_mut() {
+                        pending.destroy_provenance = Some(provenance);
+                    } else {
+                        events.push(GameEvent::CreatureDestroyed {
+                            object_id: provenance.object_id,
+                            source_id: provenance.source_id,
+                        });
+                    }
+                }
             }
-            ReplacementResult::Prevented => {}
+            ReplacementResult::Prevented => {
+                if let Some(provenance) = child_destroy_provenance {
+                    events.push(GameEvent::CreatureDestroyed {
+                        object_id: provenance.object_id,
+                        source_id: provenance.source_id,
+                    });
+                }
+            }
         }
         if staged_decision_is_published(state) {
             if hold_parked_decision(state, owner, index, point, ParkedDecisionKind::LiveChild) {
@@ -4304,6 +4607,7 @@ fn mark_staged_member_preempted(owner: &mut PendingBatchDeliveries, index: usize
     member.pending_outcome = None;
     member.terminal = None;
     member.approved_post_replacement = None;
+    invalidate_staged_member_approval(member);
 }
 
 /// CR 616.1: consult one member through the replacement pipeline. Approval
@@ -4434,7 +4738,9 @@ fn consult_staged_member(
     let cursor = member.announcement_index as usize;
     set_staged_member_state(owner, cursor, StagedBatchMemberState::InnerConsulting);
     let drain_point = state.resolution_stack.consult_drain_point();
-    match replacement::replace_event(state, prepared.proposed.clone(), events) {
+    replacement::count_replacement_work(|work| work.staged_zone_move_consults += 1);
+    let result = replacement::replace_event(state, prepared.proposed.clone(), events);
+    match result {
         ReplacementResult::Execute(event) => {
             retain_member_drain(state, owner, cursor, drain_point);
             record_staged_member_approval(owner, cursor, event);
@@ -4483,13 +4789,22 @@ fn consult_staged_member(
     }
 }
 
-/// CR 701.8a: retain outer approval on the authoritative staged Destroy payload.
-fn approve_staged_destroy_outer(owner: &mut PendingBatchDeliveries, cursor: usize) {
+/// CR 701.8a + CR 614.5: retain the exact outer event and its applied set.
+fn approve_staged_destroy_outer(
+    owner: &mut PendingBatchDeliveries,
+    cursor: usize,
+    approved: ProposedEvent,
+) {
     let member = owner
         .staged
         .as_mut()
         .and_then(|staged| staged.members.get_mut(cursor))
         .expect("outer approval retains its staged member");
+    record_staged_destroy_outer_approval(member, approved);
+}
+
+/// CR 701.8a + CR 614.5: single writer shared by consult and approved admission.
+fn record_staged_destroy_outer_approval(member: &mut StagedBatchMember, approved: ProposedEvent) {
     let StagedMemberOperation::Destroy(operation) = member.operation else {
         panic!("only a Destroy member can approve its outer event");
     };
@@ -4497,6 +4812,18 @@ fn approve_staged_destroy_outer(owner: &mut PendingBatchDeliveries, cursor: usiz
         outer: StagedDestroyOuterApproval::Approved,
         ..operation
     });
+    member.approved_outer = Some(approved);
+}
+
+/// CR 701.8a + CR 614.5: withdraw outer approval without losing inherited Ready work.
+fn invalidate_staged_member_approval(member: &mut StagedBatchMember) {
+    member.approved_outer = None;
+    if let StagedMemberOperation::Destroy(operation) = member.operation {
+        member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
+            outer: StagedDestroyOuterApproval::Unapproved,
+            ..operation
+        });
+    }
 }
 
 /// CR 701.8a + CR 616.1: stage one Destroy member's outer event. The four
@@ -4524,17 +4851,21 @@ fn consult_staged_destroy_outer(
     }
     let proposed = ProposedEvent::Destroy {
         object_id,
-        source: Some(operation.source),
+        source: operation.source,
         cant_regenerate: operation.cant_regenerate,
-        applied: HashSet::new(),
+        applied: member.request.replacement_applied.clone(),
     };
     set_staged_member_state(owner, cursor, StagedBatchMemberState::OuterConsulting);
     let drain_point = state.resolution_stack.consult_drain_point();
-    match replacement::replace_event(state, proposed.clone(), events) {
+    let result = consult_staged_replacements(state, owner, events, |state, events| {
+        replacement::count_replacement_work(|work| work.staged_outer_consults += 1);
+        replacement::replace_event(state, proposed.clone(), events)
+    });
+    match result {
         ReplacementResult::Execute(event) => {
             if matches!(event, ProposedEvent::Destroy { .. }) {
                 retain_member_drain(state, owner, cursor, drain_point);
-                approve_staged_destroy_outer(owner, cursor);
+                approve_staged_destroy_outer(owner, cursor, event);
                 set_staged_member_state(owner, cursor, StagedBatchMemberState::InnerConsulting);
                 let member = owner
                     .staged
@@ -4612,15 +4943,23 @@ fn consult_staged_destroy_inner(
         mark_staged_member_terminal(state, owner, cursor, ZoneMoveCompletion::Remained, events);
         return StagedConsult::Continue;
     }
-    let proposed = ProposedEvent::zone_change(
+    let mut proposed = ProposedEvent::zone_change(
         object_id,
         Zone::Battlefield,
         Zone::Graveyard,
-        Some(operation.source),
+        operation.source,
     );
+    // CR 614.5: inherit replacement opportunities already spent on the outer event.
+    if let Some(ProposedEvent::Destroy { applied, .. }) = member.approved_outer.as_ref() {
+        proposed.applied_set_mut().extend(applied.iter().copied());
+    }
     set_staged_member_state(owner, cursor, StagedBatchMemberState::InnerConsulting);
     let drain_point = state.resolution_stack.consult_drain_point();
-    match replacement::replace_event(state, proposed.clone(), events) {
+    let result = consult_staged_replacements(state, owner, events, |state, events| {
+        replacement::count_replacement_work(|work| work.staged_inner_consults += 1);
+        replacement::replace_event(state, proposed.clone(), events)
+    });
+    match result {
         ReplacementResult::Execute(event) => {
             retain_member_drain(state, owner, cursor, drain_point);
             record_staged_member_approval(owner, cursor, event);
@@ -4733,19 +5072,31 @@ fn mark_staged_member_terminal(
     };
     let mut destroyed = None;
     let mut change_zone_bookkeeping = None;
+    let mut scrub_remained_damage = None;
+    let state_based_death = is_state_based_death_batch(owner);
     release_staged_asking(owner, index);
     if let Some(staged) = owner.staged.as_mut() {
         if let Some(member) = staged.members.get_mut(index) {
-            if let StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source,
-                outer: StagedDestroyOuterApproval::Approved,
-                ..
-            }) = member.operation
-            {
-                destroyed = Some((member.identity.object_id, source));
+            if let Some(destruction) = member.completed_destruction() {
+                destroyed = Some(destruction);
             } else if matches!(member.operation, StagedMemberOperation::ZoneMove) {
                 change_zone_bookkeeping =
                     Some((member.identity.object_id, member.approved_event.clone()));
+            }
+            // CR 704.3: only SBA fixpoint delivery scrubs a synthetic
+            // battlefield-to-battlefield redirect's unchanged lethal damage.
+            if state_based_death
+                && terminal == ZoneMoveCompletion::Remained
+                && matches!(
+                    member.approved_event.as_ref(),
+                    Some(ProposedEvent::ZoneChange {
+                        from: Zone::Battlefield,
+                        to: Zone::Battlefield,
+                        ..
+                    })
+                )
+            {
+                scrub_remained_damage = Some(member.identity.object_id);
             }
             member.state = StagedBatchMemberState::Terminal;
             member.approved_post_replacement = None;
@@ -4755,12 +5106,22 @@ fn mark_staged_member_terminal(
         staged.cursor = staged.cursor.max(index + 1);
     }
     owner.paused_current = None;
+    if let Some(object_id) = scrub_remained_damage {
+        if let Some(object) = state
+            .objects
+            .get_mut(&object_id)
+            .filter(|object| object.zone == Zone::Battlefield)
+        {
+            object.damage_marked = 0;
+            object.dealt_deathtouch_damage = false;
+        }
+    }
     if let Some((object_id, source_id)) = destroyed {
         // CR 701.8a: the singleton emits `CreatureDestroyed` for both an inner
         // `Moved` and an inner `Prevented`; the outer approval is the witness.
         events.push(GameEvent::CreatureDestroyed {
             object_id,
-            source_id: Some(source_id),
+            source_id,
         });
     }
     if let Some((object_id, approved_event)) = change_zone_bookkeeping {
@@ -4854,6 +5215,7 @@ fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDe
     }
 
     let mut components = Vec::new();
+    staged.destruction_member_index = None;
     staged.members.retain_mut(|member| {
         let Some(ProposedEvent::ZoneChange {
             from: Zone::Battlefield,
@@ -5251,6 +5613,13 @@ fn deliver_staged_members(
                 continue;
             }
             StagedBatchMemberState::Approved => {}
+            StagedBatchMemberState::Unconsulted if is_state_based_death_batch(owner) => {
+                // CR 704.3: recover legacy per-member SBA saves without
+                // delivering an unconsulted suffix.
+                owner.staged.as_mut().expect("SBA owner is staged").stage =
+                    BatchDeliveryStage::Approving;
+                return StagedStop::Delivered;
+            }
             _ => return StagedStop::Paused,
         }
         let live_identity = state
@@ -5600,10 +5969,11 @@ pub(crate) fn deliver_staged_destroy_batch(
     reqs: Vec<ZoneMoveRequest>,
     logical_zone_change_group: LogicalZoneChangeGroup,
     ability: &crate::types::ability::ResolvedAbility,
-    source: ObjectId,
+    source: Option<ObjectId>,
     cant_regenerate: bool,
     events: &mut Vec<GameEvent>,
 ) -> StagedFamilyOutcome {
+    replacement::count_replacement_work(|work| work.destroy_stagings += 1);
     let event_start = events.len();
     let mut staged = new_staged_batch(state, &reqs, Vec::new());
     for member in &mut staged.members {
@@ -5644,6 +6014,122 @@ pub(crate) fn deliver_staged_destroy_batch(
             settle_batch_owner(state, owner, deferred_events, &mut scoped_events);
             events.truncate(event_start);
             events.extend(scoped_events);
+            StagedFamilyOutcome::Settled
+        }
+    }
+}
+
+/// CR 701.8a + CR 616.1: a report-only owner for riders and legacy outer resumes.
+pub(crate) fn admit_staged_single_destroy_events_only(
+    state: &mut GameState,
+    object_id: ObjectId,
+    source: Option<ObjectId>,
+    cant_regenerate: bool,
+    already_approved: Option<ProposedEvent>,
+    events: &mut Vec<GameEvent>,
+) -> StagedFamilyOutcome {
+    replacement::count_replacement_work(|work| work.destroy_stagings += 1);
+    let event_start = events.len();
+    let requests = vec![ZoneMoveRequest::state_based_action(
+        object_id,
+        Zone::Graveyard,
+    )];
+    let group = crate::game::triggers::allocate_logical_zone_change_group(
+        state,
+        &ZoneChangeAnnouncement::all(&[object_id], Zone::Graveyard),
+    );
+    let mut staged = new_staged_batch(state, &requests, Vec::new());
+    let identity = staged.members[0].identity;
+    let approved_admission = already_approved.is_some();
+    let member = &mut staged.members[0];
+    member.expected_origin = Some(Zone::Battlefield);
+    member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
+        source,
+        cant_regenerate,
+        outer: StagedDestroyOuterApproval::Unapproved,
+    });
+    if let Some(approved) = already_approved {
+        record_staged_destroy_outer_approval(member, approved);
+        member.state = StagedBatchMemberState::InnerConsulting;
+    }
+    if approved_admission {
+        staged.cursor = 1;
+        staged.asking = Some(identity);
+    }
+    let mut owner = new_staged_owner(state, &requests, group, staged, None);
+    owner.completion = Some(BatchCompletion::DestroyEventsOnlySettled);
+    let boundary = state.resolution_stack.capture_child_boundary();
+    match run_staged_batch(state, &mut owner, events, event_start) {
+        StagedStop::Paused | StagedStop::Arranging => {
+            state.repark_batch_owner_below_children(owner, boundary);
+            StagedFamilyOutcome::Paused
+        }
+        StagedStop::Delivered => {
+            record_staged_terminals_for_settlement(&mut owner, &events[event_start..]);
+            let deferred_events = owner.deferred_events.clone();
+            let mut scoped_events = events[event_start..].to_vec();
+            settle_batch_owner(state, owner, deferred_events, &mut scoped_events);
+            events.truncate(event_start);
+            events.extend(scoped_events);
+            StagedFamilyOutcome::Settled
+        }
+    }
+}
+
+/// CR 704.3 + CR 704.5f-h: one mixed check; zero toughness moves, lethal
+/// damage destroys without a source. No effect result is published.
+pub(crate) fn admit_staged_state_based_deaths(
+    state: &mut GameState,
+    deaths: &[crate::game::sba::CreatureDeathSba],
+    logical_zone_change_group: LogicalZoneChangeGroup,
+    events: &mut Vec<GameEvent>,
+) -> StagedFamilyOutcome {
+    debug_assert!(!deaths.is_empty(), "an empty SBA check allocates no owner");
+    replacement::count_replacement_work(|work| work.destroy_stagings += 1);
+    let event_start = events.len();
+    let requests: Vec<_> = deaths
+        .iter()
+        .map(|death| ZoneMoveRequest::state_based_action(death.object_id(), Zone::Graveyard))
+        .collect();
+    let mut staged = new_staged_batch(state, &requests, Vec::new());
+    for (member, death) in staged.members.iter_mut().zip(deaths) {
+        member.expected_origin = Some(Zone::Battlefield);
+        member.operation = match death {
+            crate::game::sba::CreatureDeathSba::Destroy(_) => {
+                StagedMemberOperation::Destroy(StagedDestroyOperation {
+                    source: None,
+                    cant_regenerate: false,
+                    outer: StagedDestroyOuterApproval::Unapproved,
+                })
+            }
+            crate::game::sba::CreatureDeathSba::ZeroToughness(_) => StagedMemberOperation::ZoneMove,
+        };
+    }
+    let mut owner = new_staged_owner(state, &requests, logical_zone_change_group, staged, None);
+    owner.completion = Some(BatchCompletion::StateBasedDestroyPopulationSettled {
+        settled_deaths: None,
+    });
+    // CR 704.3: an old combat-assignment prompt is not a replacement child.
+    let previous_waiting = std::mem::replace(
+        &mut state.waiting_for,
+        WaitingFor::Priority {
+            player: state.active_player,
+        },
+    );
+    let boundary = state.resolution_stack.capture_child_boundary();
+    match run_staged_batch(state, &mut owner, events, event_start) {
+        StagedStop::Paused | StagedStop::Arranging => {
+            state.repark_batch_owner_below_children(owner, boundary);
+            StagedFamilyOutcome::Paused
+        }
+        StagedStop::Delivered => {
+            record_staged_terminals_for_settlement(&mut owner, &events[event_start..]);
+            let deferred_events = owner.deferred_events.clone();
+            let mut scoped_events = events[event_start..].to_vec();
+            settle_batch_owner(state, owner, deferred_events, &mut scoped_events);
+            events.truncate(event_start);
+            events.extend(scoped_events);
+            state.waiting_for = previous_waiting;
             StagedFamilyOutcome::Settled
         }
     }
@@ -5742,6 +6228,7 @@ pub(crate) fn deliver_staged_change_zone_batch(
                 &events[event_start..],
                 crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
                 crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                crate::game::triggers::DelayedDepartureHandoff::PinnedOnly,
             );
             StagedChangeZoneOutcome::Settled { group, members }
         }
@@ -6038,13 +6525,13 @@ fn finalize_staged_pending_outcome_on(
     match (member.state, outcome) {
         (
             StagedBatchMemberState::OuterConsulting,
-            StagedMemberOutcome::Approved(ProposedEvent::Destroy { .. }),
+            StagedMemberOutcome::Approved(approved @ ProposedEvent::Destroy { .. }),
         ) => {
             // CR 701.8a: outer approval, not delivery. The member stays the
             // asking one and the driver runs its second, inner consult.
             member.state = StagedBatchMemberState::InnerConsulting;
             member.pending_outcome = None;
-            approve_staged_destroy_outer(owner, cursor);
+            approve_staged_destroy_outer(owner, cursor, approved);
             owner.paused_current = None;
             true
         }
@@ -6067,14 +6554,7 @@ fn finalize_staged_pending_outcome_on(
             | StagedBatchMemberState::PreventedWithChild,
             StagedMemberOutcome::Prevented,
         ) => {
-            let destroyed = match member.operation {
-                StagedMemberOperation::Destroy(StagedDestroyOperation {
-                    source,
-                    outer: StagedDestroyOuterApproval::Approved,
-                    ..
-                }) => Some((member.identity.object_id, source)),
-                _ => None,
-            };
+            let destroyed = member.completed_destruction();
             member.approved_post_replacement = None;
             member.terminal = Some(ZoneMoveCompletion::Prevented);
             member.state = StagedBatchMemberState::Terminal;
@@ -6086,7 +6566,7 @@ fn finalize_staged_pending_outcome_on(
                 // emits `CreatureDestroyed` once.
                 events.push(GameEvent::CreatureDestroyed {
                     object_id,
-                    source_id: Some(source_id),
+                    source_id,
                 });
             }
             true
@@ -6292,6 +6772,7 @@ pub(crate) fn prune_staged_member_for_player_left(
     owner.pending_outcome = None;
     owner.terminal = None;
     owner.blocked = false;
+    invalidate_staged_member_approval(owner);
     // CR 800.4a: a held live child whose own object survives stays with its
     // abandoned host and is still asked; the host's own decision does not.
     if owner
@@ -6700,6 +7181,8 @@ fn settle_batch_owner(
     let component_delivery_parent = pending.component_delivery_parent.clone();
     let paused_current = pending.paused_current.clone();
     let completion = pending.completion.clone();
+    let state_based_deaths = is_state_based_death_batch(&pending);
+    let retain_only_state_based = state_based_deaths && state.delayed_triggers.is_empty();
     record_staged_terminals_for_settlement(
         &mut pending,
         deferred_events.iter().chain(events.iter()),
@@ -6720,26 +7203,46 @@ fn settle_batch_owner(
                 &action_events,
             )
         }
-        Some(BatchCompletion::DestroyPopulationSettled { .. }) => {
-            crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects
-        }
+        Some(
+            BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) => crate::game::triggers::EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
         _ => crate::game::triggers::EntryOccurrenceCollector::Owner,
     };
     // CR 730.3 + CR 603.2c: a component batch that delivers for an announcing
     // owner leaves its events in that owner's slice; the owner collects the one
     // departure once. Only an unowned batch is its own collector.
     if component_delivery_parent.is_none() {
-        crate::game::triggers::complete_logical_zone_trigger_collection_for(
-            state,
-            &mut pending.logical_zone_change_group,
-            events,
-            collector,
-        )
-        .expect("completed staged batch owns every terminal zone-change outcome");
-        crate::game::triggers::sync_logical_zone_change_simultaneity_stamps(
-            &pending.logical_zone_change_group,
-            &mut deferred_events,
-        );
+        if retain_only_state_based {
+            crate::game::triggers::append_and_collect_logical_zone_trigger_segment_for(
+                state,
+                &mut pending.logical_zone_change_group,
+                events,
+                crate::game::triggers::EntryOccurrenceCollector::RetainOnly,
+            )
+            .expect("retain-only SBA settlement records every occurrence");
+        } else {
+            if state_based_deaths && !deferred_events.is_empty() {
+                crate::game::triggers::collect_retained_logical_zone_trigger_segment_for(
+                    state,
+                    &pending.logical_zone_change_group,
+                    &deferred_events,
+                    collector,
+                )
+                .expect("retained SBA segments collect their own triggers once");
+            }
+            crate::game::triggers::complete_logical_zone_trigger_collection_for(
+                state,
+                &mut pending.logical_zone_change_group,
+                events,
+                collector,
+            )
+            .expect("completed staged batch owns every terminal zone-change outcome");
+            crate::game::triggers::sync_logical_zone_change_simultaneity_stamps(
+                &pending.logical_zone_change_group,
+                &mut deferred_events,
+            );
+        }
     } else {
         pending
             .logical_zone_change_group
@@ -6748,16 +7251,67 @@ fn settle_batch_owner(
     }
     deferred_events.append(events);
     events.append(&mut deferred_events);
-    // CR 603.7b: staged population settlement collects ordinary triggers only;
-    // delayed triggers must still see the population's departure occurrences.
+    if retain_only_state_based {
+        crate::game::triggers::sync_logical_zone_change_simultaneity_stamps(
+            &pending.logical_zone_change_group,
+            events,
+        );
+    }
+    // CR 603.10a: SBA and scalar merged destruction are sole event-time
+    // collectors, including installed delayed watchers under pre-event suppressors.
+    let single_merged_destroy = pending
+        .staged
+        .as_ref()
+        .is_some_and(|staged| staged.members.len() == 1)
+        && matches!(
+            completion.as_ref(),
+            Some(
+                BatchCompletion::DestroyPopulationSettled { .. }
+                    | BatchCompletion::DestroyEventsOnlySettled
+            )
+        )
+        && pending.staged.as_ref().is_some_and(|staged| {
+            let members: HashSet<_> = staged
+                .members
+                .iter()
+                .map(|member| member.identity.object_id)
+                .collect();
+            staged
+                .members
+                .iter()
+                .any(|member| member.merged_departure.is_some())
+                || events.iter().any(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: None,
+                        ..
+                    } => state
+                        .objects
+                        .get(object_id)
+                        .and_then(|object| object.split_from_merge_survivor)
+                        .is_some_and(|survivor| members.contains(&survivor.object_id)),
+                    _ => false,
+                })
+        });
     let consumed_scope = match completion.as_ref() {
+        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
+        Some(
+            BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) if single_merged_destroy => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
         Some(
             BatchCompletion::ChangeZonePopulationSettled { .. }
-            | BatchCompletion::DestroyPopulationSettled { .. },
+            | BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
         ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
         None
         | Some(
-            BatchCompletion::RecordInstructionZoneResult { .. }
+            BatchCompletion::CounterDelivery { .. }
+            | BatchCompletion::RecordInstructionZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -6799,13 +7353,19 @@ fn settle_batch_owner(
             | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
         ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
     };
-    if component_delivery_parent.is_none() {
+    if component_delivery_parent.is_none() && !retain_only_state_based {
+        let delayed_handoff = if single_merged_destroy || state_based_deaths {
+            crate::game::triggers::DelayedDepartureHandoff::AllWatchers
+        } else {
+            crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
+        };
         crate::game::triggers::mark_logical_zone_events_consumed_before_priority_for(
             state,
             &pending.logical_zone_change_group,
             events,
             collector,
             consumed_scope,
+            delayed_handoff,
         );
     }
     if let Some(link) = component_delivery_parent.as_ref() {
@@ -6835,10 +7395,6 @@ fn settle_batch_owner(
     // CR 608.2c: the typed completion IS the family authority — a
     // `ChangeZonePopulationSettled` tail is carried only by the ChangeZone
     // family, and every such batch carries one.
-    let change_zone_family = matches!(
-        completion.as_ref(),
-        Some(crate::types::game_state::BatchCompletion::ChangeZonePopulationSettled { .. })
-    );
     if let Some(mut completion) = completion {
         if let BatchCompletion::DestroyPopulationSettled {
             pending_return_result_producer: Some((occurrence_id, result_id)),
@@ -6882,18 +7438,18 @@ fn settle_batch_owner(
             &pending.logical_zone_change_group,
             &staged_members,
         );
+        if let BatchCompletion::ChangeZonePopulationSettled { settled, .. } = &completion {
+            // CR 608.2c + CR 400.7j: settle the parked rider from this batch's
+            // exact member terminals before its continuation can resume.
+            let group = &pending.logical_zone_change_group;
+            let _ = state.take_change_zone_batch_marker(group.logical_group_id);
+            crate::game::effects::settle_forwarded_zone_result(
+                state,
+                group,
+                settled.as_ref().map(|facts| facts.records.as_slice()),
+            );
+        }
         let _ = run_batch_completion(state, completion, events);
-    }
-    if change_zone_family {
-        // CR 608.2c + CR 400.7j: the ChangeZone completion retires the parent
-        // marker once, then binds the forwarded result against this exact
-        // logical group's arrivals.
-        let group_id = pending.logical_zone_change_group.logical_group_id;
-        let _ = state.take_change_zone_batch_marker(group_id);
-        crate::game::effects::settle_forwarded_zone_result(
-            state,
-            &pending.logical_zone_change_group,
-        );
     }
     // CR 730.3 + CR 608.2c: the announcing owner resumes its own tail in this
     // same drain — a batch's remaining members, or a ChangeZone iteration and
@@ -7539,6 +8095,7 @@ mod paused_search_audience_tests {
             proposed: original.clone(),
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),
@@ -7669,6 +8226,7 @@ pub(crate) fn deliver_batch_member(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         owner,
+        DeliveryAttachView::Unchecked,
         events,
     )
 }
@@ -7958,21 +8516,98 @@ fn entering_object_projection(state: &GameState, object_id: ObjectId) -> Option<
     state.entering_or_live_object(object_id)
 }
 
-fn aura_enchant_filter(state: &GameState, object_id: ObjectId) -> Option<TargetFilter> {
-    aura_enchant_filter_of(entering_object_projection(state, object_id)?)
+/// CR 614.12: the entrant of a battlefield entry the Aura-host consult judges,
+/// as it would exist on the battlefield: "the characteristics of the permanent
+/// as it would exist on the battlefield, taking into account ... continuous
+/// effects that already exist and would apply to the permanent". The cheap view
+/// is read first: the back face of a transformed entry
+/// ([`replacement::transformed_entry_view`]), else the liminal or stored entrant
+/// ([`entering_object_projection`]). A card whose entering face lacks the Aura
+/// subtype is not projected, which bounds the state clone and the layer pass to
+/// Aura entries. An Aura is placed on a scratch battlefield as the new object
+/// under the controller it enters under, with the event's face-down, choice and
+/// copy characteristics, on the board before the event
+/// ([`crate::game::filter::BattlefieldEntrantProjection::for_battlefield_entry`]).
+/// When that placement is refused (a liminal or melded entrant), the cheap view
+/// is kept.
+fn aura_entry_view<'a>(state: &'a GameState, event: &ProposedEvent) -> Option<Cow<'a, GameObject>> {
+    let ProposedEvent::ZoneChange { object_id, .. } = event else {
+        return None;
+    };
+    let cheap = match replacement::transformed_entry_view(state, event) {
+        Some(view) => Cow::Owned(view),
+        None => Cow::Borrowed(entering_object_projection(state, *object_id)?),
+    };
+    if !has_aura_subtype(&cheap) {
+        return Some(cheap);
+    }
+    Some(
+        crate::game::filter::BattlefieldEntrantProjection::for_battlefield_entry(state, event)
+            .and_then(|projection| projection.entrant().cloned())
+            .map_or(cheap, Cow::Owned),
+    )
+}
+
+/// CR 614.12 + CR 303.4f + CR 303.4i: the entrant the entry's attachment is
+/// judged on, read before the move. The stored object still carries its old
+/// zone's layered characteristics until the next layer pass. Used by delivery
+/// for entries with no host check ([`DeliveryAttachView::Unchecked`]).
+///
+/// `None` unless the event is a battlefield entry carrying a host and the
+/// entrant is an Aura with an Enchant ability (the entrants the consult
+/// judges). Boxed because the caller sits in recursive resolution.
+fn entry_attach_view(state: &GameState, event: &ProposedEvent) -> Option<Box<GameObject>> {
+    let ProposedEvent::ZoneChange {
+        to: Zone::Battlefield,
+        attach_to: Some(_),
+        ..
+    } = event
+    else {
+        return None;
+    };
+    aura_entry_view(state, event)
+        .filter(|view| aura_enchant_filter_of(view).is_some())
+        .map(|view| Box::new(view.into_owned()))
+}
+
+/// CR 614.12: where delivery gets the Aura view its attach is judged on.
+/// One battlefield projection serves both the host check and the attach.
+enum DeliveryAttachView {
+    /// No host check ran for this entry: delivery reads the view itself
+    /// ([`entry_attach_view`]).
+    Unchecked,
+    /// The host check ran and hands over the view it judged the host on;
+    /// `None` when delivery has no attach to judge (no Aura-host question, or
+    /// the host is left to a choice). Never re-projected.
+    HostChecked(Option<Box<GameObject>>),
+}
+
+fn has_aura_subtype(obj: &GameObject) -> bool {
+    obj.card_types.subtypes.iter().any(|s| s == "Aura")
+}
+
+/// CR 303.4d: "An Aura that's also a creature can't enchant anything." Such an
+/// entrant has no legal host, so its entry does not happen (CR 303.4g /
+/// CR 303.4i).
+fn is_creature_aura(entrant: &GameObject) -> bool {
+    has_aura_subtype(entrant)
+        && entrant
+            .card_types
+            .core_types
+            .contains(&crate::types::card_type::CoreType::Creature)
 }
 
 /// CR 303.4 + CR 702.5: the Enchant ability an ENTRANT will have on the
 /// battlefield, read from an explicitly supplied projection.
 ///
-/// Split from [`aura_enchant_filter`] so a seam holding a projection that is not
+/// Reads a supplied object so a seam holding a projection that is not
 /// (yet) the object stored under its id can consult it — CR 614.12's "the
 /// characteristics of the permanent as it would exist on the battlefield". Two
 /// seams need that: a liminal entrant, whose id still holds the pre-entry
 /// component card, and a non-liminal copy token whose CR 707.9 exceptions are
 /// applied by a later, unjournaled seam.
 pub(crate) fn aura_enchant_filter_of(obj: &GameObject) -> Option<TargetFilter> {
-    if !obj.card_types.subtypes.iter().any(|s| s == "Aura") {
+    if !has_aura_subtype(obj) {
         return None;
     }
     // CR 303.4d: An Aura that's also a creature can't enchant anything.
@@ -8135,8 +8770,12 @@ pub(crate) fn unhosted_aura_entry(entrant: &GameObject, from: Zone) -> UnhostedA
 /// seam, so both apply the same host legality, the same unhosted disposition
 /// and the same controller-authorized prompt.
 pub(crate) enum AuraHostPostReplaceOutcome {
-    /// Attach to the sole legal host (recorded on the event), or no Aura work.
-    Deliver,
+    /// Attach to the host recorded on the event (the sole legal host, or the
+    /// one the effect specified), or no Aura work. `judged` is the CR 614.12
+    /// view of the Aura the host was judged on, handed to delivery so it is not
+    /// projected again; `None` when the entry has no Aura-host question to
+    /// answer (no Aura entrant with an enchant filter entering with a host).
+    Deliver { judged: Option<Box<GameObject>> },
     /// CR 303.4g: the entry does not happen and the Aura is put into its
     /// owner's graveyard instead — a FRESH, never-consulted move.
     UnhostedOwnersGraveyard,
@@ -8151,14 +8790,114 @@ pub(crate) enum AuraHostPostReplaceOutcome {
     },
 }
 
-/// CR 303.4f + CR 303.4g: decide the Aura-host half of one approved battlefield
-/// entry. Mutates `event`'s `attach_to` for a sole legal host and never touches
-/// the game state.
+/// CR 303.4g + CR 303.4i: the outcome of an Aura entry that does not happen:
+/// no legal host exists (CR 303.4g; an Aura that is also a creature has
+/// none, CR 303.4d), or the Aura can't legally enchant the bound host the
+/// effect specifies (CR 303.4i); both rules state the same dispositions
+/// ([`unhosted_aura_entry`]). An undefined specified host is not detected
+/// here (#11713). `entrant` is the Aura as it would enter (CR 614.12).
+fn unhosted_aura_outcome(entrant: Option<&GameObject>, from: Zone) -> AuraHostPostReplaceOutcome {
+    match entrant.map(|entrant| unhosted_aura_entry(entrant, from)) {
+        Some(UnhostedAuraEntry::OwnersGraveyard) => {
+            AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
+        }
+        Some(UnhostedAuraEntry::NotCreated)
+        | Some(UnhostedAuraEntry::RemainInCurrentZone)
+        | None => AuraHostPostReplaceOutcome::Remained,
+    }
+}
+
+/// CR 303.4i: the Aura-host half of a battlefield entry whose effect specifies
+/// a host that is bound at the entry. The entry is delivered attached only when
+/// `host` is one of the hosts this Aura could legally be attached to as it
+/// enters (the CR 303.4f enumeration: enchant filter, CR 303.4d, CR 701.3a +
+/// CR 702.16c, phasing, player existence); otherwise it does not happen at all,
+/// with the CR 303.4g dispositions, before delivery, so CR 704.5m never sees
+/// an entered Aura. CR 303.4i's undefined host is not covered here: a named
+/// host that is gone reaches the consult as no host, and one that became a new
+/// object (CR 400.7) is not detected (#11713). The targeted "attached to that
+/// creature" / "attached to enchanted creature" returns detect it before the
+/// entry (`effects::change_zone::resolve`) and keep such an Aura out of it.
+///
+/// CR 614.12 + CR 712.14a: legality is judged on the Aura as it would exist
+/// on the battlefield ([`aura_entry_view`]), back face up for a transformed
+/// entry. An Aura that is also a creature there can't enchant anything
+/// (CR 303.4d). An entrant with no Aura subtype or no enchant filter as it
+/// enters has no Aura-host question.
+fn specified_aura_host_outcome(
+    state: &GameState,
+    event: &ProposedEvent,
+    host: AttachTarget,
+) -> AuraHostPostReplaceOutcome {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from,
+        controller_override,
+        ..
+    } = event
+    else {
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
+    };
+    let Some(view) = aura_entry_view(state, event) else {
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
+    };
+    let entrant: &GameObject = &view;
+    // CR 303.4d + CR 303.4i: an Aura that is also a creature as it would enter
+    // can't enchant anything, so it can't legally enchant the specified host.
+    if is_creature_aura(entrant) {
+        return unhosted_aura_outcome(Some(entrant), *from);
+    }
+    let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
+    };
+    // CR 110.2a: the Aura enters under the player the effect instructs, else
+    // as the hostless path reads it; the enchant filter is relative to that
+    // entering controller, never the owner.
+    let controller = (*controller_override).unwrap_or(entrant.controller);
+    let host = match host {
+        AttachTarget::Object(id) => TargetRef::Object(id),
+        AttachTarget::Player(id) => TargetRef::Player(id),
+    };
+    if legal_aura_attachment_targets(
+        state,
+        *object_id,
+        Some(entrant),
+        controller,
+        &enchant_filter,
+    )
+    .contains(&host)
+    {
+        // CR 614.12: delivery attaches on the view the host was judged on.
+        AuraHostPostReplaceOutcome::Deliver {
+            judged: Some(Box::new(view.into_owned())),
+        }
+    } else {
+        unhosted_aura_outcome(Some(entrant), *from)
+    }
+}
+
+/// CR 303.4f + CR 303.4g + CR 303.4i: decide the Aura-host half of one
+/// approved battlefield entry. Mutates `event`'s `attach_to` for a sole legal
+/// host and never touches the game state. The CR 303.4i half covers a bound
+/// specified host the Aura can't legally enchant, not an undefined one (#11713).
 pub(crate) fn consult_aura_host_post_replace(
     state: &GameState,
     event: &mut ProposedEvent,
     _source_id: Option<ObjectId>,
 ) -> AuraHostPostReplaceOutcome {
+    if let ProposedEvent::ZoneChange {
+        to: Zone::Battlefield,
+        attach_to: Some(host),
+        ..
+    } = &*event
+    {
+        return specified_aura_host_outcome(state, event, *host);
+    }
+    // CR 614.12: the entrant as it would exist on the battlefield, read before
+    // `attach_to` is borrowed for the sole-host write below.
+    let Some(view) = aura_entry_view(state, event) else {
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
+    };
     let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -8168,49 +8907,37 @@ pub(crate) fn consult_aura_host_post_replace(
         ..
     } = event
     else {
-        return AuraHostPostReplaceOutcome::Deliver;
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
-    if attach_to.is_some() {
-        return AuraHostPostReplaceOutcome::Deliver;
+    // CR 303.4d + CR 303.4g: an Aura that is also a creature as it would enter
+    // can't enchant anything, so there is no legal host.
+    if is_creature_aura(&view) {
+        return unhosted_aura_outcome(Some(&view), *from);
     }
-    let Some(enchant_filter) = aura_enchant_filter(state, *object_id) else {
-        return AuraHostPostReplaceOutcome::Deliver;
+    let Some(enchant_filter) = aura_enchant_filter_of(&view) else {
+        return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
-    // CR 614.12: read the entrant's projected characteristics, not the
-    // pre-entry object still stored under this id — for a meld the latter is
+    // CR 614.12 + CR 110.2a: read the entrant's projected characteristics, not
+    // the pre-entry object still stored under this id (for a meld the latter is
     // the exiled component card and has the wrong controller as well as the
-    // wrong typeline.
-    let controller = (*controller_override)
-        .or_else(|| entering_object_projection(state, *object_id).map(|obj| obj.controller))
-        .unwrap_or(PlayerId(0));
-    let legal_targets = legal_aura_attachment_targets(
-        state,
-        *object_id,
-        entering_object_projection(state, *object_id),
-        controller,
-        &enchant_filter,
-    );
+    // wrong typeline).
+    let controller = (*controller_override).unwrap_or(view.controller);
+    let legal_targets =
+        legal_aura_attachment_targets(state, *object_id, Some(&view), controller, &enchant_filter);
     match legal_targets.as_slice() {
         // CR 303.4g: no legal object or player to enchant, so this entry does
         // not happen. Decided BEFORE delivery, i.e. before the object is
         // inserted into the battlefield and before any entry event.
-        [] => match entering_object_projection(state, *object_id)
-            .map(|entrant| unhosted_aura_entry(entrant, *from))
-        {
-            Some(UnhostedAuraEntry::OwnersGraveyard) => {
-                AuraHostPostReplaceOutcome::UnhostedOwnersGraveyard
+        [] => unhosted_aura_outcome(Some(&view), *from),
+        // CR 303.4f: the sole legal host, object or player, is recorded on the
+        // event; CR 614.12: delivery attaches on the view it was judged on.
+        [sole] => {
+            *attach_to = Some(crate::game::effects::token::target_ref_to_attach_target(
+                sole.clone(),
+            ));
+            AuraHostPostReplaceOutcome::Deliver {
+                judged: Some(Box::new(view.into_owned())),
             }
-            Some(UnhostedAuraEntry::NotCreated)
-            | Some(UnhostedAuraEntry::RemainInCurrentZone)
-            | None => AuraHostPostReplaceOutcome::Remained,
-        },
-        [TargetRef::Object(id)] => {
-            *attach_to = Some(AttachTarget::Object(*id));
-            AuraHostPostReplaceOutcome::Deliver
-        }
-        [TargetRef::Player(id)] => {
-            *attach_to = Some(AttachTarget::Player(*id));
-            AuraHostPostReplaceOutcome::Deliver
         }
         _ => AuraHostPostReplaceOutcome::NeedsHost {
             controller,
@@ -8258,7 +8985,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         .and_then(|owner| owner.approved_post_replacement.take());
     if matches!(
         host,
-        AuraHostPostReplaceOutcome::Deliver | AuraHostPostReplaceOutcome::NeedsHost { .. }
+        AuraHostPostReplaceOutcome::Deliver { .. } | AuraHostPostReplaceOutcome::NeedsHost { .. }
     ) {
         let had_snapshot = retained_snapshot.is_some();
         if let Some(snapshot) = retained_snapshot {
@@ -8271,8 +8998,10 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
             debug_assert!(state.active_devour_eligible_snapshot().is_some());
         }
     }
-    let pending_host = match host {
-        AuraHostPostReplaceOutcome::Deliver => None,
+    // CR 614.12: the view the host was judged on goes to delivery's attach, so
+    // the entry is projected once.
+    let (judged, pending_host) = match host {
+        AuraHostPostReplaceOutcome::Deliver { judged } => (judged, None),
         AuraHostPostReplaceOutcome::Remained => {
             return AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Remained);
         }
@@ -8310,7 +9039,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
             controller,
             aura_id,
             legal_targets,
-        } => Some((controller, aura_id, legal_targets)),
+        } => (None, Some((controller, aura_id, legal_targets))),
     };
 
     let delivery_start = events.len();
@@ -8325,6 +9054,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         attack_seat,
         explicit_library_index,
         owner,
+        DeliveryAttachView::HostChecked(judged),
         events,
     ) {
         ZoneDeliveryResult::Done => {}
@@ -8402,7 +9132,7 @@ pub(crate) enum EnteringAuraAttachment {
 ///
 /// The normal aura entry attaches during `move_object`, before the permanent is
 /// on the battlefield, via the entry event's `attach_to` slot (see the
-/// `aura_enchant_filter` consult in `consult_and_deliver_zone_change`). A
+/// `consult_aura_host_post_replace` consult). A
 /// permanent that enters as a plain enchantment and only becomes an Aura when
 /// its `BecomeCopy` replacement resolves (Copy Enchantment, Estrid's Invocation)
 /// never passed through that slot — `BecomeCopy` is realized post-entry — so its
@@ -9449,6 +10179,264 @@ mod entering_aura_attachment_tests {
         );
     }
 
+    /// The approved entry of the graveyard Aura `id` under P0's control,
+    /// carrying the specified host `host` on the event (the shape a
+    /// "put ... onto the battlefield attached to ..." effect produces), through
+    /// the consult-and-deliver seam both zone movers share.
+    fn deliver_specified_entry(
+        state: &mut GameState,
+        id: ObjectId,
+        host: AttachTarget,
+        events: &mut Vec<GameEvent>,
+    ) -> AuraAwareZoneDelivery {
+        let member = ObjectIncarnationRef::from_object(&state.objects[&id]);
+        let mut event =
+            ProposedEvent::zone_change(id, Zone::Graveyard, Zone::Battlefield, Some(id));
+        if let ProposedEvent::ZoneChange {
+            attach_to,
+            controller_override,
+            ..
+        } = &mut event
+        {
+            *attach_to = Some(host);
+            *controller_override = Some(P0);
+        }
+        deliver_replaced_zone_change_with_aura_host(
+            state,
+            id,
+            member,
+            event,
+            Some(id),
+            None,
+            None,
+            false,
+            PausedEntryAttackSeat::DeliverySeat,
+            None,
+            None,
+            events,
+        )
+    }
+
+    /// Settles the board, then gives the graveyard Aura `id` an artifact type in
+    /// its LIVE characteristics only: the residue an off-battlefield layer effect
+    /// (Encroaching Mycosynth's "cards you own that aren't on the battlefield")
+    /// leaves on the stored object until the next layer pass.
+    fn add_off_battlefield_artifact_residue(state: &mut GameState, id: ObjectId) {
+        crate::game::layers::mark_layers_full(state);
+        crate::game::layers::flush_layers(state);
+        state
+            .objects
+            .get_mut(&id)
+            .expect("aura")
+            .card_types
+            .core_types
+            .push(CoreType::Artifact);
+    }
+
+    /// CR 614.12 + CR 303.4i + CR 702.16c, object host: an entry that carries a
+    /// specified host is attached on the entrant as it will exist on the
+    /// battlefield, the view the consult admitted it on, not on the stored card
+    /// that still carries its graveyard characteristics.
+    ///
+    /// Revert-failing assertion: `attached_to == Some(Object(host))`. With the
+    /// delivery attach reading the stored, still-artifact card, the host's
+    /// protection from artifacts refuses the attach (CR 701.3b).
+    #[test]
+    fn specified_object_host_attach_is_judged_on_the_entrant() {
+        let mut state = GameState::new_two_player(1);
+        let host = creature(&mut state, P0, "Protected Host");
+        {
+            let obj = state.objects.get_mut(&host).expect("host");
+            obj.keywords
+                .push(Keyword::Protection(ProtectionTarget::CardType(
+                    "artifacts".to_string(),
+                )));
+            obj.base_keywords = obj.keywords.clone();
+        }
+        let id = card_aura(&mut state, P1, Zone::Graveyard);
+        add_off_battlefield_artifact_residue(&mut state, id);
+        assert!(
+            state.objects[&id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Artifact),
+            "reach-guard: before the move the stored card is an artifact"
+        );
+
+        let mut events = Vec::new();
+        let result =
+            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
+
+        assert!(matches!(
+            result,
+            AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Moved)
+        ));
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(
+            state.objects[&id].attached_to,
+            Some(AttachTarget::Object(host)),
+            "CR 614.12: the attach reads the entrant, which is not an artifact"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::Attached { attachment_id, target: TargetRef::Object(t) }
+                if *attachment_id == id && *t == host
+        )));
+
+        // Paired negative: an Aura that IS an artifact on the battlefield has no
+        // legal host here, so its entry does not happen (CR 303.4g).
+        let mut state = GameState::new_two_player(1);
+        let host = creature(&mut state, P0, "Protected Host");
+        {
+            let obj = state.objects.get_mut(&host).expect("host");
+            obj.keywords
+                .push(Keyword::Protection(ProtectionTarget::CardType(
+                    "artifacts".to_string(),
+                )));
+            obj.base_keywords = obj.keywords.clone();
+        }
+        let id = card_aura(&mut state, P1, Zone::Graveyard);
+        {
+            let obj = state.objects.get_mut(&id).expect("aura");
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let mut events = Vec::new();
+        let result =
+            deliver_specified_entry(&mut state, id, AttachTarget::Object(host), &mut events);
+        assert!(matches!(
+            result,
+            AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Remained)
+        ));
+        assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == id
+        )));
+    }
+
+    /// CR 614.12 + CR 303.4i + CR 702.16c, player host: the same delivery seam
+    /// as the object arm above, through `attach_to_player`'s own gate.
+    ///
+    /// Revert-failing assertion: `attached_to == Some(Player(P0))`. With the
+    /// delivery attach reading the stored, still-artifact card, P0's protection
+    /// from artifacts refuses the attach (CR 701.3b).
+    #[test]
+    fn specified_player_host_attach_is_judged_on_the_entrant() {
+        let mut state = GameState::new_two_player(1);
+        let id = card_aura_enchanting_players(&mut state, P1, Zone::Graveyard);
+        state.add_transient_continuous_effect(
+            id,
+            P0,
+            crate::types::ability::Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: P0 },
+            vec![crate::types::ability::ContinuousModification::AddKeyword {
+                keyword: Keyword::Protection(ProtectionTarget::CardType("artifacts".to_string())),
+            }],
+            None,
+        );
+        add_off_battlefield_artifact_residue(&mut state, id);
+        assert!(
+            state.objects[&id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Artifact),
+            "reach-guard: before the move the stored card is an artifact"
+        );
+
+        let mut events = Vec::new();
+        let result = deliver_specified_entry(&mut state, id, AttachTarget::Player(P0), &mut events);
+
+        assert!(matches!(
+            result,
+            AuraAwareZoneDelivery::Completed(ZoneMoveCompletion::Moved)
+        ));
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(
+            state.objects[&id].attached_to,
+            Some(AttachTarget::Player(P0)),
+            "CR 614.12: the player gate reads the entrant, which is not an artifact"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::Attached { attachment_id, target: TargetRef::Player(p) }
+                if *attachment_id == id && *p == P0
+        )));
+    }
+
+    /// CR 702.5a + CR 701.3b: the projected delivery attach keeps the
+    /// battlefield default of the stored gate. A delivery that reaches
+    /// `deliver_replaced_batch_member` without the host consult (the
+    /// replacement-choice resume) and carries a host that is no longer on the
+    /// battlefield leaves the "Enchant creature" Aura (Pacifism's enchant)
+    /// unattached, with no `GameEvent::Attached`, exactly as the `Stored` arm does.
+    ///
+    /// Revert-failing assertion: `attached_to == None`. Without the complete
+    /// gate on the `Projected` arm, the graveyard creature card matches
+    /// "creature" and the Aura is attached to it.
+    #[test]
+    fn projected_delivery_attach_refuses_an_off_battlefield_host() {
+        let mut state = GameState::new_two_player(1);
+        let host = create_object(
+            &mut state,
+            CardId(90_101),
+            P0,
+            "Graveyard Creature".to_string(),
+            Zone::Graveyard,
+        );
+        {
+            let obj = state.objects.get_mut(&host).expect("host");
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+        }
+        let id = card_aura(&mut state, P1, Zone::Graveyard);
+        let mut event =
+            ProposedEvent::zone_change(id, Zone::Graveyard, Zone::Battlefield, Some(id));
+        if let ProposedEvent::ZoneChange {
+            attach_to,
+            controller_override,
+            ..
+        } = &mut event
+        {
+            *attach_to = Some(AttachTarget::Object(host));
+            *controller_override = Some(P0);
+        }
+        assert!(
+            entry_attach_view(&state, &event).is_some(),
+            "reach-guard: the delivery attach is judged on the Projected arm"
+        );
+
+        let mut events = Vec::new();
+        let _ = deliver_replaced_batch_member(
+            &mut state,
+            event,
+            Some(id),
+            None,
+            None,
+            false,
+            PostReplacementDrainOwner::DeliveryTail,
+            PausedEntryAttackSeat::DeliverySeat,
+            None,
+            None,
+            DeliveryAttachView::Unchecked,
+            &mut events,
+        );
+
+        assert_eq!(
+            state.objects[&id].zone,
+            Zone::Battlefield,
+            "reach-guard: the entry was delivered, so the attach block ran"
+        );
+        assert_eq!(
+            state.objects[&id].attached_to, None,
+            "CR 702.5a: a host off the battlefield is not a legal host"
+        );
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::Attached { attachment_id, .. } if *attachment_id == id
+        )));
+    }
+
     /// A Serra's Emissary-shaped permanent: its controller has CR 702.16c
     /// protection from the card type it chose as it entered (CR 205.2).
     fn chosen_card_type_protection(
@@ -9915,6 +10903,7 @@ pub(crate) fn deliver_replaced_zone_change(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         None,
+        DeliveryAttachView::Unchecked,
         events,
     )
 }
@@ -9932,6 +10921,7 @@ fn deliver_replaced_batch_member(
     // Exact insertion index for a grouped fixed-position library member.
     explicit_library_index: Option<usize>,
     owner: Option<MemberDeliveryOwner>,
+    attach_view: DeliveryAttachView,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
     // A merged permanent's departure is the only path that consumes the
@@ -9955,6 +10945,12 @@ fn deliver_replaced_batch_member(
                 expected_event: owner.expected_event.unwrap_or_else(|| event.clone()),
                 inherited_arrangements: owner.inherited_arrangements,
             });
+    // CR 614.12: the entrant view the attach is judged on, read before the
+    // move: the host check's own view when one ran, else read here.
+    let attach_view = match attach_view {
+        DeliveryAttachView::Unchecked => entry_attach_view(state, &event),
+        DeliveryAttachView::HostChecked(view) => view,
+    };
     if let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -10498,15 +11494,24 @@ fn deliver_replaced_batch_member(
         // `GameEvent::Attached` reaches attachment observers.
         if entered_battlefield {
             if let Some(target) = attach_to {
+                // CR 614.12: judged on the projected entrant; a quality only a
+                // co-entrant gives it is then handled by CR 704.5m. A
+                // host-checked entry reuses the check's view; a non-staged
+                // entry resumed after a replacement choice reaches this point
+                // without a host consult and is projected here.
+                let authority = attach_view.as_deref().map_or(
+                    crate::game::effects::attach::AttachmentAuthority::Stored,
+                    crate::game::effects::attach::AttachmentAuthority::Projected,
+                );
                 match target {
                     crate::game::game_object::AttachTarget::Object(target_id) => {
-                        crate::game::effects::attach::attach_to_with_events(
-                            state, object_id, target_id, events,
+                        crate::game::effects::attach::attach_to_with_authority_and_events(
+                            state, object_id, target_id, authority, events,
                         );
                     }
                     crate::game::game_object::AttachTarget::Player(player_id) => {
-                        crate::game::effects::attach::attach_to_player_with_events(
-                            state, object_id, player_id, events,
+                        crate::game::effects::attach::attach_to_player_with_authority_and_events(
+                            state, object_id, player_id, authority, events,
                         );
                     }
                 }
@@ -11525,7 +12530,7 @@ fn execute_zone_move_with_applied_terminal(
             // (`replacement_pause_delivery_result` reads it).
             if let Some(pending) = state.pending_replacement.as_mut() {
                 pending.exile_controller = exile_controller;
-                pending.exile_duration = duration.cloned();
+                pending.exile_duration = duration.cloned().map(Box::new);
                 pending.exile_tracking = if track_exiled_by_source {
                     ZoneDeliveryExileTracking::TrackBySource
                 } else {
@@ -16202,6 +17207,7 @@ mod staged_batch_tests {
             pending_outcome: None,
             terminal: None,
             operation: StagedMemberOperation::ZoneMove,
+            approved_outer: None,
             approved_post_replacement: None,
             held_decision: None,
             blocked: false,
@@ -16280,6 +17286,8 @@ mod staged_batch_tests {
             arrangement_cursor: 0,
             population_devour_snapshot: None,
             asking: None,
+            replacement_destructions: Vec::new(),
+            destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
             library_reorder: None,
@@ -17588,6 +18596,8 @@ mod staged_batch_tests {
             arrangement_cursor: 0,
             population_devour_snapshot: None,
             asking,
+            replacement_destructions: Vec::new(),
+            destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
             library_reorder: None,
@@ -17667,7 +18677,7 @@ mod staged_batch_tests {
                     None,
                 );
                 member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                    source,
+                    source: Some(source),
                     cant_regenerate: false,
                     outer: StagedDestroyOuterApproval::Approved,
                 });
@@ -18206,7 +19216,7 @@ mod staged_batch_tests {
         for operation in [
             StagedMemberOperation::ZoneMove,
             StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source: ObjectId(999),
+                source: Some(ObjectId(999)),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Unapproved,
             }),
@@ -18613,7 +19623,7 @@ mod staged_batch_tests {
         );
         if destroy {
             member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source,
+                source: Some(source),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Unapproved,
             });
@@ -19099,6 +20109,7 @@ mod staged_batch_tests {
             kept_delivery: Default::default(),
             continuation_targets: Vec::new(),
             rest_delivery: Default::default(),
+            second_keep: None,
         });
         put_owner(&mut state, owner);
         state.waiting_for = WaitingFor::Priority {
@@ -20078,7 +21089,7 @@ mod staged_batch_tests {
         let mut staged = new_staged_batch(&state, &requests, Vec::new());
         for member in &mut staged.members {
             member.operation = StagedMemberOperation::Destroy(StagedDestroyOperation {
-                source,
+                source: Some(source),
                 cant_regenerate: false,
                 outer: StagedDestroyOuterApproval::Unapproved,
             });
@@ -20116,9 +21127,15 @@ mod staged_batch_tests {
             &mut events,
         );
 
+        let approved_destroy = |object_id| ProposedEvent::Destroy {
+            object_id,
+            source: Some(source),
+            cant_regenerate: false,
+            applied: HashSet::new(),
+        };
         // Inner Prevented: the outer Destroy was approved, so the singleton
         // rule still emits one `CreatureDestroyed` (F16 preserved).
-        approve_staged_destroy_outer(&mut owner, 2);
+        approve_staged_destroy_outer(&mut owner, 2, approved_destroy(inner_prevented));
         mark_staged_member_terminal(
             &mut state,
             &mut owner,
@@ -20129,7 +21146,7 @@ mod staged_batch_tests {
 
         // Inner Execute redirected back to the battlefield: terminal Remained,
         // but the outer approval still emits one `CreatureDestroyed`.
-        approve_staged_destroy_outer(&mut owner, 3);
+        approve_staged_destroy_outer(&mut owner, 3, approved_destroy(moved));
         mark_staged_member_terminal(
             &mut state,
             &mut owner,
@@ -20137,7 +21154,7 @@ mod staged_batch_tests {
             ZoneMoveCompletion::Moved,
             &mut events,
         );
-        approve_staged_destroy_outer(&mut owner, 4);
+        approve_staged_destroy_outer(&mut owner, 4, approved_destroy(remained));
         mark_staged_member_terminal(
             &mut state,
             &mut owner,
@@ -20156,11 +21173,12 @@ mod staged_batch_tests {
         );
 
         // An abandoned member is excluded even when the outer was approved.
-        approve_staged_destroy_outer(&mut owner, 6);
+        approve_staged_destroy_outer(&mut owner, 6, approved_destroy(abandoned));
         {
             let member = &mut owner.staged.as_mut().unwrap().members[6];
             member.terminal = Some(ZoneMoveCompletion::Moved);
             member.state = StagedBatchMemberState::Abandoned;
+            member.approved_outer = None;
         }
 
         for id in [outer_redirect, outer_prevented, guarded, abandoned] {
@@ -20239,7 +21257,7 @@ mod staged_batch_tests {
         );
         let mut guard_staged = new_staged_batch(&guard_state, &guard_requests, Vec::new());
         let operation = StagedDestroyOperation {
-            source: guard_source,
+            source: Some(guard_source),
             cant_regenerate: false,
             outer: StagedDestroyOuterApproval::Unapproved,
         };
@@ -21106,5 +22124,223 @@ mod library_reorder_carrier_tests {
 
         assert!(pile.state.active_batch_delivery().is_none());
         assert_pile_settled(&pile);
+    }
+}
+
+#[cfg(test)]
+mod armor_admission_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+
+    fn parked_armor_board() -> (GameState, [ObjectId; 4]) {
+        let mut s = GameScenario::new();
+        s.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let host = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let aura = s.add_enchantment_from_oracle(P0, "Hyena Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has first strike.\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)")
+            .with_subtypes(vec!["Aura"]).id();
+        let spider = s.add_enchantment_from_oracle(P0, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)")
+            .with_subtypes(vec!["Aura"]).id();
+        let other = s.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+        let day = s
+            .add_spell_to_hand_from_oracle(P0, "Day of Judgment", false, "Destroy all creatures.")
+            .id();
+        let mut runner = s.build();
+        crate::game::effects::attach::attach_to(runner.state_mut(), aura, host);
+        crate::game::effects::attach::attach_to(runner.state_mut(), spider, host);
+        crate::game::layers::flush_layers(runner.state_mut());
+        runner.cast(day).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        (runner.state().clone(), [host, aura, spider, other])
+    }
+
+    #[test]
+    fn destruction_cache_warmth_does_not_change_state_frames_or_bytes() {
+        let (cold, _) = parked_armor_board();
+        let mut warm = cold.clone();
+        let staged = warm
+            .resolution_stack
+            .active_batch_delivery_mut()
+            .unwrap()
+            .staged
+            .as_mut()
+            .unwrap();
+        reconcile_replacement_destruction_population(staged);
+        assert!(staged.destruction_member_index.is_some());
+        assert_eq!(cold.resolution_stack, warm.resolution_stack);
+        assert_eq!(cold, warm);
+        assert_eq!(
+            serde_json::to_vec(&cold.resolution_stack).unwrap(),
+            serde_json::to_vec(&warm.resolution_stack).unwrap()
+        );
+        let bytes = serde_json::to_string(
+            &crate::types::resolution::ResolutionStateWire::from_game_state(warm),
+        )
+        .unwrap();
+        assert!(!bytes.contains("destruction_member_index"));
+        let restored =
+            serde_json::from_str::<crate::types::resolution::ResolutionStateWire>(&bytes)
+                .unwrap()
+                .into_game_state();
+        assert!(restored
+            .active_batch_delivery()
+            .unwrap()
+            .staged
+            .as_ref()
+            .unwrap()
+            .destruction_member_index
+            .is_none());
+    }
+
+    /// Supplemental boundary contract for the genuine legacy child path.
+    /// Public Wrath/Glimpse tests cover production admission and own holds.
+    #[test]
+    fn cross_subject_hold_uses_exact_incarnation_and_a_lazy_shared_index() {
+        let (state, ids) = parked_armor_board();
+        let requests: Vec<_> = ids
+            .iter()
+            .map(|&id| ZoneMoveRequest::state_based_action(id, Zone::Graveyard))
+            .collect();
+        let mut owner = state.active_batch_delivery().unwrap().clone();
+        owner.staged = Some(new_staged_batch(&state, &requests, Vec::new()));
+        let decision = |id: ObjectId| {
+            let identity = ObjectIncarnationRef::from_object(&state.objects[&id]);
+            let mut pending = state.pending_replacement.as_ref().unwrap().clone();
+            pending.proposed =
+                ProposedEvent::zone_change(id, Zone::Battlefield, Zone::Graveyard, None);
+            pending.delivery_boundary = None;
+            HeldReplacementDecision {
+                boundary: Some(PendingZoneChangeDelivery::new(
+                    identity,
+                    pending.proposed.clone(),
+                )),
+                pending,
+                chooser: P0,
+                prompt: HeldDecisionPrompt::Replacement,
+                drain: None,
+            }
+        };
+        let aura_hold = decision(ids[1]);
+        let unrelated = decision(ids[3]);
+        owner.staged.as_mut().unwrap().members[1].held_decision = Some(Box::new(aura_hold.clone()));
+        owner.staged.as_mut().unwrap().members[3].held_decision = Some(Box::new(unrelated.clone()));
+        let (_, own) = replacement::measure_replacement_work(|| {
+            withdraw_superseded_hold(&state, &mut owner, 0, &decision(ids[0]))
+        });
+        assert_eq!(
+            [
+                own.reconciliation_entries,
+                own.reconciliation_member_visits,
+                own.destruction_index_builds,
+                own.destruction_index_lookups
+            ],
+            [0; 4]
+        );
+        assert_eq!(
+            owner.staged.as_ref().unwrap().members[1]
+                .held_decision
+                .as_deref(),
+            Some(&aura_hold)
+        );
+        let (_, cold) = replacement::measure_replacement_work(|| {
+            withdraw_superseded_hold(&state, &mut owner, 0, &aura_hold)
+        });
+        assert_eq!(cold.reconciliation_entries, 1);
+        assert_eq!(cold.reconciliation_member_visits, ids.len() as u64);
+        assert_eq!(cold.destruction_index_builds, 1);
+        assert_eq!(cold.destruction_index_lookups, 1);
+        assert!(owner.staged.as_ref().unwrap().members[1]
+            .held_decision
+            .is_none());
+        assert_eq!(
+            owner.staged.as_ref().unwrap().members[3]
+                .held_decision
+                .as_deref(),
+            Some(&unrelated)
+        );
+        owner.staged.as_mut().unwrap().members[1].held_decision = Some(Box::new(aura_hold.clone()));
+        let (_, warm) = replacement::measure_replacement_work(|| {
+            withdraw_superseded_hold(&state, &mut owner, 0, &aura_hold)
+        });
+        assert_eq!(
+            [
+                warm.reconciliation_entries,
+                warm.reconciliation_member_visits,
+                warm.destruction_index_builds
+            ],
+            [0; 3]
+        );
+        assert_eq!(warm.destruction_index_lookups, 1);
+        let staged = owner.staged.as_mut().unwrap();
+        staged.members[1].identity.incarnation += 1;
+        staged.members[1].held_decision = Some(Box::new(aura_hold.clone()));
+        staged.destruction_member_index = None;
+        withdraw_superseded_hold(&state, &mut owner, 0, &aura_hold);
+        assert_eq!(
+            owner.staged.as_ref().unwrap().members[1]
+                .held_decision
+                .as_deref(),
+            Some(&aura_hold)
+        );
+        let mut absent = aura_hold;
+        absent.pending.proposed = ProposedEvent::zone_change(
+            ObjectId(u64::MAX),
+            Zone::Battlefield,
+            Zone::Graveyard,
+            None,
+        );
+        withdraw_superseded_hold(&state, &mut owner, 0, &absent);
+        assert_eq!(
+            owner.staged.as_ref().unwrap().members[3]
+                .held_decision
+                .as_deref(),
+            Some(&unrelated)
+        );
+    }
+
+    /// Counter control, not a new printed-card behavior claim. Reconsult an
+    /// actual held Day of Judgment question through the existing authority.
+    #[test]
+    fn held_reconsult_counts_the_call_without_armor_population_work() {
+        let (mut state, _) = parked_armor_board();
+        let mut owner = state
+            .resolution_stack
+            .take_active_batch_delivery()
+            .unwrap()
+            .unwrap();
+        let index = staged_asking_index(&owner).unwrap();
+        let decision = HeldReplacementDecision {
+            pending: state.pending_replacement.take().unwrap(),
+            chooser: P0,
+            prompt: HeldDecisionPrompt::Replacement,
+            boundary: owner.paused_current.take(),
+            drain: None,
+        };
+        let staged = owner.staged.as_mut().unwrap();
+        staged.asking = None;
+        staged.members[index].held_decision = Some(Box::new(decision));
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        let mut events = Vec::new();
+        let (_, work) = replacement::measure_replacement_work(|| {
+            reconsult_held_decision(&mut state, &mut owner, index, &mut events)
+        });
+        assert_eq!(work.staged_held_reconsults, 1);
+        assert_eq!(
+            [
+                work.armor_admission_entries,
+                work.reconciliation_entries,
+                work.reconciliation_member_visits,
+                work.destruction_index_builds,
+                work.destruction_index_lookups
+            ],
+            [0; 5]
+        );
+        assert!(owner.staged.as_ref().unwrap().members[index]
+            .held_decision
+            .is_some());
     }
 }

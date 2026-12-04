@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks supplémentaires",
+    "section": "Section",
+    "attraction_deck": "Attractions",
+    "contraption_deck": "Engins",
+    "sticker_sheets": "Feuilles d’autocollants",
+    "chooseEntry": "Choisir une entrée",
+    "add": "Ajouter"
+  },
   "search": {
     "title": "Rechercher",
     "subtitle": "Ajoutez des cartes à la liste actuelle.",
@@ -74,6 +83,9 @@
     "saveMine": "Enregistrer ma version"
   },
   "card": {
+    "finishFoil": "Premium",
+    "finishEtched": "Premium gravé",
+    "finishSurge": "Surge Foil",
     "moveToSideboard": "Déplacer un {{name}} vers la réserve",
     "moveToMain": "Déplacer un {{name}} vers le deck principal",
     "removeOne": "Retirer un {{name}}",
@@ -260,6 +272,10 @@
     "banned": "Banni",
     "restricted": "Restreint",
     "notLegal": "Non légal"
+  },
+  "finish": {
+    "label": "Finition",
+    "normal": "Normale"
   },
   "contextMenu": {
     "chooseArt": "Choisir l'illustration…",
