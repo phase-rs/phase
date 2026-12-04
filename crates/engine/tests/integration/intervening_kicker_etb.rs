@@ -185,6 +185,171 @@ fn battlemage_payment_selects_only_its_own_targets_and_effects() {
     }
 }
 
+#[test]
+fn wastescape_cast_triggers_keep_their_paid_kicker_when_the_spell_is_countered() {
+    for counter in [false, true] {
+        for paid in [[false, false], [true, false], [false, true], [true, true]] {
+            run_wastescape(paid, counter);
+        }
+    }
+}
+
+fn run_wastescape(paid: [bool; 2], counter: bool) {
+    let db = shared_card_db().expect("card fixture");
+    let mut game = GameScenario::new();
+    game.at_phase(Phase::PreCombatMain);
+    let mage = game.add_real_card(P0, "Wastescape Battlemage", Zone::Hand, db);
+    for land in ["Wastes", "Wastes", "Wastes", "Forest", "Island"] {
+        game.add_real_card(P0, land, Zone::Battlefield, db);
+    }
+    let targets = ["Sol Ring", "Savannah Lions"].map(|name| {
+        // Two legal targets require an explicit choice for each paid kicker.
+        game.add_real_card(P1, name, Zone::Battlefield, db);
+        game.add_real_card(P1, name, Zone::Battlefield, db)
+    });
+    let answer = game.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    for _ in 0..2 {
+        game.add_real_card(P1, "Island", Zone::Battlefield, db);
+    }
+    let mut runner = game.build();
+    cast(&mut runner, mage);
+    let mut elections = paid.into_iter();
+    let mut selections = [0usize; 2];
+    for _ in 0..24 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost {
+                index: if elections.next().expect("two kicker offers") {
+                    0
+                } else {
+                    1
+                },
+            },
+            WaitingFor::TriggerTargetSelection {
+                source_id,
+                target_slots,
+                ..
+            } => {
+                assert_eq!(*source_id, Some(mage));
+                assert_eq!(target_slots.len(), 1);
+                let legal = targets.map(|id| {
+                    target_slots[0]
+                        .legal_targets
+                        .contains(&TargetRef::Object(id))
+                });
+                let slot = match legal {
+                    [true, false] => 0,
+                    [false, true] => 1,
+                    _ => panic!("missing or ambiguous Wastescape targets: {legal:?}"),
+                };
+                assert!(paid[slot], "unpaid kicker requested a target");
+                selections[slot] += 1;
+                GameAction::SelectTargets {
+                    targets: vec![TargetRef::Object(targets[slot])],
+                }
+            }
+            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+            waiting => pass_or_order(waiting),
+        };
+        runner.act(action).unwrap();
+    }
+    let state = runner.state();
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(elections.next(), None);
+    assert_eq!(selections, paid.map(usize::from));
+    assert_eq!(state.objects[&mage].zone, Zone::Stack);
+    let incarnation = state.objects[&mage].incarnation;
+    let (spell, triggers) = state.stack.split_first().unwrap();
+    assert_eq!(spell.source_id, mage);
+    assert!(matches!(spell.kind, StackEntryKind::Spell { .. }));
+    let original: Vec<_> = triggers
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry.source_id, mage);
+            assert!(matches!(
+                entry.kind,
+                StackEntryKind::TriggeredAbility { .. }
+            ));
+            entry.id
+        })
+        .collect();
+    assert_eq!(original.len(), paid.into_iter().filter(|&p| p).count());
+    if counter {
+        if matches!(state.waiting_for, WaitingFor::Priority { player: P0 }) {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        cast(&mut runner, answer);
+        for _ in 0..8 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => break,
+                WaitingFor::TargetSelection { target_slots, .. } => {
+                    let target = TargetRef::Object(mage);
+                    assert!(target_slots[0].legal_targets.contains(&target));
+                    GameAction::ChooseTarget {
+                        target: Some(target),
+                    }
+                }
+                WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+                waiting => panic!("unexpected {}", waiting.variant_name()),
+            };
+            runner.act(action).unwrap();
+        }
+        let state = runner.state();
+        let top = state.stack.last().unwrap();
+        assert_eq!(top.source_id, answer);
+        assert_eq!(top.ability().unwrap().targets, [TargetRef::Object(mage)]);
+        assert_eq!(state.stack.len(), original.len() + 2);
+        for _ in 0..4 {
+            if runner.state().objects[&answer].zone == Zone::Graveyard {
+                break;
+            }
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        let state = runner.state();
+        assert_eq!(state.objects[&answer].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&mage].zone, Zone::Graveyard);
+        assert_ne!(state.objects[&mage].incarnation, incarnation);
+        assert_eq!(
+            state.stack.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            original
+        );
+        assert!(targets
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Battlefield));
+    }
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    assert!(state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(
+        state.objects[&mage].zone,
+        if counter {
+            Zone::Graveyard
+        } else {
+            Zone::Battlefield
+        }
+    );
+    assert_eq!(
+        state.objects[&targets[0]].zone,
+        if paid[0] {
+            Zone::Exile
+        } else {
+            Zone::Battlefield
+        }
+    );
+    assert_eq!(
+        state.objects[&targets[1]].zone,
+        if paid[1] {
+            Zone::Hand
+        } else {
+            Zone::Battlefield
+        }
+    );
+}
+
 fn run_ana(paid: [bool; 2]) {
     let db = shared_card_db().expect("card fixture");
     let mut scenario = GameScenario::new();
