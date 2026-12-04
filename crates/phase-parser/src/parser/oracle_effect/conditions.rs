@@ -10912,7 +10912,7 @@ fn parse_entered_or_cast_from_zone_ability_condition(lower: &str) -> Option<Abil
 enum ZoneChangeObjectPredicate<'a> {
     /// Remaining text is a type phrase (parsed via `parse_type_phrase_folding`).
     Type(&'a str),
-    /// Remaining text is a keyword name (parsed via `Keyword::from_str`).
+    /// Remaining text is a keyword name (parsed via `parse_oracle_keyword_from_str`).
     Keyword(&'a str),
 }
 
@@ -10931,13 +10931,9 @@ fn zone_change_object_predicate_filter(
             Some(filter)
         }
         ZoneChangeObjectPredicate::Keyword(keyword_text) => {
-            let keyword: Keyword = keyword_text
-                .trim()
-                .parse()
-                .unwrap_or(Keyword::Unknown(String::new()));
-            if matches!(keyword, Keyword::Unknown(_)) {
-                return None;
-            }
+            let keyword =
+                super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_text.trim())
+                    .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)))?;
             Some(TargetFilter::Typed(TypedFilter {
                 properties: vec![FilterProp::WithKeyword { value: keyword }],
                 ..Default::default()
@@ -11495,6 +11491,25 @@ mod tests {
     };
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
+
+    /// CR 702.41a: a zone-change keyword predicate reads Affinity through the strict
+    /// payload grammar, so an unmodeled qualifier declines instead of becoming a
+    /// subtype-named Affinity condition.
+    #[test]
+    fn zone_change_keyword_predicate_reads_affinity_strictly() {
+        let declined = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifact creatures that weren't originally artifact creatures",
+        ));
+        assert_eq!(declined, None);
+        let accepted = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifacts",
+        ));
+        assert!(matches!(
+            accepted,
+            Some(TargetFilter::Typed(TypedFilter { ref properties, .. }))
+                if matches!(properties.as_slice(), [FilterProp::WithKeyword { value: Keyword::Affinity(_) }])
+        ));
+    }
 
     /// CR 608.2c + CR 118.12a: the unless-payer seeding gate admits exactly the
     /// bare affirmative/negated outcome pair — every other reflexive-strip
