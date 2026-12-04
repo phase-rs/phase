@@ -34,10 +34,129 @@ fn forward_result_search_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<AttachTarget> {
-    if let Some(host) = state.resolving_continuation_attach_host {
-        return Some(host);
+    forward_result_entry_host_request(state, ability).bound()
+}
+
+/// CR 303.4i + CR 608.2c: the host request of a `forward_result` entry, with a
+/// host installed by an enclosing search or continuation drain
+/// (`resolving_continuation_attach_host`) applied in this one place.
+///
+/// For the shapes [`entry_host_source`] classifies, the instruction's own words
+/// name its host ("that creature", "enchanted creature"), and CR 608.2c has the
+/// controller follow the instruction as written: an installed host was
+/// computed for the drain, not by these words, so the node's own rule wins.
+/// Every other shape keeps the installed host's precedence.
+fn forward_result_entry_host_request(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> crate::types::proposed_event::TokenHostRequest {
+    match (
+        entry_host_source(ability),
+        state.resolving_continuation_attach_host,
+    ) {
+        (None, Some(host)) => crate::types::proposed_event::TokenHostRequest::Bound(host),
+        (Some(_), _) | (None, None) => resolve_forward_result_search_attach_host(state, ability),
     }
-    resolve_forward_result_search_attach_host(state, ability)
+}
+
+/// CR 303.4b + CR 301.5f + CR 608.2c: what names the host of a "return ... to
+/// the battlefield attached to <host>" entry whose own announced targets are
+/// the cards being returned. Those targets are the attachments, never the host,
+/// so the host is read from the rule the instruction's words name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryHostSource {
+    /// "attached to that creature" (Unfinished Business): the object the
+    /// previous instruction of this resolution put onto the battlefield.
+    PriorInstructionResult,
+    /// "attached to enchanted creature" (Mantle of the Ancients): the permanent
+    /// the source is attached to as this effect resolves, or the last one it
+    /// was attached to.
+    SourceAttachment,
+}
+
+/// The single classification of the [`EntryHostSource`] shapes, read from the
+/// AST: a `forward_result` `ChangeZone` to the battlefield whose sub is a
+/// mandatory, unconditional `Attach { attachment: SelfRef, .. }` carrying the
+/// entry host. `None` for every other shape, which keeps the legacy host rules
+/// of [`resolve_forward_result_search_attach_host`].
+fn entry_host_source(ability: &ResolvedAbility) -> Option<EntryHostSource> {
+    if !ability.forward_result
+        || !matches!(
+            ability.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let sub = ability.sub_ability.as_deref()?;
+    let Effect::Attach {
+        attachment: TargetFilter::SelfRef,
+        target,
+        ..
+    } = &sub.effect
+    else {
+        return None;
+    };
+    if sub.optional || sub.condition.is_some() {
+        return None;
+    }
+    if target.contains_source_attachment_host() {
+        return Some(EntryHostSource::SourceAttachment);
+    }
+    // CR 115.10a: a node that announces its own targets announces the cards it
+    // returns. A search put-step's `Any` is the found card, not a declaration.
+    let announces_attachments =
+        crate::game::ability_utils::node_has_stack_target_declaration_matching(
+            ability,
+            &|filter| !matches!(filter, TargetFilter::Any),
+        );
+    (matches!(target, TargetFilter::ParentTarget) && announces_attachments)
+        .then_some(EntryHostSource::PriorInstructionResult)
+}
+
+/// CR 608.2c + CR 400.7: "that creature" is the object the previous instruction
+/// put onto the battlefield, while it is still that object, on the battlefield
+/// and phased in (CR 702.26b). `None` when that instruction returned nothing or
+/// the object is gone.
+fn prior_instruction_result_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    let context = ability.context.forwarded_result_context.as_deref()?;
+    context.targets.iter().find_map(|target| match target {
+        TargetRef::Object(id)
+            if context.object_pin_is_current(*id, state)
+                && state.objects.get(id).is_some_and(|object| {
+                    object.zone == Zone::Battlefield && object.is_phased_in()
+                }) =>
+        {
+            Some(AttachTarget::Object(*id))
+        }
+        TargetRef::Object(_) | TargetRef::Player(_) => None,
+    })
+}
+
+/// CR 303.4b + CR 301.5f + CR 608.2h: "enchanted creature" is the permanent the
+/// source is attached to as this effect resolves, or the last one it was
+/// attached to if the source left (`targeting::source_attachment_host`). The
+/// host's creature type is not required here (Mantle of the Ancients ruling:
+/// "even if that permanent is no longer a creature"); attach legality judges
+/// it. A phased-out host is treated as though it does not exist (CR 702.26b).
+fn source_attachment_entry_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<AttachTarget> {
+    crate::game::targeting::source_attachment_host(state, ability)
+        .filter(|host| {
+            state
+                .objects
+                .get(&host.object_id)
+                .is_some_and(|object| object.is_phased_in())
+        })
+        .map(|host| AttachTarget::Object(host.object_id))
 }
 
 /// CR 303.4f + CR 303.4i: the attach host an untargeted resolution-time pick
@@ -52,6 +171,10 @@ fn forward_result_search_attach_host(
 /// judges whether the Aura can legally enchant it. A reference that binds
 /// nothing returns `None`, like an unnamed host, and one that now names a new
 /// object (CR 400.7) is not detected; CR 303.4i's undefined host is #11713.
+/// This route carries an `Option<AttachTarget>`, so an undefined host of the
+/// two [`EntryHostSource`] shapes also collapses to `None` here; no printed
+/// card of those shapes reaches this route (their nodes announce their
+/// targets), and the targeted route enforces it.
 /// A host filter that claims a target slot (`Typed`, `Or`,
 /// `Player`) is a described host on this route, as in Storm Herald's "return
 /// any number of Aura cards from your graveyard to the battlefield attached to
@@ -59,7 +182,8 @@ fn forward_result_search_attach_host(
 /// Aura's controller chooses one as it enters (CR 303.4f), and the slot the
 /// trigger announced never stands in for that choice. A host installed by an
 /// enclosing search or continuation drain is that authority's specified host
-/// and is delivered unchanged.
+/// and is delivered unchanged, except for the [`EntryHostSource`] shapes,
+/// whose own words name their host ([`forward_result_entry_host_request`]).
 pub(crate) fn untargeted_pick_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -117,7 +241,34 @@ fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef]
     &ability.targets
 }
 
+/// CR 303.4f + CR 303.4i: the single authority for the host a `forward_result`
+/// entry is put onto the battlefield attached to. The two [`EntryHostSource`]
+/// shapes name a host, so a host that does not bind is undefined
+/// ([`TokenHostRequest::Unbound`](crate::types::proposed_event::TokenHostRequest::Unbound));
+/// every other shape keeps the legacy rules, where a host that does not bind
+/// is not requested (the undefined host of those shapes is #11713).
 fn resolve_forward_result_search_attach_host(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> crate::types::proposed_event::TokenHostRequest {
+    use crate::types::proposed_event::TokenHostRequest;
+    match entry_host_source(ability) {
+        Some(EntryHostSource::PriorInstructionResult) => {
+            TokenHostRequest::from_binding(true, prior_instruction_result_host(state, ability))
+        }
+        Some(EntryHostSource::SourceAttachment) => {
+            TokenHostRequest::from_binding(true, source_attachment_entry_host(state, ability))
+        }
+        None => {
+            TokenHostRequest::from_binding(false, legacy_forward_result_attach_host(state, ability))
+        }
+    }
+}
+
+/// The host rules of every `forward_result` entry shape that
+/// [`entry_host_source`] does not classify. Only caller:
+/// [`resolve_forward_result_search_attach_host`].
+fn legacy_forward_result_attach_host(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<AttachTarget> {
@@ -257,7 +408,7 @@ pub(crate) fn resolve_search_continuation_attach_host(
 ) -> Option<AttachTarget> {
     let mut cursor = Some(chain);
     while let Some(ability) = cursor {
-        if let Some(host) = resolve_forward_result_search_attach_host(state, ability) {
+        if let Some(host) = resolve_forward_result_search_attach_host(state, ability).bound() {
             return Some(host);
         }
         cursor = ability.sub_ability.as_deref();
@@ -1975,6 +2126,25 @@ pub(super) fn resolve_with_arrivals(
             return Ok(completed_result(0));
         }
 
+        // CR 608.2b: a non-optional node that announced its own targets on the
+        // stack, all of which the legality check removed as it resolved, moves
+        // nothing. Its targets were the objects it acts on, so the untargeted
+        // zone scan below must not pick other objects in their place ("Return
+        // target creature card ..." with that card exiled in response must not
+        // return another creature card). Optional nodes returned above.
+        if ability.targets.is_empty()
+            && !ability.illegal_local_target_slots.is_empty()
+            && crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
+        }
+
         // CR 701.23b + CR 401.2: Interactive library-step fail-to-find guard.
         // The parser emits `origin=Library, target=Any` for the put-step of a
         // chain where an earlier interactive step selects the card from the
@@ -2329,6 +2499,9 @@ pub(super) fn resolve_with_arrivals(
         return Ok(None);
     }
 
+    // CR 303.4f + CR 303.4i + CR 301.5e: the host these cards enter attached to,
+    // resolved once for the whole group. A pause stores its bound value.
+    let entry_host_request = forward_result_entry_host_request(state, ability);
     let ctx = ChangeZoneIterationCtx {
         source_id: ability.source_id,
         // CR 601.2c + CR 608.2c: announced targets are moved by the controller
@@ -2357,7 +2530,7 @@ pub(super) fn resolve_with_arrivals(
         with_entry_effect,
         library_placement,
         library_shuffle,
-        enter_attached_to: forward_result_search_attach_host(state, ability),
+        enter_attached_to: entry_host_request.bound(),
     };
     let _ = owner_library; // routing handled by move_to_zone (CR 400.7)
 
@@ -2418,6 +2591,34 @@ pub(super) fn resolve_with_arrivals(
                 crate::game::effects::apply_parent_chain_context(&mut tail, ability, None, state);
                 state.park_ability_continuation(PendingContinuation::new(Box::new(tail), state));
             }
+        }
+    }
+
+    // CR 303.4i: the effect names a host and nothing binds it, so the host is
+    // undefined and each Aura remains in its current zone: it is not part of
+    // the entry at all (no CR 303.4f host choice, no zone change). CR 301.5e:
+    // an Equipment still enters, unattached (`enter_attached_to` is `None`).
+    if matches!(
+        entry_host_request,
+        crate::types::proposed_event::TokenHostRequest::Unbound
+    ) {
+        move_objects.retain(|id| {
+            !state.objects.get(id).is_some_and(|object| {
+                object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Aura")
+            })
+        });
+        if move_objects.is_empty() {
+            state.last_effect_count = Some(0);
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(completed_result(0));
         }
     }
 
@@ -3804,6 +4005,7 @@ fn open_arranger_election(
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
     state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,
         ability: Box::new(ability),
@@ -5242,7 +5444,7 @@ mod tests {
             PlayerId(0),
         )));
         assert_eq!(
-            resolve_forward_result_search_attach_host(&state, &parent),
+            resolve_forward_result_search_attach_host(&state, &parent).bound(),
             Some(AttachTarget::Object(ObjectId(42))),
             "unassigned reference retains event fallback"
         );
@@ -5260,12 +5462,194 @@ mod tests {
                 node.parent_target_missing_reason =
                     Some(ParentTargetMissingReason::IllegalAnnouncement { origin });
                 assert_eq!(
-                    resolve_forward_result_search_attach_host(&state, &bound),
+                    resolve_forward_result_search_attach_host(&state, &bound).bound(),
                     None,
                     "unavailable {origin:?}, on child={on_child}"
                 );
             }
         }
+    }
+
+    /// A `forward_result` return to the battlefield from the graveyard whose
+    /// own target is `returned` and whose `Attach { SelfRef }` sub names `host`.
+    /// Unfinished Business's second instruction is (`Or[Aura, Equipment]`,
+    /// `ParentTarget`); Mantle of the Ancients' trigger is (`Or[Aura,
+    /// Equipment]`, enchanted creature).
+    fn attached_entry(returned: TargetFilter, host: TargetFilter) -> ResolvedAbility {
+        let mut effect: Effect = serde_json::from_str(
+            r#"{"type":"ChangeZone","origin":"Graveyard","destination":"Battlefield"}"#,
+        )
+        .expect("a ChangeZone deserializes");
+        let Effect::ChangeZone { target, .. } = &mut effect else {
+            unreachable!("deserialized as ChangeZone");
+        };
+        *target = returned;
+        let mut entry = ResolvedAbility::new(effect, vec![], ObjectId(99), PlayerId(0));
+        entry.forward_result = true;
+        entry.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: host,
+                selection: AttachSelection::Targeted,
+            },
+            vec![],
+            ObjectId(99),
+            PlayerId(0),
+        )));
+        entry
+    }
+
+    fn aura_or_equipment() -> TargetFilter {
+        TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::default().subtype("Aura".to_string())),
+                TargetFilter::Typed(TypedFilter::default().subtype("Equipment".to_string())),
+            ],
+        }
+    }
+
+    fn enchanted_creature() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::EnchantedBy]))
+    }
+
+    /// CR 303.4b + CR 608.2c: the classification selects exactly the two
+    /// shapes whose own words name the host, and nothing else.
+    #[test]
+    fn entry_host_source_classifies_only_the_named_host_shapes() {
+        assert_eq!(
+            entry_host_source(&attached_entry(
+                aura_or_equipment(),
+                TargetFilter::ParentTarget
+            )),
+            Some(EntryHostSource::PriorInstructionResult)
+        );
+        assert_eq!(
+            entry_host_source(&attached_entry(aura_or_equipment(), enchanted_creature())),
+            Some(EntryHostSource::SourceAttachment)
+        );
+
+        // A search put-step: its `Any` target is the found card.
+        let search_put = attached_entry(TargetFilter::Any, TargetFilter::ParentTarget);
+        // An "if you do" / optional Attach.
+        let mut optional = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        optional.sub_ability.as_deref_mut().unwrap().optional = true;
+        // A conditional Attach.
+        let mut conditional = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        conditional.sub_ability.as_deref_mut().unwrap().condition =
+            Some(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Any,
+                destination: Some(Zone::Battlefield),
+                arrival_controller: None,
+            });
+        // A head whose targets are chosen while it resolves (no stack declaration).
+        let mut resolution_timed = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        resolution_timed.target_choice_timing = TargetChoiceTiming::Resolution;
+        // "Return this card ... attached to that creature": no declared target.
+        let self_ref = attached_entry(TargetFilter::SelfRef, TargetFilter::ParentTarget);
+        // A plain described creature host.
+        let typed_host = attached_entry(
+            aura_or_equipment(),
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        // Not a forwarded result.
+        let mut unforwarded = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        unforwarded.forward_result = false;
+        for (label, ability) in [
+            ("search put-step", &search_put),
+            ("optional attach", &optional),
+            ("conditional attach", &conditional),
+            ("resolution-timed head", &resolution_timed),
+            ("self-ref head", &self_ref),
+            ("typed host", &typed_host),
+            ("no forward result", &unforwarded),
+        ] {
+            assert_eq!(entry_host_source(ability), None, "{label}");
+        }
+    }
+
+    /// CR 608.2c: for the two named-host shapes, the instruction's own rule
+    /// beats a host installed by an enclosing drain, through every caller;
+    /// a legacy shape still takes the installed host, and a named host that
+    /// binds nothing is undefined (CR 303.4i).
+    #[test]
+    fn named_entry_host_beats_an_installed_continuation_host() {
+        use crate::types::proposed_event::TokenHostRequest;
+        let mut state = GameState::new_two_player(42);
+        let installed = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Installed".to_string(),
+            Zone::Battlefield,
+        );
+        let returned = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Returned creature".to_string(),
+            Zone::Battlefield,
+        );
+        let enchanted = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Enchanted creature".to_string(),
+            Zone::Battlefield,
+        );
+        let source = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Source Aura".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&source).unwrap().attached_to = Some(AttachTarget::Object(enchanted));
+        state.resolving_continuation_attach_host = Some(AttachTarget::Object(installed));
+
+        let mut that_creature = attached_entry(aura_or_equipment(), TargetFilter::ParentTarget);
+        that_creature.source_id = source;
+        let unbound = that_creature.clone();
+        that_creature.context.forwarded_result_context = Some(Box::new(
+            crate::types::ability::ForwardedResultContext::from_object_ids(&state, &[returned]),
+        ));
+        let mut enchanted_host = attached_entry(aura_or_equipment(), enchanted_creature());
+        enchanted_host.source_id = source;
+        let mut legacy = attached_entry(
+            aura_or_equipment(),
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        legacy.source_id = source;
+
+        for (label, ability, expected) in [
+            ("that creature", &that_creature, returned),
+            ("enchanted creature", &enchanted_host, enchanted),
+        ] {
+            assert_eq!(
+                forward_result_entry_host_request(&state, ability),
+                TokenHostRequest::Bound(AttachTarget::Object(expected)),
+                "{label}"
+            );
+            assert_eq!(
+                forward_result_search_attach_host(&state, ability),
+                Some(AttachTarget::Object(expected)),
+                "{label}"
+            );
+            assert_eq!(
+                resolve_search_continuation_attach_host(&state, ability),
+                Some(AttachTarget::Object(expected)),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            forward_result_entry_host_request(&state, &legacy),
+            TokenHostRequest::Bound(AttachTarget::Object(installed)),
+            "reach: a legacy shape keeps the installed host"
+        );
+        assert_eq!(
+            forward_result_entry_host_request(&state, &unbound),
+            TokenHostRequest::Unbound,
+            "a named host with nothing to bind is undefined"
+        );
     }
 
     use super::*;
@@ -12322,6 +12706,7 @@ mod tests {
                 candidates,
                 ability,
                 purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+                ..
             } => (*player, candidates.clone(), ability.source_id),
             other => panic!("expected a substitute-arranger election, got {other:?}"),
         }

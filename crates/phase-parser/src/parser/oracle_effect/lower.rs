@@ -4510,16 +4510,37 @@ pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
         {
             continue;
         }
-        let Some(nearest_creator) = defs[..i]
-            .iter()
-            .rev()
-            .find(|d| is_token_creating_effect(&d.effect))
-        else {
+        let Some(nearest_creator) = defs[..i].iter().rev().find_map(|d| {
+            if is_token_creating_effect(&d.effect) {
+                return Some(d.effect.as_ref());
+            }
+            chosen_card_copy(&d.effect, d.sub_ability.as_deref())
+        }) else {
             continue;
         };
-        let token_is_attachable = token_creator_is_attachable(&nearest_creator.effect);
+        let token_is_attachable = token_creator_is_attachable(nearest_creator);
         rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable);
     }
+}
+
+/// A resolution choice immediately consumed by a token copy leaves the token
+/// as the referent for the next instruction (CR 608.2c).
+pub(super) fn chosen_card_copy<'a>(
+    effect: &Effect,
+    next: Option<&'a AbilityDefinition>,
+) -> Option<&'a Effect> {
+    if !matches!(effect, Effect::ChooseFromZone { .. }) {
+        return None;
+    }
+    next.map(|d| d.effect.as_ref()).filter(|e| {
+        matches!(
+            e,
+            Effect::CopyTokenOf {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    })
 }
 
 /// CR 603.7c + CR 608.2c: Resolve the count-less plural sacrifice only
@@ -13915,13 +13936,23 @@ fn is_that_card_mana_value_where_x(expression_lower: &str) -> bool {
 /// [`is_that_card_mana_value_where_x`], with the same literal-`card`-only and
 /// mana-value-only restrictions.
 pub(super) fn is_mana_value_of_that_card_where_x(expression_lower: &str) -> bool {
-    all_consuming((
-        tag::<_, _, OracleError<'_>>("the "),
-        alt((tag("mana value"), tag("converted mana cost"))),
-        tag(" of that card"),
-    ))
-    .parse(expression_lower)
-    .is_ok()
+    all_consuming(parse_mana_value_of_that_card)
+        .parse(expression_lower)
+        .is_ok()
+}
+
+/// The property and demonstrative referent shared by resolution quantities
+/// and the printed X definition on a linked exile reader.
+pub(in crate::parser) fn parse_mana_value_of_that_card(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("the "),
+            alt((tag("mana value"), tag("converted mana cost"))),
+            tag(" of that card"),
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 107.3f + CR 113.7: Printed-name possessive in a where-X binding
@@ -15164,7 +15195,7 @@ fn apply_where_x_to_ability_cost(
         AbilityCost::PayLife { amount }
         | AbilityCost::PaySpeed { amount }
         | AbilityCost::PayEnergy { amount }
-        | AbilityCost::ManaDynamic { quantity: amount } => {
+        | AbilityCost::ManaDynamic { quantity: amount, .. } => {
             bind_where_x_quantity(amount, where_x, unbound);
         }
         // CR 701.9 / CR 701.20a: discard/reveal counts are QuantityExpr and
@@ -16102,6 +16133,60 @@ mod tests {
     };
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::context::ParseContext;
+
+    #[test]
+    fn mimic_vat_chooses_and_copies_during_its_paid_activation() {
+        use crate::types::ability::{
+            AbilityCost, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+        };
+        use crate::types::mana::parse_mtgjson_mana_cost;
+
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Imprint — Whenever a nontoken creature dies, you may exile that card. If you do, return each other card exiled with this artifact to its owner's graveyard.\n{3}, {T}: Create a token that's a copy of a card exiled with this artifact. It gains haste. Exile it at the beginning of the next end step.",
+            "Mimic Vat", &[], &["Artifact".into()], &[],
+        );
+        let activation = &parsed.abilities[0];
+        assert_eq!(
+            activation.cost,
+            Some(AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Mana {
+                        cost: parse_mtgjson_mana_cost("{3}")
+                    },
+                    AbilityCost::Tap,
+                ]
+            })
+        );
+        assert!(activation.multi_target.is_none());
+        assert!(
+            matches!(activation.effect.as_ref(), Effect::ChooseFromZone {
+            zone: Zone::Exile, zone_owner: ZoneOwner::AllOwners, chooser: ZoneChoiceChooser::Controller,
+            count: 1, up_to: false, candidate_source: ZoneChoiceCandidateSource::Direct,
+            filter: Some(TargetFilter::And { filters }), ..
+        } if filters.iter().any(|f| f == &TargetFilter::ExiledBySource))
+        );
+        let copy = activation.sub_ability.as_deref().expect("chosen donor");
+        assert!(matches!(
+            copy.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        let haste = copy.sub_ability.as_deref().expect("haste grant");
+        assert!(matches!(
+            haste.effect.as_ref(),
+            Effect::GenericEffect {
+                target: Some(TargetFilter::LastCreated),
+                ..
+            }
+        ));
+        let delayed = haste.sub_ability.as_deref().expect("end-step trigger");
+        assert!(
+            matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { effect, .. }
+            if matches!(effect.effect.as_ref(), Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::LastCreated, .. }))
+        );
+    }
 
     #[test]
     fn each_damage_population_subtracts_after_folding_object_legs() {

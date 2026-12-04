@@ -2162,6 +2162,70 @@ pub fn resolve_add(
     Ok(())
 }
 
+/// CR 115.10a + CR 608.2d: whether a `PutCounter` still awaits a recipient
+/// chosen as it resolves ("a creature they control", no "target"). An
+/// attachment host ("equipped creature") is fixed by the game, not chosen.
+pub(super) fn awaits_resolution_recipient_choice(ability: &ResolvedAbility) -> bool {
+    matches!(&ability.effect, Effect::PutCounter { target, .. }
+        if !target.contains_source_attachment_host())
+        && super::awaits_resolution_object_choice(ability)
+}
+
+/// CR 608.2d + CR 614.17b: optional counter placements require a recipient
+/// that can receive the counters. CR 609.3: mandatory placements still choose
+/// a recipient so later instructions can affect it even if the placement fails.
+pub(super) fn resolution_recipient_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
+    let Effect::PutCounter {
+        target,
+        counter_type,
+        count,
+    } = &ability.effect
+    else {
+        return Vec::new();
+    };
+    if !ability.optional
+        && ability.optional_for.is_none()
+        && ability.accepted_counter_placement.is_none()
+    {
+        return super::resolution_choice_candidates(state, ability, target, |_| true);
+    }
+    let counter_count = counter_addition_quantity(state, ability, count);
+    let prohibitions = replacement::CounterPlacementProhibitions::active(state);
+    super::resolution_choice_candidates(state, ability, target, |id| {
+        !prohibitions.forbid_object_counters(
+            state,
+            ability.controller,
+            id,
+            counter_type.clone(),
+            counter_count(id),
+            CounterCause::ResolvingEffect,
+        )
+    })
+}
+
+fn counter_addition_quantity<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+    count: &'a QuantityExpr,
+) -> impl Fn(ObjectId) -> u32 + 'a {
+    // CR 608.2h: Recipient-relative quantities are evaluated per object.
+    // CR 107.1b: A negative counter count is treated as zero.
+    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count)).then(|| {
+        crate::game::quantity::resolve_quantity_with_targets(state, count, ability).max(0) as u32
+    });
+    move |id| {
+        shared.unwrap_or_else(|| {
+            crate::game::quantity::resolve_quantity_with_targets_and_recipient(
+                state, count, ability, id,
+            )
+            .max(0) as u32
+        })
+    }
+}
+
 pub(crate) fn resolved_counter_additions(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2199,32 +2263,15 @@ pub(crate) fn resolved_counter_additions(
             .collect()
     } else {
         let targets = resolve_defined_or_targets(state, ability);
-        // CR 608.2c: A quantity bound to the resolved recipient (such as
-        // Sovereign Okinec Ahau's "the difference") is evaluated separately
-        // for each object. Source-relative quantities remain one shared value.
-        let count_uses_recipient = crate::types::ability::quantity_expr_uses_recipient(&count);
-        let counter_num_shared = (!count_uses_recipient).then(|| {
-            // CR 107.1b: Ability-context resolve preserves the announced X for
-            // source-relative counter quantities.
-            crate::game::quantity::resolve_quantity_with_targets(state, &count, ability).max(0)
-                as u32
-        });
+        let counter_count = counter_addition_quantity(state, ability, &count);
         targets
             .into_iter()
             .map(|obj_id| {
-                let counter_num = if count_uses_recipient {
-                    crate::game::quantity::resolve_quantity_with_targets_and_recipient(
-                        state, &count, ability, obj_id,
-                    )
-                    .max(0) as u32
-                } else {
-                    counter_num_shared.expect("shared counter quantity must be resolved")
-                };
                 object_counter_addition(
                     ability.controller,
                     obj_id,
                     counter_type.clone(),
-                    counter_num,
+                    counter_count(obj_id),
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
                 )

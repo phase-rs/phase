@@ -61,6 +61,7 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::AppliedReplacementKey;
 use crate::types::zones::Zone;
 
@@ -109,29 +110,26 @@ pub fn merge_object_onto(
     target_id: ObjectId,
     side: MergeSide,
     events: &mut Vec<GameEvent>,
-) {
-    // Resolve the merging spell's controller for the event payload before any
-    // mutation (the component object survives, so this stays valid).
-    let controller = state
-        .objects
-        .get(&merging_id)
-        .map(|o| o.controller)
-        .or_else(|| state.objects.get(&target_id).map(|o| o.controller))
-        .expect("merge components exist");
-
-    // CR 730.2b/c: the merging card leaves the stack and becomes part of the
-    // battlefield object identified by `target_id`. It is not itself in any zone
-    // list; mark its zone as Battlefield so component queries see a consistent
-    // location. The stack entry was already popped in `stack::resolve_top`. The
-    // stack-only `mutate_form` marker is cleared — it is now a component.
-    crate::game::zones::absorb_component(state, merging_id, None);
-    if let Some(merging) = state.objects.get_mut(&merging_id) {
-        merging.mutate_form = None;
-        // CR 730.2b/c + CR 614.1d: a merged component never enters the
-        // battlefield, so a cast-this-way enters-tapped rider has no entry to
-        // modify; it ends with the spell (it is stack-scoped).
-        merging.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+) -> bool {
+    // Validate every participating row before absorption, printing concealment or
+    // removal of the old copy effect. Those operations leave the rows in place.
+    let Some(survivor) = state.objects.get(&target_id) else {
+        return false;
+    };
+    let Some(merging) = state.objects.get(&merging_id) else {
+        return false;
+    };
+    if merging_id == target_id
+        || survivor.zone != Zone::Battlefield
+        || survivor.merged_components.contains(&merging_id)
+        || survivor
+            .merged_components
+            .iter()
+            .any(|id| !state.objects.contains_key(id))
+    {
+        return false;
     }
+    let controller = merging.controller;
 
     // CR 730.2 multi-instance stacking: extend the existing stack when
     // `target_id` is already merged; otherwise start from the survivor itself.
@@ -160,6 +158,20 @@ pub fn merge_object_onto(
         }
     };
     let topmost_id = ordered[0];
+    // CR 730.2b/c: the merging card leaves the stack and becomes part of the
+    // battlefield object identified by `target_id`. It is not itself in any zone
+    // list; mark its zone as Battlefield so component queries see a consistent
+    // location. The stack entry was already popped in `stack::resolve_top`. The
+    // stack-only `mutate_form` marker is cleared — it is now a component.
+    crate::game::zones::absorb_component(state, merging_id, None);
+    if let Some(merging) = state.objects.get_mut(&merging_id) {
+        merging.mutate_form = None;
+        // CR 730.2b/c + CR 614.1d: a merged component never enters the
+        // battlefield, so a cast-this-way enters-tapped rider has no entry to
+        // modify; it ends with the spell (it is stack-scoped).
+        merging.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+    }
+
     // CR 702.140c + CR 730.2a + CR 730.2e + CR 730.2f: every component of a mutate pile can hide
     // its name from now on (a face-down component under a face-up top, the whole pile once turned
     // face down), so each forgets its printing as it merges, the survivor included.
@@ -179,9 +191,8 @@ pub fn merge_object_onto(
     // base values rather than the prior merged form.
     remove_merge_layer_effect(state, target_id);
 
-    let Some((values, display)) = merged_copiable_values(state, &ordered, topmost_id) else {
-        return;
-    };
+    let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
+        .expect("all merge components were checked before absorption");
 
     if let Some(survivor) = state.objects.get_mut(&target_id) {
         survivor.merged_components = ordered;
@@ -222,6 +233,7 @@ pub fn merge_object_onto(
         merging_id,
         controller,
     });
+    true
 }
 
 /// CR 730.2a + CR 702.140e: Build the copiable values for a merged permanent:
@@ -1650,39 +1662,124 @@ pub(crate) fn put_component_into_zone(
     });
 }
 
-/// CR 702.140c + CR 730.2a: Resolve the controller's top/bottom choice for a
-/// paused mutating creature spell. Consumes the active `MutateMerge` frame,
-/// performs the merge, and returns the engine to priority. Errors if no merge is
-/// pending or the acting player is not the spell's controller.
+/// CR 400.7 + CR 702.140b + CR 702.140c: before committing the initial instruction,
+/// determine whether its original spell and battlefield target can still merge.
+enum MutateChoiceStatus {
+    SpellDeparted,
+    EnterNormally,
+    Choose(PlayerId),
+}
+
+fn mutate_choice_status(
+    state: &GameState,
+    pending: &crate::types::resolution::PendingMutateMerge,
+) -> MutateChoiceStatus {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    let Some(entry) = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.id == pending.merging_id)
+    else {
+        return MutateChoiceStatus::SpellDeparted;
+    };
+    let Some(spell) = state.objects.get(&pending.merging_id).filter(|obj| {
+        obj.zone == Zone::Stack
+            && pending.spell_pin.is_some_and(|pin| pin.is_current(state))
+            && pending.spell_pin == state.resolving_stack_object
+    }) else {
+        return MutateChoiceStatus::SpellDeparted;
+    };
+    let controller = super::stack::stack_object_controller(state, entry);
+    if pending.host_pin.is_some_and(|pin| {
+        super::targeting::pinned_battlefield_target_is_legal(
+            state,
+            pin,
+            &super::casting::mutate_target_filter(spell.owner),
+            controller,
+            spell.id,
+            super::keywords::ProtectionSourceRef::Live(spell),
+        )
+    }) {
+        MutateChoiceStatus::Choose(controller)
+    } else {
+        MutateChoiceStatus::EnterNormally
+    }
+}
+
+/// CR 104.3a + CR 800.4a: a concession may retire either participant or
+/// return the surviving spell to a different controller during the choice.
+pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    let Some(pending) = state.active_mutate_merge_frame() else {
+        return;
+    };
+    match mutate_choice_status(state, pending) {
+        MutateChoiceStatus::Choose(player) => {
+            state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
+                player,
+                merging_id: pending.merging_id,
+                target_id: pending.target_id,
+            };
+            state
+                .active_mutate_merge_frame_mut()
+                .expect("active mutate choice")
+                .controller = player;
+        }
+        status => {
+            let pending = state
+                .take_active_mutate_merge_frame()
+                .expect("active mutate choice")
+                .expect("active mutate choice");
+            state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
+            if matches!(status, MutateChoiceStatus::EnterNormally) {
+                super::stack::finish_reverted_mutate_spell(state, pending, events);
+            }
+        }
+    }
+}
+
+/// CR 702.140c + CR 730.2a: complete the pinned merge only for its current controller.
 pub fn handle_mutate_merge_choice(
     state: &mut GameState,
-    player: crate::types::player::PlayerId,
+    player: PlayerId,
     side: MergeSide,
     events: &mut Vec<GameEvent>,
 ) -> Result<crate::types::game_state::WaitingFor, crate::game::engine::EngineError> {
     use crate::game::engine::EngineError;
-
     let pending = state
         .active_mutate_merge_frame()
-        .ok_or_else(|| EngineError::ActionNotAllowed("No mutate merge is pending".to_string()))?;
+        .ok_or_else(|| EngineError::ActionNotAllowed("No mutate merge is pending".into()))?;
     if pending.controller != player {
         return Err(EngineError::ActionNotAllowed(
-            "Only the mutate spell's controller may choose the merge side".to_string(),
+            "Only the mutate spell's controller may choose the merge side".into(),
         ));
     }
-
-    let pending = state
-        .take_active_mutate_merge_frame()
-        .map_err(|error| EngineError::ActionNotAllowed(error.to_string()))?
-        .expect("active mutate-merge frame was checked before consuming it");
-
-    merge_object_onto(state, pending.merging_id, pending.target_id, side, events);
-
-    // CR 702.140c: resolution is complete; hand priority back to the active
-    // player so SBAs/triggers from the `Mutated` event can be processed.
-    Ok(crate::types::game_state::WaitingFor::Priority {
-        player: state.active_player,
-    })
+    match mutate_choice_status(state, pending) {
+        MutateChoiceStatus::Choose(controller) if controller == player => {
+            let (merging_id, target_id) = (pending.merging_id, pending.target_id);
+            if !merge_object_onto(state, merging_id, target_id, side, events) {
+                return Err(EngineError::ActionNotAllowed(
+                    "Mutate components could not merge".into(),
+                ));
+            }
+            let pending = state
+                .take_active_mutate_merge_frame()
+                .expect("active mutate choice")
+                .expect("active mutate choice");
+            super::stack::report_mutate_merge(pending, events);
+            Ok(crate::types::game_state::WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            })
+        }
+        MutateChoiceStatus::Choose(_) => Err(EngineError::ActionNotAllowed(
+            "The mutate spell's controller changed".into(),
+        )),
+        _ => {
+            reconcile_mutate_choice(state, events);
+            Ok(state.waiting_for.clone())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -402,6 +402,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         targets: _,                // concrete announced target refs (already resolved)
         declares_chosen_group: _,  // definition-local target identity, no live read
         reads_chosen_group: _,     // bound targets above carry the concrete values
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         source_id: _,              // object id
@@ -429,6 +430,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
         target_choice_timing: _, // Stack/Resolution tag
@@ -3154,10 +3156,14 @@ fn scan_pending_enters(rider: &PendingEntersModifications, mode: ScanMode) -> Ax
     let PendingEntersModifications {
         modifications,
         cast_filter,
+        duration,
     } = rider;
     let mut acc = modifications.iter().fold(Axes::NONE, |acc, m| {
         acc.or(scan_continuous_modification(m, mode))
     });
+    acc = acc.or(duration
+        .as_ref()
+        .map_or(Axes::NONE, |d| scan_duration(d, mode)));
     if let Some(filter) = cast_filter {
         acc = acc.or(scan_target_filter(
             filter,
@@ -5436,6 +5442,9 @@ fn scan_trigger_definition(
         damage_kind: _,
         secondary: _,
         spell_cast_origin: _,
+        // CR 607.2a: compares the trigger occurrence with provenance already
+        // captured on the event. It does not read the live linked pile.
+        play_origin_qualifier: _,
         description: _,
         counter_filter: _,
         saga_chapter: _,
@@ -7760,6 +7769,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         target_prompt: _,
         declares_chosen_group: _,  // definition-local target identity
         reads_chosen_group: _,     // effect and target metadata are scanned above
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         activation_restrictions: _,
@@ -8026,7 +8036,7 @@ pub(crate) fn quantity_ref_references_projected_resource(qty: &QuantityRef) -> b
 
 fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
     match cost {
-        AbilityCost::ManaDynamic { quantity } => scan_quantity_expr(quantity, mode),
+        AbilityCost::ManaDynamic { quantity, .. } => scan_quantity_expr(quantity, mode),
         AbilityCost::PayLife { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PayEnergy { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PaySpeed { amount } => scan_quantity_expr(amount, mode),
@@ -9206,8 +9216,13 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         } => cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
             .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::TopOfLibraryCastPermission {
-            library, alt_cost, ..
-        } => scan_controller_ref(library).or(cost_opt(alt_cost.as_ref(), mode)),
+            library,
+            alt_cost,
+            enters_modifications,
+            ..
+        } => scan_controller_ref(library)
+            .or(cost_opt(alt_cost.as_ref(), mode))
+            .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::MayLookAtTopOfLibrary { library } => scan_controller_ref(library),
         StaticMode::ExileCastPermission { extra_cost, .. } => {
             cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
@@ -15458,6 +15473,7 @@ mod tests {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
                 cost: AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: object_count(),
                 },
                 // Read-free payer, so this row isolates the `cost` sub-surface.

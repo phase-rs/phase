@@ -249,7 +249,7 @@ fn drastic_revelation_two_discard_instructions_fire_tinybones_twice() {
     let resolved = game
         .events
         .iter()
-        .position(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == game.spell))
+        .position(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == game.spell))
         .expect("Drastic Revelation must finish resolving");
     // CR 603.3: each Tinybones trigger waits for the next priority boundary.
     for entry in &game.runner.state().stack {

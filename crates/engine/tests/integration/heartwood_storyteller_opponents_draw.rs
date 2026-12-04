@@ -83,6 +83,7 @@ fn fire_cast_trigger(
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     });
     let parsed = parse_oracle_text(
         ORACLE,

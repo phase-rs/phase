@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod fizzle_resolution_outcome;
 pub mod support;
 
 mod dark_confidant_upkeep;
@@ -18,6 +19,7 @@ mod darkness_crystal_exiled_with_activation_8164;
 mod darksteel_angel_cant_have_counters;
 mod dathon_his_heart_open_counter_kind;
 mod dawnbreak_reclaimer;
+mod dawnhand_dissident;
 mod dazzling_beauty_become_blocked;
 mod death_by_dragons;
 mod death_priest_myrkul_oxford_anthem;
@@ -53,6 +55,7 @@ mod departed_active_player_priority;
 mod departed_recipient_control_exchange;
 mod departure_completed_announcement_settlement;
 mod departure_pin_narrowed;
+mod departure_refreshes_open_zone_choice;
 mod descendants_path_shared_creature_type_gate;
 mod desperate_futurescribe_instead;
 mod destroy_and_change_zone_batch;
@@ -64,6 +67,7 @@ mod devour_co_entry_regression;
 mod devour_completion_rest_recovery;
 mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
+mod dies_journal_threshold;
 mod dig_announced_target_preservation;
 mod dig_impossible_keep_count;
 mod dig_private_prompt_redaction;
@@ -83,6 +87,7 @@ mod disorder_in_the_court_5955;
 mod displacer_kitten_firesinger_loop;
 mod display_identity_serde;
 mod display_of_power_copies_each_target;
+mod disturbing_conversion;
 mod divine_gambit_metamorphose_prompt_8257;
 mod divine_visitation_token_substitution;
 mod djinn_most_common_color_static;
@@ -106,6 +111,7 @@ mod draw_preflight_matches_live_pipeline;
 mod dreadhorde_invasion_amass;
 mod dream_salvage_target_opponent_discards;
 mod dredgers_insight_mill_from_among;
+mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
 mod duggan_private_detective_punch;
 mod duskmantle_seer_each_player_reveal;
@@ -230,6 +236,7 @@ mod fight_for_the_throne_monarch_gated_on_commander;
 mod filtered_cost_reduction_only_first_cast;
 mod finale_of_promise_8750;
 mod finality_counter_death_to_exile;
+mod finality_optional_counters;
 mod fire_lord_ozai_each_opponent_library_top;
 mod fire_prophecy;
 mod fireball_x_cost_surcharge_timing;

@@ -8,8 +8,7 @@
 //!   * Leonardo, Sewer Samurai (TMT 17) — graveyard cast permission gated to
 //!     the controller's turn (P/T ≤ 1 creatures) + finality.
 //!
-//! Blast-radius watch: Dawnhand Dissident (Lorwyn Eclipsed 98) must stay a clean
-//! gap; Festival of Embers must keep its additional-cost parse unchanged.
+//! Festival of Embers keeps its additional-cost parse unchanged.
 //!
 //! Parse tests drive `parse_oracle_text`; runtime tests drive the real cast /
 //! activation pipeline (`GameRunner::cast(..).resolve()` / `activate(..)`).
@@ -40,8 +39,6 @@ const INTREPID_PERMISSION: &str = "You may cast Dinosaur creature spells from am
 const INTREPID_EXILE_AND_PERMISSION: &str = "{2}: Exile target card from a graveyard.\nYou may cast Dinosaur creature spells from among cards you own exiled with this creature. If you cast a spell this way, that creature enters with a finality counter on it.";
 
 const LEONARDO_PERMISSION: &str = "During your turn, you may cast creature spells with power or toughness 1 or less from your graveyard. If you cast a spell this way, that creature enters with a finality counter on it. (If a creature with a finality counter on it would die, exile it instead.)";
-
-const DAWNHAND_PERMISSION: &str = "During your turn, you may cast creature spells from among cards you own exiled with this creature by removing three counters from among creatures you control in addition to paying their other costs.";
 
 const FESTIVAL_PERMISSION: &str = "During your turn, you may cast instant and sorcery spells from your graveyard by paying 1 life in addition to their other costs.";
 
@@ -310,45 +307,6 @@ fn extra_cost_gerund_tolerance_leaves_festival_intact() {
     assert_eq!(
         enters_with_counter, &None,
         "Festival carries no finality rider"
-    );
-}
-
-/// Blast-radius (Nit 3): Dawnhand Dissident's counter-removal extra_cost is
-/// unmodeled; the classifier route fix sends it to the exile builder, which must
-/// DECLINE cleanly — Dawnhand stays a clean gap (no permission static, no
-/// replacement misparse). Reach-guard: the sibling Intrepid (same classifier
-/// route) DOES parse to a permission, proving the route is live and the decline
-/// is not vacuous.
-#[test]
-fn dawnhand_dissident_stays_clean_gap() {
-    let dawnhand = parse_oracle_text(
-        DAWNHAND_PERMISSION,
-        "Dawnhand Dissident",
-        &[],
-        &["Creature".to_string()],
-        &[],
-    );
-    assert!(
-        permission_static(&dawnhand).is_none(),
-        "Dawnhand's unmodeled counter-removal cost must NOT parse to a permission: {:?}",
-        dawnhand.statics
-    );
-    assert!(
-        dawnhand.replacements.is_empty(),
-        "Dawnhand must not misparse into a replacement, got {:?}",
-        dawnhand.replacements
-    );
-    // Reach-guard: the same classifier route yields a real permission for Intrepid.
-    let intrepid = parse_oracle_text(
-        INTREPID_PERMISSION,
-        "Intrepid Paleontologist",
-        &[],
-        &["Creature".to_string()],
-        &[],
-    );
-    assert!(
-        permission_static(&intrepid).is_some(),
-        "reach-guard: the Intrepid route must produce a permission"
     );
 }
 

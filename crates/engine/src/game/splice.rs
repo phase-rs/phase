@@ -25,7 +25,7 @@ use crate::game::ability_utils::{append_to_sub_chain, build_resolved_from_def};
 use crate::game::casting::combined_spell_ability_def;
 use crate::game::casting_costs::begin_deferred_target_selection;
 use crate::game::engine::EngineError;
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, LinkedAbilitySource};
 use crate::types::ability::ResolvedAbility;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -96,6 +96,7 @@ pub(crate) fn begin_offer(
     player: PlayerId,
     eligible: Vec<ObjectId>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
+    linked_exile: Vec<LinkedAbilitySource>,
 ) -> WaitingFor {
     let mut pending = PendingCast::new(object_id, card_id, ability, mana_cost);
     pending.base_cost = Some(base_mana_cost);
@@ -106,6 +107,7 @@ pub(crate) fn begin_offer(
     pending.distribute = distribute;
     pending.origin_zone = origin_zone;
     pending.payment_mode = payment_mode;
+    pending.linked_exile = linked_exile;
     WaitingFor::SpliceOffer {
         player,
         pending_cast: Box::new(pending),

@@ -144,6 +144,9 @@ fn agitator_ant_end_step(accept: [bool; 3]) -> Vec<(u32, bool)> {
 fn agitator_ant_end_step_with_bears(accept: [bool; 3], bears: [usize; 3]) -> Vec<(u32, bool)> {
     let mut scenario = GameScenario::new_n_player(3, 7);
     scenario.at_phase(Phase::PostCombatMain);
+    for seat in [P0, P1, P2] {
+        scenario.with_library_top(seat, &LIBRARY);
+    }
     let ant = scenario
         .add_creature_from_oracle(P0, "Agitator Ant", 2, 2, AGITATOR_ANT)
         .id();
@@ -191,7 +194,13 @@ fn agitator_ant_end_step_with_bears(accept: [bool; 3], bears: [usize; 3]) -> Vec
         };
         runner.act(action).expect("action accepted");
     }
-    assert_eq!(optional_prompts, vec![P0, P1, P2]);
+    let eligible_seats: Vec<_> = [P0, P1, P2]
+        .into_iter()
+        .zip(bears)
+        .filter_map(|(seat, count)| (seat == P0 || count > 0).then_some(seat))
+        .collect();
+    assert_eq!(optional_prompts, eligible_seats);
+    assert!(runner.state().stack.is_empty());
     // Reach-guard: each accepting seat with two or more creatures chose one.
     let choosing_seats: Vec<PlayerId> = [P0, P1, P2]
         .into_iter()
@@ -280,6 +289,14 @@ fn agitator_ant_last_seat_chooses_among_two_creatures() {
     assert_eq!(
         agitator_ant_end_step_with_bears([true, true, true], [0, 1, 2]),
         vec![(2, true), (2, true), (2, true), (0, false)]
+    );
+}
+
+#[test]
+fn agitator_ant_skips_creatureless_seat_and_goads_only_chosen_creature() {
+    assert_eq!(
+        agitator_ant_end_step_with_bears([false, true, false], [0, 2, 0]),
+        vec![(0, false), (2, true), (0, false)]
     );
 }
 

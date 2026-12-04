@@ -5031,7 +5031,7 @@ fn damage_all_fully_prevented_final_member_resumes_draw_and_spell_completion() {
     assert_eq!(
         log.iter()
             .filter(|event| matches!(event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         1
