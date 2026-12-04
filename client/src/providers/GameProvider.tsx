@@ -119,6 +119,7 @@ import {
 } from "../services/playerAvatars";
 import type { PlayerAvatarIdentity } from "../services/playerAvatars";
 import { getSeatCount } from "../viewmodel/seatCount";
+import { releaseEngineOnLeave } from "../game/engineRecovery";
 
 /** Build per-seat AI controller bindings for a game about to start. Reads
  *  the session-scoped `aiSeats` snapshot from `ActiveGameMeta` (written at
@@ -2192,7 +2193,9 @@ export function GameProvider({
         // Not awaited (cleanup can't be async), but safe: resetGame is posted
         // to the same worker's FIFO message queue, so it executes before any
         // subsequent initializeGame call from the next game session.
-        adapter.resetGameState();
+        // Claims the engine too, so a recovery still reading its save cannot
+        // restore the old game into the worker just cleared.
+        releaseEngineOnLeave(adapter);
         // Defer the store clear so a StrictMode remount or dep-change re-run
         // can cancel it before it fires. On real unmount (user navigates
         // away), the timeout fires on the next macrotask and clears the store.
