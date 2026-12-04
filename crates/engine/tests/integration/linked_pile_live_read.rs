@@ -496,6 +496,7 @@ fn sprout(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
+#[track_caller]
 fn assert_priority_at_depth(runner: &GameRunner, depth: usize) {
     assert_eq!(runner.state().stack.len(), depth);
     assert!(
@@ -614,16 +615,24 @@ fn battlefield_tokens(runner: &GameRunner) -> Vec<ObjectId> {
 }
 
 fn ordinary_token(runner: &mut GameRunner, spell: ObjectId) -> ObjectId {
+    let before = battlefield_tokens(runner);
     runner.cast(spell).resolve();
     assert_priority_at_depth(runner, 0);
-    let tokens = battlefield_tokens(runner);
-    assert_eq!(tokens.len(), 1);
-    assert_eq!(runner.state().last_created_token_ids.as_slice(), &tokens);
-    assert_ordinary_survives(runner, tokens[0]);
-    tokens[0]
+    let &[token] = runner.state().last_created_token_ids.as_slice() else {
+        panic!("Sprout must create exactly one Saproling");
+    };
+    assert!(!before.contains(&token));
+    assert_eq!(battlefield_tokens(runner).len(), before.len() + 1);
+    assert_ordinary_survives(runner, token);
+    token
 }
 
+#[track_caller]
 fn assert_ordinary_survives(runner: &GameRunner, token: ObjectId) {
+    assert!(
+        runner.state().battlefield.contains(&token),
+        "Sprout's Saproling {token:?} must stay on the battlefield"
+    );
     let object = &runner.state().objects[&token];
     assert_eq!(object.zone, Zone::Battlefield);
     assert!(!object.keywords.contains(&Keyword::Haste));
@@ -711,7 +720,11 @@ fn mimic_vats_read_live_imprints_and_exile_each_copy_at_its_own_next_end_step() 
     assert!(!runner.state().battlefield.contains(&first_copy));
     assert!(runner.state().battlefield.contains(&second_copy));
     assert_ordinary_survives(&runner, ordinary);
-    runner.advance_to_upkeep();
+    // Already in the end step with priority. Pass out of that window
+    // without invoking the phase-entry driver on the same step again.
+    runner.pass_both_players();
+    assert_ne!(runner.state().phase, Phase::End);
+    assert!(runner.state().battlefield.contains(&second_copy));
     runner.advance_to_end_step();
     assert_eq!(
         (runner.state().phase, runner.state().active_player),
@@ -768,10 +781,11 @@ fn mimic_vat_chooses_one_of_two_linked_components_and_excludes_the_other_vats_ca
 }
 
 #[test]
-fn empty_mimic_vat_leaves_the_prior_nonhasty_token_alone() {
+fn empty_mimic_vat_leaves_prior_and_later_saprolings_alone() {
     let mut scenario = vat_scenario();
     let vat = add_vat(&mut scenario);
     let spell = sprout(&mut scenario);
+    let later_spell = sprout(&mut scenario);
     let mut runner = scenario.build();
     let ordinary = ordinary_token(&mut runner, spell);
     activate_vat(&mut runner, vat);
@@ -779,11 +793,13 @@ fn empty_mimic_vat_leaves_the_prior_nonhasty_token_alone() {
     assert_priority_at_depth(&runner, 0);
     assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
     assert_ordinary_survives(&runner, ordinary);
+    let later = ordinary_token(&mut runner, later_spell);
     runner.advance_to_end_step();
     assert_eq!(runner.state().phase, Phase::End);
     drive_accepting_optionals(&mut runner);
-    assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
     assert_ordinary_survives(&runner, ordinary);
+    assert_ordinary_survives(&runner, later);
+    assert_eq!(battlefield_tokens(&runner).len(), 2);
 }
 
 #[test]
@@ -802,6 +818,7 @@ fn mimic_vat_can_choose_a_manifested_instant_but_only_copies_the_permanent_card(
         let manifest = scenario.add_spell_to_hand_from_oracle(P0, "Soul Summons", false, "Manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)").with_mana_cost(parse_mtgjson_mana_cost("{1}{W}")).id();
         let kill = murder(&mut scenario);
         let saproling = sprout(&mut scenario);
+        let later_spell = sprout(&mut scenario);
         let mut runner = scenario.build();
         runner.cast(manifest).resolve();
         assert!(runner.state().objects[&donor].face_down);
@@ -818,11 +835,13 @@ fn mimic_vat_can_choose_a_manifested_instant_but_only_copies_the_permanent_card(
             assert_eq!(battlefield_tokens(&runner).len(), 2);
         }
         assert_ordinary_survives(&runner, ordinary);
+        let later = ordinary_token(&mut runner, later_spell);
         runner.advance_to_end_step();
         assert_eq!(runner.state().phase, Phase::End);
         drive_accepting_optionals(&mut runner);
-        assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
         assert_ordinary_survives(&runner, ordinary);
+        assert_ordinary_survives(&runner, later);
+        assert_eq!(battlefield_tokens(&runner).len(), 2);
     }
 }
 
