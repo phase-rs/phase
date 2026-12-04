@@ -25,6 +25,7 @@ const REPLENISH: &str = "Return all enchantment cards from your graveyard to the
 const GENESIS_WAVE: &str = "Reveal the top X cards of your library. You may put any number of permanent cards with mana value X or less from among them onto the battlefield. Then put all cards revealed this way that weren't put onto the battlefield into your graveyard.";
 const SECOND_HARVEST: &str =
     "For each token you control, create a token that's a copy of that permanent.";
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 const MONSTROUS_RAGE: &str = "Target creature gets +2/+0 until end of turn. Create a Monster Role token attached to it. (If you control another Role on it, put that one into the graveyard. Enchanted creature gets +1/+1 and has trample.)";
 const ESTRID: &str = "[+2]: Untap each enchanted permanent you control.\n[−1]: Create a white Aura enchantment token named Mask attached to another target permanent. The token has enchant permanent and umbra armor.\n[−7]: Mill seven cards. Return all non-Aura enchantment cards from your graveyard to the battlefield, then do the same for Aura cards.\nEstrid, the Masked can be your commander.";
 const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or block.";
@@ -148,6 +149,17 @@ struct Log {
     replacement_prompts: Vec<Vec<String>>,
     named_prompts: usize,
     dig_prompts: usize,
+    /// Host and replacement-ordering prompts, in the order they were asked.
+    prompt_sequence: Vec<Prompt>,
+}
+
+/// A prompt in [`Log::prompt_sequence`], with the object it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    /// A `ReturnAsAuraTarget` host choice for this Aura.
+    Host(ObjectId),
+    /// A CR 616.1 ordering choice for this object's zone change.
+    Replacement(ObjectId),
 }
 
 impl Log {
@@ -208,6 +220,7 @@ fn drive(runner: &mut GameRunner, log: &mut Log, answers: &Answers<'_>) {
                 ..
             } => {
                 log.host_prompts.push((*returned_id, legal_targets.clone()));
+                log.prompt_sequence.push(Prompt::Host(*returned_id));
                 GameAction::ChooseTarget {
                     target: Some((answers.host)(*returned_id, legal_targets)),
                 }
@@ -223,6 +236,13 @@ fn drive(runner: &mut GameRunner, log: &mut Log, answers: &Answers<'_>) {
                     .find_map(|wanted| names.iter().position(|name| name == wanted))
                     .unwrap_or_else(|| panic!("no preferred replacement among {names:?}"));
                 log.replacement_prompts.push(names);
+                let subject = runner
+                    .state()
+                    .pending_replacement
+                    .as_ref()
+                    .and_then(|pending| pending.proposed.affected_object_id())
+                    .expect("an ordering prompt is about one object's event");
+                log.prompt_sequence.push(Prompt::Replacement(subject));
                 GameAction::ChooseReplacement { index }
             }
             WaitingFor::NamedChoice { .. } => {
@@ -799,13 +819,17 @@ fn genesis_wave_host_prompt_excludes_a_permanent_put_with_the_aura() {
     assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(ox)));
 }
 
-/// T11: a token batch. Second Harvest copies a creature token before a Monster
-/// Role; the Role copy is not offered the creature token copied with it.
+/// T11: a token batch. Raise the Alarm makes the creature tokens and Monstrous
+/// Rage the Monster Role; Second Harvest copies the creature tokens before the
+/// Role, and the Role copy is not offered a creature token copied with it.
 #[test]
 fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
     let mut scenario = scenario();
     let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
-    let soldier = scenario.add_creature(P0, "Soldier", 1, 1).id();
+    let alarm = scenario
+        .add_spell_to_hand_from_oracle(P0, "Raise the Alarm", true, RAISE_THE_ALARM)
+        .with_mana_cost(ManaCost::zero())
+        .id();
     let rage = scenario
         .add_spell_to_hand_from_oracle(P0, "Monstrous Rage", true, MONSTROUS_RAGE)
         .with_mana_cost(ManaCost::zero())
@@ -815,12 +839,22 @@ fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
         .with_mana_cost(ManaCost::zero())
         .id();
     let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&soldier)
-        .unwrap()
-        .is_token = true;
+    runner.cast(alarm).resolve();
+    let soldiers: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &runner.state().objects[id];
+            object.is_token && object.name == "Soldier"
+        })
+        .collect();
+    assert_eq!(
+        soldiers.len(),
+        2,
+        "reach: Raise the Alarm made two Soldiers"
+    );
     runner.cast(rage).target_object(bear).resolve();
     let role = *runner.state().objects[&bear]
         .attachments
@@ -845,28 +879,48 @@ fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
         .copied()
         .filter(|id| !before.contains(id))
         .collect();
-    let soldier_copy = *new_tokens
+    let soldier_copies: Vec<ObjectId> = new_tokens
         .iter()
-        .find(|id| runner.state().objects[*id].name == "Soldier")
-        .expect("reach: the creature token was copied");
+        .copied()
+        .filter(|id| runner.state().objects[id].name == "Soldier")
+        .collect();
+    assert_eq!(
+        soldier_copies.len(),
+        2,
+        "reach: both creature tokens were copied"
+    );
     let role_copy = *new_tokens
         .iter()
         .find(|id| runner.state().objects[*id].name == "Monster Role")
         .expect("the Role was copied");
-    assert!(
-        soldier_copy < role_copy,
-        "observed order: the creature first"
+    let created: Vec<ObjectId> = log
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        created,
+        vec![soldier_copies[0], soldier_copies[1], role_copy],
+        "observed order: both creature tokens are copied before the Role"
     );
+    let offered = vec![
+        TargetRef::Object(bear),
+        TargetRef::Object(soldiers[0]),
+        TargetRef::Object(soldiers[1]),
+    ];
     assert_eq!(
         log.host_prompts,
-        vec![(
-            role_copy,
-            vec![TargetRef::Object(bear), TargetRef::Object(soldier)]
-        )],
-        "the creature token copied with the Role is not a host"
+        vec![(role_copy, offered)],
+        "the creature tokens copied with the Role are not hosts"
     );
     assert_settled(&runner);
-    assert_eq!(host(&runner, role_copy), Some(TargetRef::Object(soldier)));
+    assert_eq!(
+        host(&runner, role_copy),
+        Some(TargetRef::Object(soldiers[0]))
+    );
     assert_eq!(host(&runner, role), Some(TargetRef::Object(bear)));
 }
 
@@ -1002,34 +1056,25 @@ fn a_resumed_lone_aura_entry_attaches_its_sole_host() {
 }
 
 /// T19: Genesis Wave with Orb of Dreams and Archelos, in both orders: the host
-/// prompt excludes a co-entrant that entered first, and a member after the Aura
+/// prompt excludes a co-entrant processed first, and a member after the Aura
 /// still gets its ordering prompt and enters after the host answer.
 #[test]
 fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
-    for aura_on_top in [false, true] {
+    let mut observed_orders: Vec<Prompt> = Vec::new();
+    // The kept cards are processed in the order the Genesis Wave choice lists
+    // them (measured by the prompt sequence), so each iteration submits one order.
+    for aura_first in [false, true] {
         let mut scenario = scenario();
         let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
         let (_orb, archelos) = orb_and_archelos(&mut scenario);
-        let (pacifism, fang) = if aura_on_top {
-            let fang = fang_of_shigeki(&mut scenario, Zone::Library);
-            let pacifism = aura_card(
-                &mut scenario,
-                Zone::Library,
-                "Pacifism",
-                PACIFISM,
-                cost(vec![ManaCostShard::White], 1),
-            );
-            (pacifism, fang)
-        } else {
-            let pacifism = aura_card(
-                &mut scenario,
-                Zone::Library,
-                "Pacifism",
-                PACIFISM,
-                cost(vec![ManaCostShard::White], 1),
-            );
-            (pacifism, fang_of_shigeki(&mut scenario, Zone::Library))
-        };
+        let pacifism = aura_card(
+            &mut scenario,
+            Zone::Library,
+            "Pacifism",
+            PACIFISM,
+            cost(vec![ManaCostShard::White], 1),
+        );
+        let fang = fang_of_shigeki(&mut scenario, Zone::Library);
         let wave = genesis_wave(&mut scenario);
         let mut runner = scenario.build();
         make_enchantment_creature(&mut runner, fang);
@@ -1039,6 +1084,20 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
             events: outcome.events().to_vec(),
             ..Log::default()
         };
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }),
+            "reach: the Genesis Wave choice, got {:?}",
+            runner.state().waiting_for
+        );
+        let kept = if aura_first {
+            vec![pacifism, fang]
+        } else {
+            vec![fang, pacifism]
+        };
+        let result = runner
+            .act(GameAction::SelectCards { cards: kept })
+            .expect("both revealed cards may be put onto the battlefield");
+        log.events.extend(result.events);
         drive(
             &mut runner,
             &mut log,
@@ -1050,26 +1109,52 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
         );
 
         let entered = log.entered();
-        assert_eq!(entered.len(), 2, "both cards entered: {entered:?}");
         let offered = vec![TargetRef::Object(bear), TargetRef::Object(archelos)];
         assert_eq!(
             log.host_prompts,
             vec![(pacifism, offered)],
-            "aura_on_top={aura_on_top}: entered {entered:?}"
+            "aura_first={aura_first}: the co-entrant is never offered"
         );
-        if entered[0] == pacifism {
-            // The member after the Aura is ordered after the host answer.
-            assert!(
-                log.replacement_prompts.len() >= 2,
-                "the later member still gets its ordering prompt"
+        if aura_first {
+            assert_eq!(
+                log.prompt_sequence,
+                vec![
+                    Prompt::Replacement(pacifism),
+                    Prompt::Host(pacifism),
+                    Prompt::Replacement(fang),
+                ],
+                "observed order: the Aura first; the creature after it gets its \
+                 ordering prompt after the host answer"
+            );
+        } else {
+            assert_eq!(
+                log.prompt_sequence,
+                vec![
+                    Prompt::Replacement(fang),
+                    Prompt::Replacement(pacifism),
+                    Prompt::Host(pacifism),
+                ],
+                "observed order: the creature first, then the Aura's host prompt"
             );
         }
+        // Observed in both orders: the paused creature's entry event is
+        // published after the Aura's, so the events do not show processing order.
+        assert_eq!(
+            entered,
+            vec![pacifism, fang],
+            "aura_first={aura_first}: observed entry events"
+        );
+        observed_orders.push(log.prompt_sequence[0]);
         assert_settled(&runner);
         assert_eq!(zone(&runner, fang), Zone::Battlefield);
         assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(bear)));
         assert!(runner.state().objects[&pacifism].tapped);
         assert!(runner.state().objects[&fang].tapped);
     }
+    assert_ne!(
+        observed_orders[0], observed_orders[1],
+        "the two iterations process the members in different orders"
+    );
 }
 
 /// T20: an Aura whose own as-enters choice paused its return gets the host
