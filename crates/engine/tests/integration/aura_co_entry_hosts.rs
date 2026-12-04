@@ -1056,8 +1056,9 @@ fn a_resumed_lone_aura_entry_attaches_its_sole_host() {
 }
 
 /// T19: Genesis Wave with Orb of Dreams and Archelos, in both orders: the host
-/// prompt excludes a co-entrant processed first, and a member after the Aura
-/// still gets its ordering prompt and enters after the host answer.
+/// prompt excludes a co-entrant processed first, a member after the Aura still
+/// gets its ordering prompt and enters after the host answer, the entry events
+/// are published in processing order, and Grim Guardian sees each entry once.
 #[test]
 fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
     let mut observed_orders: Vec<Prompt> = Vec::new();
@@ -1067,6 +1068,9 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
         let mut scenario = scenario();
         let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
         let (_orb, archelos) = orb_and_archelos(&mut scenario);
+        let guardian = scenario
+            .add_creature_from_oracle(P0, "Grim Guardian", 1, 4, GRIM_GUARDIAN)
+            .id();
         let pacifism = aura_card(
             &mut scenario,
             Zone::Library,
@@ -1078,6 +1082,13 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
         let wave = genesis_wave(&mut scenario);
         let mut runner = scenario.build();
         make_enchantment_creature(&mut runner, fang);
+        {
+            let object = runner.state_mut().objects.get_mut(&guardian).unwrap();
+            object.card_types.core_types = vec![CoreType::Enchantment, CoreType::Creature];
+            object.card_types.subtypes = vec!["Zombie".to_string()];
+            object.base_card_types = object.card_types.clone();
+        }
+        let life_before = runner.state().players[P1.0 as usize].life;
 
         let outcome = runner.cast(wave).x(2).resolve();
         let mut log = Log {
@@ -1109,7 +1120,11 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
         );
 
         let entered = log.entered();
-        let offered = vec![TargetRef::Object(bear), TargetRef::Object(archelos)];
+        let offered = vec![
+            TargetRef::Object(bear),
+            TargetRef::Object(archelos),
+            TargetRef::Object(guardian),
+        ];
         assert_eq!(
             log.host_prompts,
             vec![(pacifism, offered)],
@@ -1137,15 +1152,24 @@ fn genesis_wave_members_resumed_after_ordering_keep_hosts_and_order() {
                 "observed order: the creature first, then the Aura's host prompt"
             );
         }
-        // Observed in both orders: the paused creature's entry event is
-        // published after the Aura's, so the events do not show processing order.
+        // The entry events are published in processing order: the Aura's
+        // resumed delivery waits behind the host prompt with the batch.
+        let processing_order = if aura_first {
+            vec![pacifism, fang]
+        } else {
+            vec![fang, pacifism]
+        };
         assert_eq!(
-            entered,
-            vec![pacifism, fang],
-            "aura_first={aura_first}: observed entry events"
+            entered, processing_order,
+            "aura_first={aura_first}: entry events in processing order"
         );
         observed_orders.push(log.prompt_sequence[0]);
         assert_settled(&runner);
+        assert_eq!(
+            runner.state().players[P1.0 as usize].life,
+            life_before - 2,
+            "aura_first={aura_first}: Grim Guardian triggers once per entering enchantment"
+        );
         assert_eq!(zone(&runner, fang), Zone::Battlefield);
         assert_eq!(host(&runner, pacifism), Some(TargetRef::Object(bear)));
         assert!(runner.state().objects[&pacifism].tapped);

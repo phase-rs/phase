@@ -7534,6 +7534,24 @@ fn anticipated_zone_change_delivery(
     ))
 }
 
+/// CR 616.1 + CR 303.4f: a resumed batch member whose delivery parked on its
+/// Aura host choice hands its action's events to the active batch owner, as
+/// [`drain_pending_batch_deliveries`] does first for a member resumed without
+/// one, and as a member's unprompted host pause does in
+/// `deliver_simultaneous_batch`. The host answer's drain then continues that
+/// owner, and its settlement publishes the members' events in processing
+/// order. Trigger collection is unchanged:
+/// it reads the paused member's retained delivery, not this stream. With no
+/// active owner (a lone entry) the events stay with the action.
+pub(crate) fn defer_resumed_member_events_to_batch_owner(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) {
+    if let Some(owner) = state.active_batch_delivery_mut() {
+        owner.deferred_events.append(events);
+    }
+}
+
 /// CR 603.10a + CR 616.1: Resume a parked batch-delivery tail after the
 /// per-object replacement choice that paused it resolved (and its object's
 /// chosen event delivered). Re-parks — leaving `state.waiting_for` set — when

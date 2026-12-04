@@ -2546,8 +2546,12 @@ fn handle_replacement_choice_inner(
                     // delivery tail drained the post-replacement continuation, and
                     // the `ReturnAsAuraTarget` answer runs the batch tail, the
                     // parked continuation and the entry observers, so the
-                    // epilogue does not run here.
+                    // epilogue does not run here. A batch owner still takes this
+                    // action's events, as the epilogue's drain would have.
                     if host_choice {
+                        crate::game::zone_pipeline::defer_resumed_member_events_to_batch_owner(
+                            state, events,
+                        );
                         return Ok(state.waiting_for.clone());
                     }
                 }
