@@ -1293,11 +1293,11 @@ pub enum GameEvent {
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
         /// counters carry the whole amount.
         amount: i32,
-        /// CR 119.1 + CR 119.3: the player's own life total once this change has
-        /// been applied. Emitted so a presentation layer animating a run of life
-        /// changes can show each intermediate total without re-deriving it by
-        /// summing `amount`s — summing cannot reproduce the real sequence once a
-        /// replacement effect alters an amount mid-run.
+        /// CR 119.3 + CR 810.9a: displayed life after this settled change:
+        /// shared-side total for a pooled seat, otherwise individual life.
+        /// Each event carries its intermediate reading, not the final snapshot.
+        /// `player_id` and `amount` still identify the individual gain or loss.
+        /// Missing on older events; clients retain their snapshot fallback.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
     },

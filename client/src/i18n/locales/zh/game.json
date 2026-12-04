@@ -1913,6 +1913,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共享团队生命",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
     "creaturesLeft_one": "剩余{{count}}个生物",

@@ -992,29 +992,16 @@ impl GameSession {
         }
     }
 
-    /// Horde Magic: the lowest seat anchoring one contiguous run of AI
-    /// seats covering the whole Horde roster — `None` when the layout has
-    /// no such run. `GameState::new` designates seats
+    /// Horde Magic: the seat the Horde anchors on in this room's AI layout
+    /// ([`seat_reducer::horde_anchor`]). `GameState::new` designates seats
     /// `archenemy..archenemy+N` as the Horde (N = the number of Horde
-    /// libraries; 1 for a single-Horde deck, 2 for the LOTR "Two Towers"
-    /// pairing), and those seats must ALL be AI: the survivors are the
-    /// humans. There is deliberately no lowest-AI-seat fallback — anchoring
-    /// a partial run would load the challenge library onto a human seat.
-    /// The same rule runs on the P2P path (client-side start); both reject
-    /// the layout instead of reassigning a human seat.
+    /// libraries), and those seats must ALL be AI: the survivors are the
+    /// humans. The same rule runs on the P2P path (client-side start); both
+    /// reject the layout instead of reassigning a human seat.
     fn horde_anchor(&self, player_count: u8) -> Option<PlayerId> {
-        let horde_seat_count = self
-            .state
-            .format_config
-            .horde_ruleset
-            .as_ref()
-            .map_or(1, |r| r.horde_decks().len()) as u8;
-        (0..player_count)
-            .find(|&s| {
-                (0..horde_seat_count)
-                    .all(|offset| self.ai_seats.contains(&PlayerId(s.saturating_add(offset))))
-            })
-            .map(PlayerId)
+        seat_reducer::horde_anchor(&self.state.format_config, player_count, |player| {
+            self.ai_seats.contains(&player)
+        })
     }
 
     fn seated_format_config(&self, player_count: u8) -> FormatConfig {
@@ -10736,6 +10723,69 @@ mod tests {
                 deck: choice,
             }
         );
+    }
+
+    /// A Horde ruleset admitted at three seats, where two survivors share a pool
+    /// of one and a single survivor would be dealt zero. Dropping the waiting seat
+    /// must be refused up front: the rebuild deals for one survivor and
+    /// `starting_life_seeds` panics on an invalid pool. The room must stay usable
+    /// after the refusal.
+    #[test]
+    fn horde_room_refuses_a_seat_removal_its_ruleset_cannot_deal() {
+        let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+        ruleset.combined_base_life = 0;
+        ruleset.per_extra_survivor_life_delta = 1;
+        let format = FormatConfig::horde(ruleset);
+        let mut mgr = SessionManager::new();
+        let (code, _token) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(format),
+            )
+            .expect("two survivors have a pool of 1, so three seats are admitted");
+        let db = lands_db();
+        let resolver = NameListResolver;
+        let ctx = seat_reducer::types::ReducerCtx {
+            platform: Platform::Native,
+            deck_resolver: &resolver,
+        };
+
+        // The Horde is the AI seat; the other two seats are survivors.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 1)),
+        );
+        let mut seat_state = mgr.try_session(&code).unwrap().seat_state();
+        let seats_before = seat_state.seats.clone();
+        let err = seat_reducer::apply(
+            &mut seat_state,
+            SeatMutation::Remove { seat_index: 1 },
+            &ctx,
+        )
+        .expect_err("a one-survivor pool of 0 is not a dealable roster");
+        assert!(
+            matches!(&err, seat_reducer::types::SeatError::InvalidRoster(reason)
+                if reason.contains("Horde starting totals")),
+            "{err:?}"
+        );
+        assert_eq!(seat_state.seats, seats_before, "no seat was dropped");
+
+        // The refused change never reached the session; the room still takes
+        // a legal change and keeps its three seats.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Mountain", 1)),
+        );
+        assert_eq!(mgr.try_session(&code).unwrap().seat_state().seats.len(), 3);
     }
 
     #[test]

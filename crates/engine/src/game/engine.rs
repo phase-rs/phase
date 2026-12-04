@@ -3773,7 +3773,7 @@ fn mandatory_outcome(
                     state.mark_unbounded_loop(
                         winner,
                         &delta.unbounded_axes_for(winner),
-                        &delta.rising_unbounded_axes_for(winner),
+                        &delta.rising_unbounded_axes_for(winner, state),
                     );
                     super::elimination::end_game(state, Some(winner), &mut result.events);
                     return true;
@@ -3941,7 +3941,7 @@ fn build_cert(
     };
     crate::analysis::loop_check::LoopCertificate {
         unbounded: delta.unbounded_axes_for(winner),
-        rising: delta.rising_unbounded_axes_for(winner),
+        rising: delta.rising_unbounded_axes_for(winner, state),
         win_kind: Some(crate::analysis::loop_check::classify_win_kind(
             winner,
             &win_kind_delta,
@@ -5171,7 +5171,7 @@ fn entry_announces(
     let may = crate::game::effects::upfront_optional_gate(
         state,
         ability,
-        crate::game::effects::OptionalFeasibility::Probe,
+        crate::game::effects::OptionalFeasibility::ProbeEntry(entry),
     )
     .filter(|gate| gate.prompt_player == Some(proposer))
     .filter(|gate| {
@@ -13506,53 +13506,19 @@ pub(super) fn auto_advance_settling_deferral(
     }
 }
 
-/// CR 117.3c + CR 117.5: the ordinary priority-window actor whose priority this
-/// pass must hand back when that actor is not the active player.
-///
-/// Returns `Some(actor)` only when all four hold:
-/// (a) the action settled into `actor`'s own `Priority` window — the pass handed
-///     priority back to the player who took the action;
-/// (b) the action itself was taken as the holder of that priority window, so a
-///     cast made during a resolution (cascade, discover, a free-cast window), a
-///     miracle/madness offer, or any other prompted step is excluded;
-/// (c) `actor` is not the active seat, so the active-player baseline is
-///     untouched (`living_priority_seat` already handles a departed active
-///     player, CR 800.4j);
-/// (d) the action is one of the ordinary priority actions with a direct
-///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
-///
-/// A cast or activation whose last step ran under
-/// `TargetSelection`/`ManaPayment`/`ChooseXValue` does not satisfy (b), so it
-/// supplies no actor here; the announcement settlement wrapper
-/// (`engine_priority::run_post_action_pipeline_after_announcement`) owns that
-/// seat instead. This gate still serves every action that appends no
-/// `Spell`/`ActivatedAbility`/`KeywordAction` entry — a mana-ability activation
-/// is the concrete witness (`ActivateAbility` with a mana ability pushes
-/// nothing), alongside `Transform`, `TurnFaceUp`, `UnlockRoomDoor`,
-/// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
+/// CR 117.3c + CR 117.4 + CR 805.5a: a completed ordinary action by
+/// the member acting in the priority window starts a fresh pass sequence.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_play_window: PreActionPlayWindow,
     actor: PlayerId,
     produced: &WaitingFor,
-    state: &GameState,
 ) -> Option<PlayerId> {
-    // (a) CR 117.3c + CR 117.5: the pass handed priority back to the actor.
-    if !matches!(produced, WaitingFor::Priority { player } if *player == actor) {
+    if !pre_action_play_window.holds_priority()
+        || !matches!(produced, WaitingFor::Priority { player } if *player == actor)
+    {
         return None;
     }
-    // (b) CR 117.3c: the action answered that same player's priority window.
-    if pre_action_play_window.priority_holder != Some(actor) {
-        return None;
-    }
-    // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
-    if actor == living_priority_seat(state) {
-        return None;
-    }
-    // (d) just the ordinary priority actions, all of which have a direct
-    // `(WaitingFor::Priority, ..)` arm and may grow the stack. Miracle and
-    // madness casts reach the reducer only from their offers (CR 608.2g), so
-    // they are enumerated nowhere here.
     matches!(
         action,
         GameAction::CastSpell { .. }
@@ -13652,6 +13618,9 @@ fn apply_non_priority_pass_action(
     // whether that announcement was granted by a resolving effect (CR 608.2g).
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
+    let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
+    let turn_up_payment =
+        matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
 
@@ -18922,7 +18891,8 @@ fn apply_non_priority_pass_action(
         // CR 117.3c + CR 117.5 + CR 704.3: this action answers a pause the
         // settlement opened and the finisher has not already handed the seat
         // back inside its own handler.
-        let settlement_recipient = (pre_action_play_window.continues_settlement
+        let settlement_recipient = (recipient_on_entry.is_some()
+            && pre_action_play_window.continues_settlement
             && !state.trigger_construction_finisher_ran_this_action)
             .then_some(state.pending_trigger_construction_priority_recipient)
             .flatten();
@@ -18968,18 +18938,24 @@ fn apply_non_priority_pass_action(
                 owed,
             )?
         } else {
-            // CR 117.3c + CR 117.5: an ordinary priority action taken by a
-            // non-active player who is not the active seat hands that player
-            // the priority this pass settles back into. The predicate excludes
-            // every step that merely answers a prompt (and the resumed-
-            // resolution branch above).
-            let ordinary_action_actor = ordinary_priority_actor(
-                &action_for_divergence,
-                pre_action_play_window,
-                actor,
-                &waiting_for,
-                state,
-            );
+            // CR 116.3 + CR 117.5: a just-paid action starts ordinary settlement,
+            // even when a replacement choice supplied its last payment step.
+            let ordinary_action_actor = if turn_up_payment
+                && recipient_on_entry.is_none()
+                && !state.trigger_construction_finisher_ran_this_action
+            {
+                state.pending_trigger_construction_priority_recipient.take()
+            } else {
+                None
+            }
+            .or_else(|| {
+                ordinary_priority_actor(
+                    &action_for_divergence,
+                    pre_action_play_window,
+                    team_priority_acting,
+                    &waiting_for,
+                )
+            });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
@@ -24564,6 +24540,188 @@ mod stage2_injector_tests {
         );
     }
 
+    #[test]
+    fn optional_life_loss_pin_omits_both_surviving_ascension_entries_after_restore() {
+        use crate::database::card_db::CardDatabase;
+        use crate::game::printed_cards::{
+            rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+        };
+        use crate::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+        let db = std::sync::Arc::new(
+            CardDatabase::from_mtgjson(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/optional_loss_cards.json"),
+            )
+            .unwrap(),
+        );
+        let mut frames: std::collections::HashMap<String, PersistedGameState> =
+            serde_json::from_reader(flate2::read::GzDecoder::new(
+                &include_bytes!("../../tests/fixtures/optional_loss_legacy_prompt.json.gz")[..],
+            ))
+            .unwrap();
+        let saved = frames.remove("priority").unwrap();
+        let state = saved
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    &db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                crate::game::install_card_db(state, db);
+                crate::game::combat::refresh_combat_declaration_waiting_for(state);
+                Ok(())
+            })
+            .unwrap();
+        assert!(state.players[1].is_eliminated);
+        assert!(state.current_trigger_event.is_none());
+        let mut count = 0;
+        for entry in &state.stack {
+            if state.objects[&entry.source_id].name != "Bloodchief Ascension" {
+                continue;
+            }
+            count += 1;
+            assert!(entry_publishes_pin_slots(&state, entry, P0).is_none());
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn optional_life_loss_pin_reads_the_pending_ascension_event() {
+        use crate::database::card_db::CardDatabase;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{Effect, TargetFilter, TargetRef};
+        use crate::types::counter::CounterType;
+        use crate::types::game_state::{CastPaymentMode, StackEntryKind};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+        let db = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/optional_loss_cards.json"),
+        )
+        .unwrap();
+        for lock in [Some(P1), Some(P0), None] {
+            let mut s = GameScenario::new_n_player(3, 11666);
+            s.at_phase(Phase::PreCombatMain);
+            let asc = s.add_real_card(P0, "Bloodchief Ascension", Zone::Battlefield, &db);
+            s.with_counter(asc, CounterType::Generic("quest".into()), 3);
+            if let Some(player) = lock {
+                s.add_real_card(player, "Platinum Emperion", Zone::Battlefield, &db);
+            }
+            s.add_real_card(P0, "Island", Zone::Battlefield, &db);
+            for p in [P0, P1] {
+                for _ in 0..3 {
+                    s.add_real_card(p, "Forest", Zone::Library, &db);
+                }
+            }
+            let spell = s.add_real_card(P0, "Thought Scour", Zone::Hand, &db);
+            let mut r = s.build();
+            r.act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: r.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            let mut pinned = std::collections::HashSet::new();
+            let mut answered = 0;
+            for _ in 0..100 {
+                let state = r.state();
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => {
+                        for entry in state.stack.iter().filter(|entry| entry.source_id == asc) {
+                            let StackEntryKind::TriggeredAbility {
+                                ability,
+                                trigger_event,
+                                ..
+                            } = &entry.kind
+                            else {
+                                panic!("expected Ascension trigger")
+                            };
+                            assert!(ability.optional && ability.targets.is_empty());
+                            assert!(matches!(
+                                &ability.effect,
+                                Effect::LoseLife {
+                                    target: Some(TargetFilter::ParentTargetOwner),
+                                    ..
+                                }
+                            ));
+                            assert!(
+                                matches!(trigger_event,Some(GameEvent::ZoneChanged{record,..}) if record.arrival.owner==P1)
+                            );
+                            assert!(state.current_trigger_event.is_none());
+                            let has_gate = |entry| {
+                                entry_publishes_pin_slots(state, entry, P0)
+                                    .and_then(|pins| pins.may)
+                                    .is_some()
+                            };
+                            assert_eq!(has_gate(entry), lock != Some(P1));
+                            // The exported card form uses TriggeringPlayer for the same event.
+                            let mut exported = entry.clone();
+                            if let StackEntryKind::TriggeredAbility { ability, .. } =
+                                &mut exported.kind
+                            {
+                                if let Effect::LoseLife { target, .. } = &mut ability.effect {
+                                    *target = Some(TargetFilter::TriggeringPlayer);
+                                }
+                            }
+                            assert_eq!(has_gate(&exported), lock != Some(P1));
+                            // One unresolved trigger must never borrow another entry's
+                            // owner. Change only the owner snapshot for this probe.
+                            if lock == Some(P1) {
+                                let mut other = entry.clone();
+                                if let StackEntryKind::TriggeredAbility {
+                                    trigger_event: Some(GameEvent::ZoneChanged { record, .. }),
+                                    ..
+                                } = &mut other.kind
+                                {
+                                    record.arrival.owner = P0;
+                                }
+                                assert!(has_gate(&other));
+                                assert!(!has_gate(entry));
+                            }
+                            pinned.insert(entry.id);
+                        }
+                        GameAction::PassPriority
+                    }
+                    WaitingFor::TargetSelection { .. }
+                    | WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    },
+                    WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    },
+                    WaitingFor::OptionalEffectChoice {
+                        player, source_id, ..
+                    } => {
+                        assert_eq!((*player, *source_id), (P0, asc));
+                        assert!(!pinned.is_empty());
+                        answered += 1;
+                        GameAction::DecideOptionalEffect {
+                            accept: answered == 1,
+                        }
+                    }
+                    other => panic!("unexpected decision {other:?}"),
+                };
+                r.act(action).unwrap();
+            }
+            assert!(r.state().stack.is_empty());
+            assert_eq!(pinned.len(), 2);
+            assert_eq!(answered, if lock == Some(P1) { 0 } else { 2 });
+            assert_eq!(
+                r.state().players[1].life,
+                if lock == Some(P1) { 20 } else { 18 }
+            );
+            assert_eq!(
+                r.state().players[0].life,
+                if lock.is_none() { 22 } else { 20 }
+            );
+        }
+    }
+
     /// CR 732.2a + CR 603.5: `bounded_cycle_pin_slots_for_window` publishes the per-iteration TARGET
     /// choice for a proposer-controlled player-targeting trigger, plus a second `MayChoice`
     /// point (disambiguated by `slot.point`) when that trigger is optional.
@@ -25655,7 +25813,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            59,
+            60,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -25663,15 +25821,15 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 46),
+            (4, 9, 47),
             "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
-             readers (including the two optional-subject projection reads), and 46 \
+             readers (including the two optional-subject projection reads), and 47 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
-             `types/game_state.rs`.\n\
+             `types/game_state.rs` and the pending Ascension event fixture's prompt read.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
