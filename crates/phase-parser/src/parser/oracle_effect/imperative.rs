@@ -83,10 +83,10 @@ use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
-    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_word_bounded, resolve_pronoun_target, resolve_singular_exiled_card_target,
-    starts_with_type_word, TargetSyntax,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -3064,7 +3064,7 @@ pub(super) fn parse_targeted_action_ast(
                         QuantityExpr::Fixed { value: 0 },
                     )
                 } else {
-                    let (target, _rem, syntax) = parse_target_with_syntax(target_text, ctx);
+                    let (target, _rem, syntax) = parse_return_target_with_syntax(target_text, ctx);
                     #[cfg(debug_assertions)]
                     assert_no_compound_remainder(_rem, text);
                     (target, syntax, QuantityExpr::Fixed { value: 0 })
@@ -3084,7 +3084,7 @@ pub(super) fn parse_targeted_action_ast(
                 .map(|(_, constraint)| constraint.clone())
         } else {
             if aggregate_return.is_some() {
-                target = parse_target_with_syntax(original_target_text, ctx).0;
+                target = parse_return_target_with_syntax(original_target_text, ctx).0;
             }
             None
         };
@@ -7885,6 +7885,149 @@ pub(super) fn parse_subject_exile_object_list<'a>(
         |(first, rest)| SubjectExileObjectsAst { first, rest },
     )
     .parse(input)
+}
+
+/// A printed chooser-local instruction. The caller must also establish what
+/// the next sentence does with those choices before publishing the producer.
+fn local_choice_subject(input: &str) -> OracleResult<'_, PerPlayerScope> {
+    preceded(
+        tag("each "),
+        terminated(
+            alt((
+                value(PerPlayerScope::AllPlayers, tag("player")),
+                value(PerPlayerScope::Opponents, tag("opponent")),
+            )),
+            tag(" chooses "),
+        ),
+    )
+    .parse(input)
+}
+
+/// Only a recognized producer can own a dependent reader as a strict failure.
+pub(super) enum LocalChoiceError {
+    Foreign,
+    Unsupported,
+}
+
+/// CR 608.2d: all choosers see the same permanent population. The printed
+/// controller restriction is relative to the ability's controller.
+fn shared_battlefield_choice_filter(
+    body: &str,
+    ctx: &ParseContext,
+) -> Result<TargetFilter, LocalChoiceError> {
+    if all_consuming(terminated(
+        verify(nom_primitives::parse_core_type, |ty| {
+            *ty == CoreType::Creature
+        }),
+        opt(tag(".")),
+    ))
+    .parse(body)
+    .is_ok()
+    {
+        return Ok(TargetFilter::Typed(TypedFilter::creature()));
+    }
+    let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
+        .parse(body)
+        .map_err(|_| LocalChoiceError::Foreign)?;
+    let (property, consumed) =
+        crate::parser::oracle_target::parse_mana_value_suffix(suffix, &mut ctx.clone())
+            .ok_or(LocalChoiceError::Foreign)?;
+    let (_, phrase) = all_consuming(preceded(
+        tag(" from among permanents "),
+        terminated(nom_target::parse_controller_phrase, opt(tag("."))),
+    ))
+    .parse(&suffix[consumed..])
+    .map_err(|_| LocalChoiceError::Foreign)?;
+    if phrase.subject != ControllerSubject::Direct(ControllerRef::Opponent)
+        || phrase.form != ControllerForm::Plural
+        || phrase.tense != ControllerTense::Present
+    {
+        return Err(LocalChoiceError::Unsupported);
+    }
+    Ok(TargetFilter::Typed(
+        TypedFilter::permanent()
+            .properties(vec![property])
+            .controller(ControllerRef::Opponent),
+    ))
+}
+
+pub(super) fn parse_local_choice(
+    input: &str,
+    ctx: &ParseContext,
+) -> Result<Effect, LocalChoiceError> {
+    let (body, (scope, up_to, targeted)) = (
+        local_choice_subject,
+        alt((
+            value(true, tag("up to one ")),
+            value(false, alt((tag("a "), tag("an ")))),
+        )),
+        opt(tag("target ")),
+    )
+        .parse(input)
+        .map_err(|_| LocalChoiceError::Foreign)?;
+    let shared_filter = if scope == PerPlayerScope::AllPlayers {
+        match shared_battlefield_choice_filter(body, ctx) {
+            Ok(filter) => Some(filter),
+            Err(LocalChoiceError::Unsupported) => return Err(LocalChoiceError::Unsupported),
+            Err(LocalChoiceError::Foreign) => None,
+        }
+    } else {
+        None
+    };
+    let (zone_owner, zone, filter) = if !up_to
+        && all_consuming(terminated(
+            (
+                verify(nom_primitives::parse_core_type, |ty| {
+                    *ty == CoreType::Creature
+                }),
+                tag(" card in their graveyard"),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(body)
+        .is_ok()
+    {
+        (
+            ZoneOwner::Each(scope),
+            Zone::Graveyard,
+            TargetFilter::Typed(TypedFilter::creature()),
+        )
+    } else if let Some(filter) = shared_filter {
+        (ZoneOwner::AllOwners, Zone::Battlefield, filter)
+    } else if !up_to {
+        let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
+            controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
+        })
+        .ok_or(LocalChoiceError::Foreign)?;
+        if !terminal_punctuation_only(end) {
+            return Err(LocalChoiceError::Foreign);
+        }
+        (
+            ZoneOwner::Each(scope),
+            Zone::Battlefield,
+            super::parse_choose_object_selection_filter(nominal, &mut ctx.clone())
+                .ok_or(LocalChoiceError::Foreign)?,
+        )
+    } else {
+        return Err(LocalChoiceError::Foreign);
+    };
+    if targeted.is_some() {
+        return Err(LocalChoiceError::Unsupported);
+    }
+    Ok(Effect::ChooseFromZone {
+        count: 1,
+        zone,
+        additional_zones: Vec::new(),
+        zone_owner,
+        filter: Some(filter),
+        chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    })
 }
 
 /// CR 102.2 + CR 102.3 + CR 608.2c + CR 608.2d: "For each opponent, choose [up

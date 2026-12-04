@@ -240,6 +240,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.declares_chosen_group = def.declares_chosen_group;
     resolved.reads_chosen_group = def.reads_chosen_group;
     resolved.target_reads = def.target_reads;
+    resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
     resolved.context.face_down_in_exile = def.face_down_in_exile;
@@ -846,6 +847,13 @@ enum TargetSlotBuildError {
     Engine(EngineError),
     RequiresChosenX,
     UnresolvedTargetCount,
+    NoLegalTargets { message: &'static str },
+}
+
+impl From<EngineError> for TargetSlotBuildError {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
 }
 
 pub(crate) fn unresolved_x_target_construction_error() -> EngineError {
@@ -860,6 +868,9 @@ impl From<TargetSlotBuildError> for EngineError {
             TargetSlotBuildError::Engine(error) => error,
             TargetSlotBuildError::RequiresChosenX | TargetSlotBuildError::UnresolvedTargetCount => {
                 unresolved_x_target_construction_error()
+            }
+            TargetSlotBuildError::NoLegalTargets { message } => {
+                EngineError::ActionNotAllowed(message.to_string())
             }
         }
     }
@@ -883,6 +894,19 @@ pub(crate) fn build_target_slots_for_announcement(
     match collect_announcement_target_slots(state, ability) {
         Ok(slots) => Ok(TargetSlotBuildOutcome::Slots(slots)),
         Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// CR 603.3d: distinguish proven required-target absence from other placement failures for the NoLegalTarget report.
+pub(crate) fn build_trigger_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<Vec<TargetSelectionSlot>>, EngineError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    match collect_target_slots(state, ability, &mut acc) {
+        Ok(()) => Ok(Some(acc.slots)),
+        Err(TargetSlotBuildError::NoLegalTargets { .. }) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -1525,7 +1549,24 @@ pub fn modal_has_legal_mode_selection(
     let available: Vec<usize> = (0..modal.mode_count)
         .filter(|idx| !unavailable_modes.contains(idx))
         .collect();
-    let enough_modes = if modal.mode_pawprints.is_empty() {
+    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
+    // weighs only the selections the modal allows (`min_choices` or more modes
+    // within the count cap or the pawprint budget), so `Some` means such a
+    // selection has a legal combined target assignment, and `None` that none does.
+    modal_allows_minimum_from(modal, &available)
+        && modal_choice_with_target_assignment_limit(
+            state,
+            source_id,
+            controller,
+            modal,
+            mode_abilities,
+            unavailable_modes,
+        )
+        .is_some()
+}
+
+fn modal_allows_minimum_from(modal: &ModalChoice, available: &[usize]) -> bool {
+    if modal.mode_pawprints.is_empty() {
         // CR 700.2 + CR 601.2b: the instruction fixes how many modes are
         // announced, and `max_choices` is that count here; a maximum below the
         // minimum admits no selection (`validate_modal_indices` rejects every
@@ -1552,21 +1593,7 @@ pub fn modal_has_legal_mode_selection(
                 .map(|cheapest| cheapest.iter().sum::<u32>())
         };
         cheapest.is_some_and(|spent| spent <= modal.max_choices as u32)
-    };
-    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
-    // weighs only the selections the modal allows (`min_choices` or more modes
-    // within the count cap or the pawprint budget), so `Some` means such a
-    // selection has a legal combined target assignment, and `None` that none does.
-    enough_modes
-        && modal_choice_with_target_assignment_limit(
-            state,
-            source_id,
-            controller,
-            modal,
-            mode_abilities,
-            unavailable_modes,
-        )
-        .is_some()
+    }
 }
 
 /// Spell-kind abilities on a modal spell object — one entry per printed mode.
@@ -1607,39 +1634,183 @@ pub fn filter_modes_by_target_legality(
     modal: &ModalChoice,
     unavailable_modes: &mut Vec<usize>,
 ) {
-    let target_constraints = target_constraints_from_modal(modal);
-    for mode_idx in 0..modal.mode_count {
-        if unavailable_modes.contains(&mode_idx) {
+    filter_modal_targets(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        modal,
+        unavailable_modes,
+        |_, _| {},
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalTargetAssignment {
+    Available,
+    MissingRequiredTarget,
+    Indeterminate,
+}
+
+fn modal_target_assignment(
+    state: &GameState,
+    resolved: &ResolvedAbility,
+    constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    let slots = match build_trigger_target_slots(state, resolved) {
+        Ok(Some(slots)) if slots.is_empty() => return ModalTargetAssignment::Available,
+        Ok(Some(slots)) => slots,
+        Ok(None) => return ModalTargetAssignment::MissingRequiredTarget,
+        Err(_) => return ModalTargetAssignment::Indeterminate,
+    };
+    let specs = target_slot_specs(state, resolved);
+    match target_completion_outcome_with_specs(state, resolved, &specs, &slots, constraints, 0, &[])
+    {
+        WalkOutcome::Accepted => ModalTargetAssignment::Available,
+        WalkOutcome::Rejected if specs.len() == slots.len() => {
+            ModalTargetAssignment::MissingRequiredTarget
+        }
+        WalkOutcome::Rejected | WalkOutcome::BudgetExhausted => {
+            ModalTargetAssignment::Indeterminate
+        }
+    }
+}
+
+fn filter_modal_targets(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    modal: &ModalChoice,
+    unavailable: &mut Vec<usize>,
+    mut classify: impl FnMut(usize, ModalTargetAssignment),
+) {
+    let constraints = target_constraints_from_modal(modal);
+    for index in 0..modal.mode_count {
+        if unavailable.contains(&index) {
             continue;
         }
-        let Some(def) = mode_abilities.get(mode_idx) else {
+        let Some(def) = mode_abilities.get(index) else {
+            // Preserve the offer's unavailable-index projection for missing definitions.
+            classify(index, ModalTargetAssignment::Indeterminate);
             continue;
         };
         let resolved = build_resolved_from_def(def, source_id, controller);
-        let target_slots = match build_target_slots(state, &resolved) {
-            Ok(slots) => slots,
-            Err(_) => {
-                // build_target_slots returns Err when no legal targets exist
-                // for a required targeting slot — mark mode unavailable.
-                unavailable_modes.push(mode_idx);
-                continue;
-            }
-        };
-        // A mode with no target slots does not require targeting — always legal.
-        if target_slots.is_empty() {
-            continue;
-        }
-        if !has_legal_target_assignment_for_ability(
-            state,
-            &resolved,
-            &target_slots,
-            &target_constraints,
-        ) {
-            unavailable_modes.push(mode_idx);
+        let assignment = modal_target_assignment(state, &resolved, &constraints);
+        classify(index, assignment);
+        if assignment != ModalTargetAssignment::Available {
+            unavailable.push(index);
         }
     }
-    unavailable_modes.sort_unstable();
-    unavailable_modes.dedup();
+    unavailable.sort_unstable();
+    unavailable.dedup();
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ModalPlacementFailure {
+    NoLegalMode,
+    NoLegalTarget,
+}
+
+/// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
+/// only when every otherwise valid selection is impossible for that reason.
+pub(super) fn prepare_trigger_modal(
+    state: &mut GameState,
+    trigger: &super::triggers::PendingTrigger,
+    trigger_events: &[crate::types::events::GameEvent],
+    modal: &ModalChoice,
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementFailure> {
+    let install_context = |state: &mut GameState| {
+        super::triggers::push_trigger_event_context(
+            state,
+            trigger.trigger_event.as_ref(),
+            trigger_events,
+            trigger.subject_match_count,
+        )
+    };
+    let snapshot = install_context(state);
+    let source = trigger.source_id;
+    let controller = trigger.controller;
+    let modal = modal_choice_for_player(
+        state,
+        controller,
+        source,
+        modal,
+        &crate::types::ability::SpellContext::default(),
+    );
+    let mut unavailable =
+        compute_unavailable_modes(state, trigger.modal_history_source(state), &modal);
+    // None means the mode was already excluded by choice history before target checks.
+    let mut assignments = vec![None; modal.mode_count];
+    filter_modal_targets(
+        state,
+        source,
+        controller,
+        &trigger.mode_abilities,
+        &modal,
+        &mut unavailable,
+        |index, result| assignments[index] = Some(result),
+    );
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    if let Some(offer) = modal_choice_with_target_assignment_limit(
+        state,
+        source,
+        controller,
+        &modal,
+        &trigger.mode_abilities,
+        &unavailable,
+    ) {
+        if unavailable.len() < offer.mode_count {
+            return Ok((offer, unavailable));
+        }
+    }
+    if modal.min_choices == 0 {
+        return Err(ModalPlacementFailure::NoLegalMode);
+    }
+    let eligible: Vec<_> = (0..modal.mode_count)
+        .filter(|&i| assignments[i].is_some())
+        .collect();
+    if !modal_allows_minimum_from(&modal, &eligible) {
+        return Err(ModalPlacementFailure::NoLegalMode);
+    }
+    let viable: Vec<_> = eligible
+        .into_iter()
+        .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
+        .collect();
+    if !modal_allows_minimum_from(&modal, &viable) {
+        return Err(ModalPlacementFailure::NoLegalTarget);
+    }
+    let constraints = target_constraints_from_modal(&modal);
+    if constraints.is_empty() {
+        return Err(ModalPlacementFailure::NoLegalMode);
+    }
+    // CR 700.2c: with a cross-mode target constraint even individually available
+    // modes can lack a combined assignment. Evaluate only on the drop path in
+    // the trigger's own occurrence context, without changing an offered cap.
+    let snapshot = install_context(state);
+    let mut reason = ModalPlacementFailure::NoLegalTarget;
+    for indices in generate_modal_index_sequences(&modal) {
+        if indices.iter().any(|i| !viable.contains(i)) {
+            continue;
+        }
+        if indices
+            .iter()
+            .any(|&i| assignments[i] == Some(ModalTargetAssignment::Indeterminate))
+            || modal_assignment_for_indices(
+                state,
+                source,
+                controller,
+                &trigger.mode_abilities,
+                &indices,
+                &constraints,
+            ) != ModalTargetAssignment::MissingRequiredTarget
+        {
+            reason = ModalPlacementFailure::NoLegalMode;
+            break;
+        }
+    }
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    Err(reason)
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -1721,16 +1892,27 @@ fn modal_indices_have_legal_target_assignment(
     indices: &[usize],
     target_constraints: &[TargetSelectionConstraint],
 ) -> bool {
-    let Ok(resolved) = build_chained_resolved(mode_abilities, indices, source_id, controller)
-    else {
-        return false;
-    };
-    match build_target_slots(state, &resolved) {
-        Ok(slots) if slots.is_empty() => true,
-        Ok(slots) => {
-            has_legal_target_assignment_for_ability(state, &resolved, &slots, target_constraints)
-        }
-        Err(_) => false,
+    modal_assignment_for_indices(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        indices,
+        target_constraints,
+    ) == ModalTargetAssignment::Available
+}
+
+fn modal_assignment_for_indices(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    indices: &[usize],
+    target_constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    match build_chained_resolved(mode_abilities, indices, source_id, controller) {
+        Ok(resolved) => modal_target_assignment(state, &resolved, target_constraints),
+        Err(_) => ModalTargetAssignment::Indeterminate,
     }
 }
 
@@ -3216,7 +3398,7 @@ pub fn execute_targets_satisfiable(
     // `mode_abilities` (which the root slot walk does not descend). Mirror the
     // live trigger dispatch: filter each mode by its own target legality, then
     // require a legal modal choice — a required "choose one/two …" whose modes
-    // are all target-unavailable is dropped (`DroppedNoLegalMode`), so it is not
+    // are all target-unavailable is dropped during placement, so it is not
     // a live payoff.
     if let Some(modal) = &execute.modal {
         let mut unavailable_modes = Vec::new();
@@ -3685,7 +3867,7 @@ fn chain_needs_announced_group_ends(ability: &ResolvedAbility) -> bool {
     chain_has_coin_branches(ability) && chain_has_multi_target_node(ability)
 }
 
-fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
     ability.multi_target.is_some()
         || ability
             .child_links()
@@ -6652,7 +6834,8 @@ fn collect_target_slots_inner(
                 source_legal.len(),
             );
             if let Some(spec) = ability.multi_target.as_ref() {
-                let bounds = multi_target_bounds(state, ability, spec, source_legal.len())?;
+                let bounds =
+                    resolve_multi_target_bounds_typed(state, ability, spec, source_legal.len())?;
                 for slot_index in 0..bounds.max {
                     acc.push(
                         sources,
@@ -6861,7 +7044,12 @@ fn collect_target_slots_inner(
                 // choose zero targets, so an empty legal-target set is acceptable.
                 // Only abilities that require at least one target error out here.
                 if let Some(spec) = ability.multi_target.as_ref() {
-                    let bounds = multi_target_bounds(state, ability, spec, legal_targets.len())?;
+                    let bounds = resolve_multi_target_bounds_typed(
+                        state,
+                        ability,
+                        spec,
+                        legal_targets.len(),
+                    )?;
                     for slot_index in 0..bounds.max {
                         acc.push(
                             filter,
@@ -6951,9 +7139,9 @@ fn collect_sub_chain_slots(
 }
 
 fn no_legal_target_slots() -> TargetSlotBuildError {
-    TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
-        "No legal targets available".to_string(),
-    ))
+    TargetSlotBuildError::NoLegalTargets {
+        message: "No legal targets available",
+    }
 }
 
 fn legal_choices_for_ability_filter(
@@ -7088,7 +7276,9 @@ pub(super) fn announcing_target_assignment_exists(
 ) -> Result<bool, EngineError> {
     let mut slots = match collect_announcement_target_slots(state, ability) {
         Ok(slots) => slots,
-        Err(TargetSlotBuildError::Engine(_)) => return Ok(false),
+        Err(TargetSlotBuildError::Engine(_) | TargetSlotBuildError::NoLegalTargets { .. }) => {
+            return Ok(false)
+        }
         Err(
             error @ (TargetSlotBuildError::RequiresChosenX
             | TargetSlotBuildError::UnresolvedTargetCount),
@@ -7109,10 +7299,13 @@ pub(crate) fn resolve_multi_target_bounds(
     spec: &MultiTargetSpec,
     legal_target_count: usize,
 ) -> Result<MultiTargetBounds, EngineError> {
-    multi_target_bounds(state, ability, spec, legal_target_count).map_err(EngineError::from)
+    resolve_multi_target_bounds_typed(state, ability, spec, legal_target_count)
+        .map_err(EngineError::from)
 }
 
-fn multi_target_bounds(
+/// CR 601.2c + CR 603.3d: preserve required-target absence separately from
+/// unresolved quantities so trigger construction can remove only proven absences.
+fn resolve_multi_target_bounds_typed(
     state: &GameState,
     ability: &ResolvedAbility,
     spec: &MultiTargetSpec,
@@ -7134,9 +7327,9 @@ fn multi_target_bounds(
     // static spec never reaches here (constructors keep min <= max).
     let min = raw_min.min(raw_max);
     if legal_target_count < min {
-        return Err(TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
-            "Not enough legal targets available".to_string(),
-        )));
+        return Err(TargetSlotBuildError::NoLegalTargets {
+            message: "Not enough legal targets available",
+        });
     }
 
     Ok(MultiTargetBounds {
@@ -8032,10 +8225,11 @@ fn collect_attach_attachment_target_slots(
         legal_targets.len(),
     );
     if legal_targets.is_empty() && !attachment_optional {
+        // CR 603.3d: a required attachment with no legal target prevents placement.
         return Err(no_legal_target_slots());
     }
     if let Some(spec) = ability.multi_target.as_ref() {
-        let bounds = multi_target_bounds(state, ability, spec, legal_targets.len())?;
+        let bounds = resolve_multi_target_bounds_typed(state, ability, spec, legal_targets.len())?;
         for slot_index in 0..bounds.max {
             acc.push(
                 attachment,
@@ -9767,7 +9961,8 @@ fn collect_per_player_target_fanout_slots(
     acc: &mut SlotAccumulator,
 ) -> Result<(), TargetSlotBuildError> {
     let Some(object_filter) = per_player_fanout_object_filter(ability) else {
-        return Err(no_legal_target_slots());
+        // Failure to construct or bind the filter is not proof of target absence.
+        return Err(EngineError::ActionNotAllowed("No legal targets available".to_string()).into());
     };
 
     for player in per_player_fanout_players(state, ability) {
@@ -9781,6 +9976,7 @@ fn collect_per_player_target_fanout_slots(
                 // the player with an empty selection step they cannot act on.
                 continue;
             }
+            // CR 603.3d: this player's required slot has no legal target.
             return Err(no_legal_target_slots());
         }
         acc.push_fanout_header(player);
@@ -10016,6 +10212,16 @@ fn target_slot_specs(state: &GameState, ability: &ResolvedAbility) -> Vec<Target
     };
     collect_target_slot_specs(state, ability, &mut specs, &mut next_instance, pools);
     specs
+}
+
+pub(super) fn target_slots_read_zone_transition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    origin: Zone,
+) -> bool {
+    target_slot_specs(state, ability)
+        .iter()
+        .any(|spec| targeting::target_filter_reads_cast_transition(&spec.filter, origin))
 }
 
 /// CR 608.2c + CR 115.1a: the first player announced for each declared group in the
@@ -11619,8 +11825,28 @@ fn has_legal_completion_with_specs(
     index: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> bool {
+    target_completion_outcome_with_specs(
+        state,
+        ability,
+        specs,
+        target_slots,
+        constraints,
+        index,
+        selected_slots,
+    ) == WalkOutcome::Accepted
+}
+
+fn target_completion_outcome_with_specs(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
     let mut budget = WorkBudget::unlimited();
-    let found = TargetCompletionWalk {
+    let outcome = TargetCompletionWalk {
         state,
         ability,
         specs,
@@ -11630,8 +11856,7 @@ fn has_legal_completion_with_specs(
         budget: &mut budget,
         held: &[],
     }
-    .frame(index, selected_slots, false)
-        == WalkOutcome::Accepted;
+    .frame(index, selected_slots, false);
     // X3: every unit-test walk is checked against the pre-visitor body, so the
     // existence visitor provably keeps upstream's exact answers.
     #[cfg(test)]
@@ -11647,11 +11872,12 @@ fn has_legal_completion_with_specs(
         );
         tests::record_existence_walk_differential();
         assert_eq!(
-            found, reference,
+            outcome == WalkOutcome::Accepted,
+            reference,
             "the existence visitor diverged from the pre-visitor completion walk"
         );
     }
-    found
+    outcome
 }
 
 /// The completion walk as it stood before the visitor refactor, kept only as
@@ -13281,7 +13507,7 @@ fn chain_has_target_sink(ability: &ResolvedAbility) -> bool {
 /// The inheritance prerequisite must not invoke its own routing classifier.
 /// Preserve the pre-inheritance sink query: a rider's magnitude slot is a
 /// potential sink even when declaration routing will inherit it.
-fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
     if node_has_target_sink(ability) {
         return true;
     }
@@ -30518,6 +30744,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut events = Vec::new();
         crate::game::effects::exchange_control::resolve(&mut state, &mixed, &mut events).unwrap();

@@ -10924,6 +10924,69 @@ mod tests {
         );
     }
 
+    /// A Horde ruleset admitted at three seats, where two survivors share a pool
+    /// of one and a single survivor would be dealt zero. Dropping the waiting seat
+    /// must be refused up front: the rebuild deals for one survivor and
+    /// `starting_life_seeds` panics on an invalid pool. The room must stay usable
+    /// after the refusal.
+    #[test]
+    fn horde_room_refuses_a_seat_removal_its_ruleset_cannot_deal() {
+        let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+        ruleset.combined_base_life = 0;
+        ruleset.per_extra_survivor_life_delta = 1;
+        let format = FormatConfig::horde(ruleset);
+        let mut mgr = SessionManager::new();
+        let (code, _token) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(format),
+            )
+            .expect("two survivors have a pool of 1, so three seats are admitted");
+        let db = lands_db();
+        let resolver = NameListResolver;
+        let ctx = seat_reducer::types::ReducerCtx {
+            platform: Platform::Native,
+            deck_resolver: &resolver,
+        };
+
+        // The Horde is the AI seat; the other two seats are survivors.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 1)),
+        );
+        let mut seat_state = mgr.try_session(&code).unwrap().seat_state();
+        let seats_before = seat_state.seats.clone();
+        let err = seat_reducer::apply(
+            &mut seat_state,
+            SeatMutation::Remove { seat_index: 1 },
+            &ctx,
+        )
+        .expect_err("a one-survivor pool of 0 is not a dealable roster");
+        assert!(
+            matches!(&err, seat_reducer::types::SeatError::InvalidRoster(reason)
+                if reason.contains("Horde starting totals")),
+            "{err:?}"
+        );
+        assert_eq!(seat_state.seats, seats_before, "no seat was dropped");
+
+        // The refused change never reached the session; the room still takes
+        // a legal change and keeps its three seats.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Mountain", 1)),
+        );
+        assert_eq!(mgr.try_session(&code).unwrap().seat_state().seats.len(), 3);
+    }
+
     #[test]
     fn removing_a_seat_renumbers_deck_and_choice_together() {
         let mut mgr = SessionManager::new();

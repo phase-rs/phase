@@ -89,11 +89,17 @@ type EntryContext = {
 };
 
 type PrintingPolicy = "resolve-finishes" | "art-only";
-type FinishInput = Pick<PrintingEntry, "games" | "finishes" | "promo_types"> & { intent?: FinishIntent };
+type FinishInput = Pick<FinishPrintingEntry, "games" | "finishes" | "promo_types" | "frame">
+  & { intent?: FinishIntent; set_code: string };
 
-function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined {
+// The sidecar transports future foil strings to fresh engine admission.
+type SubmittedFinish = Extract<CardFinish, string> | { foil: string };
+const MAX_FINISH_BYTES = 256;
+const finishEncoder = new TextEncoder();
+
+function decodeFinishes(value: unknown, count: number): SubmittedFinish[] | undefined {
   if (!Array.isArray(value) || value.length !== count) return undefined;
-  const finishes: CardFinish[] = [];
+  const finishes: SubmittedFinish[] = [];
   for (let index = 0; index < count; index++) {
     if (!Object.prototype.hasOwnProperty.call(value, index)) return undefined;
     const finish: unknown = value[index];
@@ -101,8 +107,10 @@ function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined
       finishes.push(finish);
     } else if (finish && typeof finish === "object" && Reflect.ownKeys(finish).length === 1
       && Object.prototype.hasOwnProperty.call(finish, "foil") && "foil" in finish
-      && (finish.foil === "standard" || finish.foil === "surge")) {
-      finishes.push({ foil: finish.foil });
+      && typeof finish.foil === "string" && finish.foil.length <= MAX_FINISH_BYTES) {
+      const carrier = { foil: finish.foil };
+      if (finishEncoder.encode(JSON.stringify(carrier)).length > MAX_FINISH_BYTES) return undefined;
+      finishes.push(carrier);
     } else {
       return undefined;
     }
@@ -110,11 +118,11 @@ function decodeFinishes(value: unknown, count: number): CardFinish[] | undefined
   return finishes;
 }
 
-type CanonicalDeckPrinting = DeckPrinting & {
-  printing: Omit<DeckPrinting["printing"], "finish"> & { finish?: CardFinish };
+type ResolvedDeckPrinting = DeckPrinting & {
+  printing: Omit<DeckPrinting["printing"], "finish"> & { finish?: SubmittedFinish };
 };
 
-function appendPrinting(rows: CanonicalDeckPrinting[], context: EntryContext, match: FinishPrintingEntry, finish?: CardFinish) {
+function appendPrinting(rows: ResolvedDeckPrinting[], context: EntryContext, match: FinishPrintingEntry, finish?: SubmittedFinish) {
   const last = rows.at(-1);
   const count = Math.ceil(context.count);
   const lastFinish = last?.printing.finish;
@@ -208,11 +216,11 @@ type PrintingChoice = {
   roundTripName?: string;
   art?: PrintingEntry | null;
   canonical?: FinishPrintingEntry;
-  finish?: CardFinish;
+  finish?: SubmittedFinish;
 };
 
-function printingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
-  const rows: CanonicalDeckPrinting[] = [];
+function printingRows(choices: readonly PrintingChoice[]): ResolvedDeckPrinting[] {
+  const rows: ResolvedDeckPrinting[] = [];
   for (const { context, art, canonical, finish } of choices) {
     const match = art ?? canonical;
     if (match && (art || (finish && finish !== "nonfoil"))) {
@@ -222,7 +230,7 @@ function printingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting
   return rows;
 }
 
-function commanderPrintingRows(choices: readonly PrintingChoice[]): CanonicalDeckPrinting[] {
+function commanderPrintingRows(choices: readonly PrintingChoice[]): ResolvedDeckPrinting[] {
   // Wait for every identity so a late alias cannot invalidate a published row.
   if (choices.some(({ roundTripName }) => !roundTripName)) return [];
   const names = choices.map(({ roundTripName }) => roundTripName);
@@ -397,6 +405,7 @@ async function annotate<T extends SubmissionDeck>(
         if (!canResolveFinish(context) || (context.finishIntent === undefined && printing.finishes === undefined)) continue;
         inputs.push({
           intent: context.finishIntent, games: printing.games, finishes: printing.finishes, promo_types: printing.promo_types,
+          set_code: printing.set, frame: printing.frame,
         });
         pending.push(item);
       }

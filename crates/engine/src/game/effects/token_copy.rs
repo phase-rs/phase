@@ -109,6 +109,16 @@ pub(crate) fn resolve_copy_token_specs(
             _ => return Err(EffectError::MissingParam("CopyTokenOf".to_string())),
         };
 
+    // CR 609.3: an empty zone choice supplied no donor. It cannot fall
+    // through to the source of the ability as an unbound "it" could.
+    if source_filter.is_none()
+        && *target_filter == TargetFilter::ParentTarget
+        && ability.parent_target_missing_reason
+            == Some(crate::types::ability::ParentTargetMissingReason::ChooseFromZone)
+    {
+        return Ok(Vec::new());
+    }
+
     // Step 1: Resolve the copy source list.
     // CR 608.2c + 603.10a: LTB self-trigger patterns such as Vaultborn Tyrant
     // ("create a token that's a copy of it") and Ochre Jelly's delayed trigger
@@ -186,6 +196,22 @@ pub(crate) fn resolve_copy_token_specs(
                 .into_iter()
                 .flat_map(|zone| targeting::zone_object_ids(state, zone))
                 .filter(|id| matches_target_filter(state, *id, source_filter, &filter_ctx))
+                .collect()
+        } else if matches!(target_filter, TargetFilter::ExiledBySource)
+            && matches!(
+                ability.linked_exile_role,
+                Some(crate::types::ability::LinkedExileRole::Reader { .. })
+            )
+        {
+            // CR 607.3: the definite operand creates a copy of each card.
+            ability
+                .context
+                .linked_exile_reader
+                .into_iter()
+                .flat_map(|reader| {
+                    crate::game::players::linked_exile_cards_for_supplier(state, reader)
+                })
+                .map(|entry| entry.exiled_id)
                 .collect()
         } else if matches!(target_filter, TargetFilter::ExiledBySource) {
             // CR 607.2a + CR 400.7: read the linked exile of the acting
@@ -283,6 +309,17 @@ pub(crate) fn resolve_copy_token_specs(
     // legendary rule) see identical copies.
     let mut specs = Vec::with_capacity(copy_sources.len());
     for source in copy_sources {
+        // CR 111.5: an instant or sorcery card cannot be copied into a token.
+        use crate::types::card_type::CoreType;
+        if source
+            .values
+            .card_types
+            .core_types
+            .iter()
+            .any(|ty| matches!(ty, CoreType::Instant | CoreType::Sorcery))
+        {
+            continue;
+        }
         // CR 707.8a: read before `source.values` moves into the spec.
         let double_faced = copied_double_faces(state, &source);
         specs.push(CopyTokenSpec {
@@ -1013,6 +1050,7 @@ pub(crate) fn copy_token_co_entrants(
                 | crate::types::resolution::ResolutionFrame::ConniveReentry(..)
                 | crate::types::resolution::ResolutionFrame::LifeTotalAssignment(..)
                 | crate::types::resolution::ResolutionFrame::SpellResolution(..)
+                | crate::types::resolution::ResolutionFrame::UnlessCompletion(..)
                 | crate::types::resolution::ResolutionFrame::MutateMerge(..)
                 | crate::types::resolution::ResolutionFrame::CipherEncode(..)
                 | crate::types::resolution::ResolutionFrame::EntryAttackSeat(..)
@@ -5392,6 +5430,53 @@ mod tests {
             .collect();
         assert!(names.contains(&"Bear A"));
         assert!(names.contains(&"Bear B"));
+    }
+
+    #[test]
+    fn copy_token_specs_keep_the_permanent_among_instant_and_sorcery_donors() {
+        let mut state = GameState::new_two_player(42);
+        let donors = [
+            ("Lightning Bolt", CoreType::Instant),
+            ("Forest", CoreType::Land),
+            ("Divination", CoreType::Sorcery),
+        ];
+        let mut targets = Vec::new();
+        for (index, (name, ty)) in donors.into_iter().enumerate() {
+            let id = create_object(
+                &mut state,
+                CardId(index as u64 + 1),
+                PlayerId(1),
+                name.into(),
+                Zone::Exile,
+            );
+            let donor = state.objects.get_mut(&id).unwrap();
+            donor.base_card_types.core_types = vec![ty];
+            donor.card_types = donor.base_card_types.clone();
+            targets.push(TargetRef::Object(id));
+        }
+        let vat = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Mimic Vat".into(),
+            Zone::Battlefield,
+        );
+        let effect = Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            source_filter: None,
+            owner: TargetFilter::Controller,
+            enters_attacking: false,
+            attack_destination: Default::default(),
+            tapped: false,
+            count: QuantityExpr::Fixed { value: 1 },
+            extra_keywords: vec![],
+            additional_modifications: vec![],
+        };
+        let ability = ResolvedAbility::new(effect, targets, vat, PlayerId(0));
+        let (_, entry) = CopyEntryState::resolve(&state, &ability).unwrap();
+        let specs = resolve_copy_token_specs(&state, &ability, entry).unwrap();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].values.name, "Forest");
     }
 
     #[test]

@@ -3354,10 +3354,34 @@ impl ResourceVector {
 
     /// CR 732.2a: the subset of [`Self::unbounded_axes_for`] this delta drives up, from the same
     /// derivation; the rest (an opponent's drained life, CR 704.5a; a shrinking library) falls.
-    pub fn rising_unbounded_axes_for(&self, controller: PlayerId) -> Vec<ResourceAxis> {
+    pub fn rising_unbounded_axes_for(
+        &self,
+        controller: PlayerId,
+        state: &GameState,
+    ) -> Vec<ResourceAxis> {
         self.signed_unbounded_axes_for(controller)
             .into_iter()
-            .filter(|&(_, n)| n > 0)
+            .filter(|&(axis, n)| {
+                if n <= 0 {
+                    return false;
+                }
+                let ResourceAxis::Life(player) = axis else {
+                    return true;
+                };
+                if !crate::game::topology::has_shared_life(state, player) {
+                    return true;
+                }
+                // CR 810.9a: the displayed pool rises only on net signed growth.
+                let key = crate::game::topology::shared_life_dedup_key(state, player);
+                self.life
+                    .iter()
+                    .filter(|(seat, _)| {
+                        crate::game::topology::shared_life_dedup_key(state, **seat) == key
+                    })
+                    .map(|(_, delta)| i128::from(*delta))
+                    .sum::<i128>()
+                    > 0
+            })
             .map(|(axis, _)| axis)
             .collect()
     }
@@ -27603,6 +27627,7 @@ mod tests {
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),

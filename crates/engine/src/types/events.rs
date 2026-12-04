@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
+use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::AttachmentReferent;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
@@ -1074,6 +1075,31 @@ pub enum LossReason {
     OpponentWon,
 }
 
+/// Public terminal classification; each producer owns its rule-specific reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackResolutionOutcome {
+    /// CR 608.2n + CR 608.2p: instructions and removal have completed.
+    #[default]
+    Resolved,
+    /// CR 608.2b: all announced targets were illegal at resolution start.
+    AllTargetsIllegal,
+    /// CR 603.4: the intervening-if recheck removed the ability without resolving.
+    InterveningIfFalse,
+    /// CR 603.3d: a required legal target was unavailable during placement.
+    NoLegalTarget,
+    /// CR 701.6a: the spell or ability was countered and removed from the stack.
+    Countered,
+}
+
+impl StackResolutionOutcome {
+    pub fn counts_as_resolution_attempt(self) -> bool {
+        match self {
+            Self::Resolved | Self::AllTargetsIllegal | Self::InterveningIfFalse => true,
+            Self::NoLegalTarget | Self::Countered => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -1125,6 +1151,10 @@ pub enum GameEvent {
         /// CR 400.7: The incarnation that became cast.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_incarnation: Option<u64>,
+        /// CR 607.2a + CR 601.2i: Linked ability suppliers for the exiled card
+        /// occurrence that became cast.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        linked_exile: Vec<LinkedAbilitySource>,
     },
     /// CR 702.140c + CR 730.2: A mutating creature spell merged with a target
     /// creature, forming a mutated permanent. Emitted by
@@ -1263,11 +1293,11 @@ pub enum GameEvent {
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
         /// counters carry the whole amount.
         amount: i32,
-        /// CR 119.1 + CR 119.3: the player's own life total once this change has
-        /// been applied. Emitted so a presentation layer animating a run of life
-        /// changes can show each intermediate total without re-deriving it by
-        /// summing `amount`s — summing cannot reproduce the real sequence once a
-        /// replacement effect alters an amount mid-run.
+        /// CR 119.3 + CR 810.9a: displayed life after this settled change:
+        /// shared-side total for a pooled seat, otherwise individual life.
+        /// Each event carries its intermediate reading, not the final snapshot.
+        /// `player_id` and `amount` still identify the individual gain or loss.
+        /// Missing on older events; clients retain their snapshot fallback.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
     },
@@ -1477,6 +1507,10 @@ pub enum GameEvent {
         object_id: ObjectId,
         player_id: PlayerId,
         from_zone: Zone,
+        /// CR 607.2a + CR 305.1: Linked ability suppliers for the exiled card
+        /// occurrence played as a land.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        linked_exile: Vec<LinkedAbilitySource>,
     },
     StackPushed {
         object_id: ObjectId,
@@ -1497,6 +1531,9 @@ pub enum GameEvent {
     },
     StackResolved {
         object_id: ObjectId,
+        /// Legacy absence decodes lossily as Resolved, not as evidence of success.
+        #[serde(default)]
+        outcome: StackResolutionOutcome,
     },
     Discarded {
         player_id: PlayerId,
@@ -2438,6 +2475,7 @@ pub enum GameEvent {
 impl GameEvent {
     /// CR 601.2h + CR 601.2i: Capture the completed cast from its stack object.
     pub(crate) fn spell_cast(
+        state: &super::game_state::GameState,
         spell: &crate::game::game_object::GameObject,
         controller: PlayerId,
     ) -> Self {
@@ -2448,6 +2486,12 @@ impl GameEvent {
             cast_mana_value: Some(spell.spell_mana_value()),
             cast_mana_spent: Some(spell.mana_spent_to_cast_amount),
             cast_incarnation: Some(spell.incarnation),
+            linked_exile: spell
+                .cast_occurrence
+                .and_then(|occurrence| {
+                    crate::game::ledger::spell_cast_record_at(state, occurrence, spell.id)
+                })
+                .map_or_else(Vec::new, |record| record.linked_exile.clone()),
         }
     }
 
@@ -2495,6 +2539,44 @@ pub(crate) fn source_was_not_co_departed_into_zone(
 mod tests {
     use super::*;
 
+    /// CR 601.2i + CR 607.2a: Reconstruct the cast event from its exact
+    /// completed occurrence after the card's exile link has been removed.
+    #[test]
+    fn spell_cast_rebuilds_linked_supplier_from_its_ledger_occurrence() {
+        use crate::game::game_object::{GameObject, LinkedAbilitySource};
+        use crate::game::ledger::record_spell_cast;
+        use crate::game::restrictions::spell_cast_record_for;
+        use crate::types::ability::CharacteristicSetRef;
+        use crate::types::game_state::{CastingVariant, GameState};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let player = PlayerId(0);
+        let mut state = GameState::new_two_player(7);
+        let mut spell = GameObject::new(
+            ObjectId(71),
+            CardId(71),
+            player,
+            "Linked cast".into(),
+            Zone::Stack,
+        );
+        let pair = LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(ObjectId(70), 3),
+            characteristic_set: CharacteristicSetRef::Own,
+        };
+        let mut record = spell_cast_record_for(&spell, Zone::Exile, CastingVariant::Normal, false);
+        record.linked_exile = vec![pair];
+        spell.cast_occurrence =
+            Some(record_spell_cast(&mut state, player, record).expect("record linked cast"));
+        let later = spell_cast_record_for(&spell, Zone::Hand, CastingVariant::Normal, false);
+        record_spell_cast(&mut state, player, later).expect("record a later unlinked cast");
+
+        assert!(state.exile_links.is_empty());
+        assert!(matches!(
+            GameEvent::spell_cast(&state, &spell, player),
+            GameEvent::SpellCast { linked_exile, .. } if linked_exile == [pair]
+        ));
+    }
+
     #[test]
     fn game_started_serializes_as_tagged_union() {
         let event = GameEvent::GameStarted;
@@ -2511,6 +2593,35 @@ mod tests {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "TurnStarted");
         assert_eq!(json["data"]["turn_number"], 1);
+    }
+
+    #[test]
+    fn stack_resolution_outcome_codec() {
+        for outcome in [
+            StackResolutionOutcome::Resolved,
+            StackResolutionOutcome::AllTargetsIllegal,
+            StackResolutionOutcome::InterveningIfFalse,
+            StackResolutionOutcome::NoLegalTarget,
+            StackResolutionOutcome::Countered,
+        ] {
+            let event = GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome,
+            };
+            let value = serde_json::to_value(&event).unwrap();
+            assert_eq!(serde_json::from_value::<GameEvent>(value).unwrap(), event);
+        }
+        let legacy = serde_json::json!({"type": "StackResolved", "data": {"object_id": 7}});
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(legacy.clone()).unwrap(),
+            GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome: StackResolutionOutcome::Resolved
+            }
+        );
+        let mut unknown = legacy;
+        unknown["data"]["outcome"] = serde_json::json!("Unknown");
+        assert!(serde_json::from_value::<GameEvent>(unknown).is_err());
     }
 
     #[test]
@@ -2615,6 +2726,7 @@ mod tests {
             cast_mana_value: Some(4),
             cast_mana_spent: Some(0),
             cast_incarnation: Some(7),
+            linked_exile: Vec::new(),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["cast_mana_spent"], 0);
@@ -2635,6 +2747,29 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn legacy_play_events_default_and_omit_linked_exile() {
+        let legacy_spell = serde_json::json!({
+            "type": "SpellCast",
+            "data": { "card_id": 1, "controller": 0, "object_id": 2 },
+        });
+        let legacy_land = serde_json::json!({
+            "type": "LandPlayed",
+            "data": { "object_id": 3, "player_id": 0, "from_zone": "Exile" },
+        });
+
+        let spell: GameEvent = serde_json::from_value(legacy_spell.clone()).unwrap();
+        let land: GameEvent = serde_json::from_value(legacy_land.clone()).unwrap();
+        assert!(
+            matches!(&spell, GameEvent::SpellCast { linked_exile, .. } if linked_exile.is_empty())
+        );
+        assert!(
+            matches!(&land, GameEvent::LandPlayed { linked_exile, .. } if linked_exile.is_empty())
+        );
+        assert_eq!(serde_json::to_value(&spell).unwrap(), legacy_spell);
+        assert_eq!(serde_json::to_value(&land).unwrap(), legacy_land);
     }
 
     #[test]

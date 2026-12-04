@@ -4991,6 +4991,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
     state.spells_cast_this_turn_by_player.insert(
         player,
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -13160,6 +13161,7 @@ fn self_cost_reduction_applies_from_graveyard() {
         PlayerId(0),
         crate::im::Vector::from(vec![
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Shock".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -13177,6 +13179,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 prepared_copy_source: None,
             },
             crate::types::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: "Opt".to_string(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -21499,6 +21502,7 @@ fn graveyard_cast_this_way_enters_with_type_grant_rider() {
                     subtype: "Vampire".to_string(),
                 }],
                 cast_filter: None,
+                duration: None,
             },
         },
         vec![],
@@ -21947,6 +21951,7 @@ fn exact_permission_does_not_inherit_sibling_permanent_modification() {
                     enters_with_modifications: crate::types::ability::PendingEntersModifications {
                         modifications: enters_with_modifications,
                         cast_filter: None,
+                        duration: None,
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
@@ -22045,6 +22050,7 @@ fn resolution_cast_request_mods_apply_exactly_once() {
                 enters_with_modifications: crate::types::ability::PendingEntersModifications {
                     modifications: mods,
                     cast_filter: None,
+                    duration: None,
                 },
                 cost: ResolutionCastCost::Free,
             },
@@ -22180,6 +22186,7 @@ fn resolution_request_mods_do_not_leak_from_sibling_permission() {
                     enters_with_modifications: crate::types::ability::PendingEntersModifications {
                         modifications: vec![ContinuousModification::AddKeyword { keyword }],
                         cast_filter: None,
+                        duration: None,
                     },
                     mana_spend_permission: None,
                     cast_cost_modifier: None,
@@ -32054,6 +32061,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -32175,6 +32183,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier X Spell".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![],
@@ -32256,6 +32265,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(1),
         crate::im::Vector::from(vec![crate::types::SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Earlier Instant".to_string(),
             core_types: vec![CoreType::Instant],
             supertypes: vec![],
@@ -43312,6 +43322,7 @@ mod top_of_library_cast_permission_runtime {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         })
         .affected(TargetFilter::Typed(TypedFilter {
             type_filters: vec![
@@ -43485,6 +43496,7 @@ mod top_of_library_cast_permission_runtime {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::OncePerTurn,
             alt_cost: None,
+            enters_modifications: Default::default(),
         })
         .affected(TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
@@ -54292,6 +54304,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
     state.spells_cast_this_turn_by_player.insert(
         PlayerId(0),
         vec![SpellCastRecord {
+            linked_exile: Vec::new(),
             name: "Already Cast Legend".to_string(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![Supertype::Legendary],
@@ -56210,6 +56223,7 @@ fn resolve_graveyard_paid_grant_with_gains_rider(
                         keyword: Keyword::Haste,
                     }],
                     cast_filter,
+                    duration: None,
                 },
             },
             vec![],
@@ -63001,6 +63015,7 @@ fn activation_totals_survive_saturated_reduction_amounts() {
         minimum_mana,
     };
     let snapshot = ActivationCostSnapshot {
+        defined_x: None,
         base_cost: AbilityCost::Mana {
             cost: ManaCost::generic(5),
         },
@@ -63071,6 +63086,7 @@ fn activation_cost_visitor_finds_a_non_empty_witness_and_stops_at_its_budget() {
         P0,
         src,
         0,
+        None,
         &base,
         &independent,
         &mut unlimited,
@@ -63090,6 +63106,7 @@ fn activation_cost_visitor_finds_a_non_empty_witness_and_stops_at_its_budget() {
         P0,
         src,
         0,
+        None,
         &base,
         &independent,
         &mut tiny,
@@ -63123,6 +63140,7 @@ fn the_x_lock_passes_through_a_carrier_deferred_to_another_point() {
             Zone::Battlefield,
         );
         let snapshot = ActivationCostSnapshot {
+            defined_x: None,
             base_cost: AbilityCost::Mana {
                 cost: x_leg.clone(),
             },
@@ -63232,6 +63250,7 @@ fn an_open_lock_round_trips_its_point() {
 fn activation_cost_snapshot_round_trips_every_target_settlement_value() {
     use crate::types::casting_costs::{ActivationCostLockPoint, ManaCarrier, SettledTail};
     let base = ActivationCostSnapshot {
+        defined_x: None,
         base_cost: AbilityCost::Mana {
             cost: ManaCost::generic(3),
         },
@@ -63276,7 +63295,25 @@ fn activation_cost_snapshot_round_trips_every_target_settlement_value() {
     }
     // The defaults are omitted, so a pre-#9248 carrier is byte-identical.
     let json = serde_json::to_value(base.clone()).unwrap();
-    for absent in ["mana_carrier", "settlement_tail"] {
+    for x in [0, 2] {
+        let snapshot = ActivationCostSnapshot {
+            defined_x: Some(x),
+            ..base.clone()
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["defined_x"], x);
+        assert_eq!(
+            serde_json::from_value::<ActivationCostSnapshot>(value).unwrap(),
+            snapshot
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<ActivationCostSnapshot>(json.clone())
+            .unwrap()
+            .defined_x,
+        None
+    );
+    for absent in ["mana_carrier", "settlement_tail", "defined_x"] {
         assert!(
             json.get(absent).is_none(),
             "{absent} omitted when default: {json}"
