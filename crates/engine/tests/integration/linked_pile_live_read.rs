@@ -434,9 +434,11 @@ mod imprint_copy {
             .with_mana_cost(ManaCost::generic(4))
             .id();
         let aura = s
-            .add_enchantment_to_hand_from_oracle(P0, "Power Artifact", POWER)
+            .add_spell_to_hand(P0, "Power Artifact", false)
+            .as_enchantment()
             .with_subtypes(vec!["Aura"])
             .with_mana_cost(parse_mtgjson_mana_cost("{U}{U}"))
+            .from_oracle_text_with_keywords(&["enchant"], POWER)
             .id();
         let card = printed_donor(&mut s, 2);
         let mut r = s.build();
