@@ -389,7 +389,7 @@ fn e8_an_effect_level_kicker_gate_is_neither_excluded_nor_evaluated() {
     let (runner, josu) = own_spell_on_stack("Josu Vess, Lich Knight", &[ManaType::Black; 10], true);
     let state = runner.state();
     // A creature spell carries no spell ability, so its kicker is read from the
-    // finalized paid facts resolution reads.
+    // finalized paid facts (resolution itself reads the spell object's kickers_paid).
     assert_eq!(
         state
             .stack_paid_facts
