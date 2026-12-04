@@ -23277,8 +23277,8 @@ pub fn hypothetical_trigger_fireable(
 /// instead (CR 702.140c), and a spell whose every target is illegal doesn't resolve (CR
 /// 608.2b). Outside the intervening-if exclusion, a gap can make the answer a wrong
 /// "triggers". The definitions are returned unbuilt:
-/// a condition inside the effect ("If X is greater than or equal to …"; Josu Vess, Lich
-/// Knight's kicker gate as parsed) is checked as the ability resolves and is not
+/// a condition inside the effect (for example, Kathril's flying-counter condition) is
+/// checked as the ability resolves and is not
 /// evaluated here. Empty when `entrant` is not a permanent spell on the stack, or can't
 /// be placed.
 pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<TriggerDefinition> {
