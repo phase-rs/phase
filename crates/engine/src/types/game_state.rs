@@ -50,7 +50,7 @@ use super::events::{
     EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
     EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
 };
-use super::format::{FormatConfig, GameFormat, ZoneScope};
+use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
     CastingVariant, DayNight, DistributionUnit, NextSpellModifier, RetargetScope, SneakPlacement,
     TargetSelectionConstraint,
@@ -77,6 +77,7 @@ use super::proposed_event::{
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
 use super::resolution::debug_assert_runtime_resolution_invariants;
+use super::resolution::PublicZoneChoices;
 #[cfg(test)]
 use super::resolution::RESOLUTION_STATE_WIRE_VERSION;
 use super::resolution::{
@@ -7215,18 +7216,17 @@ pub struct PendingChooseOneOf {
     pub trigger_context: Option<ResolvingTriggerContext>,
 }
 
-/// CR 101.4 + CR 608.2c: Per-player `ChooseFromZone { zone_owner: EachPlayer }`
-/// iteration state. A single chooser picks one card from EACH player's zone;
-/// this stashes the players not yet chosen for while either the controller's
-/// order prompt (CR 101.4c, `current == None`) or one player's
-/// `WaitingFor::ChooseFromZoneChoice` (`current == Some(player)`) is
-/// outstanding. Created when the first prompt is parked, drained after each
-/// pick accumulates into the resolution chain's tracked set, and disposed
-/// once every player has been chosen for — at which point the parked
-/// `pending_continuation` (e.g. "put those cards onto the battlefield") runs.
-/// Building block for Breach the Multiverse and Ultimate Magic: Meteor.
+/// CR 101.4 + CR 608.2c: Per-player zone choices can use player-local pools
+/// or a shared public pool. A single chooser may order the pools they will
+/// select from (CR 101.4c), or a team representative may order teammates’
+/// individual choices (CR 805.6). While an order prompt is outstanding,
+/// `current` is `None`; a pending card choice records the iterated player.
+/// Once all players are processed, the parked continuation reads the
+/// accumulated tracked set.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
+    #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+    pub prior_choices: PublicZoneChoices,
     /// The `Effect::ChooseFromZone` ability whose per-player body repeats. Its
     /// `zone`/`filter`/`count`/`chooser` describe each player's prompt.
     pub ability: Box<ResolvedAbility>,
@@ -7243,7 +7243,7 @@ pub struct PendingPerPlayerZoneChoice {
     #[serde(default)]
     pub accumulated: bool,
     /// The iterated player whose pool choice is pending, or `None` while the
-    /// order choice (CR 101.4c) is pending. Kept through an election, so a
+    /// order choice (CR 101.4c or CR 805.6) is pending. Kept through an election, so a
     /// pending pool is never lost while its maker is being replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<PlayerId>,
@@ -25206,6 +25206,9 @@ impl PersistedGameState {
                 .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
         }
         state
+            .validate_restored_life_setup()
+            .map_err(PersistedRestoreError::UnsupportedFormat)?;
+        state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         state.restore_legacy_battlefield_entry_token_status()?;
@@ -25219,6 +25222,10 @@ impl PersistedGameState {
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint
+                .state
+                .validate_restored_life_setup()
+                .map_err(PersistedRestoreError::UnsupportedFormat)?;
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
@@ -25310,8 +25317,8 @@ pub enum ZoneOpponentChooserPurpose {
     #[default]
     Ordinary,
     BindReciprocalConsume,
-    /// CR 101.4c: the single chooser of a per-player iteration picks whose
-    /// selection to make next. Candidates may include the chooser themself.
+    /// A single chooser may order the pools they will select from (CR 101.4c),
+    /// or a team representative may order teammates’ individual choices (CR 805.6).
     PerPlayerChoiceOrder,
     /// CR 800.4g + CR 800.4h: the player who would make a pending per-player
     /// pick has left the game; the next player in turn order after the
@@ -26557,6 +26564,8 @@ pub enum WaitingFor {
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
     /// unlike DigChoice which moves to fixed zones.
     ChooseFromZoneChoice {
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         player: PlayerId,
         cards: Vec<ObjectId>,
         count: usize,
@@ -27905,6 +27914,8 @@ pub enum WaitingFor {
     /// picked opponent. `purpose` names the pending choice the picked player is
     /// for, and so the authority that answers it.
     ChooseFromZoneOpponentChooser {
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         player: PlayerId,
         candidates: Vec<PlayerId>,
         ability: Box<crate::types::ability::ResolvedAbility>,
@@ -33688,6 +33699,10 @@ declare_game_state! {
     pub seat_order: Vec<PlayerId>,
     #[serde(default = "FormatConfig::standard")]
     pub format_config: FormatConfig,
+    /// Nonzero remainder included in the original fixed-team deal. Absence
+    /// preserves an even deal or a historical floor deal, never current life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_team_seed_remainder: Option<std::num::NonZeroU8>,
     #[serde(default)]
     pub eliminated_players: Vec<PlayerId>,
     #[serde(default)]
@@ -35792,14 +35807,14 @@ declare_game_state! {
     pub(crate) pending_triggered_mana_resume: Option<Box<TriggeredManaResume>>,
 
     /// CR 117.3c + CR 117.5 + CR 605.4a: The player who must receive priority
-    /// once a settled trigger batch finishes announcing, when that player is not
-    /// the active player. Installed by the settled-Priority convergence wrapper
+    /// after settlement completes. Installed by the settled-Priority convergence wrapper
     /// from its own exhaustively validated `WaitingFor::Priority { player }`, by
     /// the announcement settlement wrapper for the announcer it owes
-    /// (CR 117.3c), by the ordinary pass of a priority-window action taken by a
-    /// non-active player, and by an inline ordering return that preempted a
-    /// completion's own `Priority` (CR 603.3b); in every case it is retained
-    /// across each trigger-construction prompt and consumed by the construction
+    /// (CR 117.3c), by a paid turn-face-up action or the ordinary settlement of a completed priority-window action,
+    /// and by an inline ordering return that preempted a completion's own
+    /// `Priority` (CR 603.3b). The paid seat is taken into immediate ordinary
+    /// settlement or retained across a replacement or other settlement pause.
+    /// Across trigger-construction prompts, the seat is consumed by the construction
     /// finisher once the whole construction/deferred tail is exhausted. It is
     /// also retained across the settlement's own state-based-action or
     /// replacement pause (CR 704.3 + CR 903.9a + CR 616.1) and consumed by the
@@ -38541,6 +38556,7 @@ impl GameStateDecode {
         let mut state = serde_json::from_value::<ResolutionStateWire>(value)
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
+        state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
         validate_restored_entry_hold(&state)?;
@@ -41140,22 +41156,85 @@ impl GameState {
     /// cost-cursor parents, to a cast's or activation's cost payment, so the
     /// external `pending_cast` is still that announcement.
     fn parked_mana_cost_resumes_pending_cast(&self) -> bool {
+        self.parked_mana_cost_matches(
+            PendingManaAbility::resumes_pending_cast,
+            ManaAbilityResume::resumes_pending_cast,
+        )
+    }
+
+    /// CR 116.3 + CR 702.37e: the payment whose commitment can install a
+    /// turn-face-up recipient during this action, including replacement answers.
+    pub(crate) fn has_turn_face_up_payment(&self) -> bool {
+        fn pending_turn_face_up(pending: &PendingManaAbility) -> bool {
+            pending
+                .suspended_chain()
+                .any(|frame| matches!(frame.resume, ManaAbilityResume::TurnFaceUp { .. }))
+        }
+
+        fn resumes_turn_face_up(resume: &ManaAbilityResume) -> bool {
+            match resume {
+                ManaAbilityResume::TurnFaceUp { .. } => true,
+                ManaAbilityResume::ManaAbilityManaPayment {
+                    pending_mana_ability,
+                } => pending_turn_face_up(pending_mana_ability),
+                ManaAbilityResume::Priority
+                | ManaAbilityResume::CompanionToHand { .. }
+                | ManaAbilityResume::PlanarDieRoll { .. }
+                | ManaAbilityResume::EndContinuousEffect { .. }
+                | ManaAbilityResume::RoomUnlock { .. }
+                | ManaAbilityResume::Foretell { .. }
+                | ManaAbilityResume::ManaPayment { .. }
+                | ManaAbilityResume::ManaSourceSelection { .. }
+                | ManaAbilityResume::UnlessPayment { .. }
+                | ManaAbilityResume::CombatTaxPayment { .. }
+                | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::PhyrexianCastPayment { .. }
+                | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
+            }
+        }
+
+        matches!(
+            self.waiting_for,
+            WaitingFor::PayCost {
+                resume: CostResume::TurnFaceUp { .. },
+                ..
+            }
+        ) || self
+            .waiting_for
+            .continued_mana_ability()
+            .is_some_and(pending_turn_face_up)
+            || matches!(
+                self.pending_cost_move_resume,
+                Some(PendingCostMoveResume::TurnFaceUpCostMove { .. })
+            )
+            || matches!(
+                self.pending_deferred_life_cost_resume,
+                Some(DeferredLifeCostResume::TurnFaceUp { .. })
+            )
+            || self.parked_mana_cost_matches(pending_turn_face_up, resumes_turn_face_up)
+    }
+
+    fn parked_mana_cost_matches(
+        &self,
+        pending_matches: fn(&PendingManaAbility) -> bool,
+        resume_matches: fn(&ManaAbilityResume) -> bool,
+    ) -> bool {
         let cost_move = self
             .pending_cost_move_resume
             .as_ref()
             .is_some_and(|resume| match resume {
                 PendingCostMoveResume::ManaAbilityPayment { pending, cursor } => {
-                    pending.resumes_pending_cast()
+                    pending_matches(pending)
                         || std::iter::successors(cursor.parent.as_deref(), |parent| {
                             parent.cursor.parent.as_deref()
                         })
-                        .any(|parent| parent.pending.resumes_pending_cast())
+                        .any(|parent| pending_matches(&parent.pending))
                 }
                 PendingCostMoveResume::CollectEvidencePayment { resume, .. } => {
                     match resume.as_ref() {
                         CollectEvidenceResume::ManaAbility {
                             pending_mana_ability,
-                        } => pending_mana_ability.resumes_pending_cast(),
+                        } => pending_matches(pending_mana_ability),
                         CollectEvidenceResume::Casting { .. }
                         | CollectEvidenceResume::Effect { .. }
                         | CollectEvidenceResume::Resolution { .. } => false,
@@ -41181,7 +41260,7 @@ impl GameState {
             .pending_deferred_life_cost_resume
             .as_ref()
             .is_some_and(|resume| match resume {
-                DeferredLifeCostResume::ManaRoot { resume, .. } => resume.resumes_pending_cast(),
+                DeferredLifeCostResume::ManaRoot { resume, .. } => resume_matches(resume),
                 DeferredLifeCostResume::Cast { .. }
                 | DeferredLifeCostResume::PayAmount { .. }
                 | DeferredLifeCostResume::TurnFaceUp { .. } => false,
@@ -45098,27 +45177,76 @@ impl GameState {
         }
     }
 
+    fn validate_restored_life_setup(&self) -> Result<(), String> {
+        if self.format_config.format == GameFormat::Horde {
+            self.format_config.validate_restored_for_player_count(
+                u8::try_from(self.players.len())
+                    .map_err(|_| "Horde roster exceeds the seat range")?,
+            )?;
+        }
+        if self.fixed_team_seed_remainder.is_some()
+            && self.fixed_team_seed_remainder != self.format_config.fixed_team_seed_remainder()
+        {
+            return Err("fixed-team dealt remainder does not match its configuration".into());
+        }
+        Ok(())
+    }
+
+    /// CR 103.4 + CR 119.1 + CR 810.9a: the baseline actually dealt, not
+    /// mutable current life. Missing receipts preserve historical floor deals for
+    /// a seat that holds its own life. A pooled side's starting life total is the
+    /// team's whole configured total (CR 810.9a), which is also what every game
+    /// before the exact odd deal read, so an old recording replays the same reads
+    /// ("your starting life total") it made when it was written.
+    pub fn starting_life_total(&self, player: PlayerId) -> i32 {
+        let config = &self.format_config;
+        let total = config.starting_life_total_for_player(player, self.players.len());
+        if matches!(
+            config.topology(),
+            crate::types::format::FormatTopology::FixedTeams { .. }
+        ) && !crate::game::topology::has_shared_life(self, player)
+        {
+            return if self.fixed_team_seed_remainder.is_some() {
+                total
+            } else {
+                config.starting_life_for_seat()
+            };
+        }
+        total
+    }
+
     /// Create a new game with the given format configuration and player count.
     pub fn new(config: FormatConfig, player_count: u8, seed: u64) -> Self {
-        let mut players: Vec<Player> = (0..player_count)
-            .map(|i| Player {
-                id: PlayerId(i),
-                life: config.starting_life_for_player(PlayerId(i), usize::from(player_count)),
-                ..Player::default()
+        // Single authority for the start-of-game life total: this constructor seeds from
+        // `starting_life_seeds`. The viewer projection publishes `GameState::starting_life_total`,
+        // which preserves a restored historical floor deal rather than recomputing a fresh
+        // remainder, so the bar and the dealt life cannot drift. It also carries the classic-Horde
+        // seats' lack of a life total (no CR rule; a casual variant), so the
+        // published flag and the seeded players come from one computation.
+        let players: Vec<Player> = config
+            .starting_life_seeds(usize::from(player_count))
+            .into_iter()
+            .enumerate()
+            .map(|(i, seed)| {
+                let (life, has_no_life_total) = match seed {
+                    SeatStartingLife::Life(life) => (life, false),
+                    SeatStartingLife::NoLifeTotal => (
+                        config
+                            .starting_life_for_player(PlayerId(i as u8), usize::from(player_count)),
+                        true,
+                    ),
+                };
+                Player {
+                    id: PlayerId(i as u8),
+                    life,
+                    has_no_life_total,
+                    ..Player::default()
+                }
             })
             .collect();
         let seat_order: Vec<PlayerId> = (0..player_count).map(PlayerId).collect();
         let starting_player = config.starting_player();
         let archenemy = config.archenemy_player();
-        // Horde Magic (casual variant): the survivors share ONE combined life
-        // total (CR 810.8/810.9a, pooled via `topology::has_shared_life`).
-        // `starting_life_for_player` seeded every seat — Horde included — with the
-        // full combined total (it can't split until the seat count is known here),
-        // so N survivors would sum to N × combined. Distribute the combined total
-        // across the SURVIVOR seats (every seat except the Horde) so
-        // `team_life_total` sums to it. The Horde seat's life is left untouched:
-        // it has no life total (damage mills it; exempt from the CR 704.5a life
-        // SBA) and is never consulted.
         // The Horde seats: the primary archenemy seat, plus — for a two-Horde deck
         // (LOTR "Two Towers") — the co-horde commanders at the seats immediately
         // after it. Anchored on `archenemy` (NOT seat 0) because the transport layer
@@ -45133,63 +45261,6 @@ impl GameState {
             .into_iter()
             .filter(|id| seat_order.contains(id))
             .collect();
-        if config.format == GameFormat::Horde {
-            let survivor_seats: Vec<PlayerId> = seat_order
-                .iter()
-                .copied()
-                .filter(|id| !horde_seats_designated.contains(id))
-                .collect();
-            let survivor_count = survivor_seats.len() as i32;
-            if survivor_count > 0 {
-                // Combined total = base + delta per extra survivor beyond the
-                // first. Both halves live on the per-deck ruleset (community
-                // decks: 100 base, −15 delta → 100/85/70 for 1/2/3 survivors;
-                // Theros: 20 base, 0 delta → flat shared 20). CR 810.9a routes
-                // every individual read through the team total, so an uneven
-                // split is fine. Fall back to the format-wide values only if a
-                // Horde config was built without a ruleset.
-                let (base_life, delta) =
-                    config
-                        .horde_ruleset
-                        .as_ref()
-                        .map_or((config.starting_life, 0), |ruleset| {
-                            (
-                                ruleset.combined_base_life,
-                                ruleset.per_extra_survivor_life_delta,
-                            )
-                        });
-                let combined_total = base_life + delta * (survivor_count - 1);
-                let base = combined_total / survivor_count;
-                let remainder = combined_total - base * survivor_count;
-                for (idx, &seat) in survivor_seats.iter().enumerate() {
-                    // Any remainder from an uneven split lands on the first survivor.
-                    let extra = if idx == 0 { remainder } else { 0 };
-                    players[seat.0 as usize].life = base + extra;
-                }
-            }
-            // Publish the no-life-total fact ON the Horde seat so clients can
-            // render it truthfully (its library is the real clock — it loses by
-            // decking out) instead of a life total frozen at its starting value.
-            // Set here, at the single point where the format config first meets
-            // the seats, so every construction path agrees — not only the live
-            // deck-loading one.
-            // Every classic-Horde seat has no life total (damage mills it;
-            // exempt from the CR 704.5a life SBA) — its library is the real
-            // clock. Boss-deck games (Turtle Team-Up) are the exception: the
-            // Boss seat keeps a real per-stage life total, seeded here from
-            // the ruleset's life table so every construction path agrees.
-            let boss_life = config
-                .horde_ruleset
-                .as_ref()
-                .and_then(|r| r.boss_stages.as_ref())
-                .map(|b| b.life_for_survivor_count(survivor_seats.len()));
-            for &horde_seat in &horde_seats_designated {
-                match boss_life {
-                    Some(life) => players[horde_seat.0 as usize].life = life,
-                    None => players[horde_seat.0 as usize].has_no_life_total = true,
-                }
-            }
-        }
 
         // Horde Magic setup turns: the survivors take `survivor_setup_turns`
         // consecutive turns to establish a board before the Horde's first turn
@@ -45358,6 +45429,7 @@ impl GameState {
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
+            fixed_team_seed_remainder: config.fixed_team_seed_remainder(),
             format_config: config,
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
@@ -49595,6 +49667,7 @@ impl GameState {
             current_combat_attacker_restriction_source: _,
             seat_order: _,
             format_config: _,
+            fixed_team_seed_remainder: _,
             eliminated_players: _,
             commander_damage: _,
             priority_passes: _,
@@ -51248,6 +51321,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         current_combat_attacker_restriction_source: _,
         seat_order: _,
         format_config: _,
+        fixed_team_seed_remainder: _,
         eliminated_players: _,
         commander_damage: _,
         priority_passes: _,
@@ -51993,6 +52067,7 @@ impl PartialEq for GameState {
                 == other.current_combat_attacker_restriction_source
             && self.seat_order == other.seat_order
             && self.format_config == other.format_config
+            && self.fixed_team_seed_remainder == other.fixed_team_seed_remainder
             && self.eliminated_players == other.eliminated_players
             && self.commander_damage == other.commander_damage
             && self.priority_passes == other.priority_passes
@@ -70658,6 +70733,104 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
+    #[test]
+    fn loop_equality_distinguishes_starting_life_at_the_same_current_life() {
+        let mut config = FormatConfig::two_headed_giant();
+        config.starting_life = 31;
+        let fresh = GameState::new(config, 4, 7).normalize_for_loop();
+        let mut legacy = fresh.clone();
+        legacy.fixed_team_seed_remainder = None;
+        assert_eq!(fresh.players, legacy.players);
+        assert_eq!(fresh.starting_life_total(PlayerId(0)), 31);
+        // A pooled side's starting life total is the whole configured total in either
+        // case; the receipt is dealt-split provenance that still separates the states.
+        assert_eq!(legacy.starting_life_total(PlayerId(0)), 31);
+        assert_ne!(fresh, legacy);
+        assert!(!loop_states_equal(&fresh, &legacy));
+    }
+
+    #[test]
+    fn restored_starting_life_validates_recovered_checkpoint() {
+        fn descriptor(mut state: GameState) -> GameState {
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            let checkpoint = state.clone();
+            state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+                wire_version: 1,
+                owner: PlayerId(0),
+                root: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(1),
+                    PlayerId(0),
+                )),
+                transcript: vec![],
+                base_waiting_for: state.waiting_for.clone(),
+                resolving_trigger_context: None,
+                recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+                    state: Box::new(checkpoint),
+                    events: vec![],
+                    log_entries: vec![],
+                    consumed: 0,
+                })),
+            }));
+            state
+        }
+        let mut odd = FormatConfig::two_headed_giant();
+        odd.starting_life = 31;
+        for (config, reason) in [
+            (odd, "fixed-team dealt remainder"),
+            (
+                FormatConfig::horde(
+                    crate::types::format::ChallengeDeck::CybermanHorde.default_ruleset(),
+                ),
+                "Horde starting totals",
+            ),
+        ] {
+            let valid = descriptor(GameState::new(config, 4, 7));
+            assert!(PersistedGameState::capture(valid.clone())
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .is_ok());
+            let mut corrupt = valid.clone();
+            let checkpoint = &mut corrupt
+                .payment_transaction
+                .as_deref_mut()
+                .unwrap()
+                .recovered
+                .as_deref_mut()
+                .unwrap()
+                .state;
+            if checkpoint.format_config.format == GameFormat::Horde {
+                checkpoint
+                    .format_config
+                    .horde_ruleset
+                    .as_mut()
+                    .unwrap()
+                    .per_extra_survivor_life_delta = i32::MAX;
+            } else {
+                checkpoint.fixed_team_seed_remainder = std::num::NonZeroU8::new(2);
+            }
+            let error = PersistedGameState::capture(corrupt.clone())
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect_err("checkpoint-only invalid life setup rejects");
+            assert!(
+                matches!(error, PersistedRestoreError::UnsupportedFormat(message) if message.contains(reason))
+            );
+            let wire = serde_json::to_value(PersistedGameState::capture(valid)).unwrap();
+            let restored = serde_json::from_value::<PersistedGameState>(wire)
+                .expect("valid checkpoint decodes");
+            assert!(restored
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .is_ok());
+            let wire = serde_json::to_value(PersistedGameState::capture(corrupt)).unwrap();
+            let error = serde_json::from_value::<PersistedGameState>(wire)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
     /// Loop-equality guard for the telemetry accumulator: `pending_trigger_abandons`
     /// is diagnostics/annotation state (same family as `unimplemented_oracle_ids`),
     /// NOT rules state for equality. Two states identical except one has recorded a
@@ -73224,6 +73397,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             cards: vec![ObjectId(1)],
         }));
         variants.push(Box::new(WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![ObjectId(1)],
             count: 1,
@@ -79700,6 +79874,7 @@ mod restored_exact_attack_authority_tests {
                     iteration_progress: None,
                 }),
                 2 => ResolutionFrame::PerPlayerZoneChoice(PendingPerPlayerZoneChoice {
+                    prior_choices: Default::default(),
                     ability: node.clone(),
                     remaining_players: vec![P1],
                     accumulated: false,
@@ -81550,6 +81725,44 @@ mod announcement_in_flight_recipient_tests {
             )),
         };
         assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn parked_activations_distinguish_live_flip_and_retained_cast_payments() {
+        let flip = ManaAbilityResume::TurnFaceUp {
+            player: P1,
+            source: ObjectIncarnationRef::of(ObjectId(1), 1),
+            cost: ManaCost::NoCost,
+            announced_x: None,
+            cost_source: Default::default(),
+        };
+        let cast = ManaAbilityResume::FinalizePendingManaPayment { player: P1 };
+        let nested = ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability: Box::new(mana_pending(flip.clone())),
+        };
+        for (live, retained, cast_owner, live_flip) in [
+            (ManaAbilityResume::Priority, None, None, false),
+            (ManaAbilityResume::Priority, Some(cast), Some(P1), false),
+            (ManaAbilityResume::Priority, Some(flip.clone()), None, false),
+            (flip, None, None, true),
+            (nested, None, None, true),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.pending_cast = Some(Box::new(pending_cast(P1)));
+            state.waiting_for = replacement_choice();
+            let mut pending = mana_pending(live);
+            pending.cost_move_resume = retained;
+            state.pending_cost_move_resume = Some(PendingCostMoveResume::CollectEvidencePayment {
+                player: P1,
+                chosen: vec![ObjectId(2)],
+                paused_at_index: 0,
+                resume: Box::new(CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability: Box::new(pending),
+                }),
+            });
+            assert_eq!(state.announcement_in_flight_recipient(), cast_owner);
+            assert_eq!(state.has_turn_face_up_payment(), live_flip);
+        }
     }
 
     #[test]

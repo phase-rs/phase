@@ -5757,6 +5757,7 @@ pub(super) fn handle_resolution_choice(
                 candidates,
                 ability,
                 purpose,
+                ..
             },
             GameAction::ChooseZoneOpponentChooser { opponent },
         ) => {
@@ -7450,6 +7451,8 @@ pub(super) fn handle_resolution_choice(
                     "A zone-choice card may be selected only once".to_string(),
                 ));
             }
+            effects::choose_from_zone::validate_public_answer(state, player, &chosen)
+                .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?;
             // CR 608.2d: a resolution-time object choice is validated against the
             // objects eligible now, not only the candidates stored when the
             // prompt was raised (a player can't choose an illegal option).
@@ -7536,7 +7539,9 @@ pub(super) fn handle_resolution_choice(
                     .map(|frame| frame.ability.as_ref().clone())
                     .expect("the active per-player frame was just read");
                 effects::choose_from_zone::drain_active_per_player_zone_choice(
-                    state, &chosen, events,
+                    state,
+                    Some((player, &chosen)),
+                    events,
                 );
                 // Only after every player has been chosen for (the drain leaves
                 // no pending iteration and is no longer waiting on a choice)

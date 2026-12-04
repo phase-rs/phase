@@ -34,15 +34,8 @@ pub(super) fn run_post_action_pipeline(
     )
 }
 
-/// CR 117.3c + CR 117.5: the ordinary pass of a priority-window action taken by
-/// a player who is not the active player.
-///
-/// `ordinary_action_actor` is the player who took the action while holding
-/// priority. If the pass opens an ordering or construction prompt, the named
-/// player is persisted so the construction finisher returns priority to them
-/// once the batch is fully announced. The no-prompt stack-growth exit keeps the
-/// active seat (or a pre-existing carried recipient); it never infers the
-/// ordinary actor. `None` is exactly `run_post_action_pipeline`.
+/// CR 117.3c + CR 117.4 + CR 117.5: a completed priority action starts
+/// a new pass sequence before state-based actions and trigger construction.
 pub(super) fn run_post_action_pipeline_after_ordinary_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -51,7 +44,10 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
     skip_deferred_trigger_drain: bool,
     ordinary_action_actor: Option<PlayerId>,
 ) -> Result<WaitingFor, EngineError> {
-    run_post_action_pipeline_from_with_policy(
+    if ordinary_action_actor.is_some() {
+        super::priority::clear_priority_passes(state);
+    }
+    let produced = run_post_action_pipeline_from_with_policy(
         state,
         events,
         0,
@@ -67,7 +63,14 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
         None,
         None,
         ordinary_action_actor,
-    )
+    )?;
+    if let Some(actor) = ordinary_action_actor {
+        if triggers::is_settlement_pass_prompt(&produced) {
+            let recipient = priority_recipient_after_departure(state, Some(actor));
+            triggers::preserve_trigger_construction_priority_recipient(state, recipient);
+        }
+    }
+    Ok(produced)
 }
 
 /// Run the normal post-action settlement while scanning only events produced at
@@ -433,23 +436,8 @@ pub(super) fn run_post_action_pipeline_after_spell_final_part(
     )
 }
 
-/// The shared post-action settlement core. Every ordinary wrapper reaches it
-/// through the wrappers above, with `carried_priority_recipient == None`,
-/// which preserves their current stack-growth fallback. CR 117.3b + CR 117.5:
-/// an ordinary wrapper's pass can also persist the synchronized active player
-/// of an exact carrier this core itself retired (or, once that player has left
-/// the game, the next player in turn order still in it, CR 800.4j), and — via
-/// the dedicated wrapper — the non-active priority-window actor (CR 117.3c).
-///
-/// `carried_priority_recipient` is `Some(player)` only for a settled-Priority
-/// convergence whose activator was not the active player (CR 117.3c + CR 117.5).
-/// `ordinary_action_actor` is `Some(player)` only for a priority-window action
-/// taken by a player who is not the active player (CR 117.3c + CR 117.5). A
-/// carried recipient takes precedence; both change the wait computed at the
-/// no-choice stack-growth exit (a carried recipient) and the fact that any
-/// ordering or construction prompt the pipeline opens persists that player so
-/// the construction finisher can hand priority back to them once the batch is
-/// fully announced. The ordinary actor alone never changes the no-prompt exit.
+/// CR 117.3b + CR 117.3c + CR 117.5: a carried recipient or completed ordinary actor
+/// receives priority after automatic placement or a construction prompt.
 #[allow(clippy::too_many_arguments)]
 fn run_post_action_pipeline_from_with_policy(
     state: &mut GameState,
@@ -1184,15 +1172,11 @@ fn run_post_action_pipeline_core(
     }
 
     if state.stack.len() > stack_before {
-        // CR 117.3b + CR 117.5 + CR 800.4j: no prompt opened, so this is the
-        // ordinary stack-growth exit. Use only the carried recipient — the
-        // announcement settlement wrapper supplies the announcer there; the
-        // ordinary priority-window actor does not widen this exit, which falls
-        // back to the active seat through `priority_recipient_after_departure`.
+        // CR 117.5: trigger placement precedes the scheduled priority grant.
         let outgoing = flush_pending_priority_intercepts(
             state,
             WaitingFor::Priority {
-                player: priority_recipient_after_departure(state, carried_priority_recipient),
+                player: priority_recipient_after_departure(state, priority_recipient),
             },
             effective_default.acting_player(),
         );

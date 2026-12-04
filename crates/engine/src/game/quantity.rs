@@ -5732,11 +5732,7 @@ fn resolve_ref(
         QuantityRef::LifeAboveStarting => player.map_or(0, |p| {
             i64_to_i32_saturating(
                 crate::game::players::team_life_sum(state, p.id)
-                    - i64::from(
-                        state
-                            .format_config
-                            .starting_life_total_for_player(p.id, state.players.len()),
-                    ),
+                    - i64::from(state.starting_life_total(p.id)),
             )
         }),
         // CR 103.4 + CR 904.5: the rules starting total for the referenced
@@ -5744,9 +5740,7 @@ fn resolve_ref(
         // 40-life baseline.
         QuantityRef::StartingLifeTotal { player: scope } => {
             resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
-                state
-                    .format_config
-                    .starting_life_total_for_player(p.id, state.players.len())
+                state.starting_life_total(p.id)
             })
         }
         // CR 103.2a + CR 702.139b: the latched submitted-starting-deck count
@@ -9075,6 +9069,14 @@ fn read_counters_on_live_or_lki_scope<T>(
         other => other,
     };
     let object_id = object_id_for_scope(state, lookup_scope, ctx, targets)?;
+    read_counters_on_live_or_lki_object(state, object_id, read)
+}
+
+fn read_counters_on_live_or_lki_object<T>(
+    state: &GameState,
+    object_id: ObjectId,
+    read: impl FnOnce(&HashMap<CounterType, u32>) -> T,
+) -> Option<T> {
     let live = state.objects.get(&object_id);
     let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
     if !on_battlefield {
@@ -9134,7 +9136,7 @@ fn read_counters_on_scope<T>(
         // the event's prior incarnation, not a same-id object that has since
         // returned. Other event kinds retain the ordinary scope lookup below.
         ObjectScope::EventSource => {
-            let event = object_lookback_event(state, ability, None);
+            let event = object_lookback_event(state, ability, ctx.stack_trigger_context);
             match event
                 .as_ref()
                 .map(battlefield_departure_counter_context)
@@ -9149,7 +9151,10 @@ fn read_counters_on_scope<T>(
                     .map(|lki| read(&lki.counters)),
                 BattlefieldDepartureCounterContext::Malformed => None,
                 BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
-                    read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
+                    let object_id = event
+                        .as_ref()
+                        .and_then(crate::game::targeting::extract_source_from_event)?;
+                    read_counters_on_live_or_lki_object(state, object_id, read)
                 }
             }
         }
@@ -15619,6 +15624,71 @@ mod tests {
             30,
             "StartingLifeTotal reads the shared team baseline, not a per-seat half"
         );
+    }
+
+    #[test]
+    fn starting_life_quantities_preserve_restored_odd_and_nonpooled_deals() {
+        use crate::types::custom_format::CustomFormatDef;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::PersistedGameState;
+        let mut config = FormatConfig::two_headed_giant();
+        config.starting_life = 31;
+        let custom = CustomFormatDef::from_lobby_config("House team".into(), &config).unwrap();
+        for (config, pooled) in [
+            (config, true),
+            (FormatConfig::for_custom_rules(&custom.rules), false),
+        ] {
+            for legacy in [false, true] {
+                let mut state = GameState::new(config.clone(), 4, 7);
+                if legacy {
+                    state.fixed_team_seed_remainder = None;
+                    for p in &mut state.players {
+                        p.life = 15;
+                    }
+                }
+                let wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+                let state = serde_json::from_value::<PersistedGameState>(wire)
+                    .unwrap()
+                    .into_game_state()
+                    .unwrap();
+                for p in &state.players {
+                    // CR 810.9a: a pooled side reads its whole configured total, also
+                    // for a floor deal (30 dealt), as every older game did.
+                    let expected = if pooled {
+                        31
+                    } else if legacy || p.id.0 % 2 == 1 {
+                        15
+                    } else {
+                        16
+                    };
+                    assert_eq!(
+                        resolve_quantity(
+                            &state,
+                            &QuantityExpr::Ref {
+                                qty: QuantityRef::StartingLifeTotal {
+                                    player: PlayerScope::Controller
+                                },
+                            },
+                            p.id,
+                            ObjectId(0)
+                        ),
+                        expected
+                    );
+                    assert_eq!(
+                        resolve_quantity(
+                            &state,
+                            &QuantityExpr::Ref {
+                                qty: QuantityRef::LifeAboveStarting,
+                            },
+                            p.id,
+                            ObjectId(0)
+                        ),
+                        // The dealt floor pool (30) sits one below the whole total (31).
+                        if pooled && legacy { -1 } else { 0 }
+                    );
+                }
+            }
+        }
     }
 
     /// CR 103.2a: `StartingDeckSize` reads the latched

@@ -3096,11 +3096,27 @@ impl GameObject {
 
     /// CR 202.3d + CR 709.4b: This object's mana value accounting for the split
     /// card rule. Off the stack, a split card's mana value is the combined mana
-    /// value of both halves; in every other case it is this object's own cost
-    /// (including announced X while on the stack, per CR 202.3e). Every off-stack
+    /// value of both halves. A nonmodal back-face permanent uses its front mana cost
+    /// under CR 202.3b, subject to the copy exception. Other objects use their
+    /// applicable current cost (including announced X on the stack, CR 202.3e). Every off-stack
     /// mana-value read for a split-capable object must route through here rather
     /// than reading `self.mana_cost.mana_value()` directly.
     pub fn effective_mana_value(&self) -> u32 {
+        // CR 202.3b + CR 707.8a: a nonmodal double-faced permanent uses its
+        // own front cost, including a two-faced token. A layer-1 effect copying
+        // another permanent's face supplies that face's cost instead.
+        if self.zone == Zone::Battlefield
+            && self.merge_kind.is_none()
+            && !self.face_down
+            && self.layer1_copy_effect.is_none()
+            && super::transform::face_up(self) == CopiedFaceUp::TransformedBack
+        {
+            if let Some(front) = super::transform::stored_double_face(self)
+                .filter(|face| matches!(face.layout_kind, None | Some(LayoutKind::Transform)))
+            {
+                return front.mana_cost.mana_value();
+            }
+        }
         match self.split_half_to_combine() {
             // CR 202.3e: X = 0 off the stack, so `mana_value()` (X treated as 0)
             // on each half is the correct combined off-stack mana value. A fused
