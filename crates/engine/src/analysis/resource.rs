@@ -5012,17 +5012,17 @@ pub(crate) fn departed_card_matches(
 /// What moved a card out of its owner's library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibraryDeparture {
-    /// CR 121.1.
+    /// CR 121.1: a draw puts the top card of its owner's library into their hand.
     Draw,
-    /// CR 701.17a.
+    /// CR 701.17a: a mill puts the top card of its owner's library into their graveyard.
     Mill,
-    /// Any other move, such as an exile from the top.
+    /// Not a library departure: a mana source's move off the battlefield, which the walk never
+    /// reads.
     Other,
 }
 
 /// CR 701.17a + CR 121.1: the events moving `card` from its owner's library to `to` by
-/// `departure` produces; only a mill is one, so neither a draw (landing in hand) nor a move no
-/// mill made (an exile from the top) emits `Milled`.
+/// `departure` produces: `Milled` only for a mill, so a draw (landing in hand) emits none.
 pub(crate) fn library_departure_events(
     card: &GameObject,
     to: Zone,

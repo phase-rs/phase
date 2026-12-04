@@ -8858,7 +8858,7 @@ impl Places {
 /// How a slice's parts are laid among its remainder's entries.
 #[derive(Debug, Clone, Copy)]
 enum Lay<'a> {
-    /// D1′: CR 405.5, member j's push directly before member j − 1's, and blocks 2..m in order
+    /// CR 405.5, member j's push directly before member j − 1's, and blocks 2..m in order
     /// after member 1's, whose push lead and block end are the remainder entries `anchors` names.
     Run {
         anchors: (usize, usize),
@@ -8949,7 +8949,8 @@ fn layout(rest: &[&ResolvedCommandJournalEntry], lay: Lay<'_>) -> Option<Vec<Ite
     Some(items)
 }
 
-/// A slice partitioned by its run (D1′).
+/// A slice partitioned into its remainder and its parts: a run's members (`Laid::of`), or a
+/// repetition's occurrences and batches (`Laid::of_occurrences`).
 #[derive(Debug, Clone)]
 struct Laid {
     members: Vec<RunMember>,
@@ -9191,10 +9192,10 @@ fn drawn_and_added(
     Some((drawn, added))
 }
 
-/// D3′'s law over the measured pair: every sequence's level at `s0`, what each template part and
-/// each remainder entry adds to it (a part by its kind's, a batch's by the collection's), the
-/// window the repetition before `s0` carried, the place in slice 1 where each value at or above
-/// its start level was first drawn, and the subjects whose readings the parts move.
+/// The law over a measured slice: every sequence's level at its start, what each template part
+/// and each remainder entry adds to it (a part by its kind's, a batch's by the collection's), the
+/// window the repetition before it carried, where in the slice each value at or above its start
+/// level was first drawn, and the subjects whose readings the parts move.
 #[derive(Debug, Clone)]
 struct Law {
     start: BTreeMap<SeqKey, i128>,
@@ -9220,7 +9221,7 @@ impl Law {
         let starts = frames.map(levels);
         let order: Vec<usize> = (0..slice.entries.len()).collect();
         let (drawn, by_item) = drawn_and_added(s0, slice, slice, &order, &laid.places, &[])?;
-        // Phase 4a's members are of one kind, member 1's.
+        // A run's members are of one kind, member 1's.
         let added: Additions = (by_item.into_iter())
             .filter_map(|((item, key), by)| match item {
                 Item::Member(part, 1) => Some(((Item::Member(part, 0), key), by)),
@@ -9306,7 +9307,7 @@ impl Law {
     }
 }
 
-/// D1′'s operand rule, from slice 1's records to the destination's: a value at or above its
+/// The operand rule, from the template's records to the destination's: a value at or above its
 /// sequence's start level moves by the destination's start level less `s0`'s and by what the
 /// items laid before its place add, its place being where slice 1 first drew it (a mark, or a
 /// value no record draws, at its own record); one the repetition before `s0` carried moves to the
@@ -9570,9 +9571,10 @@ fn own_objects(list: &mut dyn ListEdit, at: usize) -> Vec<ObjectId> {
     ids
 }
 
-/// D1′: `slice` without members 2..m: their parts deleted, their elements deleted from every
-/// declared list, and each order answer renumbered through its prompt's deletion; `None` when a
-/// list no authority orders holds one.
+/// `slice` without the parts `laid` places outside its remainder (members 2..m's, or its
+/// occurrences' and batches'), members 2..m's elements deleted from every declared list, and each
+/// order answer renumbered through its prompt's deletion; `None` when a list no authority orders
+/// holds one.
 fn reduce(slice: &RepetitionSlice, laid: &Laid) -> Option<RepetitionSlice> {
     let named: Vec<ObjectId> = (laid.members.iter().skip(1))
         .flat_map(|member| [member.entry, member.binding.id()])
@@ -9846,16 +9848,19 @@ impl Inserter<'_> {
     }
 }
 
-/// Slice 1's run as the template every member of a later repetition is moved from (D1′, D3′).
+/// Measured records that a later repetition's parts are moved from: a run's member 2, or a
+/// library-order law's remainder, kind or collection, under the law and layout they were measured
+/// by.
 #[derive(Debug, Clone)]
 struct Template {
     law: Law,
     laid: Laid,
-    /// Member 2's parts of slice 1, and their places.
+    /// The template's records (member 2's parts, or a library-order remainder's, kind's or
+    /// collection's), and their places.
     records: RepetitionSlice,
     places: Places,
     stepped: Footprint,
-    /// `s0`, and its footprint.
+    /// The start the records were measured from, and its footprint.
     start: GameState,
     start_footprint: Footprint,
 }
@@ -11044,14 +11049,13 @@ struct KindTemplate {
 }
 
 impl KindTemplate {
-    /// Binds `record`, cut from this template, to `card`, whose move out of its library on
-    /// `frame` `remainder` holds.
+    /// Binds `record`, cut from this template, to `card`, whose move out of its library
+    /// `remainder` holds.
     fn bind(
         &self,
         record: &mut impl AdvanceOperands,
         card: ObjectId,
         remainder: &RepetitionSlice,
-        frame: &GameState,
     ) -> Option<()> {
         // CR 603.2: the trigger event is the destination's own move of its card.
         let moving = remainder
@@ -11065,23 +11069,14 @@ impl KindTemplate {
                 }
                 _ => None,
             })?;
-        let measured = self.template.start.objects.get(&self.card)?.incarnation;
-        let live = frame.objects.get(&card)?.incarnation;
-        let mut held = true;
         record.operands(&mut |operand| match operand {
             Operand::Object(id, _) if *id == self.card => *id = card,
-            Operand::Incarnation(id, value) if id == self.card => {
-                match (*value + live).checked_sub(measured) {
-                    Some(next) => *value = next,
-                    None => held = false,
-                }
-            }
             Operand::CardSnapshotEnd(snapshot) if snapshot.object_id == card => {
                 *snapshot = moving.clone();
             }
             _ => {}
         });
-        held.then_some(())
+        Some(())
     }
 }
 
@@ -11208,7 +11203,7 @@ impl LibraryOrder {
                 destination,
             };
             let (mut moved, places) = template.template.part(&mover)?;
-            template.bind(&mut moved, card, &remainder, frame)?;
+            template.bind(&mut moved, card, &remainder)?;
             parts.push((moved, places));
         }
         let (collection, batch) = &self.collection;
@@ -11233,7 +11228,7 @@ impl LibraryOrder {
                 let (_, _, kind, _, card) = occurrences[j];
                 let template = &self.kinds[kind];
                 let mut element = template.element.clone();
-                template.bind(&mut element, card, &remainder, frame)?;
+                template.bind(&mut element, card, &remainder)?;
                 batch.push(element);
             }
             elements.push(batch);
@@ -14285,53 +14280,50 @@ mod tests {
     }
 
     /// CR 701.17a + CR 121.1: Glowing One ("Whenever a player mills a nonland card, you gain 1
-    /// life.") ends the walk at a milled Grizzly Bears, and at neither a drawn one nor one moved
-    /// from the top of its library to exile.
+    /// life.") ends the walk at a milled Grizzly Bears and not at a drawn one.
     #[test]
     fn only_a_mill_fires_a_milled_observer_on_the_walk() {
-        use crate::analysis::resource::LibraryDeparture;
         use crate::game::scenario::{GameScenario, P0};
         use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::AbilityKind;
+        use crate::types::phase::Phase;
         let db = crate::test_support::shared_card_db();
-        for glowing in [false, true] {
+        // Wand of Vertebrae's "{T}: Mill a card." and Archivist's "{T}: Draw a card.", recorded.
+        let walk = |mover: &str, glowing: bool| {
             let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
             if glowing {
                 scenario.add_real_card(P0, "Glowing One", Zone::Battlefield, db);
             }
+            let source = scenario.add_real_card(P0, mover, Zone::Battlefield, db);
             let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-            let runner = scenario.build();
-            let state = runner.state();
-            let object = &state.objects[&bears];
-            let walk = |landing, departure| {
-                let card = Positional {
-                    owner: P0,
-                    order: PositionOrder::Library,
-                    index: state.players[0].library.index_of(&bears).unwrap(),
-                    id: bears,
-                    incarnation: object.incarnation,
-                    timestamp: object.timestamp,
-                    landing,
-                    departure,
-                };
-                positional_crossing(&[card], state, 1, Crossings::Every).end
-            };
-            let milled = if glowing { Some(1) } else { None };
-            assert_eq!(
-                walk(Zone::Graveyard, LibraryDeparture::Mill),
-                milled,
-                "milled, glowing {glowing}"
-            );
-            assert_eq!(
-                walk(Zone::Hand, LibraryDeparture::Draw),
-                None,
-                "drawn, glowing {glowing}"
-            );
-            assert_eq!(
-                walk(Zone::Exile, LibraryDeparture::Other),
-                None,
-                "exiled, glowing {glowing}"
-            );
-        }
+            let mut runner = scenario.build();
+            let index = (runner.state().objects[&source].abilities.iter())
+                .position(|a| a.kind == AbilityKind::Activated)
+                .expect("the tap ability");
+            let before = runner.state().clone();
+            runner.activate(source, index).resolve();
+            let slice = slice_between(&before, runner.state()).expect("one turn");
+            let moved: Vec<_> = (positional_cards(&slice, &before).0.iter())
+                .map(|card| (card.id == bears, card.landing))
+                .collect();
+            (moved, measured_walk(&before, &slice).end)
+        };
+        assert_eq!(
+            walk("Wand of Vertebrae", true),
+            (vec![(true, Zone::Graveyard)], Some(1)),
+            "milled beside Glowing One"
+        );
+        assert_eq!(
+            walk("Wand of Vertebrae", false),
+            (vec![(true, Zone::Graveyard)], None),
+            "milled alone"
+        );
+        assert_eq!(
+            walk("Archivist", true),
+            (vec![(true, Zone::Hand)], None),
+            "drawn beside Glowing One"
+        );
     }
 
     /// CR 732.2a: what a prompt offers is taken from the second repetition, not advanced, and a
