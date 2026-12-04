@@ -21,10 +21,13 @@ import {
   recordAiDecisionDiagnostic,
 } from "../aiDecisionDiagnostics";
 import { debugLog } from "../debugLog";
-import { dispatchAiActionProposal, isDispatchIdle, processRemoteUpdate } from "../dispatch";
+import { abandonPendingDispatches, dispatchAiActionProposal, isDispatchIdle, processRemoteUpdate } from "../dispatch";
 import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "../engineRecovery";
 import { stateFingerprint } from "../staleStateWatchdog";
+import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import type { OpponentController } from "./types";
+
+const beforeRestoreCommit = () => abandonPendingDispatches();
 
 /**
  * Hard stop on AI controller after this many total consecutive failures on
@@ -530,6 +533,9 @@ export function createAIController(config: AIControllerConfig): AIController {
     if (!active || pending) return;
 
     const { gameState: state, pendingUndoId } = useGameStore.getState();
+    // Nothing starts while engine recovery restores a save; the subscription
+    // schedules again when it ends.
+    if (isEngineRecovering(useGameStore.getState())) return;
     // Nothing starts while an undo runs: until it commits, the store shows the
     // state being undone and the engine may already hold the restored one, so
     // a request built now could render another seat's decision. The store
@@ -599,7 +605,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     // This turns additive latency (delay + compute) into max(delay, compute),
     // which matters most for deeper engine-owned searches.
     const { adapter, gameState } = useGameStore.getState();
-    let proposalAdapter = adapter;
+    const proposalAdapter = adapter;
     // Each seat has its own difficulty — a controller driving three AI players
     // can simultaneously run Easy, Medium, and VeryHard policies.
     const difficulty = difficultyByPlayerId.get(playerId) ?? "Medium";
@@ -694,46 +700,28 @@ export function createAIController(config: AIControllerConfig): AIController {
           if (!isAttemptCurrent(attempt)) return;
           // Engine panic: re-running the same AI search against the same
           // (deterministic) state will re-panic. This is the path the
-            // user-reported AI retry came from — short-circuit
+          // user-reported AI retry came from — short-circuit
           // with the captured panic so the modal can show the real cause.
           if (isEnginePanic(err)) {
-            await routePanic("ai-getAction-panic", err.panic);
+            await routePanic("ai-getAction-panic", err.panic, beforeRestoreCommit);
             if (!isAttemptCurrent(attempt)) return;
             throw err;
           }
           if (!isStateLost(err)) throw err;
           // Engine lost state between scheduleAction and the timeout firing.
-          // Try to rehydrate from the store snapshot and recompute the AI
-          // action once. If recovery fails (or the retry still throws because
-          // restoreState silently failed in the worker), escalate to the
-          // user-prompt path.
+          // A trusted-save recovery replaces the session. Never apply this
+          // attempt's proposal to the restored prompt.
           debugLog("AI proposal lookup hit STATE_LOST; attempting rehydrate", "warn");
           if (!isAttemptCurrent(attempt)) return;
-          const recovered = await attemptStateRehydrate();
+          const recovered = await attemptStateRehydrate(beforeRestoreCommit);
           if (!isAttemptCurrent(attempt)) return;
           if (!recovered) {
             notifyEngineLost("ai-getAction");
             throw err;
           }
-          try {
-            if (!isAttemptCurrent(attempt)) return;
-            const retryAdapter = useGameStore.getState().adapter;
-            const retryGetProposal = useTacticalFallback
-              ? retryAdapter?.getAiTacticalActionProposal
-              : retryAdapter?.getAiActionProposal;
-            if (!retryGetProposal) return;
-            proposalAdapter = retryAdapter;
-            proposal = await retryGetProposal.call(retryAdapter, difficulty, playerId);
-          } catch (retryErr) {
-            if (!isAttemptCurrent(attempt)) return;
-            if (isEnginePanic(retryErr)) {
-              await routePanic("ai-getAction-retry-panic", retryErr.panic);
-              if (!isAttemptCurrent(attempt)) return;
-            } else {
-              notifyEngineLost("ai-getAction-retry");
-            }
-            throw retryErr;
-          }
+          // Recovery replaced the session, so this attempt is over; the loop
+          // schedules a fresh decision against the restored prompt.
+          return;
         }
         // Re-check the complete attempt identity after every await. A matching
         // WaitingFor payload in a new game/session is still stale.
@@ -859,6 +847,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     let observedFence = enginePromptFence(initialStore.gameState);
     let observedSessionGeneration = initialStore.gameSessionGeneration;
     let observedPendingUndoId = initialStore.pendingUndoId;
+    let observedRecovering = isEngineRecovering(initialStore);
     let observedActor = initialStore.gameState
       ? authorizedAiPlayer(initialStore.gameState.waiting_for, initialStore.gameState)
       : null;
@@ -884,6 +873,12 @@ export function createAIController(config: AIControllerConfig): AIController {
         observedFence = fence;
         observedSessionGeneration = store.gameSessionGeneration;
         observedPendingUndoId = store.pendingUndoId;
+        // A recovery that ended without a new prompt or session (it failed, or
+        // its session was replaced) still lets the seats decide again. The
+        // attempt that raised it is left alone: it reports its own failure.
+        const recovering = isEngineRecovering(store);
+        const recoveryEnded = observedRecovering && !recovering;
+        observedRecovering = recovering;
         observedActor = actor;
 
         if (promptChanged || sessionChanged || undoChanged) {
@@ -891,6 +886,8 @@ export function createAIController(config: AIControllerConfig): AIController {
           // A new snapshot gets a fresh failure budget even for an A→A
           // transition whose serialized WaitingFor payload is identical.
           lastWaitingForKey = null;
+          checkAndSchedule();
+        } else if (recoveryEnded) {
           checkAndSchedule();
         }
       },

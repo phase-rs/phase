@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { EngineAdapter, GameAction, GameState, SubmitResult } from "../../adapter/types";
+import { AdapterError, AdapterErrorCode } from "../../adapter/types";
+import { GAME_KEY_PREFIX } from "../../constants/storage";
+import { useGameStore } from "../../stores/gameStore";
+import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildGameState, buildPriorityWaitingFor } from "../../test/factories/gameStateFactory";
+import { dispatchAction, isDispatchIdle } from "../dispatch";
+
+const idb = vi.hoisted(() => ({ records: new Map<string, unknown>() }));
+vi.mock("idb-keyval", () => ({
+  createStore: vi.fn(() => ({})),
+  del: vi.fn().mockResolvedValue(undefined),
+  get: vi.fn(async (key: string) => idb.records.get(key)),
+  set: vi.fn().mockResolvedValue(undefined),
+}));
+
+const pass = { type: "PassPriority", data: {} } as unknown as GameAction;
+const concede = { type: "ConcedeGame", data: {} } as unknown as GameAction;
+
+describe("a real recovery fences the dispatch queue", () => {
+  beforeEach(() => {
+    idb.records.clear();
+    useGameStore.getState().reset();
+  });
+
+  it("drops the queued click behind a lost submission and never replays either action", async () => {
+    const waiting = buildPriorityWaitingFor({ data: { player: 0 } });
+    const onScreen = buildGameState({ waiting_for: waiting, turn_number: 5, stack: [], players: [] });
+    const trusted: GameState = buildGameState({ waiting_for: waiting, turn_number: 3, stack: [], players: [] });
+    idb.records.set(`${GAME_KEY_PREFIX}queue-game`, trusted);
+
+    let failFirst!: (err: unknown) => void;
+    const submitAction = vi
+      .fn<EngineAdapter["submitAction"]>()
+      .mockImplementationOnce(() => new Promise<SubmitResult>((_, reject) => { failFirst = reject; }));
+    const adapter = buildEngineAdapterMock(trusted, { submitAction });
+    useGameStore.setState({
+      adapter,
+      gameState: onScreen,
+      gameMode: "ai",
+      gameId: "queue-game",
+      gameSessionGeneration: 70,
+    });
+
+    const first = dispatchAction(pass, 0);
+    const queued = dispatchAction(concede, 0);
+    await vi.waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
+
+    failFirst(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await Promise.all([first, queued]);
+
+    expect(submitAction).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
+    const after = useGameStore.getState();
+    expect(after.gameSessionGeneration).not.toBe(70);
+    expect(after.gameState?.turn_number).toBe(3);
+    expect(isDispatchIdle()).toBe(true);
+  });
+});

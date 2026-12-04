@@ -22,11 +22,13 @@ import type {
   WaitingFor,
 } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
-import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
+import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
+import { usePreferencesStore } from "./preferencesStore";
 import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
+import { isEngineRecovering } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -274,6 +276,17 @@ interface GameStoreState {
    * Transient: `reset` clears it.
    */
   pendingUndoId: number | null;
+  /**
+   * The game session generation under which engine recovery is restoring a
+   * trusted save, or null. From the first await of that restore until its
+   * commit the engine holds the restored game while the store still shows the
+   * old board, so a choice made on that board must not reach the engine (its
+   * commit would be dropped with the old session). Dispatch, interactions,
+   * undo and the AI controller wait on it as they do on `pendingUndoId`, but
+   * only while it names the current session (`isEngineRecovering`): a game
+   * that replaces the session is not held back. Transient: `reset` clears it.
+   */
+  engineRecoverySession: number | null;
   /** Counts rewinds (an undo, a restore of a saved state, or an approved
    * takeback), so a presentation still waiting on an earlier play can drop it.
    * Transient. */
@@ -470,9 +483,47 @@ export function canUndo(store: GameStore): store is GameStore & { adapter: Engin
   return (
     store.adapter !== null
     && store.pendingUndoId === null
+    && !isEngineRecovering(store)
     && !isAuthorityRemote(store.gameMode)
     && store.stateHistory.length > 0
   );
+}
+
+/** Install current local priority preferences before allowing a saved shortcut
+ * to take its first window. Do not publish an actionable board during setup. */
+export async function resumeWithGameplayPreferences(adapter: EngineAdapter) {
+  if (!adapter.resumeRestoredGameState) return null;
+  const restored = await adapter.getSnapshot();
+  if (restored.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) {
+    // A live choice owns this prompt, so a preference action would be refused.
+    // The normal preference sync follows it. The saved game's own automation
+    // still resumes, exactly as it did before preferences were installed here.
+    return adapter.resumeRestoredGameState();
+  }
+  // Local game loading can precede publication of the new mode/seat.
+  const actor = PLAYER_ID;
+  let installedMode = restored.state.priority_passing_modes?.[actor] ?? "Standard";
+  let installedStops = restored.state.phase_stops?.[actor] ?? [];
+  // A refused preference must not fail the load or the recovery: the restored
+  // game is intact and the normal preference sync retries once it is live.
+  try {
+    for (;;) {
+      const { priorityPassingMode, phaseStops } = usePreferencesStore.getState();
+      if (installedMode !== priorityPassingMode) {
+        await adapter.submitAction({ type: "SetPriorityPassingMode", data: { mode: priorityPassingMode } }, actor);
+        installedMode = priorityPassingMode;
+      } else if (installedStops.length !== phaseStops.length || installedStops.some((s, i) =>
+        s.phase !== phaseStops[i].phase || s.scope !== phaseStops[i].scope)) {
+        await adapter.submitAction({ type: "SetPhaseStops", data: { stops: phaseStops } }, actor);
+        installedStops = phaseStops;
+      } else {
+        break;
+      }
+    }
+  } catch (err) {
+    console.warn("[preferences] could not install gameplay preferences before resuming", err);
+  }
+  return adapter.resumeRestoredGameState();
 }
 
 /**
@@ -536,6 +587,7 @@ const initialState: GameStoreState = {
   viewerInteraction: null,
   stateHistory: [],
   pendingUndoId: null,
+  engineRecoverySession: null,
   rewindCount: 0,
   turnCheckpoints: [],
   rewindTargets: [],
@@ -691,7 +743,7 @@ export const useGameStore = create<GameStore>()(
       await adapter.restoreState(savedState);
       // Saved-game loading is the sole client restore boundary that resumes an
       // engine-owned stack session. Undo and developer restores stay pure.
-      const resumed = await adapter.resumeRestoredGameState?.() ?? null;
+      const resumed = await resumeWithGameplayPreferences(adapter);
       const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
       const savedCheckpoints = await loadCheckpoints(gameId);
       get().commitEngineSnapshot(snapshot, {
@@ -741,6 +793,15 @@ export const useGameStore = create<GameStore>()(
         console.info(`[undo] dispatch refused during an undo: ${submittedAction.type}`);
         return [];
       }
+      // Likewise for a choice made on the board a recovery is replacing.
+      if (isEngineRecovering(get())) {
+        console.info(`[recovery] dispatch refused during engine recovery: ${submittedAction.type}`);
+        return [];
+      }
+      const sessionCurrent = () => {
+        const current = get();
+        return current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
+      };
 
       // Save current state for undo. Three conditions must hold:
       // 1. Action type is in UNDOABLE_ACTIONS (no hidden-info leaks).
@@ -772,8 +833,10 @@ export const useGameStore = create<GameStore>()(
       try {
         result = await adapter.submitAction(submittedAction, getPlayerId());
       } catch (err) {
+        if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
           const snapshot = await adapter.getSnapshot();
+          if (!sessionCurrent()) return [];
           get().commitEngineSnapshot(snapshot, { events: [], logEntries: [] });
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
@@ -784,21 +847,14 @@ export const useGameStore = create<GameStore>()(
       // straddle an engine advance and commit a mismatched state/actions pair.
       const snapshot = await adapter.getSnapshot();
 
-      // Read-then-commit with no `await` between, so no other commit interleaves.
       const checkpoint = checkpointPromise ? await checkpointPromise : null;
-      const current = get();
-      // The checkpoint was captured before submit; only attach it when the
-      // session is unchanged, so a stale checkpoint cannot enter a
-      // replacement game's history.
-      const sessionUnchanged =
-        current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
-      const undoCheckpoint = checkpoint && sessionUnchanged
-        ? checkpoint
-        : undefined;
+      // The board, its events and its checkpoint describe the same session.
+      // An old snapshot's delivery sequence can be newer than the new game's.
+      if (!sessionCurrent()) return [];
       get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],
-        undoCheckpoint,
+        undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
       });
 

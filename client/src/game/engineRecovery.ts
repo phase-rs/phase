@@ -6,12 +6,11 @@
  * (worker restart, PWA update activation race, panic recovery, or an
  * explicit `clear_game_state()` without a corresponding store reset), every
  * subsequent engine call fails with the Rust sentinel `NOT_INITIALIZED: ...`.
- * The React store still holds a valid `gameState` snapshot from before the
- * loss — this module uses that snapshot to transparently repopulate the
- * engine so the user never sees the error.
+ * The rendered board is a viewer projection, not a save. Restore the game's
+ * trusted persistence record; its decision may differ from the lost one.
  *
  * Mode matrix:
- * - `ai` / `local` → `adapter.restoreState(storeState)`. Supported here.
+ * - `ai` / `local` → local trusted save, or latest turn checkpoint.
  * - `p2p-host`     → Host recovery requires the full resume-from-persisted
  *                    session path (guest seat reservations, WebRTC grace
  *                    windows, multiplayer-flag flip via
@@ -30,20 +29,49 @@
  * user-facing Layer 3 reload prompt via `notifyEngineLost`.
  */
 import { debugLog } from "./debugLog";
-import { useGameStore } from "../stores/gameStore";
-import { loadCheckpoints } from "../services/gamePersistence";
+import { nextGameSessionGeneration, resumeWithGameplayPreferences, useGameStore } from "../stores/gameStore";
+import { loadCheckpoints, loadGame } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
-import { AdapterError, AdapterErrorCode, type PersistedGameState } from "../adapter/types";
+import { AdapterError, AdapterErrorCode, type EngineAdapter, type PersistedGameState } from "../adapter/types";
 
 /**
- * Attempt to repopulate the engine's thread-local state from the last-known
- * store snapshot (or, if the store is also empty, the most recent IDB
- * checkpoint). Returns `true` when recovery succeeded and the caller may
- * safely retry its original engine call; `false` when recovery failed or
- * the current mode is not locally recoverable.
+ * Repopulate the lost worker, fencing abandoned decisions and undo history
+ * before publishing the restored board. Callers must not replay old actions.
+ * A caller with a dispatch queue fences it synchronously at the commit boundary.
  */
-export async function attemptStateRehydrate(): Promise<boolean> {
-  const { adapter, gameState, gameMode, gameId, gameSessionGeneration } = useGameStore.getState();
+export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise<boolean> {
+  const { adapter, pendingUndoId } = useGameStore.getState();
+  // An undo owns the engine until it commits; recovery must not clobber it.
+  if (pendingUndoId !== null) {
+    debugLog("engine-recovery: refused during an undo", "warn");
+    return Promise.resolve(false);
+  }
+  // Single flight: two callers that lose the engine together share one
+  // restore, so the second cannot overwrite a game the first already resumed.
+  const generation = useGameStore.getState().gameSessionGeneration;
+  if (inFlightRecovery && inFlightRecovery.adapter === adapter && inFlightRecovery.generation === generation) {
+    return inFlightRecovery.promise;
+  }
+  const promise = recoverFromTrustedSave(beforeRestoreCommit).finally(() => {
+    if (inFlightRecovery?.promise === promise) inFlightRecovery = null;
+    // Keyed on the session the recovery began under, so it never clears a
+    // newer session's recovery.
+    useGameStore.setState((s) => (
+      s.engineRecoverySession === generation ? { engineRecoverySession: null } : {}
+    ));
+  });
+  inFlightRecovery = { adapter, generation, promise };
+  return promise;
+}
+
+let inFlightRecovery: {
+  adapter: EngineAdapter | null;
+  generation: number;
+  promise: Promise<boolean>;
+} | null = null;
+
+async function recoverFromTrustedSave(beforeRestoreCommit?: () => void): Promise<boolean> {
+  const { adapter, gameMode, gameId, gameSessionGeneration } = useGameStore.getState();
 
   if (!adapter) {
     debugLog("engine-recovery: no adapter", "warn");
@@ -57,28 +85,38 @@ export async function attemptStateRehydrate(): Promise<boolean> {
     return false;
   }
 
-  // Prefer the live store snapshot. Fall back to IDB only if the store
-  // has also been cleared (rare — only happens if something has nuked
-  // the in-memory state without a full reload).
-  let snapshot: PersistedGameState | null = gameState;
-  let usedIdbFallback = false;
-  if (!snapshot && gameId) {
+  if (!gameId) return false;
+  // From here the engine is about to hold the restored game while the store
+  // still shows the old board: hold off choices made on that board.
+  useGameStore.setState({ engineRecoverySession: gameSessionGeneration });
+  return restoreSavedGame(adapter, gameId, gameSessionGeneration, beforeRestoreCommit);
+}
+
+async function restoreSavedGame(
+  adapter: EngineAdapter,
+  gameId: string,
+  gameSessionGeneration: number,
+  beforeRestoreCommit?: () => void,
+): Promise<boolean> {
+  const currentSession = () => {
+    const current = useGameStore.getState();
+    return current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
+  };
+  let snapshot: PersistedGameState | null = await loadGame(gameId);
+  if (!snapshot) {
     try {
       const checkpoints = await loadCheckpoints(gameId);
       if (checkpoints.length > 0) {
         snapshot = checkpoints[checkpoints.length - 1];
-        usedIdbFallback = true;
       }
     } catch (err) {
       debugLog(`engine-recovery: IDB checkpoint load failed: ${err}`, "warn");
     }
   }
 
+  if (!currentSession()) return true;
   if (!snapshot) {
-    debugLog(
-      `engine-recovery: no usable state (store=${!!gameState} idb=${usedIdbFallback})`,
-      "warn",
-    );
+    debugLog("engine-recovery: no trusted save for current session", "warn");
     return false;
   }
 
@@ -89,23 +127,32 @@ export async function attemptStateRehydrate(): Promise<boolean> {
     // restore when `MULTIPLAYER_MODE` is set, but we've already short-
     // circuited non-ai/non-local modes above.
     await adapter.restoreState(snapshot);
-    const resumed = await adapter.resumeRestoredGameState?.();
-    if (resumed) {
-      const current = useGameStore.getState();
-      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration) {
-        debugLog("engine-recovery: session changed before restored automation completed", "warn");
-        return true;
-      }
-      current.commitEngineSnapshot(resumed.snapshot, {
-        events: [],
-        logEntries: resumed.presentation.logEntries,
-        extraState: { restoredStackAutomation: resumed.presentation },
-      });
+    if (!currentSession()) return true;
+    const resumed = await resumeWithGameplayPreferences(adapter);
+    const pair = resumed?.snapshot ?? await adapter.getSnapshot();
+    if (!currentSession()) return true;
+    beforeRestoreCommit?.();
+    const accepted = useGameStore.getState().commitEngineSnapshot(pair, {
+      extraState: {
+        gameSessionGeneration: nextGameSessionGeneration(),
+        restoredStackAutomation: resumed?.presentation ?? null,
+        stateHistory: [], turnCheckpoints: [], rewindTargets: [],
+        events: [], eventHistory: [],
+        logHistory: (resumed?.presentation.logEntries ?? []).map((entry, seq) => ({ ...entry, seq })),
+        nextLogSeq: resumed?.presentation.logEntries.length ?? 0,
+        engineRecoverySession: null,
+      },
+    });
+    if (!accepted) {
+      // A newer pair was committed first, so the new session and the history
+      // reset above were not applied. Report it rather than claim recovery.
+      debugLog("engine-recovery: restored board was not committed", "error");
+      // The caller's dispatch was abandoned at the fence, so it cannot report
+      // this itself.
+      notifyEngineLost("recovery-commit-refused");
+      return false;
     }
-    debugLog(
-      `engine-recovery: rehydrated from ${usedIdbFallback ? "IDB" : "store"}`,
-      "warn",
-    );
+    debugLog("engine-recovery: restored trusted save; discarded pre-recovery decisions", "warn");
     return true;
   } catch (err) {
     debugLog(
@@ -145,7 +192,7 @@ export function onEngineLost(listener: EngineLostListener): () => void {
 /**
  * Subscribe to non-fatal engine panics — a Rust panic happened but the
  * engine kept working (either the panic was in a side path like trace
- * instrumentation, or a rehydrate from the store snapshot succeeded).
+ * instrumentation, or recovery from a trusted save succeeded).
  * The user sees a dismissible toast, not the blocking "Engine crashed"
  * modal. Report-link + diagnostic still available so a triager can act
  * on the panic if it was load-bearing.
@@ -188,10 +235,8 @@ export function notifyEngineSlow(reason: string): void {
 }
 
 /**
- * Route a captured panic through a rehydrate-first triage: if the engine's
- * state survived (or can be rebuilt from the store snapshot), emit a
- * non-fatal notification so the user keeps playing. Only on rehydrate
- * failure does the blocking "Engine crashed" modal fire.
+ * Probe the live engine before considering a restore. Recover only a confirmed
+ * missing local state; a panic is not authority to rewind a surviving game.
  *
  * Covers the common case where the panic happened in a side path
  * (instrumentation, a debug assertion in a helper) and the engine's
@@ -199,8 +244,26 @@ export function notifyEngineSlow(reason: string): void {
  * even though nothing was actually broken. This keeps the modal reserved
  * for genuinely unrecoverable crashes.
  */
-export async function routePanic(reason: string, panic?: string): Promise<void> {
-  const rehydrated = await attemptStateRehydrate().catch(() => false);
+export async function routePanic(reason: string, panic?: string, beforeRestoreCommit?: () => void): Promise<void> {
+  const { adapter, gameMode: mode, pendingUndoId, gameSessionGeneration } = useGameStore.getState();
+  let rehydrated = false;
+  if (adapter && pendingUndoId === null && (mode === "local" || mode === "ai")) {
+    try {
+      const live = await adapter.getSnapshot();
+      const current = useGameStore.getState();
+      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration || current.pendingUndoId != null) return;
+      // A refused pair means a newer commit already reached the store: the
+      // engine is alive and ahead of this read, so there is nothing to report.
+      if (!current.commitEngineSnapshot(live)) return;
+      rehydrated = true;
+    } catch (error) {
+      if (useGameStore.getState().gameSessionGeneration !== gameSessionGeneration) return;
+      if (error instanceof AdapterError && error.code === AdapterErrorCode.STATE_LOST) {
+        rehydrated = await attemptStateRehydrate(beforeRestoreCommit).catch(() => false);
+      }
+    }
+    if (useGameStore.getState().adapter !== adapter) return;
+  }
   // Telemetry fires on both branches regardless of the toast's session
   // suppression — it answers "how often / which build / which mode".
   const { gameMode, gameState } = useGameStore.getState();
