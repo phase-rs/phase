@@ -6187,6 +6187,26 @@ pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<Ta
     None
 }
 
+/// An attachment relative clause must end where the static predicate begins.
+/// An absent clause leaves the suffix alone, while a partial clause declines
+/// the static before a predicate parser can scan past its remaining qualifiers.
+pub(crate) fn parse_attachment_static_boundary<'a>(
+    suffix: &TextPair<'a>,
+) -> Result<Option<(Vec<FilterProp>, &'a str)>, ()> {
+    if !crate::parser::oracle_target::starts_attachment_relative_clause(suffix.lower) {
+        return Ok(None);
+    }
+    let (properties, consumed) = parse_that_clause_suffix(suffix.lower, None).ok_or(())?;
+    let predicate = suffix.lower[consumed..].trim_start();
+    alt((
+        parse_continuous_predicate_verb,
+        value((), alt((tag("are "), tag("is ")))),
+    ))
+    .parse(predicate)
+    .map_err(|_| ())?;
+    Ok(Some((properties, suffix.original[consumed..].trim_start())))
+}
+
 pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     original: &'a str,
     lower: &str,
@@ -6763,37 +6783,21 @@ pub(crate) fn strip_rule_static_subject<'a>(
 
 /// CR 303.4 + CR 301.5: Strip "that is/are/'s enchanted/equipped by <kind> you control"
 /// from a subject phrase and return the corresponding `FilterProp`.
-fn parse_attachment_relative_clause_nom(input: &str) -> OracleResult<'_, (&str, AttachmentKind)> {
+fn parse_attachment_relative_clause_nom(input: &str) -> OracleResult<'_, (&str, FilterProp)> {
     let (input, before) = take_until(" that").parse(input)?;
     let (input, _) = tag(" that").parse(input)?;
     let (input, _) = opt(alt((tag("'s"), tag(" is"), tag(" are")))).parse(input)?;
-    let (input, kind) = alt((
-        value(AttachmentKind::Aura, tag(" enchanted by an aura")),
-        value(AttachmentKind::Equipment, tag(" equipped by an equipment")),
-    ))
-    .parse(input)?;
-    let (input, _) = tag(" you control").parse(input)?;
-    if !input.is_empty() {
-        return Err(nom::Err::Error(OracleError::new(
-            input,
-            nom::error::ErrorKind::Verify,
-        )));
-    }
-    Ok((input, (before.trim_end(), kind)))
+    let (input, _) = tag(" ").parse(input)?;
+    let (input, prop) =
+        all_consuming(crate::parser::oracle_target::parse_controlled_attachment_body)
+            .parse(input)?;
+    Ok((input, (before.trim_end(), prop)))
 }
 
 pub(crate) fn strip_attachment_relative_clause(subject: &str) -> (&str, Option<FilterProp>) {
     let lower = subject.to_lowercase();
-    let Ok((rest, (before, kind))) = parse_attachment_relative_clause_nom(&lower) else {
+    let Ok((_, (before, prop))) = parse_attachment_relative_clause_nom(&lower) else {
         return (subject, None);
-    };
-    if !rest.is_empty() {
-        return (subject, None);
-    }
-    let prop = FilterProp::HasAttachment {
-        kind,
-        controller: Some(ControllerRef::You),
-        exclude_source: crate::types::ability::SourceExclusion::Include,
     };
     (&subject[..before.len()], Some(prop))
 }

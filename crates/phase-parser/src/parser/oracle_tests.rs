@@ -41420,3 +41420,101 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
         Some(Effect::DealDamage { .. })
     ));
 }
+
+#[test]
+fn attachment_relative_clause_static_boundaries() {
+    use crate::types::ability::TypeFilter;
+    use crate::types::ability::{AttachmentKind, ContinuousModification as Mod, SourceExclusion};
+
+    let either_attachment = FilterProp::HasAnyAttachmentOf {
+        kinds: vec![AttachmentKind::Aura, AttachmentKind::Equipment],
+        controller: None,
+    };
+    let cases = [
+        (
+            "Halvar, God of Battle",
+            "Creatures you control that are enchanted or equipped have double strike.",
+            // Synthetic continuation, nearest printed card: Halvar.
+            "Creatures you control that are enchanted and are tapped have double strike.",
+            vec![either_attachment.clone()],
+            vec![Mod::AddKeyword { keyword: Keyword::DoubleStrike }],
+        ),
+        (
+            "Archon of the Wild Rose",
+            "Other creatures you control that are enchanted by Auras you control have base power and toughness 4/4 and have flying.",
+            // Synthetic qualifier, nearest printed card: Archon.
+            "Other creatures you control that are enchanted by legendary Auras have flying.",
+            vec![
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    controller: Some(ControllerRef::You),
+                    exclude_source: SourceExclusion::Include,
+                },
+                FilterProp::Another,
+            ],
+            vec![
+                Mod::SetPower { value: 4 },
+                Mod::SetToughness { value: 4 },
+                Mod::AddKeyword { keyword: Keyword::Flying },
+            ],
+        ),
+        (
+            "Koll, the Forgemaster",
+            "Creature tokens you control that are enchanted or equipped get +1/+1.",
+            // Synthetic continuation, nearest printed card: Koll.
+            "Creature tokens you control that are enchanted and are tapped get +1/+1.",
+            vec![FilterProp::Token, either_attachment],
+            vec![Mod::AddPower { value: 1 }, Mod::AddToughness { value: 1 }],
+        ),
+    ];
+
+    for (card, printed, synthetic, properties, modifications) in cases {
+        let parsed = parse(printed, card, &[], &["Creature"], &[]);
+        assert!(!parsed_has_unimplemented(&parsed), "{card}: {parsed:#?}");
+        assert_eq!(parsed.statics.len(), 1, "{card}: {parsed:#?}");
+        let def = &parsed.statics[0];
+        let Some(TargetFilter::Typed(filter)) = &def.affected else {
+            panic!("{card}: expected a typed host filter, got {def:#?}");
+        };
+        assert_eq!(filter.type_filters, vec![TypeFilter::Creature], "{card}");
+        assert_eq!(filter.controller, Some(ControllerRef::You), "{card}");
+        assert_eq!(filter.properties, properties, "{card}");
+        assert_eq!(def.modifications.len(), modifications.len(), "{card}");
+        for modification in modifications {
+            assert!(
+                def.modifications.contains(&modification),
+                "{card}: {def:#?}"
+            );
+        }
+
+        let declined = parse(synthetic, card, &[], &["Creature"], &[]);
+        assert!(
+            declined.statics.is_empty() && parsed_has_unimplemented(&declined),
+            "{card}: unsupported attachment qualification must decline, got {declined:#?}"
+        );
+    }
+}
+
+#[test]
+fn attachment_relative_clause_qualified_body_preserves_predicate_remainder() {
+    use crate::types::ability::{AttachmentKind, SourceExclusion};
+    let parse_suffix = crate::parser::oracle_target::parse_that_clause_suffix;
+    for clause in [
+        " that are enchanted by auras you control",
+        " that's enchanted by an aura you control",
+    ] {
+        let text = format!("{clause} have flying");
+        assert_eq!(
+            parse_suffix(&text, None),
+            Some((
+                vec![FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    controller: Some(ControllerRef::You),
+                    exclude_source: SourceExclusion::Include,
+                }],
+                clause.len(),
+            )),
+        );
+    }
+    assert!(parse_suffix(" that are enchanted by legendary auras", None).is_none());
+}
