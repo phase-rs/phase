@@ -8982,6 +8982,46 @@ fn unpreventable_polukranos_refreshes_a_legacy_bolt_choice_without_a_saved_tail(
     assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
 }
 
+/// CR 608.2c + CR 615.12: a saved Lightning Helix still owes its damage and
+/// life gain. Refresh the old choice, remove the counters and gain life once.
+#[test]
+fn unpreventable_polukranos_resumes_a_legacy_helix_before_its_life_gain() {
+    let mut runner = restore_unpreventable_legacy_save(include_bytes!(
+        "../fixtures/polukranos_unpreventable/lightning-helix-before-order.json.gz"
+    ));
+    let frame = runner.state().active_ability_continuation().unwrap();
+    assert!(matches!(frame.chain.effect, Effect::GainLife { .. }));
+    let host = legacy_save_object(&runner, "Polukranos, Unchained");
+    let helix = legacy_save_object(&runner, "Lightning Helix");
+    let furnace = legacy_save_object(&runner, "Furnace of Rath");
+    let torbran = legacy_save_object(&runner, "Torbran, Thane of Red Fell");
+    assert_eq!(plus_counters(&runner, host), 12);
+    assert_eq!(life(&runner, P0), 36);
+    let mut events = refresh_legacy_damage_prompt(&mut runner, helix, host, furnace, torbran, 3);
+    answer_one(&mut runner, Pick::From(furnace), host, &mut events);
+    assert_order_prompt(&runner, P1, &[torbran, host], "Helix after Furnace");
+    assert_witness_damage_proposal(&runner, helix, host, 6);
+    assert_eq!(life(&runner, P0), 36);
+    answer_one(&mut runner, Pick::From(torbran), host, &mut events);
+    assert_settled(&runner);
+    let hits = dealt(&events, helix, host);
+    let [(hit, 8)] = hits.as_slice() else {
+        panic!("{hits:?}");
+    };
+    let removals = removed_plus_counters(&events, host);
+    let [(removal, 8)] = removals.as_slice() else {
+        panic!("{removals:?}");
+    };
+    let completions = resolutions_of(&events, EffectKind::GainLife);
+    let [life_gain] = completions.as_slice() else {
+        panic!("{completions:?}");
+    };
+    assert!(hit < removal && removal < life_gain);
+    assert_eq!(life(&runner, P0), 39);
+    assert_eq!(prevented(&events), 0);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+}
+
 /// CR 608.2c + CR 615.12 + CR 616.1f: an old Pyroclasm may still owe
 /// both opposing creatures' damage, or have published its first hit and its
 /// completion already. Only the unfinished portion of that instruction resumes.

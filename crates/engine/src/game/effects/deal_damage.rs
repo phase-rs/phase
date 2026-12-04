@@ -4179,7 +4179,17 @@ fn legacy_damage_batch_carrier(
     let pending = state.pending_replacement.as_ref()?;
     let awaiting = damage_portion_raw(&pending.proposed)?;
     let (parent, kind, origin, mut first, late_amount, replace_frame) =
-        if let Some(frame) = state.active_ability_continuation_frame() {
+        if let Some(root) = legacy_single_damage_spell(state, source, incarnation, owner) {
+            (
+                root,
+                EffectKind::DealDamage,
+                DamageBatchOrigin::IndividualDamageInstruction,
+                None,
+                None,
+                false,
+            )
+        } else {
+            let frame = state.active_ability_continuation_frame()?;
             let chain = frame.pending.chain.as_ref();
             if chain.context.damage_delivery_owner != Some(owner) {
                 return None;
@@ -4199,7 +4209,7 @@ fn legacy_damage_batch_carrier(
                     true,
                 )
             } else {
-                let amount = late_legacy_group_amount(state, &awaiting, incarnation)?;
+                let amount = late_legacy_group_amount(state, &awaiting, incarnation, owner)?;
                 (
                     chain,
                     EffectKind::DamageAll,
@@ -4211,35 +4221,6 @@ fn legacy_damage_batch_carrier(
                     true,
                 )
             }
-        } else {
-            if state.resolution_stack.iter().len() != 0 {
-                return None;
-            }
-            let root = plain_resolving_damage_spell(state, source, incarnation)?;
-            let Effect::DealDamage {
-                damage_source: None,
-                excess: None,
-                ..
-            } = &root.effect
-            else {
-                return None;
-            };
-            if root.targets.len() != 1
-                || root.multi_target.is_some()
-                || state.damage_dealt_this_turn.iter().any(|record| {
-                    record.source_id == source && record.source_incarnation == Some(incarnation)
-                })
-            {
-                return None;
-            }
-            (
-                root,
-                EffectKind::DealDamage,
-                DamageBatchOrigin::IndividualDamageInstruction,
-                None,
-                None,
-                false,
-            )
         };
 
     let mut queue = Vec::new();
@@ -4338,6 +4319,73 @@ fn legacy_damage_batch_carrier(
     Some((carrier, replace_frame))
 }
 
+/// CR 608.2c: keep an existing printed continuation below the adopted single
+/// hit. The ordinary delivery-owner fold supplies its damage result in place.
+fn legacy_single_damage_spell(
+    state: &GameState,
+    source: ObjectId,
+    incarnation: u64,
+    owner: DamageDeliveryOwnerId,
+) -> Option<&ResolvedAbility> {
+    let root = resolving_damage_spell(state, source, incarnation)?;
+    if !matches!(
+        root.effect,
+        Effect::DealDamage {
+            damage_source: None,
+            excess: None,
+            ..
+        }
+    ) || root.targets.len() != 1
+        || root.multi_target.is_some()
+        || joins_next_damage_clause(root)
+        || state.damage_dealt_this_turn.iter().any(|record| {
+            record.source_id == source && record.source_incarnation == Some(incarnation)
+        })
+    {
+        return None;
+    }
+    let Some(printed) = root.sub_ability.as_deref() else {
+        return (state.resolution_stack.iter().len() == 0).then_some(root);
+    };
+    let saved = empty_legacy_damage_result_reader(state, owner)?;
+    (saved.source_id == root.source_id
+        && saved.controller == root.controller
+        && saved.cast_occurrence == root.cast_occurrence
+        && saved.sub_link == printed.sub_link
+        && saved.condition == printed.condition
+        && saved.effect == printed.effect)
+        .then_some(root)
+}
+
+/// The saved continuation has this instruction's owner and is still waiting
+/// for its first delivery. Another operation cannot own the same frame.
+fn empty_legacy_damage_result_reader(
+    state: &GameState,
+    owner: DamageDeliveryOwnerId,
+) -> Option<&ResolvedAbility> {
+    let frame = state.active_ability_continuation_frame()?;
+    let pending = &frame.pending;
+    (state.resolution_stack.iter().len() == 1
+        && pending.parent_kind.is_none()
+        && pending.return_result_occurrence.is_none()
+        && pending.pending_return_result_producer.is_none()
+        && pending.trigger_context.is_none()
+        && pending.trigger_firing.is_none()
+        && frame.choose_zone_trigger_context.is_none()
+        && pending.replacement_action.is_none()
+        && pending.chain.context.damage_delivery_owner == Some(owner)
+        && matches!(
+            pending.chain.context.direct_damage_result,
+            Some(DamageInstructionResult::AwaitingDelivery {
+                amount: 0,
+                excess: None,
+                recipient: AwaitedDamageRecipient::None,
+                fight_fought_creature: None,
+            })
+        ))
+    .then_some(pending.chain.as_ref())
+}
+
 /// CR 608.2c: an untagged late re-park can have an empty result-reader marker
 /// on a generated hit. Prove that the resolving root has no printed child
 /// that could read that result, and that this exact instruction dealt an
@@ -4346,26 +4394,13 @@ fn late_legacy_group_amount(
     state: &GameState,
     awaiting: &RawDamagePortion,
     incarnation: u64,
+    owner: DamageDeliveryOwnerId,
 ) -> Option<i32> {
-    let frame = state.active_ability_continuation_frame()?;
-    let pending = &frame.pending;
-    if state.resolution_stack.iter().len() != 1
-        || pending.parent_kind.is_some()
-        || pending.return_result_occurrence.is_some()
-        || pending.pending_return_result_producer.is_some()
-        || pending.trigger_context.is_some()
-        || pending.trigger_firing.is_some()
-        || frame.choose_zone_trigger_context.is_some()
-        || pending.replacement_action.is_some()
-        || !matches!(
-            pending.chain.context.direct_damage_result,
-            Some(DamageInstructionResult::AwaitingDelivery {
-                amount: 0,
-                excess: None,
-                recipient: AwaitedDamageRecipient::None,
-                fight_fought_creature: None,
-            })
-        )
+    let saved = empty_legacy_damage_result_reader(state, owner)?;
+    let root = resolving_damage_spell(state, awaiting.source, incarnation)?;
+    if root.sub_ability.is_some()
+        || saved.source_id != root.source_id
+        || saved.controller != root.controller
         || !state.damage_dealt_this_turn.iter().any(|record| {
             record.source_id == awaiting.source
                 && record.source_incarnation == Some(incarnation)
@@ -4374,10 +4409,6 @@ fn late_legacy_group_amount(
                 && record.target != awaiting.target
         })
     {
-        return None;
-    }
-    let root = plain_resolving_damage_spell(state, awaiting.source, incarnation)?;
-    if pending.chain.source_id != root.source_id || pending.chain.controller != root.controller {
         return None;
     }
     match &root.effect {
@@ -4390,7 +4421,7 @@ fn late_legacy_group_amount(
     }
 }
 
-fn plain_resolving_damage_spell(
+fn resolving_damage_spell(
     state: &GameState,
     source: ObjectId,
     incarnation: u64,
@@ -4410,7 +4441,6 @@ fn plain_resolving_damage_spell(
         && root.controller == entry.controller
         && root.condition.is_none()
         && !root.optional
-        && root.sub_ability.is_none()
         && root.else_ability.is_none()
         && root.coin_branches.is_none()
         && root.repeat_for.is_none()
