@@ -6204,6 +6204,13 @@ export type AiProposalSubmission =
   | { status: "stale"; reason: string }
   | { status: "rejected"; rejection: ActionRejection };
 
+/**
+ * What an undo did to the engine's game. The engine will not rewind a game that
+ * has ended (CR 104.1). It reads the game it would replace in the same
+ * operation that replaces it, and a refusal changes nothing.
+ */
+export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
+
 export interface EngineAdapter {
   initialize(): Promise<void>;
   initializeGame(
@@ -6325,6 +6332,13 @@ export interface EngineAdapter {
   llmProviderCatalog?(): Promise<unknown>;
   /** Use the external source for user-imported files or text, including trusted-format envelopes. */
   restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
+  /**
+   * Undo to `state`, a checkpoint this client captured, unless the engine's
+   * game has ended. Only an adapter that owns the engine offers it, and the
+   * Undo controls need it. Import, recovery and debug restores use
+   * `restoreState`.
+   */
+  undoToCheckpoint?(state: PersistedGameState): Promise<UndoOutcome>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;
