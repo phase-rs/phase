@@ -7239,6 +7239,7 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
         let entries: Vec<_> = group
             .all_origin_occurrences
             .iter()
+            .skip(group.first_unobserved_entry_ordinal)
             .map(|occurrence| &occurrence.event)
             .filter(|event| {
                 announced_joint_entry(group, event).is_some()
@@ -62664,6 +62665,65 @@ pub mod tests {
             .is_err(),
             "settlement fails closed without an exact post-event context"
         );
+    }
+
+    /// CR 603.6a + CR 603.10a: the arriving Warden could see the Giant only
+    /// after entry. Konrad looks back at the graveyard for all three returns.
+    #[test]
+    fn migrated_entry_prefix_is_excluded_from_both_completed_observations() {
+        use crate::game::{
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        let db = crate::test_support::shared_card_db();
+        for historical in [false, true] {
+            let mut scenario = GameScenario::new();
+            let konrad = scenario.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+            let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, db);
+            let warden = scenario.add_real_card(P0, "Soul Warden", Zone::Graveyard, db);
+            let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+            let mut state = scenario.state;
+            let mut group = allocate_logical_zone_change_group(
+                &mut state,
+                &ZoneChangeAnnouncement::all(&[giant, warden, bears], Zone::Battlefield),
+            );
+            let mut prefix = Vec::new();
+            crate::game::zones::move_to_zone(&mut state, giant, Zone::Battlefield, &mut prefix);
+            append_and_collect_logical_zone_trigger_segment(&mut state, &mut group, &prefix)
+                .unwrap();
+            assert_eq!(group.all_origin_occurrences.len(), 1);
+            assert!(state.deferred_triggers.is_empty());
+            let mut wire = serde_json::to_value(group).unwrap();
+            if historical {
+                wire.as_object_mut()
+                    .unwrap()
+                    .remove("first_unobserved_entry_ordinal");
+            }
+            let mut group = serde_json::from_value(wire).unwrap();
+            let mut suffix = Vec::new();
+            for id in [warden, bears] {
+                crate::game::zones::move_to_zone(&mut state, id, Zone::Battlefield, &mut suffix);
+            }
+            complete_logical_zone_trigger_collection(&mut state, &mut group, &mut suffix).unwrap();
+            for (source, subjects) in [(konrad, vec![warden, bears]), (warden, vec![bears])] {
+                let mut expected = subjects;
+                if !historical {
+                    expected.push(giant);
+                }
+                let mut actual: Vec<_> = state
+                    .deferred_triggers
+                    .iter()
+                    .filter(|c| c.pending.source_id == source)
+                    .map(|c| match &c.pending.trigger_event {
+                        Some(GameEvent::ZoneChanged { object_id, .. }) => *object_id,
+                        other => panic!("unexpected trigger event {other:?}"),
+                    })
+                    .collect();
+                expected.sort();
+                actual.sort();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     // PRODUCER-BLOCKED (P04-1d lead adjudication): no production ZoneChange replacement can yield ApplyResult::Prevented today; the production-carrier prevented-member row activates when a zone-change prevention producer ships. Settlement classification is covered by the direct-group tests below.

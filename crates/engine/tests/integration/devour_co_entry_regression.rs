@@ -860,9 +860,16 @@ fn gishath_entries(co_eggs: usize, reverse: bool, victims: Victims, accept: bool
                     _ => vec![bears],
                 };
                 assert!(chosen.iter().all(|id| cards.contains(id)));
-                if prompts == 1 {
+                if prompts == 1 || (co_eggs == 1 && !reverse) {
+                    let group = gishath_batch(state);
+                    assert_eq!(group.first_unobserved_entry_ordinal, 0);
+                    assert!(!group.all_origin_occurrences.is_empty());
                     let wire = serde_json::to_vec(state).unwrap();
                     *runner.state_mut() = serde_json::from_slice(&wire).unwrap();
+                    assert_eq!(
+                        gishath_batch(runner.state()).first_unobserved_entry_ordinal,
+                        0
+                    );
                 }
                 prompts += 1;
                 GameAction::SelectCards { cards: chosen }
@@ -973,6 +980,228 @@ fn gishath_evolve_observes_all_co_entrants() {
     for reverse in [false, true] {
         for eggs in [1, 2] {
             gishath_entries(eggs, reverse, Victims::Bears, true);
+        }
+    }
+}
+
+fn gishath_batch(state: &GameState) -> &engine::types::game_state::LogicalZoneChangeGroup {
+    state
+        .resolution_stack
+        .iter()
+        .find_map(|frame| match frame {
+            engine::types::resolution::ResolutionFrame::BatchDelivery(batch) => {
+                Some(&batch.logical_zone_change_group)
+            }
+            _ => None,
+        })
+        .expect("Gishath's kept pile is parked beneath the Devour choice")
+}
+
+/// Captured on aa954b48bc after Gishath hit P1 for seven and chose Sunfrill, Rex, Rex.
+/// Regeneration must gzip the trusted capture with -9 -n.
+#[test]
+fn gishath_v20_entry_prefix_survives_a_second_devour_pause() {
+    use engine::database::card_db::CardDatabase;
+    use engine::game::{
+        install_card_db, rehydrate_game_from_card_db_with_finalization,
+        CardDbRehydrationFinalization,
+    };
+    use engine::types::{
+        events::GameEvent,
+        game_state::{
+            PersistedGameState, PersistedRestoreFinalization, StackEntryKind, ZoneChangeRecord,
+        },
+    };
+    use std::{path::Path, sync::Arc};
+
+    const BEAR: ObjectId = ObjectId(3);
+    const EGG: ObjectId = ObjectId(4);
+    const REX1: ObjectId = ObjectId(5);
+    const SUN: ObjectId = ObjectId(6);
+    const REX2: ObjectId = ObjectId(7);
+    const ENTRANTS: [ObjectId; 3] = [SUN, REX1, REX2];
+    fn entry(event: &GameEvent) -> &ZoneChangeRecord {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Library),
+            to: Zone::Battlefield,
+            record,
+        } = event
+        else {
+            panic!("expected a kept dinosaur's entry");
+        };
+        assert_eq!(*object_id, record.object_id);
+        assert_eq!(record.entered_incarnation, Some(1));
+        record
+    }
+    let db = Arc::new(
+        CardDatabase::from_mtgjson(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gishath_devour_cards.json"),
+        )
+        .unwrap(),
+    );
+    let restore = |archive: PersistedGameState| {
+        let state = archive
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    &db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                install_card_db(state, Arc::clone(&db));
+                state.rehydrate_rng();
+                Ok(())
+            })
+            .unwrap();
+        GameRunner::from_state(state)
+    };
+    let compressed = include_bytes!("../fixtures/gishath_devour_v20.json.gz");
+    let historical: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(&compressed[..])).unwrap();
+    assert_eq!(historical["state"]["resolution_state_version"], 20);
+    let old_group =
+        &historical["state"]["resolution_frames"]["frames"][0]["data"]["logical_zone_change_group"];
+    assert!(old_group.is_object() && old_group.get("first_unobserved_entry_ordinal").is_none());
+    for sacrifice in [false, true] {
+        let mut runner = restore(serde_json::from_value(historical.clone()).unwrap());
+        assert_eq!(devour_pool(&runner, P0), [ObjectId(2), BEAR, EGG]);
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::EffectZoneChoice { source_id, .. } if *source_id == REX1)
+        );
+        let group = gishath_batch(runner.state());
+        let group_id = group.logical_group_id;
+        assert_eq!(group.first_unobserved_entry_ordinal, 1);
+        assert_eq!(group.all_origin_occurrences.len(), 1);
+        let sun_record = entry(&group.all_origin_occurrences[0].event).clone();
+        assert_eq!(
+            (sun_record.object_id, sun_record.turn_zone_change_index),
+            (SUN, 4)
+        );
+        let queued = runner.state().deferred_triggers.clone();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].pending.source_id, EGG);
+        assert_eq!(
+            entry(queued[0].pending.trigger_event.as_ref().unwrap()),
+            &sun_record
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: if sacrifice { vec![BEAR] } else { vec![] },
+            })
+            .unwrap();
+        let pool = devour_pool(&runner, P0);
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::EffectZoneChoice { source_id, .. } if *source_id == REX2)
+        );
+        assert_eq!(pool.contains(&BEAR), !sacrifice);
+        assert!(pool.contains(&EGG) && ENTRANTS.iter().all(|id| !pool.contains(id)));
+        let archive =
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+        assert_eq!(archive["state"]["resolution_state_version"], 21);
+        let reloaded = restore(serde_json::from_value(archive).unwrap());
+        for mut runner in [runner, reloaded] {
+            let state = runner.state();
+            assert_eq!(devour_pool(&runner, P0), pool);
+            let group = gishath_batch(state);
+            assert_eq!(group.logical_group_id, group_id);
+            assert_eq!(group.first_unobserved_entry_ordinal, 1);
+            assert_eq!(group.all_origin_occurrences.len(), 2);
+            assert_eq!(
+                entry(&group.all_origin_occurrences[1].event).object_id,
+                REX1
+            );
+            assert_eq!(state.deferred_triggers, queued);
+            assert_eq!(elder_counters(&runner, REX1), if sacrifice { 3 } else { 0 });
+            assert_eq!(
+                state.objects[&BEAR].zone,
+                if sacrifice {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            runner
+                .act(GameAction::SelectCards { cards: vec![] })
+                .unwrap();
+            let state = runner.state();
+            assert!(
+                matches!(&state.waiting_for, WaitingFor::OrderTriggers { triggers, .. } if triggers.len() == 3)
+            );
+            let contexts = &state.pending_trigger_order.as_ref().unwrap().groups[0].triggers;
+            let records: Vec<_> = contexts
+                .iter()
+                .map(|ctx| {
+                    assert_eq!(ctx.pending.source_id, EGG);
+                    let record = entry(ctx.pending.trigger_event.as_ref().unwrap());
+                    let row = &state.zone_changes_this_turn[record.turn_zone_change_index];
+                    assert_eq!(row.object_id, record.object_id);
+                    assert_eq!(row.from_zone, record.from_zone);
+                    assert_eq!(row.to_zone, record.to_zone);
+                    assert_eq!(row.recorded_turn_number, record.recorded_turn_number);
+                    assert_eq!(row.entered_incarnation, record.entered_incarnation);
+                    assert_eq!(row.co_entered, record.co_entered);
+                    assert_eq!(
+                        record.co_entered,
+                        ENTRANTS
+                            .iter()
+                            .copied()
+                            .filter(|id| *id != record.object_id)
+                            .collect::<Vec<_>>()
+                    );
+                    if record.object_id == SUN {
+                        let mut original = record.clone();
+                        original.co_entered.clear();
+                        assert_eq!(original, sun_record);
+                    }
+                    record.clone()
+                })
+                .collect();
+            // Stack placement is bottom first. Resolve the 3/3 Sunfrill before
+            // either Rex, while it still has greater power than the Egg.
+            let order: Vec<_> = [REX2, REX1, SUN]
+                .iter()
+                .map(|id| {
+                    records
+                        .iter()
+                        .position(|record| record.object_id == *id)
+                        .unwrap()
+                })
+                .collect();
+            runner
+                .act(GameAction::OrderTriggers {
+                    order: order.clone(),
+                })
+                .unwrap();
+            let stack = &runner.state().stack;
+            assert_eq!(stack.len(), 3);
+            for (item, index) in stack.iter().zip(order) {
+                assert_eq!(item.source_id, EGG);
+                let StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(event),
+                    ..
+                } = &item.kind
+                else {
+                    panic!("expected Evolve on the stack")
+                };
+                assert_eq!(entry(event), &records[index]);
+            }
+            for _ in 0..100 {
+                if (runner.state().active_player, runner.state().phase)
+                    == (P1, Phase::PreCombatMain)
+                {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            assert_eq!(
+                (runner.state().active_player, runner.state().phase),
+                (P1, Phase::PreCombatMain)
+            );
+            assert_eq!(elder_counters(&runner, EGG), 4);
+            assert_eq!(elder_counters(&runner, REX1), if sacrifice { 3 } else { 0 });
+            assert_eq!(elder_counters(&runner, REX2), 0);
         }
     }
 }
