@@ -101,15 +101,17 @@ export function build_ai_card_subset(): string;
  */
 export function cancel_takeback_js(actor: number): any;
 
-/** Capture trusted bytes and the position they describe in one engine call. */
-export function capture_local_checkpoint(expected_position?: string | null): any;
-
 /**
  * The canonical printed name of each of `names`, index-aligned, `null` where
  * `CardDatabase::canonical_name` has none. Errors if the card database is
  * not loaded.
  */
 export function canonicalCardNames(names: any): any;
+
+/**
+ * Capture trusted bytes and the position they describe in one engine call.
+ */
+export function capture_local_checkpoint(expected_position?: string | null): any;
 
 /**
  * Resource bounds on one deck list's printings sidecar, for the P2P host's guest
@@ -246,7 +248,9 @@ export function decodeDeckSleeve(sleeve: any): any;
  */
 export function drive_contest_js(now_ms: number, ai_players: Uint8Array, away_players: Uint8Array, clicks: any): any;
 
-/** Classify stored checkpoints from the resumed game's own persistence key. */
+/**
+ * Classify stored checkpoints from the resumed game's own persistence key.
+ */
 export function eligible_local_checkpoints(checkpoints: any): any;
 
 /**
@@ -649,7 +653,9 @@ export function load_combo_table(json_str: string): number;
  */
 export function load_replay_for_playback(json_str: string): number;
 
-/** Runtime checkpoint context for the browser-local adapter only. */
+/**
+ * Runtime checkpoint context for the browser-local adapter only.
+ */
 export function local_game_position(): any;
 
 /**
@@ -755,10 +761,6 @@ export function resolveDeckPrintingFinishes(inputs: any): any;
  * `actor` approves or declines the open takeback vote.
  */
 export function respond_takeback_js(actor: number, approve: boolean, ai_players: Uint8Array): any;
-
-/**
- * Restore a local checkpoint while its game is still the active playable game.
- */
 
 /**
  * Restore the game state from a JSON string.
@@ -945,11 +947,13 @@ export function take_last_panic_message(): string | undefined;
 
 /**
  * Undo: put a checkpoint back over the installed game, unless that game has
- * ended. The check reads the game this call would replace, in the same call,
- * so an action that ends the game cannot land between the check and the
- * restore, whatever board the client is still presenting.
+ * ended. Admission is the engine's `admit_rewind`, the rule
+ * `TakebackLedger::request` shares. It reads the game this call would
+ * replace, in the same call, so an action that ends the game cannot land
+ * between the check and the restore, whatever board the client is still
+ * presenting.
  *
- * Import, recovery and the debug panel's deliberate restore use
+ * Import, recovery and the debug panel's deliberate import use
  * [`restore_game_state`], which admits any game.
  */
 export function undo_to_checkpoint(json_str: string, expected_scope: string): any;
@@ -977,8 +981,8 @@ export interface InitOutput {
     readonly buildLlmProbeRequest: (a: number, b: number) => [number, number, number];
     readonly build_ai_card_subset: () => [number, number, number, number];
     readonly cancel_takeback_js: (a: number) => [number, number, number];
-    readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly canonicalCardNames: (a: any) => [number, number, number];
+    readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
     readonly clear_game_state: () => void;
@@ -1077,6 +1081,7 @@ export interface InitOutput {
     readonly submit_ai_action_proposal: (a: number, b: number, c: number, d: any) => any;
     readonly submit_interaction_js: (a: number, b: any) => any;
     readonly take_last_panic_message: () => [number, number];
+    readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
