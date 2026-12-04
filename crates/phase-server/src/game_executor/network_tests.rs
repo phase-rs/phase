@@ -8828,7 +8828,7 @@ fn pt_publication_keeps_rules_through_native_frames() {
             })).unwrap()));
             let source = super::StateUpdateSource {
                 revision: session.state_revision, state: &session.state, events: events.as_slice().into(),
-                log_entries: &[], decision: None,
+                log_entries: &[], decision: None, saying: false,
             }.guarded("PTNATIVE").unwrap();
             publisher.publish(&source);
             publisher
@@ -8913,6 +8913,7 @@ fn pt_publication_keeps_rules_through_native_frames() {
                     events: events.as_slice().into(),
                     log_entries: &logs,
                     decision: None,
+                    saying: false,
                 }
                 .guarded("PTGROWTH")
                 .unwrap();
