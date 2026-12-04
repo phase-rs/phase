@@ -70,6 +70,12 @@ const NON_VISUAL_EVENTS = new Set([
   "ShortcutRepetition",
   // Placement adds a game-log entry after the mode choice.
   "FaceDilemmaPlaced",
+  // A phase boundary is drawn by nothing: no choreography, overlay or sound reads
+  // it, and the game log is built from the engine's log entries, not from steps.
+  // A pass crossing phases would otherwise queue an empty 200 ms step per phase.
+  // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
+  "PhaseChanged",
+  "PhaseChangedFor",
 ]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
