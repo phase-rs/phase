@@ -6098,6 +6098,7 @@ fn ltb_return_of_exiled_by_source(effect: &Effect) -> Option<Effect> {
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     })
 }
 

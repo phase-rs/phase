@@ -41,7 +41,7 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     AppliedReplacementKey, CoEntrants, EnterWithGrants, EntrantAbilities, EntryChoices,
-    ProposedEvent, WithEntryEffect,
+    EntryHostRestriction, ProposedEvent, WithEntryEffect,
 };
 use crate::types::resolution::RetainedBatchOwner;
 use crate::types::zones::{EtbTapState, Zone};
@@ -497,6 +497,9 @@ pub struct EntryMods {
     /// CR 611.2e + CR 614.12: the same-resolution "is/has" effect that applies with the entry
     /// (`ProposedEvent::ZoneChange.with_entry_effect`).
     pub with_entry_effect: Option<Box<WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on this Aura entrant's host
+    /// (`ProposedEvent::ZoneChange.host_restriction`).
+    pub host_restriction: Option<Box<EntryHostRestriction>>,
 }
 
 /// CR 608.2c: the two players a zone move can name, passed apart.
@@ -618,6 +621,7 @@ impl ZoneMoveRequest {
             performed_by: self.mods.performed_by,
             ownership_actor: self.mods.ownership_actor.into(),
             with_entry_effect: self.mods.with_entry_effect,
+            host_restriction: self.mods.host_restriction,
             library_placement: self.placement,
             library_shuffle: self.library_shuffle,
             exile_duration: self.exile_links.duration,
@@ -673,6 +677,7 @@ impl ZoneMoveRequest {
             performed_by: self.mods.performed_by,
             ownership_actor: self.mods.ownership_actor.into(),
             with_entry_effect: self.mods.with_entry_effect.clone(),
+            host_restriction: self.mods.host_restriction.clone(),
             library_placement: self.placement.clone(),
             library_shuffle: self.library_shuffle,
             exile_duration: self.exile_links.duration.clone(),
@@ -725,6 +730,7 @@ impl ZoneMoveRequest {
                 // recorded one player for both roles.
                 ownership_actor: pending.ownership_actor.resolve(pending.performed_by),
                 with_entry_effect: pending.with_entry_effect,
+                host_restriction: pending.host_restriction,
             },
             placement: pending.library_placement,
             library_shuffle: pending.library_shuffle,
@@ -1838,6 +1844,9 @@ fn move_batch_member_with_terminal(
         // CR 611.2e + CR 614.12: a staged ChangeZone population's requests carry the
         // resolution's with-entry effect; every other request-route producer carries none.
         req.mods.with_entry_effect.as_deref(),
+        // CR 303.4f: a restricted ChangeZone population's requests carry the
+        // instruction's host restriction to the host choice; others carry none.
+        req.mods.host_restriction.as_deref(),
         event_members,
         req.mods.chain_referent,
         track_exiled_by_source,
@@ -3120,6 +3129,7 @@ fn prepared_batch_member_event(
         request.mods.face_down_profile.as_ref(),
         request.face_down_in_exile,
         request.mods.with_entry_effect.as_deref(),
+        request.mods.host_restriction.as_deref(),
         event_members,
         request.mods.chain_referent,
         request.placement.clone(),
@@ -9114,6 +9124,7 @@ pub(crate) fn consult_aura_host_post_replace(
         attach_to,
         controller_override,
         co_entrants,
+        host_restriction,
         ..
     } = event
     else {
@@ -9125,6 +9136,12 @@ pub(crate) fn consult_aura_host_post_replace(
         return unhosted_aura_outcome(Some(&view), *from);
     }
     let Some(enchant_filter) = aura_enchant_filter_of(&view) else {
+        // CR 303.4g: a restricted entry admits only hosts its enchant ability
+        // also allows; an Aura with no recorded enchant ability has none, so
+        // the intersection is empty and the Aura does not enter.
+        if host_restriction.is_some() && has_aura_subtype(&view) {
+            return unhosted_aura_outcome(Some(&view), *from);
+        }
         return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
     // CR 614.12 + CR 110.2a: read the entrant's projected characteristics, not
@@ -9135,13 +9152,39 @@ pub(crate) fn consult_aura_host_post_replace(
     // CR 303.4f + CR 614.12: the host is chosen as the Aura enters, on the board
     // before the entry; a permanent entering at the same time is never a host.
     let host_board = AuraHostBoard::for_entry(state, *object_id, co_entrants.as_deref());
-    let legal_targets = legal_aura_attachment_targets(
+    let mut legal_targets = legal_aura_attachment_targets(
         &host_board,
         *object_id,
         Some(&view),
         controller,
         &enchant_filter,
     );
+    // CR 303.4f + CR 109.2: the instruction's host restriction ("Only creatures
+    // can be enchanted this way") narrows the choice to permanents matching it,
+    // judged on the same pre-entry board for the instruction's source and
+    // controller; players and cards in other zones are never such hosts.
+    if let Some(restriction) = host_restriction.as_deref() {
+        let board: &GameState = &host_board.board;
+        let ctx = crate::game::filter::FilterContext::from_source_with_controller(
+            restriction.source_id,
+            restriction.controller,
+        );
+        legal_targets.retain(|target| match target {
+            TargetRef::Object(id) => {
+                board
+                    .objects
+                    .get(id)
+                    .is_some_and(|host| host.zone == Zone::Battlefield)
+                    && crate::game::filter::matches_target_filter(
+                        board,
+                        *id,
+                        &restriction.filter,
+                        &ctx,
+                    )
+            }
+            TargetRef::Player(_) => false,
+        });
+    }
     match legal_targets.as_slice() {
         // CR 303.4g: no legal object or player to enchant, so this entry does
         // not happen. Decided BEFORE delivery, i.e. before the object is
@@ -12523,6 +12566,8 @@ pub(crate) fn execute_zone_move_with_controller(
         face_down_profile,
         face_down_in_exile,
         with_entry_effect,
+        // Its single-pick callers name their entry's host or carry no restriction.
+        None,
         // A raw mover belongs to no logical entry event.
         &[],
         track_exiled_by_source,
@@ -12574,7 +12619,8 @@ pub(crate) fn execute_zone_move_with_terminal(
         effect_enter_with_counters,
         face_down_profile,
         ExileConcealment::Public,
-        // A raw mover carries no with-entry effect.
+        // A raw mover carries no with-entry effect and no host restriction.
+        None,
         None,
         &[],
         track_exiled_by_source,
@@ -12605,6 +12651,8 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
     face_down_profile: Option<&crate::types::ability::FaceDownProfile>,
     face_down_in_exile: ExileConcealment,
     with_entry_effect: Option<&WithEntryEffect>,
+    // CR 303.4f: the instruction's restriction on an entering Aura's host.
+    host_restriction: Option<&EntryHostRestriction>,
     // CR 614.4 + CR 614.12: the announced members of this move's entry event.
     event_members: &[ObjectIncarnationRef],
     track_exiled_by_source: bool,
@@ -12633,6 +12681,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
         face_down_profile,
         face_down_in_exile,
         with_entry_effect,
+        host_restriction,
         event_members,
         crate::types::zones::ChainReferentIntent::Silent,
         track_exiled_by_source,
@@ -12756,6 +12805,9 @@ fn prepare_zone_move_proposal(
     // CR 611.2e + CR 614.12: the same-resolution "is/has" effect that applies with the
     // entry; stamped on the proposal before the seed.
     with_entry_effect: Option<&WithEntryEffect>,
+    // CR 303.4f: the instruction's restriction on an entering Aura's host; stamped on the
+    // proposal for the host choice.
+    host_restriction: Option<&EntryHostRestriction>,
     // CR 614.4 + CR 614.12: every announced member of the entry event this move belongs to,
     // as it was when the event began (`LogicalZoneChangeGroup::announced_members`); `&[]`
     // for a move outside a logical group.
@@ -12823,6 +12875,7 @@ fn prepare_zone_move_proposal(
         chain_referent: ref mut intent,
         performed_by: ref mut performer,
         with_entry_effect: ref mut carried,
+        host_restriction: ref mut carried_restriction,
         ref mut co_entrants,
         ownership_actor: ref mut ownership,
         library_shuffle: ref mut shuffle_mode,
@@ -12838,6 +12891,8 @@ fn prepare_zone_move_proposal(
         // CR 611.2e + CR 614.12: stamped before `seed_intrinsic_entry_counters` and
         // `replace_event` read it, and carried through every replacement pass and pause.
         *carried = with_entry_effect.cloned().map(Box::new);
+        // CR 303.4f: carried through every replacement pass and pause to the host choice.
+        *carried_restriction = host_restriction.cloned().map(Box::new);
         // CR 614.4 + CR 614.12: a battlefield entry carries the other members of its event, so a
         // member delivered earlier is never a replacement source for this one (see `CoEntrants`).
         if dest_zone == Zone::Battlefield {
@@ -13004,6 +13059,8 @@ fn execute_zone_move_with_applied_terminal(
     // CR 611.2e + CR 614.12: the same-resolution "is/has" effect that applies with the
     // entry; stamped on the proposal before the seed.
     with_entry_effect: Option<&WithEntryEffect>,
+    // CR 303.4f: the instruction's restriction on an entering Aura's host.
+    host_restriction: Option<&EntryHostRestriction>,
     // CR 614.4 + CR 614.12: every announced member of the entry event this move belongs to.
     event_members: &[ObjectIncarnationRef],
     chain_referent: crate::types::zones::ChainReferentIntent,
@@ -13051,6 +13108,7 @@ fn execute_zone_move_with_applied_terminal(
         face_down_profile,
         face_down_in_exile,
         with_entry_effect,
+        host_restriction,
         event_members,
         chain_referent,
         library_placement.clone(),
@@ -13382,6 +13440,7 @@ mod w3_library_placement_tests {
                     &[],
                     None,
                     ExileConcealment::Public,
+                    None,
                     None,
                     &[],
                     false,

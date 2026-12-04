@@ -6601,6 +6601,11 @@ pub struct PendingChangeZoneIteration {
     /// above; never re-derived at the drain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on what an Aura it puts onto
+    /// the battlefield may be attached to, carried for the members still to
+    /// move after a pause. `None` = unrestricted. Never re-derived at the drain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     /// CR 401.4 + CR 701.24a: Library placement override carried across a
     /// replacement-ordering pause so Endurance-style "on the bottom of their
     /// library" still suppresses auto-shuffle on resume.
@@ -10589,6 +10594,10 @@ pub struct PendingBatchZoneMoveRequest {
     /// with the entry; it rides the request across a pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on this Aura entrant's host;
+    /// it rides the request across a pause to the host choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_placement: Option<LibraryPosition>,
     /// CR 701.24a + CR 730.3: the parked move is part of a terminal-shuffle
@@ -56439,6 +56448,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -71974,6 +71984,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -72036,6 +72047,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -75038,6 +75050,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     crate::types::ability::ContinuousModification::RemoveAllAbilities,
                 ],
             })),
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             effect_kind: crate::types::ability::EffectKind::ChangeZone,

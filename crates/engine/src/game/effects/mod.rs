@@ -3324,6 +3324,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             mut moved_count,
             face_down_profile,
             with_entry_effect,
+            host_restriction,
             library_placement,
             library_reorder,
             library_shuffle,
@@ -3459,6 +3460,8 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                 // CR 611.2e + CR 614.12: restore the with-entry effect derived at
                 // the instruction's resolver entry; never re-derived.
                 with_entry_effect: with_entry_effect.clone(),
+                // CR 303.4f: restore the instruction's host restriction; never re-derived.
+                host_restriction: host_restriction.clone(),
                 library_placement: library_placement.clone(),
                 library_shuffle,
                 enter_attached_to,
@@ -3563,6 +3566,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -3621,6 +3625,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -44159,6 +44164,7 @@ mod tests {
                     library_position: Some(crate::types::ability::LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(1),
@@ -48264,6 +48270,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
             ),
             (
@@ -57485,6 +57492,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59183,6 +59191,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59292,6 +59301,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(901),
@@ -59375,6 +59385,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(902),
@@ -61962,6 +61973,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62033,6 +62045,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62118,6 +62131,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -64318,6 +64332,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         })));
         assert!(!tail_reads_created_referent(&node(put_counter_all(
             TargetFilter::Typed(TypedFilter::creature())
@@ -65927,6 +65942,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -66029,6 +66045,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let last_created: &dyn Fn(&TargetFilter) -> bool = &filter_contains_last_created;
         let named = || LibraryInstructionActor::Player {
@@ -77350,6 +77367,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -77368,6 +77386,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -82267,6 +82286,7 @@ mod parser_oracle_effect_tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Effect::ExileTop {
                 player: TargetFilter::Controller,
@@ -83041,6 +83061,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83129,6 +83150,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83309,6 +83331,7 @@ mod with_entry_effect_tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -85087,6 +85110,7 @@ mod cycling_candidate_scalar_tests {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let draw_one = AbilityDefinition::new(

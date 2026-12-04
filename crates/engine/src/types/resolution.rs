@@ -6411,7 +6411,9 @@ impl ResolutionStack {
 /// explicit mutate report receipts; older prefix publication is migrated.
 /// Version 21 records the first entry occurrence still due ordinary observation.
 /// Earlier writers observed already delivered entries before parking the owner.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
+/// Version 22 retains the CR 303.4f host restriction on parked entries; earlier
+/// writers have none and an older reader would drop it.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 22;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7911,6 +7913,7 @@ impl ResolutionStateWire {
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
             | 20
+            | 21
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -9744,7 +9747,7 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 21);
+        assert_eq!(current["state"]["resolution_state_version"], 22);
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -10791,6 +10794,7 @@ mod tests {
                 moved_count: None,
                 face_down_profile: None,
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 enter_attached_to: None,
@@ -14679,12 +14683,12 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 21);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 22);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        for version in [16, 17, 18, 19, 20] {
+        for version in [16, 17, 18, 19, 20, 21] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
             serde_json::from_value::<ResolutionStateWire>(predecessor)
@@ -15171,7 +15175,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20] {
+        for version in [17, 18, 19, 20, 21] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15183,6 +15187,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(18, 17).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(20, 19).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

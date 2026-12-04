@@ -9206,6 +9206,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     } else {
         Effect::ChangeZone {
@@ -24748,6 +24749,7 @@ fn refine_put_at_library_position(
                     library_position: Some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order,
+                    host_restriction: None,
                 };
             } else {
                 *target = TargetFilter::ExiledBySource;
@@ -38980,6 +38982,7 @@ fn lower_subject_exile_objects(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     // Chain the legs in printed order, ending in the single exile.
     let chain = legs.rev().fold(
@@ -46900,6 +46903,7 @@ fn rewrite_plural_library_recall_to_tracked_set(effect: &mut Effect) {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
     }
 }
@@ -52085,6 +52089,7 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             }),
             None,
             ClauseDisposition::Emit {
@@ -52554,6 +52559,7 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     );
     tail.optional = true;
@@ -61307,6 +61313,7 @@ fn try_parse_put_zone_change_parts(
                         library_position,
                         library_shuffle: Default::default(),
                         random_order,
+                        host_restriction: None,
                     },
                     choice_count,
                     enters_under: enters_under_spec,

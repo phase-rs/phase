@@ -1280,3 +1280,564 @@ fn a_cast_aura_resumed_after_ordering_keeps_its_target() {
         assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)), "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Retether: "Only creatures can be enchanted this way." (CR 303.4f + CR 109.2)
+// ---------------------------------------------------------------------------
+
+const RETETHER: &str = "Return each Aura card from your graveyard to the battlefield. Only creatures can be enchanted this way. (Aura cards that can't enchant a creature on the battlefield remain in your graveyard.)";
+const INDESTRUCTIBILITY: &str = "Enchant permanent\nEnchanted permanent has indestructible. (Effects that say \"destroy\" don't destroy that permanent. A creature with indestructible can't be destroyed by damage.)";
+const CURSE_OF_THE_BLOODY_TOME: &str =
+    "Enchant player\nAt the beginning of enchanted player's upkeep, that player mills two cards.";
+const WILD_GROWTH: &str = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+const CONVINCING_MIRAGE: &str = "Enchant land\nAs this Aura enters, choose a basic land type.\nEnchanted land is the chosen type.";
+const ANIMATE_LIBRARY: &str = "Enchant your library\nEnchanted library is an artifact creature on the battlefield with power and toughness each equal to the number of cards in it. It's still a library.\nIf enchanted library would leave the battlefield, exile this Aura instead.";
+const KORMUS_BELL: &str = "All Swamps are 1/1 black creatures that are still lands.";
+const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
+
+fn retether(scenario: &mut GameScenario) -> ObjectId {
+    sorcery(scenario, "Retether", RETETHER)
+}
+
+/// An Aura card with its printed Oracle text and subtypes in `owner`'s graveyard.
+fn graveyard_aura(
+    scenario: &mut GameScenario,
+    owner: engine::types::player::PlayerId,
+    name: &str,
+    oracle: &str,
+    subtypes: Vec<&str>,
+) -> ObjectId {
+    scenario
+        .add_spell_to_graveyard(owner, name, false)
+        .as_enchantment()
+        .with_subtypes(subtypes)
+        .from_oracle_text_with_keywords(&["Enchant"], oracle)
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn holy_strength(scenario: &mut GameScenario) -> ObjectId {
+    graveyard_aura(scenario, P0, "Holy Strength", HOLY_STRENGTH, vec!["Aura"])
+}
+
+fn indestructibility(scenario: &mut GameScenario) -> ObjectId {
+    graveyard_aura(
+        scenario,
+        P0,
+        "Indestructibility",
+        INDESTRUCTIBILITY,
+        vec!["Aura"],
+    )
+}
+
+fn mind_stone(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(P0, "Mind Stone", MIND_STONE)
+        .id()
+}
+
+/// No entry from the graveyard to the battlefield for `aura` was published.
+fn assert_stayed_in_graveyard(runner: &GameRunner, log: &Log, aura: ObjectId) {
+    assert!(
+        !log.entered().contains(&aura),
+        "CR 303.4g: no entry event for {aura:?}"
+    );
+    assert!(log.attached(aura).is_empty());
+    assert_eq!(zone(runner, aura), Zone::Graveyard);
+}
+
+/// R1 (Retether ruling 2007-02-01, Tattoo Ward + Holy Strength): both Auras'
+/// hosts are judged before either returns, so both enter attached to Siona and
+/// CR 704.5m then puts Holy Strength into the graveyard. Preservation row: the
+/// restriction keeps phase 1's behaviour (Siona is a creature either way).
+#[test]
+fn retether_returns_tattoo_ward_and_holy_strength_onto_siona() {
+    let mut scenario = scenario();
+    let siona = scenario
+        .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
+        .id();
+    let holy = holy_strength(&mut scenario);
+    let tattoo = graveyard_aura(&mut scenario, P0, "Tattoo Ward", TATTOO_WARD, vec!["Aura"]);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.entered(), vec![tattoo, holy], "observed order");
+    assert_eq!(log.attached(tattoo), vec![TargetRef::Object(siona)]);
+    assert_eq!(log.attached(holy), vec![TargetRef::Object(siona)]);
+    assert_settled(&runner);
+    assert_eq!(host(&runner, tattoo), Some(TargetRef::Object(siona)));
+    assert_eq!(zone(&runner, holy), Zone::Graveyard, "CR 704.5m");
+    assert_eq!(soldier_tokens(&runner), 2, "both attachments trigger Siona");
+}
+
+/// R2 (Retether ruling 2007-02-01): an Aura with "enchant land" may return onto
+/// a land that is a creature. Kormus Bell makes the Swamp a creature, so Wild
+/// Growth's only host is the Swamp, never the Forest; without Kormus Bell no
+/// land is a creature and Wild Growth stays in the graveyard.
+#[test]
+fn retether_puts_an_enchant_land_aura_only_on_a_land_creature() {
+    for with_bell in [true, false] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        if with_bell {
+            scenario
+                .add_artifact_from_oracle(P0, "Kormus Bell", KORMUS_BELL)
+                .id();
+        }
+        let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+        let _forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let growth = graveyard_aura(&mut scenario, P0, "Wild Growth", WILD_GROWTH, vec!["Aura"]);
+        let holy = (!with_bell).then(|| holy_strength(&mut scenario));
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: FIRST_OFFERED,
+                replacement_first: &[],
+                color: "White",
+            },
+        );
+
+        assert_settled(&runner);
+        assert!(
+            log.host_prompts.is_empty(),
+            "with_bell={with_bell}: each Aura has one legal host, got {:?}",
+            log.host_prompts
+        );
+        if let Some(holy) = holy {
+            assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)), "reach");
+            assert_stayed_in_graveyard(&runner, &log, growth);
+        } else {
+            assert_eq!(log.entered(), vec![growth]);
+            assert_eq!(
+                host(&runner, growth),
+                Some(TargetRef::Object(swamp)),
+                "R2: the Swamp is a creature; the Forest is not"
+            );
+        }
+    }
+}
+
+/// CR 303.4f + CR 109.2: an "Enchant permanent" Aura is offered only the
+/// creatures, not an artifact (lone member).
+#[test]
+fn retether_offers_an_enchant_permanent_aura_only_creatures() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let aura = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_eq!(
+        log.host_prompts,
+        vec![(aura, vec![TargetRef::Object(bear), TargetRef::Object(ox)])],
+        "only the creatures are offered"
+    );
+    assert_settled(&runner);
+    assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+}
+
+/// CR 303.4f + CR 109.2: a player is never a host this way; Curse of the Bloody
+/// Tome stays in the graveyard while Holy Strength returns.
+#[test]
+fn retether_leaves_an_enchant_player_aura_in_the_graveyard() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let curse = graveyard_aura(
+        &mut scenario,
+        P0,
+        "Curse of the Bloody Tome",
+        CURSE_OF_THE_BLOODY_TOME,
+        vec!["Aura", "Curse"],
+    );
+    let holy = holy_strength(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_settled(&runner);
+    assert_eq!(log.entered(), vec![holy], "reach: Holy Strength returns");
+    assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)));
+    assert_stayed_in_graveyard(&runner, &log, curse);
+    assert!(
+        runner
+            .state()
+            .objects
+            .values()
+            .all(|object| object.attached_to.and_then(|t| t.as_player()).is_none()),
+        "no Aura is attached to a player"
+    );
+}
+
+/// The staged batch carries the restriction on each member's request: both
+/// Indestructibility prompts, including the second after the first answer, offer
+/// only the creatures.
+#[test]
+fn retether_staged_members_are_each_offered_only_creatures() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let first = indestructibility(&mut scenario);
+    let second = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    let prompted: Vec<ObjectId> = log.host_prompts.iter().map(|(aura, _)| *aura).collect();
+    assert_eq!(prompted.len(), 2, "both Auras are asked: {prompted:?}");
+    assert!(prompted.contains(&first) && prompted.contains(&second));
+    for (aura, hosts) in &log.host_prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the creatures are offered");
+    }
+    assert_settled(&runner);
+    for aura in [first, second] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
+
+/// CR 616.1 ordering pauses (Orb of Dreams and Archelos) with one and with two
+/// Auras: after the ordering answer, the host prompts still exclude Orb of
+/// Dreams, an artifact an "Enchant permanent" Aura could otherwise enchant.
+#[test]
+fn retether_members_resumed_after_ordering_are_offered_only_creatures() {
+    for count in [1usize, 2] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let (orb, archelos) = orb_and_archelos(&mut scenario);
+        let auras: Vec<ObjectId> = (0..count)
+            .map(|_| indestructibility(&mut scenario))
+            .collect();
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: &second_listed,
+                replacement_first: &[ARCHELOS_NAME],
+                color: "White",
+            },
+        );
+
+        assert!(
+            !log.replacement_prompts.is_empty(),
+            "count={count}: reach: ordering prompts"
+        );
+        assert_eq!(log.host_prompts.len(), count, "count={count}");
+        for (aura, hosts) in &log.host_prompts {
+            assert!(!hosts.contains(&TargetRef::Object(orb)), "{aura:?}");
+            assert_eq!(
+                hosts,
+                &vec![TargetRef::Object(bear), TargetRef::Object(archelos)],
+                "count={count}: {aura:?} is offered only the creatures"
+            );
+        }
+        assert_settled(&runner);
+        for aura in &auras {
+            assert_eq!(host(&runner, *aura), Some(TargetRef::Object(archelos)));
+            assert!(
+                runner.state().objects[aura].tapped,
+                "Orb of Dreams applied last"
+            );
+        }
+    }
+}
+
+/// An Aura paused on its own as-enters choice (Convincing Mirage) keeps the
+/// restriction: Kormus Bell's Swamps are offered, the Forest never is; without a
+/// land creature it stays in the graveyard (CR 303.4g) while Holy Strength
+/// returns.
+#[test]
+fn retether_as_enters_choice_keeps_the_restriction() {
+    for with_bell in [true, false] {
+        let mut scenario = scenario();
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        if with_bell {
+            scenario
+                .add_artifact_from_oracle(P0, "Kormus Bell", KORMUS_BELL)
+                .id();
+        }
+        let swamps = [
+            scenario.add_basic_land(P0, ManaColor::Black),
+            scenario.add_basic_land(P0, ManaColor::Black),
+        ];
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let mirage = graveyard_aura(
+            &mut scenario,
+            P0,
+            "Convincing Mirage",
+            CONVINCING_MIRAGE,
+            vec!["Aura"],
+        );
+        let holy = (!with_bell).then(|| holy_strength(&mut scenario));
+        let spell = retether(&mut scenario);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: &second_listed,
+                replacement_first: &[],
+                color: "Island",
+            },
+        );
+
+        assert_settled(&runner);
+        if let Some(holy) = holy {
+            assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)), "reach");
+            assert_stayed_in_graveyard(&runner, &log, mirage);
+        } else {
+            assert_eq!(log.named_prompts, 1, "reach: the land type was chosen");
+            let offered: Vec<TargetRef> = swamps.iter().copied().map(TargetRef::Object).collect();
+            assert_eq!(log.host_prompts, vec![(mirage, offered)]);
+            assert!(!log.host_prompts[0].1.contains(&TargetRef::Object(forest)));
+            assert_eq!(host(&runner, mirage), Some(TargetRef::Object(swamps[1])));
+        }
+    }
+}
+
+/// Save and restore at each host prompt of the staged return: the restriction
+/// survives the serialized state and the offers and results are unchanged.
+#[test]
+fn retether_restriction_survives_a_save_and_restore_at_each_host_prompt() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _stone = mind_stone(&mut scenario);
+    let first = indestructibility(&mut scenario);
+    let second = indestructibility(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(spell).resolve();
+    let mut prompts: Vec<(ObjectId, Vec<TargetRef>)> = Vec::new();
+    for _ in 0..40 {
+        let waiting = runner.state().waiting_for.clone();
+        let action = match &waiting {
+            WaitingFor::ReturnAsAuraTarget { .. } => {
+                let saved = serde_json::to_string(runner.state()).expect("the paused state saves");
+                let restored: engine::types::game_state::GameState =
+                    serde_json::from_str(&saved).expect("the paused state restores");
+                runner = GameRunner::from_state(restored);
+                let WaitingFor::ReturnAsAuraTarget {
+                    returned_id,
+                    legal_targets,
+                    ..
+                } = runner.state().waiting_for.clone()
+                else {
+                    panic!("the restored game waits on the same host prompt");
+                };
+                prompts.push((returned_id, legal_targets.clone()));
+                GameAction::ChooseTarget {
+                    target: Some(second_listed(returned_id, &legal_targets)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the answer is accepted");
+    }
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    assert_eq!(prompts.len(), 2, "both Auras are asked after a restore");
+    for (aura, hosts) in &prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the creatures are offered");
+    }
+    assert_settled(&runner);
+    for aura in [first, second] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
+
+/// CR 109.2: only permanents are hosts this way. Animate Dead's host would be a
+/// creature card in a graveyard: Replenish returns it attached to one, Retether
+/// leaves it in the graveyard while Holy Strength returns.
+#[test]
+fn retether_never_puts_an_aura_on_a_card_in_a_graveyard() {
+    for (name, oracle) in [("Replenish", REPLENISH), ("Retether", RETETHER)] {
+        let mut scenario = scenario();
+        let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+        let corpse = scenario
+            .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+            .id();
+        let animate = graveyard_aura(
+            &mut scenario,
+            P0,
+            "Animate Dead",
+            ANIMATE_DEAD,
+            vec!["Aura"],
+        );
+        let holy = holy_strength(&mut scenario);
+        let spell = sorcery(&mut scenario, name, oracle);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            spell,
+            &Answers {
+                host: FIRST_OFFERED,
+                replacement_first: &[],
+                color: "White",
+            },
+        );
+
+        assert_settled(&runner);
+        assert_eq!(
+            host(&runner, holy),
+            Some(TargetRef::Object(ox)),
+            "{name}: reach"
+        );
+        if name == "Replenish" {
+            assert!(
+                log.entered().contains(&animate),
+                "control: Replenish returns Animate Dead"
+            );
+            assert_eq!(
+                log.attached(animate).first(),
+                Some(&TargetRef::Object(corpse)),
+                "control: Animate Dead enters attached to the creature card"
+            );
+        } else {
+            assert_stayed_in_graveyard(&runner, &log, animate);
+            assert_eq!(zone(&runner, corpse), Zone::Graveyard);
+        }
+    }
+}
+
+/// CR 303.4g: an Aura that cannot enchant a creature on the battlefield (Animate
+/// Library, "Enchant your library") stays in the graveyard, whether or not its
+/// enchant ability is recorded; Holy Strength returns.
+#[test]
+fn retether_leaves_an_aura_without_a_creature_host_in_the_graveyard() {
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let library = graveyard_aura(
+        &mut scenario,
+        P0,
+        "Animate Library",
+        ANIMATE_LIBRARY,
+        vec!["Aura"],
+    );
+    let holy = holy_strength(&mut scenario);
+    let spell = retether(&mut scenario);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: FIRST_OFFERED,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    assert_settled(&runner);
+    assert_eq!(log.entered(), vec![holy], "reach: Holy Strength returns");
+    assert_eq!(host(&runner, holy), Some(TargetRef::Object(bear)));
+    assert_stayed_in_graveyard(&runner, &log, library);
+}
+
+/// Synthetic multi-authority row (no printed "can be enchanted this way" card
+/// has a controller term; nearest printed card Retether). The restriction's
+/// "you" is the instruction's controller, not the entering Aura's: the
+/// opponent's Aura, entering under its owner's control, is offered only the
+/// caster's creatures.
+#[test]
+fn a_controller_relative_host_restriction_reads_the_instructions_controller() {
+    const MASS_RETURN: &str = "Return all Aura cards from all graveyards to the battlefield under their owners' control. Only creatures you control can be enchanted this way.";
+    let mut scenario = scenario();
+    let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+    let ox = scenario.add_creature(P0, "Ox", 2, 2).id();
+    let _wolf = scenario.add_creature(P1, "Wolf", 2, 2).id();
+    let _elk = scenario.add_creature(P1, "Elk", 2, 2).id();
+    let theirs = graveyard_aura(
+        &mut scenario,
+        P1,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        vec!["Aura"],
+    );
+    let ours = holy_strength(&mut scenario);
+    let spell = sorcery(&mut scenario, "Mass Return", MASS_RETURN);
+    let mut runner = scenario.build();
+
+    let log = cast_and_drive(
+        &mut runner,
+        spell,
+        &Answers {
+            host: &second_listed,
+            replacement_first: &[],
+            color: "White",
+        },
+    );
+
+    let offered = vec![TargetRef::Object(bear), TargetRef::Object(ox)];
+    let prompted: Vec<ObjectId> = log.host_prompts.iter().map(|(aura, _)| *aura).collect();
+    assert!(
+        prompted.contains(&theirs) && prompted.contains(&ours),
+        "reach: both Auras are asked: {prompted:?}"
+    );
+    for (aura, hosts) in &log.host_prompts {
+        assert_eq!(hosts, &offered, "{aura:?}: only the caster's creatures");
+    }
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&theirs].controller,
+        P1,
+        "entered under its owner"
+    );
+    for aura in [theirs, ours] {
+        assert_eq!(host(&runner, aura), Some(TargetRef::Object(ox)));
+    }
+}
