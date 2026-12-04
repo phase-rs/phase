@@ -143,3 +143,265 @@ test("a Quick cube draft started from the draft menu drafts from the seat's own 
   await expect(position(page, "Pack 1 Pick 2")).toBeVisible();
   await expect(queue).toHaveText("8 packs in your queue");
 });
+
+const FOREST_ORACLE = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";
+const FOIL = { foil: "standard" };
+const DRAFT_DB = "phase-draft-session";
+const GAME_DB = "phase-game-state";
+
+type Printing = { set_code: string; collector_number: string; finish?: unknown };
+type PrintingRow = { section: string; name: string; count: number; printing: Printing };
+type DraftRun = {
+  playerDeck: string[];
+  playerMainPrintings?: PrintingRow[];
+  opponentDeck: string[];
+  booster_pack_pool?: string[] | null;
+  activeMatch?: { botSeat: number };
+  results: Array<{ gameId: string; result: string }>;
+};
+type SavedDraftGame = {
+  state: {
+    players: Array<{ hand: number[]; library: number[] }>;
+    objects: Record<string, { name: string; printing?: Printing }>;
+    deck_pools: Array<{ player: number; printings?: { rows: PrintingRow[] } }>;
+  };
+};
+
+async function draftRecord<T>(page: Page, db: string, key: string, mutation?: { put: T } | "delete"): Promise<T | undefined> {
+  return page.evaluate(({ db, key, mutation }) => new Promise<T | undefined>((resolve, reject) => {
+    const open = indexedDB.open(db);
+    open.onerror = () => reject(open.error);
+    open.onupgradeneeded = () => open.result.createObjectStore(db);
+    open.onsuccess = () => {
+      const connection = open.result;
+      const tx = connection.transaction(db, mutation ? "readwrite" : "readonly");
+      const store = tx.objectStore(db);
+      const request = mutation === "delete" ? store.delete(key) : mutation ? store.put(mutation.put, key) : store.get(key);
+      tx.oncomplete = () => { connection.close(); resolve(mutation ? undefined : request.result as T); };
+      tx.onabort = () => { connection.close(); reject(tx.error); };
+    };
+  }), { db, key, mutation });
+}
+
+/** Deterministic sheets with real ISD 126 twins and an OTJ 276 slot. */
+async function serveFoilDraftData(page: Page): Promise<void> {
+  const corpse = {
+    name: "Walking Corpse", set_code: "ISD", collector_number: "126", rarity: "common",
+    weight: 1, colors: ["B"], cmc: 2, type_line: "Creature — Zombie",
+  };
+  const forest = {
+    name: "Forest", set_code: "OTJ", collector_number: "276", rarity: "common",
+    weight: 1, colors: [], cmc: 0, type_line: "Basic Land — Forest",
+  };
+  const sheet = (card: typeof corpse, foil: boolean) =>
+    ({ cards: [card], total_weight: 1, foil, balance_colors: false });
+  const sheets = { ordinary: sheet(corpse, false), foil: sheet(corpse, true), forest: sheet(forest, true) };
+  await page.route((url) => url.pathname === "/draft-pools.json", (route) => route.fulfill({ json: {
+    isd: {
+      code: "ISD", name: "Innistrad", release_date: null, prints: [], basic_lands: [], sheets,
+      pack_variants: [{
+        weight: 1, contents: Object.keys(sheets).map((name) => ({
+          slot: name, count: 1, choices: [{ sheet: name, weight: 1 }],
+        })),
+      }],
+      pack_variants_total_weight: 1,
+    },
+  } }));
+  const basics = cardDatabase();
+  await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: {
+    ...Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
+      ...(basics[name.toLowerCase()] as object),
+      card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+    }])),
+    forest: {
+      ...(basics.forest as object), scryfall_oracle_id: FOREST_ORACLE,
+      card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+    },
+    "walking corpse": {
+      ...(basics.alpha as object), name: "Walking Corpse",
+      scryfall_oracle_id: "fea95888-e16a-4209-9cd4-623f7f4d2f67",
+      mana_cost: { type: "Cost", shards: ["Black"], generic: 1 },
+      card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Zombie"] },
+      power: "2", toughness: "2",
+    },
+  } }));
+  // Forest's preference selects an actual art printing distinct from the
+  // opened foil. Serve the catalogs even when the build has no generated files.
+  const forestFace = {
+    normal: "https://cards.scryfall.io/normal/front/b/6/b606f644-1728-4cb3-90ed-121838875de1.jpg?1783940888",
+    orientation: "portrait",
+  };
+  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: {
+    [FOREST_ORACLE]: [{
+      id: "b606f644-1728-4cb3-90ed-121838875de1", set: "isd", collector_number: "262",
+      set_name: "Innistrad", released_at: "2011-09-30", border_color: "black", frame_effects: [],
+      full_art: false, games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], promo_types: [], faces: [forestFace],
+    }],
+  } }));
+  await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: {
+    forest: {
+      oracle_id: FOREST_ORACLE, name: "Forest", mana_cost: "", cmc: 0, type_line: "Basic Land — Forest",
+      face_names: ["forest"], colors: [], color_identity: ["G"], keywords: [], layout: "normal", faces: [forestFace],
+    },
+  } }));
+  for (const file of ["scryfall-sets", "scryfall-printings-singletons"]) {
+    await page.route((url) => url.pathname === `/${file}.json`, (route) => route.fulfill({ json: {} }));
+  }
+  await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences")) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+      language: "en", nativeEngineEnabled: false,
+      artChain: [{ type: "set", setCode: "isd", label: "Innistrad" }],
+    } }));
+  });
+}
+
+async function savedOpening(page: Page, gameId: string) {
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  const saved = await draftRecord<SavedDraftGame>(page, GAME_DB, `phase-game:${gameId}`);
+  expect(saved).toBeDefined();
+  const { hand, library } = saved!.state.players[0];
+  return {
+    cards: [...hand, ...library].map((id) => saved!.state.objects[String(id)]),
+    registered: saved!.state.deck_pools.find(({ player }) => player === 0)?.printings?.rows,
+  };
+}
+
+test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", async ({ page }) => {
+  test.setTimeout(240_000);
+  await serveFoilDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: /^Quick Draft/ }).click();
+  await page.getByRole("button", { name: "Add a pack of Innistrad" }).click();
+  await page.getByRole("button", { name: "Start Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+
+  const selectSlot = async (slot: number) => {
+    await page.locator(`[data-instance-id$="-${slot}"] [data-pack-card-activation]`).first().click();
+    await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+  };
+  await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
+  await selectSlot(1); // Foil Walking Corpse.
+  for (const [pack, pick] of [[1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3]]) {
+    await expect(position(page, `Pack ${pack} Pick ${pick}`)).toBeVisible();
+    if (pack > 1 && pick === 1) await selectSlot(2); // Physical foil Forest.
+    else await pickFirstCard(page);
+  }
+
+  await page.getByRole("button", { name: "Add Lands", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Lands" });
+  await dialog.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button) => {
+    for (let copy = 0; copy < 40; copy++) (button as HTMLButtonElement).click();
+  });
+  await dialog.getByRole("button", { name: "Add Lands", exact: true }).click();
+  await page.getByRole("button", { name: "Submit Deck", exact: true }).click();
+  await page.getByRole("button", { name: /^Full Run/ }).click();
+  await page.getByRole("button", { name: "Start Match", exact: true }).click();
+  await expect(page).toHaveURL(/\/game\/[^?]+\?.*source=draft/);
+
+  const gameUrl = new URL(page.url());
+  const draftId = gameUrl.searchParams.get("draftId")!;
+  const gameId = gameUrl.pathname.split("/").at(-1)!;
+  const runKey = `phase-draft-run:${draftId}`;
+  const run = (await draftRecord<DraftRun>(page, DRAFT_DB, runKey))!;
+  const row = (name: string, set_code: string, collector_number: string) => expect.objectContaining({
+    section: "main_deck", name, printing: { set_code, collector_number, finish: FOIL },
+  });
+  expect(run.playerMainPrintings).toEqual(expect.arrayContaining([
+    row("Walking Corpse", "ISD", "126"), row("Forest", "OTJ", "276"),
+  ]));
+  const assertOpenedAndFallback = async (id: string) => {
+    const { cards, registered } = await savedOpening(page, id);
+    expect(registered).toEqual(expect.arrayContaining([
+      row("Walking Corpse", "ISD", "126"), row("Forest", "OTJ", "276"),
+    ]));
+    expect(cards.map(({ name }) => name).sort()).toEqual([...run.playerDeck].sort());
+    expect(cards).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "Walking Corpse", printing: expect.objectContaining({
+        set_code: "ISD", collector_number: "126", finish: FOIL,
+      }) }),
+      expect.objectContaining({ name: "Forest", printing: expect.objectContaining({
+        set_code: "OTJ", collector_number: "276", finish: FOIL,
+      }) }),
+    ]));
+    const uncovered = cards.filter(({ name, printing }) =>
+      name === "Forest" && printing?.set_code.toLowerCase() === "isd" && printing.collector_number === "262");
+    expect(uncovered).toHaveLength(40);
+    expect(uncovered.every(({ printing }) => printing?.finish === undefined)).toBe(true);
+  };
+
+  await assertOpenedAndFallback(gameId);
+  await page.reload();
+  await assertOpenedAndFallback(gameId);
+
+  // Force the fresh loader through an injected handoff, then the valid
+  // name-only publication and finally the run-only rebuild.
+  const handoffKey = `phase:draft-deck:${gameId}`;
+  const gameKey = `phase-game:${gameId}`;
+  const payload = {
+    player: { main_deck: run.playerDeck, sideboard: [], commander: [], companion: [] },
+    opponent: { main_deck: run.opponentDeck, sideboard: [], commander: [] },
+    ai_decks: [], booster_pack_pool: run.booster_pack_pool,
+  };
+  await page.goto("/");
+  await draftRecord(page, GAME_DB, gameKey, "delete");
+  await page.evaluate(({ key, payload }) => sessionStorage.setItem(key, JSON.stringify({
+    ...payload,
+    player: { ...payload.player, printings: [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126" },
+    }] },
+  })), { key: handoffKey, payload });
+  await page.goto(gameUrl.href);
+  await expect(page.getByText("This draft run is unavailable. End Run to draft again.", { exact: true })).toBeVisible();
+  expect(await draftRecord(page, GAME_DB, gameKey)).toBeUndefined();
+
+  await page.evaluate(({ key, payload }) => sessionStorage.setItem(key, JSON.stringify(payload)), { key: handoffKey, payload });
+  await page.goto(gameUrl.href);
+  await assertOpenedAndFallback(gameId);
+  await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), handoffKey)).toBeNull();
+
+  await page.goto("/");
+  await draftRecord(page, GAME_DB, gameKey, "delete");
+  await draftRecord(page, DRAFT_DB, `phase-quick-draft:${draftId}`, "delete");
+  // Use the same explicit starting-player option as Game Setup so the
+  // rebuild and concede assertions are independent of the opening roll.
+  const rebuildUrl = new URL(gameUrl.href);
+  rebuildUrl.searchParams.set("first", "play");
+  await page.goto(rebuildUrl.href);
+  await assertOpenedAndFallback(gameId);
+
+  // Conceding through the game menu records the result on the durable run.
+  const keep = page.getByRole("button", { name: "Keep Hand", exact: true });
+  await keep.click();
+  await expect(keep).toBeHidden();
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Concede", exact: true }).click();
+  await page.getByRole("button", { name: "Next Match", exact: true }).click();
+  await expect(page).toHaveURL(/\/game\/[^?]+\?.*source=draft/);
+  const nextId = new URL(page.url()).pathname.split("/").at(-1)!;
+  expect(nextId).not.toBe(gameId);
+  await assertOpenedAndFallback(nextId);
+  const nextRun = await draftRecord<DraftRun>(page, DRAFT_DB, runKey);
+  expect(nextRun?.activeMatch?.botSeat).toBe(run.activeMatch?.botSeat);
+  expect(nextRun?.results).toEqual([{ gameId, result: "loss" }]);
+
+  // Rebuild old-shaped and explicit-empty runs through the same exact-stage
+  // entry point. The accepted sidecar's presence survives in IndexedDB.
+  for (const explicitEmpty of [true, false]) {
+    await page.goto("/");
+    await draftRecord(page, GAME_DB, `phase-game:${nextId}`, "delete");
+    const { playerMainPrintings: _rows, ...older } = nextRun!;
+    await draftRecord<DraftRun>(page, DRAFT_DB, runKey, {
+      put: explicitEmpty ? { ...older, playerMainPrintings: [] } : older,
+    });
+    await page.goto(gameUrl.href.replace(gameId, nextId));
+    const { cards } = await savedOpening(page, nextId);
+    const forests = cards.filter(({ name }) => name === "Forest");
+    expect(forests.length).toBeGreaterThan(40);
+    expect(forests).toEqual(forests.map(() => expect.objectContaining({
+      printing: expect.objectContaining({ set_code: "isd", collector_number: "262" }),
+    })));
+    expect(forests.every(({ printing }) => printing?.finish === undefined)).toBe(true);
+  }
+});

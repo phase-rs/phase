@@ -110,7 +110,7 @@ import {
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
-import { isCoherentUnresolvedDraftStage } from "../stores/draftStore";
+import { isCoherentUnresolvedDraftStage, matchPayload } from "../stores/draftStore";
 import {
   TURTLE_TEAMUP_SURVIVOR_IDENTITIES,
   assignRandomAvatars,
@@ -443,13 +443,27 @@ async function submitLocalHandoff<T extends {
   player: SubmissionDeck;
   opponent: SubmissionDeck;
   ai_decks: SubmissionDeck[];
-}>(payload: T, presentation: Pick<SubmissionDeck, "sleeve">) {
+}>(
+  payload: T,
+  presentation: Pick<SubmissionDeck, "sleeve">,
+  playerMainPrintings?: DraftRunState["playerMainPrintings"],
+) {
   const snapshot = captureSubmissionArtPreferences();
   const human = { ...payload.player, sleeve: presentation.sleeve };
   const [player, opponent, ...ai_decks] = await Promise.all(
     [human, payload.opponent, ...payload.ai_decks].map((deck) => submitDeckList(deck, snapshot)),
   );
-  return { ...payload, player, opponent, ai_decks };
+  // The loader consumes canonical copies first and clamps the following art
+  // rows to the remaining section/name budget.
+  return {
+    ...payload,
+    player: playerMainPrintings === undefined ? player : {
+      ...player,
+      printings: [...playerMainPrintings, ...(player.printings ?? [])],
+    },
+    opponent,
+    ai_decks,
+  };
 }
 
 /** Restores normal local resume behavior only after native setup has failed. */
@@ -1893,7 +1907,7 @@ export function GameProvider({
             if (cancelled) return;
             if (!matchesPublishedDraftPayload(deckList, run)) throw unavailableDraftStage();
           }
-          const submission = await submitLocalHandoff(deckList, presentation);
+          const submission = await submitLocalHandoff(deckList, presentation, run?.playerMainPrintings);
           if (cancelled) return;
           await initGame(
             gameId,
@@ -1932,18 +1946,7 @@ export function GameProvider({
         try {
           const run = await loadExactDraftRun();
           if (cancelled) return;
-          const deckList = {
-            booster_pack_pool: run.booster_pack_pool,
-            player: {
-              main_deck: run.playerDeck,
-              sideboard: [],
-              commander: [],
-              companion: run.companion ? [run.companion] : [],
-            },
-            opponent: { main_deck: run.opponentDeck, sideboard: [], commander: [] },
-            ai_decks: [],
-          };
-          const submission = await submitLocalHandoff(deckList, presentation);
+          const submission = await submitLocalHandoff(matchPayload(run), presentation, run.playerMainPrintings);
           if (cancelled) return;
           await initGame(
             gameId, adapter, submission, draftMatchFormatConfig(run), playerCount, matchConfig, firstPlayer, "strict",

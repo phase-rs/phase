@@ -1,4 +1,5 @@
 import { del, get, set } from "idb-keyval";
+import type { DeckPrinting } from "../adapter/types";
 
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../constants/storage";
 import {
@@ -51,6 +52,8 @@ export interface DraftRunState {
   format: DraftRunFormat;
   results: Array<{ gameId: string; result: DraftMatchResult }>;
   playerDeck: string[];
+  /** Canonical accepted main rows. Absence identifies a historical submission. */
+  playerMainPrintings?: DeckPrinting[];
   opponentDeck: string[];
   usedBotSeats: number[];
   /** Seat bound to opponentDeck; absent only in legacy records. */

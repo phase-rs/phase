@@ -66,6 +66,36 @@ describe("quick draft persistence coordinator", () => {
     expect(idb.records.has(`${DRAFT_RUN_KEY_PREFIX}next`)).toBe(true);
   });
 
+  it.each([
+    { playerMainPrintings: undefined },
+    { playerMainPrintings: [] },
+    { playerMainPrintings: [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126", finish: { foil: "standard" } },
+    }] },
+  ] satisfies Array<Pick<DraftRunState, "playerMainPrintings">>)(
+    "keeps the accepted player sidecar's presence and rows across a result write (%j)",
+    async ({ playerMainPrintings }) => {
+      const draftId = "accepted";
+      const gameId = "first";
+      const meta = { id: draftId, setCode: "ISD", difficulty: 2, phase: "playing" as const, pickCount: 4,
+        updatedAt: Date.now(), currentGameId: gameId };
+      const run: DraftRunState = {
+        format: "run", results: [], playerDeck: ["Walking Corpse"], opponentDeck: ["Forest"],
+        usedBotSeats: [1], lastOpponentSeat: 1,
+        activeMatch: { draftId, gameId, format: "run", resultCountAtLaunch: 0, botSeat: 1, opponentDeck: ["Forest"] },
+        ...(playerMainPrintings === undefined ? {} : { playerMainPrintings }),
+      };
+      localStorage.setItem(ACTIVE_QUICK_DRAFT_KEY, JSON.stringify(meta));
+      await saveDraftRun(draftId, run);
+      await recordDraftMatchResult({ draftId, gameId, result: "win", makeMeta: () => meta });
+      const saved = await loadDraftRun(draftId);
+      expect(saved?.results).toEqual([{ gameId, result: "win" }]);
+      expect(Object.hasOwn(saved!, "playerMainPrintings")).toBe(playerMainPrintings !== undefined);
+      expect(saved?.playerMainPrintings).toEqual(playerMainPrintings);
+    },
+  );
+
   it("keeps expired records during the synchronous compatibility read", async () => {
     const meta = {
       id: "expired",
