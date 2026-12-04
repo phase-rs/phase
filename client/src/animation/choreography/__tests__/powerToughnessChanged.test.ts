@@ -165,6 +165,105 @@ describe("real registry settled P/T", () => {
   });
 });
 
+describe("mass pump cost (F1)", () => {
+  const SIZE = 200;
+  const ids = Array.from({ length: SIZE }, (_, i) => 100 + i);
+
+  it("shares one observer and one store subscription however many creatures glow", () => {
+    seed(...ids.map(i => bear(i))); for (const i of ids) mount(i);
+    const observers = vi.spyOn(globalThis, "MutationObserver");
+    const subscribe = vi.spyOn(useGameStore, "subscribe");
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const parent = new AbortController();
+    for (const i of ids) show(event(i, 0, [0, 2]), { presentationLifetime: parent.signal });
+    expect(records).toHaveLength(2 * SIZE);
+    expect(observers).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(disconnect).not.toHaveBeenCalled();
+    parent.abort();
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(0);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("scans the document once per wake, not once per glow", () => {
+    seed(...ids.map(i => bear(i))); for (const i of ids) mount(i);
+    for (const i of ids) show(event(i, 0, [0, 2]));
+    const scan = vi.spyOn(document, "querySelectorAll");
+    const find = vi.spyOn(document, "querySelector");
+    seed(...ids.map(i => bear(i)));
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(find).not.toHaveBeenCalled();
+    expect(records.every(r => vi.mocked(r.handle.cancel).mock.calls.length === 0)).toBe(true);
+  });
+
+  it("does not wake itself by adding or removing its own numbers", async () => {
+    seed(...ids.map(i => bear(i))); for (const i of ids) mount(i);
+    for (const i of ids) show(event(i, 0, [0, 2]));
+    await Promise.resolve();
+    const scan = vi.spyOn(document, "querySelectorAll");
+    finish(records[0]); // Removes one number.
+    await Promise.resolve();
+    expect(scan).not.toHaveBeenCalled();
+    mount(999, 0); // A foreign change does wake the shared watcher, once.
+    await Promise.resolve();
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it("measures every card of a step before the first number is added", () => {
+    seed(...ids.map(i => bear(i))); for (const i of ids) mount(i);
+    const numbersAtMeasure: number[] = [];
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+      numbersAtMeasure.push(document.querySelectorAll("[data-pt-float]").length);
+      return new DOMRect();
+    });
+    const step = [] as ChoreographyContext["stepEffects"];
+    for (const i of ids) show(event(i, 0, [0, 2]), { stepEffects: step });
+    expect(records).toHaveLength(2 * SIZE);
+    expect(measure.mock.calls.length).toBeGreaterThanOrEqual(SIZE);
+    expect(numbersAtMeasure.every(count => count === 0)).toBe(true);
+  });
+
+  it("draws one number and one halo per distinct change on a stack of tokens", () => {
+    const tokens = Array.from({ length: 400 }, (_, i) => 1000 + i);
+    seed(...tokens.map(i => bear(i)));
+    mount(tokens[0], 0, tokens.map(i => `${i}:0`).join(" "));
+    const step = [] as ChoreographyContext["stepEffects"];
+    for (const i of tokens) show(event(i, 0, [0, 2]), { stepEffects: step });
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+    expect(document.querySelector("[data-pt-float]")?.textContent).toBe("+0/+2");
+    expect(records).toHaveLength(2);
+    for (const i of tokens.slice(0, 200)) show(event(i, 0, [1, 1]), { stepEffects: step });
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+    expect(records).toHaveLength(4);
+  });
+
+  it("keeps two identical pumps on one token separate and layers the numbers above the board", () => {
+    seed(bear(3001), bear(3002));
+    mount(3001, 0, "3001:0 3002:0");
+    const step = [] as ChoreographyContext["stepEffects"];
+    show(event(3001, 0, [0, 2]), { stepEffects: step });
+    show(event(3001, 0, [0, 2]), { stepEffects: step });
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+    expect(document.querySelector<HTMLElement>("[data-pt-float-layer]")?.style.zIndex).toBe("60");
+  });
+
+  it("keeps a shared glow while any token of the stack is live and retires it with the last", () => {
+    const tokens = [2001, 2002, 2003];
+    seed(...tokens.map(i => bear(i)));
+    mount(tokens[0], 0, tokens.map(i => `${i}:0`).join(" "));
+    const step = [] as ChoreographyContext["stepEffects"];
+    for (const i of tokens) show(event(i, 0, [0, 2]), { stepEffects: step });
+    expect(records).toHaveLength(2);
+    show(event(2001, 0, [0, 2])); // A later step is a separate pump and gets its own glow.
+    expect(records).toHaveLength(4);
+    seed(bear(2002), bear(2003)); // Rendered element still lists all three; only the first object left.
+    expect(records[0].handle.cancel).not.toHaveBeenCalled();
+    seed();
+    expect(records[0].handle.cancel).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-pt-float]")).toBeNull();
+  });
+});
+
 it("suppresses absent objects/elements/WAAPI beside a valid Bears presentation", () => {
   seed(bear(), bear(8, 2)); mount();
   show(event(9, 0)); // No engine object.

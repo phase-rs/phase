@@ -1983,16 +1983,31 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     assert_eq!(runner.state().players, committed.players);
     assert_eq!(runner.state().waiting_for, committed.waiting_for);
     // Each seat owns its own request; cancelling P0 cannot revoke P1's pass.
-    for player in [P0, P1] {
+    for (player, other) in [(P0, P1), (P1, P0)] {
+        assert!(
+            runner.state().auto_pass.contains_key(&player),
+            "{player:?} still holds its own request before cancelling"
+        );
         let cancelled = apply(runner.state_mut(), player, GameAction::CancelAutoPass).unwrap();
         assert!(glows(&cancelled.events).is_empty());
         assert!(!runner.state().auto_pass.contains_key(&player));
+        // The first cancel must leave the other seat's request in place; the second leaves none.
+        assert_eq!(
+            runner.state().auto_pass.contains_key(&other),
+            player == P0,
+            "cancelling {player:?} must not touch {other:?}'s request"
+        );
     }
-    let successful = apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
-    assert!(glows(&successful.events).is_empty());
     assert!(matches!(
         runner.state().waiting_for,
-        WaitingFor::Priority { .. }
+        WaitingFor::Priority { player } if player == P0
+    ));
+    let successful = apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
+    assert!(glows(&successful.events).is_empty());
+    // The pass moved priority on to P1 rather than leaving it with P0.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
     ));
 }
 

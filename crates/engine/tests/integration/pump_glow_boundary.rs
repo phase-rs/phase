@@ -580,7 +580,7 @@ fn accepted_legacy_prefix_publishes_after_its_terminal_event() {
 }
 #[test]
 fn refused_stand_firm_proof_is_published_only_by_the_parked_remainder() {
-    // Stand Firm: "Target creature gets +1/+1 until end of turn.\nScry 2."
+    // Stand Firm: "Target creature gets +1/+1 until end of turn. Scry 2. (Look at the top two cards of your library, then put any number of them on the bottom and the rest on top in any order.)"
     // Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
     let mut s = scenario();
     let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
@@ -589,7 +589,7 @@ fn refused_stand_firm_proof_is_published_only_by_the_parked_remainder() {
             P0,
             "Stand Firm",
             true,
-            "Target creature gets +1/+1 until end of turn.\nScry 2.",
+            "Target creature gets +1/+1 until end of turn. Scry 2. (Look at the top two cards of your library, then put any number of them on the bottom and the rest on top in any order.)",
         )
         .with_mana_cost(engine::types::mana::ManaCost::Cost {
             generic: 0,
@@ -671,6 +671,19 @@ fn debug_anthem_creation_publishes_only_the_preexisting_bear() {
         if zone == Zone::Battlefield && count == 1 {
             only(&result.events, state, bear, (3, 3, 1, 1));
         } else {
+            if zone == Zone::Hand {
+                // The card really arrived, so the empty glow list is the card's doing, not a no-op's.
+                let anthems = state
+                    .players
+                    .iter()
+                    .find(|p| p.id == P0)
+                    .unwrap()
+                    .hand
+                    .iter()
+                    .filter(|id| state.objects[id].name == "Glorious Anthem")
+                    .count();
+                assert_eq!(anthems, 1, "one Glorious Anthem must reach P0's hand");
+            }
             assert!(glows(&result.events).is_empty());
         }
     }

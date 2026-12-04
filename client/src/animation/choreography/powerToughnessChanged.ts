@@ -6,12 +6,111 @@ const WARM = "0 0 0 3px rgba(251,191,36,.95), 0 0 24px 10px rgba(251,191,36,.8)"
 const COLD = "0 0 0 3px rgba(100,116,139,.95), 0 0 24px 10px rgba(71,85,105,.8)";
 const CLEAR = "0 0 0 0 rgba(0,0,0,0)";
 const signed = (value: number): string => value < 0 ? `−${-value}` : `+${value}`;
+const OBSERVED_ATTRIBUTES = ["data-permanent-card", "data-object-id", "data-object-incarnation", "data-grouped-occurrences"];
 
-function permanentElement(id: number, incarnation: number): HTMLElement | null {
-  const direct = document.querySelector<HTMLElement>(`[data-permanent-card][data-object-id="${id}"]`);
-  // A stale direct representative must not fall through to its own grouped token.
+function occurrenceIsLive(id: number, incarnation: number): boolean {
+  const object = useGameStore.getState().gameState?.objects[id];
+  return object !== undefined && (object.incarnation ?? 0) === incarnation
+    && object.zone === "Battlefield" && object.phase_status?.status !== "PhasedOut";
+}
+
+/** One document scan that resolves any number of occurrences to their rendered cards (direct card first, then stack). */
+interface CardIndex {
+  direct: Map<string, HTMLElement>;
+  grouped: Map<string, HTMLElement>;
+  rects: Map<HTMLElement, DOMRect>;
+}
+function indexCards(measure: boolean): CardIndex {
+  const direct = new Map<string, HTMLElement>();
+  const grouped = new Map<string, HTMLElement>();
+  const rects = new Map<HTMLElement, DOMRect>();
+  for (const element of document.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+    // Every card is measured here, before any number is added, so one layout serves the whole step.
+    if (measure) rects.set(element, element.getBoundingClientRect());
+    const id = element.dataset.objectId;
+    if (id !== undefined && !direct.has(id)) direct.set(id, element);
+    for (const occurrence of (element.dataset.groupedOccurrences ?? "").split(/\s+/)) {
+      if (occurrence && !grouped.has(occurrence)) grouped.set(occurrence, element);
+    }
+  }
+  return { direct, grouped, rects };
+}
+function resolve(index: CardIndex, id: number, incarnation: number): HTMLElement | null {
+  const direct = index.direct.get(String(id));
   if (direct) return direct.dataset.objectIncarnation === String(incarnation) ? direct : null;
-  return document.querySelector<HTMLElement>(`[data-permanent-card][data-grouped-occurrences~="${id}:${incarnation}"]`);
+  return index.grouped.get(`${id}:${incarnation}`) ?? null;
+}
+
+/**
+ * A glow is one number plus one halo on one rendered card. Equal changes on the same card in the same step (a stack of
+ * identical tokens) share a glow that stays live while any of its occurrences does.
+ */
+interface Glow {
+  readonly card: HTMLElement;
+  readonly label: string;
+  readonly parent: AbortSignal | undefined;
+  readonly step: unknown;
+  readonly occurrences: Set<string>;
+  retire(): void;
+}
+// A step presents all its readings in one synchronous run, so one document scan serves all of them.
+let stepIndex: { step: unknown; index: CardIndex } | undefined;
+function permanentElement(step: unknown, id: number, incarnation: number): HTMLElement | null {
+  if (stepIndex !== undefined && stepIndex.step === step) return resolve(stepIndex.index, id, incarnation);
+  const fresh = { step, index: indexCards(true) };
+  stepIndex = fresh;
+  queueMicrotask(() => { stepIndex = undefined; });
+  return resolve(fresh.index, id, incarnation);
+}
+
+const glows = new Set<Glow>();
+const byCard = new Map<HTMLElement, Map<string, Glow>>();
+let unsubscribe: (() => void) | undefined;
+let observer: MutationObserver | undefined;
+let layer: HTMLElement | undefined;
+
+function floatLayer(): HTMLElement {
+  if (layer?.isConnected) return layer;
+  layer = document.createElement("div");
+  layer.setAttribute("data-pt-float-layer", "");
+  // Contained, so adding or removing a number cannot dirty the layout of the cards measured next to it.
+  Object.assign(layer.style, { position: "fixed", inset: "0", pointerEvents: "none", contain: "layout style", zIndex: "60" });
+  document.body.appendChild(layer);
+  return layer;
+}
+const isOwnNode = (node: Node): boolean => node instanceof Element
+  && (node.hasAttribute("data-pt-float") || node.hasAttribute("data-pt-float-layer"));
+
+function validateAll(): void {
+  if (glows.size === 0) return;
+  const index = indexCards(false);
+  for (const glow of [...glows]) {
+    for (const occurrence of [...glow.occurrences]) {
+      const [id, incarnation] = occurrence.split(":").map(Number);
+      if (!glow.card.isConnected || !occurrenceIsLive(id, incarnation) || resolve(index, id, incarnation) !== glow.card) {
+        glow.occurrences.delete(occurrence);
+      }
+    }
+    if (glow.occurrences.size === 0) glow.retire();
+  }
+}
+function acquireWatch(): void {
+  if (observer) return;
+  unsubscribe = useGameStore.subscribe(validateAll);
+  observer = new MutationObserver(records => {
+    // The glows add and remove their own numbers; those must not wake every other glow.
+    const foreign = records.some(record => record.type === "attributes"
+      || [...record.addedNodes, ...record.removedNodes].some(node => !isOwnNode(node)));
+    if (foreign) validateAll();
+  });
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: OBSERVED_ATTRIBUTES });
+}
+function releaseWatch(): void {
+  if (glows.size > 0) return;
+  unsubscribe?.();
+  unsubscribe = undefined;
+  observer?.disconnect();
+  observer = undefined;
 }
 
 /** Endpoint readings are immutable; only the supplied occurrence's lifetime is live. */
@@ -22,19 +121,25 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   if (parent?.aborted || kind !== "BoundaryPresentation" || incarnation === undefined
       || !Number.isSafeInteger(incarnation) || incarnation < 0
       || !Number.isSafeInteger(id) || id < 0) return;
-  const occurrenceIsLive = () => {
-    const object = useGameStore.getState().gameState?.objects[id];
-    return object !== undefined && (object.incarnation ?? 0) === incarnation
-      && object.zone === "Battlefield" && object.phase_status?.status !== "PhasedOut";
-  };
-  if (!occurrenceIsLive()) return;
-  const card = permanentElement(id, incarnation);
+  if (!occurrenceIsLive(id, incarnation)) return;
+  const card = permanentElement(context.stepEffects, id, incarnation);
   if (!card || typeof card.animate !== "function") return;
+  const text = `${signed(power_delta)}/${signed(toughness_delta)}`;
+  const occurrence = `${id}:${incarnation}`;
+  const existing = byCard.get(card)?.get(text);
+  // The same occurrence read twice in one step is two separate pumps, so only other tokens of the stack merge.
+  if (existing && existing.parent === parent && existing.step === context.stepEffects
+      && !existing.occurrences.has(occurrence)) {
+    existing.occurrences.add(occurrence);
+    return;
+  }
   const label = document.createElement("span");
   if (typeof label.animate !== "function") return;
-  const rect = card.getBoundingClientRect();
+  const rect = stepIndex?.step === context.stepEffects
+    ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
+    : card.getBoundingClientRect();
   const decreases = power_delta + toughness_delta < 0;
-  label.textContent = `${signed(power_delta)}/${signed(toughness_delta)}`;
+  label.textContent = text;
   label.setAttribute("data-pt-float", "");
   label.setAttribute("aria-hidden", "true");
   Object.assign(label.style, {
@@ -51,15 +156,17 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   // One local owner for both handles; finishing the halo does not release the float's fences.
   const handles = new Set<Animation>();
   let retired = false;
-  let unsubscribe: (() => void) | undefined;
-  let observer: MutationObserver | undefined;
+  const glow: Glow = { card, label: text, parent, step: context.stepEffects, occurrences: new Set([occurrence]), retire: () => retire() };
   const detach = () => {
-    unsubscribe?.();
-    unsubscribe = undefined;
-    observer?.disconnect();
-    observer = undefined;
+    glows.delete(glow);
+    const sameCard = byCard.get(card);
+    if (sameCard?.get(text) === glow) {
+      sameCard.delete(text);
+      if (sameCard.size === 0) byCard.delete(card);
+    }
     parent?.removeEventListener("abort", retire);
     label.remove();
+    releaseWatch();
   };
   const retire = () => {
     if (retired) return;
@@ -87,10 +194,7 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
     handle.onfinish = finish;
     handle.oncancel = finish;
   };
-  const validate = () => {
-    if (!occurrenceIsLive() || !card.isConnected || permanentElement(id, incarnation) !== card) retire();
-  };
-  document.body.appendChild(label);
+  floatLayer().appendChild(label);
   const rise = still ? 0 : 50;
   own(label.animate([
     { translate: "0 0", opacity: 1 },
@@ -104,13 +208,11 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
     own(card.animate([{ boxShadow: CLEAR }, { boxShadow: decreases ? COLD : WARM }, { boxShadow: CLEAR }],
       { duration, easing: "ease-out" }));
   }
-  unsubscribe = useGameStore.subscribe(validate);
-  observer = new MutationObserver(validate);
-  observer.observe(document.body, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ["data-permanent-card", "data-object-id", "data-object-incarnation", "data-grouped-occurrences"],
-  });
+  glows.add(glow);
+  let sameCard = byCard.get(card);
+  if (!sameCard) byCard.set(card, sameCard = new Map());
+  sameCard.set(text, glow);
+  acquireWatch();
   parent?.addEventListener("abort", retire, { once: true });
   if (parent?.aborted) retire();
-  else validate();
 };
