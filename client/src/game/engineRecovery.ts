@@ -210,6 +210,8 @@ async function restoreSavedGame(
     debugLog("engine-recovery: restored trusted save; discarded pre-recovery decisions", "warn");
     return true;
   } catch (err) {
+    // A request that failed after a takeover is the replaced game's failure.
+    if (!currentSession()) return true;
     debugLog(
       `engine-recovery: restoreState threw: ${err instanceof Error ? err.message : String(err)}`,
       "error",

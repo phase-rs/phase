@@ -819,6 +819,39 @@ describe("a request, a takeover and a recovery that overlap", () => {
     expect(telemetry.trackEvent).not.toHaveBeenCalledWith("engine_panic", expect.anything());
   });
 
+  it("reports nothing when a panic recovery fails after a restore overtook it", async () => {
+    save("panic-overtaken-failed", board(3));
+    const checkpoint = board(7);
+    let probes = 0;
+    let failResume!: (error: Error) => void;
+    const resume = vi.fn(() => new Promise<never>((_, reject) => { failResume = reject; }));
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      getSnapshot: vi.fn(async () => {
+        if (++probes === 1) throw lost();
+        return { state: checkpoint, legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+      resumeRestoredGameState: resume,
+    });
+    seat(adapter, "panic-overtaken-failed", board(5));
+    const messages: string[] = [];
+    const offFatal = onEngineLost((event) => messages.push(`lost:${event.reason}`));
+    const offSoft = onNonFatalPanic((event) => messages.push(`recovered:${event.reason}`));
+    telemetry.trackEvent.mockClear();
+
+    const panic = routePanic("submitAction-panic", "boom");
+    await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce());
+    const restored = restoreGameState(checkpoint, { preserveCheckpoints: true });
+    failResume(new Error("resume failed"));
+    await expect(restored).resolves.toBeNull();
+    await panic;
+    offFatal();
+    offSoft();
+
+    expect(messages).toEqual([]);
+    expect(telemetry.trackEvent).not.toHaveBeenCalledWith("engine_panic", expect.anything());
+    expect(useGameStore.getState().gameState?.turn_number).toBe(7);
+  });
+
   it("still reports a panic whose recovery gave up at its time limit, with the panic text", async () => {
     vi.useFakeTimers();
     try {
