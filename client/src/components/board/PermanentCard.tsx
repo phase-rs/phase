@@ -538,6 +538,11 @@ export const PermanentCard = memo(function PermanentCard({
     () => viewerInteraction?.attachmentViews[objectId] ?? null,
     [objectId, viewerInteraction],
   );
+  // The fan closes before it opens a chooser, so the attachment the chooser
+  // names must be on the board for its ring to show.
+  const choosingAttachment = useUiStore(
+    (s) => attachmentView?.cards.some((card) => card.objectId === s.pendingAbilityChoice?.objectId) ?? false,
+  );
 
   const showAttachmentFan = useCallback(() => {
     dismissPreview();
@@ -714,7 +719,11 @@ export const PermanentCard = memo(function PermanentCard({
         || validTargetObjectIds.has(card.objectId),
     ) ?? false;
   const attachmentsExpanded =
-    obj.attachments.length <= 1 || isSelected || attachmentsActionable || attachmentsChoosable;
+    obj.attachments.length <= 1
+    || isSelected
+    || attachmentsActionable
+    || attachmentsChoosable
+    || choosingAttachment;
   const visibleAttachmentIds = attachmentsExpanded ? obj.attachments : obj.attachments.slice(0, 1);
   const attachmentPathIds = new Set([...attachmentRenderPath, objectId]);
   const renderableAttachmentIds = visibleAttachmentIds.filter((id) => !attachmentPathIds.has(id));
