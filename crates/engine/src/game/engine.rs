@@ -13506,53 +13506,19 @@ pub(super) fn auto_advance_settling_deferral(
     }
 }
 
-/// CR 117.3c + CR 117.5: the ordinary priority-window actor whose priority this
-/// pass must hand back when that actor is not the active player.
-///
-/// Returns `Some(actor)` only when all four hold:
-/// (a) the action settled into `actor`'s own `Priority` window — the pass handed
-///     priority back to the player who took the action;
-/// (b) the action itself was taken as the holder of that priority window, so a
-///     cast made during a resolution (cascade, discover, a free-cast window), a
-///     miracle/madness offer, or any other prompted step is excluded;
-/// (c) `actor` is not the active seat, so the active-player baseline is
-///     untouched (`living_priority_seat` already handles a departed active
-///     player, CR 800.4j);
-/// (d) the action is one of the ordinary priority actions with a direct
-///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
-///
-/// A cast or activation whose last step ran under
-/// `TargetSelection`/`ManaPayment`/`ChooseXValue` does not satisfy (b), so it
-/// supplies no actor here; the announcement settlement wrapper
-/// (`engine_priority::run_post_action_pipeline_after_announcement`) owns that
-/// seat instead. This gate still serves every action that appends no
-/// `Spell`/`ActivatedAbility`/`KeywordAction` entry — a mana-ability activation
-/// is the concrete witness (`ActivateAbility` with a mana ability pushes
-/// nothing), alongside `Transform`, `TurnFaceUp`, `UnlockRoomDoor`,
-/// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
+/// CR 117.3c + CR 117.4 + CR 805.5a: a completed ordinary action by
+/// the member acting in the priority window starts a fresh pass sequence.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_play_window: PreActionPlayWindow,
     actor: PlayerId,
     produced: &WaitingFor,
-    state: &GameState,
 ) -> Option<PlayerId> {
-    // (a) CR 117.3c + CR 117.5: the pass handed priority back to the actor.
-    if !matches!(produced, WaitingFor::Priority { player } if *player == actor) {
+    if !pre_action_play_window.holds_priority
+        || !matches!(produced, WaitingFor::Priority { player } if *player == actor)
+    {
         return None;
     }
-    // (b) CR 117.3c: the action answered that same player's priority window.
-    if pre_action_play_window.priority_holder != Some(actor) {
-        return None;
-    }
-    // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
-    if actor == living_priority_seat(state) {
-        return None;
-    }
-    // (d) just the ordinary priority actions, all of which have a direct
-    // `(WaitingFor::Priority, ..)` arm and may grow the stack. Miracle and
-    // madness casts reach the reducer only from their offers (CR 608.2g), so
-    // they are enumerated nowhere here.
     matches!(
         action,
         GameAction::CastSpell { .. }
@@ -13578,8 +13544,8 @@ fn ordinary_priority_actor(
 /// boxed `PendingCast` and its slot vector.
 #[derive(Clone, Copy)]
 struct PreActionPlayWindow {
-    /// The player whose priority window this action answers, if it answers one.
-    priority_holder: Option<PlayerId>,
+    /// Whether this action started in a genuine priority window.
+    holds_priority: bool,
     /// Whether the wait chooses a play made before any announcement exists.
     chooses_play_before_announcement: bool,
     /// Whether the wait is a pause the announcement settlement itself opened
@@ -13590,17 +13556,10 @@ struct PreActionPlayWindow {
 impl PreActionPlayWindow {
     fn classify(waiting_for: &WaitingFor) -> Self {
         Self {
-            priority_holder: match waiting_for {
-                WaitingFor::Priority { player } => Some(*player),
-                _ => None,
-            },
+            holds_priority: matches!(waiting_for, WaitingFor::Priority { .. }),
             chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
             continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
         }
-    }
-
-    fn holds_priority(self) -> bool {
-        self.priority_holder.is_some()
     }
 }
 
@@ -13615,7 +13574,7 @@ fn announcement_started_now_controller(
     stack_len_before: usize,
     pre_action_play_window: PreActionPlayWindow,
 ) -> Option<PlayerId> {
-    let started_here = pre_action_play_window.holds_priority()
+    let started_here = pre_action_play_window.holds_priority
         || pre_action_play_window.chooses_play_before_announcement;
     if !started_here {
         return None;
@@ -13629,6 +13588,52 @@ fn announcement_started_now_controller(
             | StackEntryKind::KeywordAction { .. } => Some(entry.controller),
             _ => None,
         })
+}
+
+/// CR 116.3 + CR 702.37e: the payment whose commitment can install a
+/// turn-face-up recipient during this action, including replacement answers.
+fn paying_to_turn_face_up(state: &GameState, action: &GameAction) -> bool {
+    use crate::types::game_state::{CollectEvidenceResume, DeferredLifeCostResume};
+    fn resumes_flip(resume: &ManaAbilityResume) -> bool {
+        match resume {
+            ManaAbilityResume::TurnFaceUp { .. } => true,
+            ManaAbilityResume::ManaAbilityManaPayment {
+                pending_mana_ability,
+            } => resumes_flip(&pending_mana_ability.resume),
+            _ => false,
+        }
+    }
+    matches!(action, GameAction::TurnFaceUp { .. })
+        || matches!(
+            state.waiting_for,
+            WaitingFor::PayCost {
+                resume: CostResume::TurnFaceUp { .. },
+                ..
+            }
+        )
+        || state
+            .waiting_for
+            .continued_mana_ability()
+            .is_some_and(|p| resumes_flip(&p.resume))
+        || match state.pending_cost_move_resume.as_ref() {
+            Some(PendingCostMoveResume::TurnFaceUpCostMove { .. }) => true,
+            Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) => {
+                resumes_flip(&pending.resume)
+                    || std::iter::successors(cursor.parent.as_deref(), |p| {
+                        p.cursor.parent.as_deref()
+                    })
+                    .any(|p| resumes_flip(&p.pending.resume))
+            }
+            Some(PendingCostMoveResume::CollectEvidencePayment { resume, .. }) => {
+                matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { pending_mana_ability } if resumes_flip(&pending_mana_ability.resume))
+            }
+            _ => false,
+        }
+        || match state.pending_deferred_life_cost_resume.as_ref() {
+            Some(DeferredLifeCostResume::TurnFaceUp { .. }) => true,
+            Some(DeferredLifeCostResume::ManaRoot { resume, .. }) => resumes_flip(resume),
+            _ => false,
+        }
 }
 
 fn apply_non_priority_pass_action(
@@ -13652,6 +13657,8 @@ fn apply_non_priority_pass_action(
     // whether that announcement was granted by a resolving effect (CR 608.2g).
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
+    let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
+    let turn_up_payment = paying_to_turn_face_up(state, &action);
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
 
@@ -18922,7 +18929,8 @@ fn apply_non_priority_pass_action(
         // CR 117.3c + CR 117.5 + CR 704.3: this action answers a pause the
         // settlement opened and the finisher has not already handed the seat
         // back inside its own handler.
-        let settlement_recipient = (pre_action_play_window.continues_settlement
+        let settlement_recipient = (recipient_on_entry.is_some()
+            && pre_action_play_window.continues_settlement
             && !state.trigger_construction_finisher_ran_this_action)
             .then_some(state.pending_trigger_construction_priority_recipient)
             .flatten();
@@ -18968,18 +18976,24 @@ fn apply_non_priority_pass_action(
                 owed,
             )?
         } else {
-            // CR 117.3c + CR 117.5: an ordinary priority action taken by a
-            // non-active player who is not the active seat hands that player
-            // the priority this pass settles back into. The predicate excludes
-            // every step that merely answers a prompt (and the resumed-
-            // resolution branch above).
-            let ordinary_action_actor = ordinary_priority_actor(
-                &action_for_divergence,
-                pre_action_play_window,
-                actor,
-                &waiting_for,
-                state,
-            );
+            // CR 116.3 + CR 117.5: a just-paid action starts ordinary settlement,
+            // even when a replacement choice supplied its last payment step.
+            let ordinary_action_actor = if turn_up_payment
+                && recipient_on_entry.is_none()
+                && !state.trigger_construction_finisher_ran_this_action
+            {
+                state.pending_trigger_construction_priority_recipient.take()
+            } else {
+                None
+            }
+            .or_else(|| {
+                ordinary_priority_actor(
+                    &action_for_divergence,
+                    pre_action_play_window,
+                    team_priority_acting,
+                    &waiting_for,
+                )
+            });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
