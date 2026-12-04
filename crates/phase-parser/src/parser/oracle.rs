@@ -92,7 +92,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, ResolvedChainRoot, SpellAnaphorBinding,
+    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
+    SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -10093,6 +10094,19 @@ fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
     }
 }
 
+/// CR 608.2k: The required exile component names the activated ability's source.
+fn self_exile_cost_origin(cost: &AbilityCost) -> Option<Zone> {
+    match cost {
+        AbilityCost::Exile {
+            zone,
+            filter: Some(TargetFilter::SelfRef),
+            ..
+        } => Some(zone.unwrap_or(Zone::Battlefield)),
+        AbilityCost::Composite { costs } => costs.iter().find_map(self_exile_cost_origin),
+        _ => None,
+    }
+}
+
 fn parse_activated_ability_ir(
     cost_text: &str,
     effect_text: &str,
@@ -10118,6 +10132,9 @@ fn parse_activated_ability_ir(
     // reference. Restored after the effect parse — no leak to sibling abilities.
     let prev_exile_zone = ctx.current_ability_exile_cost_zone.take();
     ctx.current_ability_exile_cost_zone = non_self_exile_cost_zone(&cost);
+    let activation_body = PrintedActivationBody {
+        self_exile_origin: self_exile_cost_origin(&cost),
+    };
     // CR 608.2k: likewise expose the cost's payment components (the
     // `AbilityCost` classifier, one entry per component, no deduplication) so
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
@@ -10135,7 +10152,9 @@ fn parse_activated_ability_ir(
 
     // Retry with `~` normalization if the first pass left an Unimplemented node
     // or emitted a target-fallback warning.
+    let previous_body = ctx.pending_printed_activation_body.replace(activation_body);
     let mut ir = parse_activated_ability_ir_with_self_ref_fallback(&effect_text, card_name, ctx);
+    ctx.pending_printed_activation_body = previous_body;
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
@@ -13524,7 +13543,13 @@ fn parse_loyalty_ability_ir(
     };
     ctx.subject = None;
     ctx.actor = None;
+    let previous_body = ctx
+        .pending_printed_activation_body
+        .replace(PrintedActivationBody {
+            self_exile_origin: None,
+        });
     let mut ir = parse_ability_ir_with_context(effect_text, AbilityKind::Activated, ctx);
+    ctx.pending_printed_activation_body = previous_body;
     ir.shell.cost = Some(cost);
     ir.shell.description = Some(description.to_string());
     if has_supported_restrictions {
@@ -14987,6 +15012,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
     ctx: &mut ParseContext,
 ) -> AbilityIr {
     // Pre-diagnostics stay in ctx naturally — only manage trial-parse diagnostics.
+    let activation_body = ctx.pending_printed_activation_body;
     let pre_snapshot = ctx.diagnostics.len();
 
     ctx.subject = None;
@@ -15014,6 +15040,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
 
     ctx.subject = None;
     ctx.actor = None;
+    ctx.pending_printed_activation_body = activation_body;
     let alt = parse_activated_effect_ir(&normalized, ctx);
     let alt_has_target_fallback = ctx.diagnostics[pre_snapshot..]
         .iter()

@@ -1757,7 +1757,6 @@ per-player target announcement.
 - Tomik, Wielder of Law
 - Tourach's Canticle
 - Tranquil Frillback
-- Treasure Map
 - Trial of Agony
 - Tribal Forcemage
 - Tribal Unity

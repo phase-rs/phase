@@ -530,6 +530,13 @@ pub enum BodyScope {
     ModalMode,
 }
 
+/// CR 608.2c + CR 608.2k: Provenance for the next chain of a printed
+/// activated ability. Its cost can introduce the source as an antecedent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintedActivationBody {
+    pub self_exile_origin: Option<Zone>,
+}
+
 /// CR 608.2c: whether the effect chain about to be parsed is proven to resolve
 /// as its ability's root node. The engine evaluates a root's gate on the root
 /// itself; a sub-ability's gate is evaluated first in its parent's hand-off,
@@ -1037,6 +1044,9 @@ pub struct ParseContext {
     /// (`TargetFilter::CostPaidObject`) when the ability has a non-self exile
     /// cost, an effect-exiled tracked-set reference (`TrackedSet`) otherwise.
     pub current_ability_exile_cost_zone: Option<Zone>,
+    /// CR 608.2c: Consumed by the next activated body chain so its nested
+    /// chains cannot inherit the printed activation's antecedent proofs.
+    pub pending_printed_activation_body: Option<PrintedActivationBody>,
     /// CR 608.2k: One entry per payment component of the enclosing activated
     /// ability's cost, each that component's categories
     /// (`AbilityCost::component_categories`). Set by
