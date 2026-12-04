@@ -232,6 +232,7 @@ mod fight_for_the_throne_monarch_gated_on_commander;
 mod filtered_cost_reduction_only_first_cast;
 mod finale_of_promise_8750;
 mod finality_counter_death_to_exile;
+mod finality_optional_counters;
 mod fire_lord_ozai_each_opponent_library_top;
 mod fire_prophecy;
 mod fireball_x_cost_surcharge_timing;

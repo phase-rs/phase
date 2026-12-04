@@ -485,7 +485,7 @@ fn handle_opponent_may_choice_inner(
             // to the player who accepted across the complete local chain.
             // `controller` remains the controller of the resolving ability.
             effects::bind_accepting_seat(&mut ability, promptee);
-            ability.optional = false;
+            effects::lower_accepted_optional_effect(&mut ability);
             ability.optional_for = None;
 
             if let Some(effects::SeatSelectionPool { legal, required }) =

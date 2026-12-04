@@ -932,6 +932,8 @@ pub(crate) fn settle_simultaneous_unless_after_departure(
 /// - The chooser left and the resolving spell reverted to another controller
 ///   (CR 109.5: "you" is that player now): the parked instruction runs again
 ///   for that controller, prompting them among the objects they control.
+/// - An accepted optional counter placement with no eligible recipient or a
+///   different chooser returns to its ordinary optional gate.
 ///
 /// When the parked instruction runs again and does not prompt, the resolution's
 /// remaining instructions run here, and the events they emit are collected for
@@ -983,6 +985,24 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     } else {
         // CR 800.4a: priority never names a player who has left the game.
         set_priority(state, super::players::next_player(state, chooser));
+    }
+    // CR 608.2d + CR 118.12: accepting the offer provisionally cannot pay for
+    // the rider when no recipient can be chosen. CR 109.5 + CR 800.4a: a
+    // returning controller makes their own decision about the optional step.
+    if current.is_empty() || reverted_to.is_some() {
+        let accepted = state
+            .active_ability_continuation_frame_mut()
+            .map(|frame| &mut frame.pending.chain)
+            .filter(|chain| chain.accepted_counter_placement.is_some());
+        if let Some(chain) = accepted {
+            chain.accepted_counter_placement = None;
+            chain.optional = true;
+            chain.set_optional_effect_performed_recursive(false);
+            state.player_actions_this_way.remove(&(
+                chooser,
+                crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
+            ));
+        }
     }
     resume_instructions_after_departure(state, events)?;
     Ok(DepartureSettlement::Settled)

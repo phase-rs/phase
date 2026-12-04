@@ -1,0 +1,8 @@
+{
+  "surfaces": [
+    "full",
+    "lobby",
+    "wire"
+  ],
+  "reason": "Card printing finishes add specialized foil treatment tokens (fracture, galaxy, retro, masterpiece and the other Scryfall foil promos) to the retained finish and the derived resolved_finish. Fresh game and lobby deck admission preserve the new tokens. An older build or broker that admits an unknown foil token retains the printing and canonicalizes its finish to standard foil. minimumLobby stays unchanged."
+}
