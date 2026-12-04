@@ -4123,7 +4123,7 @@ pub(crate) fn park_damage_batch(
 /// additional action was supported can move to an owned batch before its
 /// answer. Preserve the presented options; the ordinary stale-candidate
 /// check re-proposes the unchanged event if they now differ.
-pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) {
+pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> Option<DamageDeliveryOwnerId> {
     let identity = state.pending_replacement.as_ref().and_then(|pending| {
         let ProposedEvent::Damage {
             source_id,
@@ -4145,24 +4145,18 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) {
             && pending.may_cost_remaining.is_none())
         .then_some((*source_id, *incarnation, owner))
     });
-    let Some((source, incarnation, owner)) = identity else {
-        return;
-    };
+    let (source, incarnation, owner) = identity?;
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
         || !replacement::damage_may_have_unpreventable_rider(state, source)
     {
-        return;
+        return None;
     }
-    let Some((carrier, replaced_depth)) =
-        legacy_damage_batch_carrier(state, source, incarnation, owner)
-    else {
-        return;
-    };
+    let (carrier, replaced_depth) = legacy_damage_batch_carrier(state, source, incarnation, owner)?;
     if let Some(depth) = replaced_depth {
         // The match and this update are synchronous. Nothing can move the matched
         // top frame while the carrier is built from the immutable state.
         if state.resolution_stack.capture_child_boundary() != depth {
-            return;
+            return None;
         }
         let frame = state
             .active_ability_continuation_frame_mut()
@@ -4172,6 +4166,7 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) {
     } else {
         state.park_ability_continuation(PendingContinuation::new(Box::new(carrier), state));
     }
+    Some(owner)
 }
 
 fn legacy_damage_batch_carrier(

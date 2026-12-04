@@ -9561,6 +9561,141 @@ fn legacy_damage_authority_orders_the_refreshed_pyroclasm_choices() {
     assert_eq!(resolutions_of(&events, EffectKind::DamageAll).len(), 1);
 }
 
+/// CR 616.1 + CR 101.4: adopting an old choice whose candidates stay the same
+/// still asks the active player before accepting the opponent's answer.
+#[test]
+fn legacy_damage_authority_orders_the_unchanged_pyroclasm_choices() {
+    assert_legacy_unchanged_pyroclasm_choice_waits(|index| GameAction::ChooseReplacement { index });
+}
+
+#[test]
+fn legacy_damage_authority_discards_a_premature_pyroclasm_preference() {
+    use engine::types::actions::ReplacementAutoChoice;
+
+    assert_legacy_unchanged_pyroclasm_choice_waits(|index| {
+        GameAction::ChooseReplacementAndRemember {
+            choice: ReplacementAutoChoice::Order {
+                order: vec![index, 1 - index],
+            },
+        }
+    });
+}
+
+fn assert_legacy_unchanged_pyroclasm_choice_waits(answer: impl FnOnce(usize) -> GameAction) {
+    let mut runner = restore_unpreventable_legacy_save(include_bytes!(
+        "../fixtures/polukranos_unpreventable/pyroclasm-stable-apnap-before-order.json.gz"
+    ));
+    let dreadmaw = legacy_save_object(&runner, "Colossal Dreadmaw");
+    let ugin = legacy_save_object(&runner, "Ugin's Conjurant");
+    let spell = legacy_save_object(&runner, "Pyroclasm");
+    let furnace = legacy_save_object(&runner, "Furnace of Rath");
+    let torbran = legacy_save_object(&runner, "Torbran, Thane of Red Fell");
+    assert_order_prompt(&runner, P1, &[furnace, torbran], "saved Pyroclasm order");
+    assert_witness_damage_proposal(&runner, spell, dreadmaw, 2);
+    let original = runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .unwrap()
+        .proposed
+        .clone();
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("expected the saved order question");
+    };
+    let furnace_index = candidates
+        .iter()
+        .position(|c| c.source_id == furnace)
+        .unwrap();
+    assert!(runner.state().replacement_auto_choices.is_empty());
+
+    let mut events = runner
+        .act(answer(furnace_index))
+        .expect("answer the saved prompt")
+        .events;
+    drive(&mut runner, &mut Vec::new(), &mut events);
+    assert_order_prompt(
+        &runner,
+        P0,
+        &[furnace, ugin],
+        "active player's Pyroclasm order",
+    );
+    assert_witness_damage_proposal(&runner, spell, ugin, 2);
+    assert!(dealt(&events, spell, dreadmaw).is_empty());
+    assert!(dealt(&events, spell, ugin).is_empty());
+    assert!(runner.state().replacement_auto_choices.is_empty());
+
+    answer_one(&mut runner, Pick::From(ugin), ugin, &mut events);
+    assert_order_prompt(&runner, P1, &[furnace, torbran], "deferred Pyroclasm order");
+    assert_eq!(
+        runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .unwrap()
+            .proposed,
+        original
+    );
+    assert!(dealt(&events, spell, dreadmaw).is_empty());
+    assert!(dealt(&events, spell, ugin).is_empty());
+
+    answer_one(&mut runner, Pick::From(torbran), dreadmaw, &mut events);
+    assert_settled(&runner);
+    assert!(matches!(
+        dealt(&events, spell, dreadmaw).as_slice(),
+        [(_, 8)]
+    ));
+    assert!(matches!(dealt(&events, spell, ugin).as_slice(), [(_, 4)]));
+    assert!(matches!(
+        removed_plus_counters(&events, ugin).as_slice(),
+        [(_, 2)]
+    ));
+    assert_eq!(resolutions_of(&events, EffectKind::DamageAll).len(), 1);
+}
+
+/// CR 616.1 + CR 101.4: a valid saved order needs no second answer when
+/// another pending hit also asks the same player.
+#[test]
+fn legacy_damage_authority_accepts_the_same_players_unchanged_pyroclasm_choice() {
+    let mut runner = restore_unpreventable_legacy_save(include_bytes!(
+        "../fixtures/polukranos_unpreventable/pyroclasm-same-player-apnap-before-order.json.gz"
+    ));
+    let dreadmaw = legacy_save_object(&runner, "Colossal Dreadmaw");
+    let ugin = legacy_save_object(&runner, "Ugin's Conjurant");
+    let spell = legacy_save_object(&runner, "Pyroclasm");
+    let furnace = legacy_save_object(&runner, "Furnace of Rath");
+    let torbran = legacy_save_object(&runner, "Torbran, Thane of Red Fell");
+    assert_order_prompt(&runner, P1, &[furnace, torbran], "saved Pyroclasm order");
+    assert_witness_damage_proposal(&runner, spell, dreadmaw, 2);
+    let mut events = Vec::new();
+    answer_one(&mut runner, Pick::From(furnace), dreadmaw, &mut events);
+    assert_order_prompt(
+        &runner,
+        P1,
+        &[furnace, torbran, ugin],
+        "next Pyroclasm order",
+    );
+    assert_witness_damage_proposal(&runner, spell, ugin, 2);
+    answer_one(&mut runner, Pick::From(ugin), ugin, &mut events);
+    assert_order_prompt(
+        &runner,
+        P1,
+        &[furnace, torbran],
+        "remaining Conjurant order",
+    );
+    answer_one(&mut runner, Pick::From(furnace), ugin, &mut events);
+    assert_settled(&runner);
+    assert!(matches!(
+        dealt(&events, spell, dreadmaw).as_slice(),
+        [(_, 6)]
+    ));
+    assert!(matches!(dealt(&events, spell, ugin).as_slice(), [(_, 6)]));
+    assert!(matches!(
+        removed_plus_counters(&events, ugin).as_slice(),
+        [(_, 2)]
+    ));
+    assert_eq!(resolutions_of(&events, EffectKind::DamageAll).len(), 1);
+}
+
 /// CR 608.2c + CR 615.12 + CR 616.1f: an old Pyroclasm may still owe
 /// both opposing creatures' damage, or have published its first hit and its
 /// completion already. Only the unfinished portion of that instruction resumes.
