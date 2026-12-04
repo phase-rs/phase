@@ -275,14 +275,14 @@ fn local_reader(
     .parse(input)
 }
 
-pub(super) enum LocalChoicePair {
+enum LocalChoicePair {
     Bound(Box<[Effect; 2]>),
     Unbound,
 }
 
 /// Only claim the two instructions together. A foreign reader leaves both
 /// available to their ordinary grammar.
-pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
+fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
     let (remaining, (action, (quantity, noun))) = local_reader(tail).ok()?;
     use super::imperative::{parse_local_choice, LocalChoiceError};
 
@@ -369,7 +369,69 @@ pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<L
     })
 }
 
-pub(super) fn admits_choice_anchor(
+/// CR 608.2c + CR 608.2d: emit a chooser and its immediate reader together.
+/// Keep their owned effects and clause builders off the recursive chain parser's
+/// stack when it parses unrelated instructions.
+#[inline(never)]
+pub(super) fn push_local_pair(
+    builder: &mut super::ClauseIrBuilder,
+    [head, tail]: [&super::ClauseChunk; 2],
+    normalized_head: &str,
+    starting_with: Option<&crate::types::ability::ControllerRef>,
+    is_terminal: bool,
+    ctx: &ParseContext,
+) -> bool {
+    let Some(pair) = local_pair(
+        &normalized_head.to_ascii_lowercase(),
+        &tail.text.to_ascii_lowercase(),
+        ctx,
+    ) else {
+        return false;
+    };
+    match pair {
+        LocalChoicePair::Bound(effects)
+            if head.boundary_after == Some(super::ClauseBoundary::Sentence)
+                && is_terminal
+                && admits_choice_anchor(&effects[0], starting_with)
+                && head.leading_duration.is_none()
+                && tail.leading_duration.is_none() =>
+        {
+            let mut anchor = starting_with.cloned();
+            for (part, effect) in [head, tail].into_iter().zip(*effects) {
+                builder
+                    .clause(
+                        &part.text,
+                        super::parsed_clause(effect),
+                        part.boundary_after,
+                        ClauseDisposition::Emit {
+                            followup: None,
+                            intrinsic: None,
+                        },
+                    )
+                    .starting_with(anchor.take())
+                    .push();
+            }
+        }
+        LocalChoicePair::Unbound | LocalChoicePair::Bound(_) => {
+            for part in [head, tail] {
+                super::unimplemented_clause(
+                    builder,
+                    LOCAL_PAIR_GAP,
+                    &part.text,
+                    part.boundary_after,
+                );
+                builder
+                    .clauses_mut()
+                    .last_mut()
+                    .expect("just pushed")
+                    .replace_with_gap(LOCAL_PAIR_GAP);
+            }
+        }
+    }
+    true
+}
+
+fn admits_choice_anchor(
     effect: &Effect,
     anchor: Option<&crate::types::ability::ControllerRef>,
 ) -> bool {

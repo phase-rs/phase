@@ -53865,58 +53865,15 @@ fn parse_effect_chain_ir_body(
             }
         };
 
-        // CR 608.2c + CR 608.2d: a chooser-local instruction and the
-        // immediately following action on those public choices bind together.
         if let Some(next) = chunks.get(chunk_idx + 1) {
-            if let Some(pair) = per_opponent_choice::local_pair(
-                &normalized_text.to_ascii_lowercase(),
-                &next.text.to_ascii_lowercase(),
+            if per_opponent_choice::push_local_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                chunk_idx + 2 == chunks.len(),
                 ctx,
             ) {
-                match pair {
-                    per_opponent_choice::LocalChoicePair::Bound(effects)
-                        if chunk.boundary_after == Some(ClauseBoundary::Sentence)
-                            && chunk_idx + 2 == chunks.len()
-                            && per_opponent_choice::admits_choice_anchor(
-                                &effects[0],
-                                starting_with.as_ref(),
-                            )
-                            && chunk.leading_duration.is_none()
-                            && next.leading_duration.is_none() =>
-                    {
-                        let mut anchor = starting_with;
-                        for (part, effect) in [chunk, next].into_iter().zip(*effects) {
-                            builder
-                                .clause(
-                                    &part.text,
-                                    parsed_clause(effect),
-                                    part.boundary_after,
-                                    ClauseDisposition::Emit {
-                                        followup: None,
-                                        intrinsic: None,
-                                    },
-                                )
-                                .starting_with(anchor.take())
-                                .push();
-                        }
-                    }
-                    per_opponent_choice::LocalChoicePair::Unbound
-                    | per_opponent_choice::LocalChoicePair::Bound(_) => {
-                        for part in [chunk, next] {
-                            unimplemented_clause(
-                                &mut builder,
-                                per_opponent_choice::LOCAL_PAIR_GAP,
-                                &part.text,
-                                part.boundary_after,
-                            );
-                            builder
-                                .clauses_mut()
-                                .last_mut()
-                                .expect("just pushed")
-                                .replace_with_gap(per_opponent_choice::LOCAL_PAIR_GAP);
-                        }
-                    }
-                }
                 swallowed_chunk_indices.push(chunk_idx + 1);
                 continue;
             }
