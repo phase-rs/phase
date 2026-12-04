@@ -10233,6 +10233,7 @@ fn effect_counter_unless_pays_for_each_uses_dynamic_cost() {
         matches!(
             &unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::ZoneCardCount {
                         zone: ZoneRef::Graveyard,
@@ -10263,6 +10264,7 @@ fn effect_counter_unless_pays_for_each_multiplies_generic_cost() {
         matches!(
             &unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Multiply {
                     factor: 3,
                     inner,
@@ -10298,6 +10300,7 @@ fn effect_counter_unless_pays_plus_additional_for_each_spell_stutter() {
     assert!(matches!(*def.effect, Effect::Counter { .. }));
     let unless_pay = def.unless_pay.expect("should attach unless_pay");
     let AbilityCost::ManaDynamic {
+        printed: None,
         quantity: QuantityExpr::Sum { exprs },
     } = &unless_pay.cost
     else {
@@ -10345,6 +10348,7 @@ fn effect_counter_unless_pays_plus_additional_for_each_concerted_defense() {
     assert!(matches!(*def.effect, Effect::Counter { .. }));
     let unless_pay = def.unless_pay.expect("should attach unless_pay");
     let AbilityCost::ManaDynamic {
+        printed: None,
         quantity: QuantityExpr::Sum { exprs },
     } = &unless_pay.cost
     else {
@@ -10378,6 +10382,7 @@ fn effect_counter_unless_plus_additional_offbattlefield_rider_counts_graveyard()
     assert_eq!(
         def.unless_pay.expect("unless_pay").cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Sum {
                 exprs: vec![
                     QuantityExpr::Fixed { value: 2 },
@@ -10617,6 +10622,7 @@ fn unless_mana_cost_tail_cells() {
         matches!(
             &creatures,
             Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount { .. }
                 }
@@ -10630,6 +10636,7 @@ fn unless_mana_cost_tail_cells() {
         matches!(
             &doubled,
             Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Multiply { factor: 2, .. }
             })
         ),
@@ -10646,6 +10653,7 @@ fn unless_mana_cost_tail_cells() {
             matches!(
                 &scaled,
                 Some(AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: QuantityExpr::Ref {
                         qty: QuantityRef::CountersOn { .. }
                     }
@@ -11262,6 +11270,7 @@ fn effect_counter_unless_pays_x_where_x_is_devotion() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Devotion {
                     colors: crate::types::ability::DevotionColors::Fixed(vec![ManaColor::Blue,]),
@@ -11292,6 +11301,7 @@ fn effect_counter_unless_pays_x_where_x_is_source_stat() {
         assert_eq!(
             unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref { qty: expected },
             }
         );
@@ -11325,6 +11335,7 @@ fn effect_counter_unless_pays_bare_x_uses_announced_variable() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Variable {
                     name: "X".to_string(),
@@ -11349,6 +11360,7 @@ fn effect_resolution_unless_pays_bare_x_uses_announced_variable() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Variable {
                     name: "X".to_string(),
@@ -58089,24 +58101,31 @@ fn parse_next_spell_has_cascade() {
 
 #[test]
 fn parse_next_spell_has_affinity() {
-    // Saheeli, the Gifted pattern
-    let def = parse_effect_chain(
-        "The next spell you cast this turn has affinity for artifacts",
-        AbilityKind::Spell,
-    );
+    let line = "The next spell you cast this turn has affinity for artifacts";
+    let def = parse_effect_chain(line, AbilityKind::Spell);
     assert!(
         matches!(
             *def.effect,
             Effect::GrantNextSpellAbility {
                 modifier: crate::types::game_state_kinds::NextSpellModifier::HasKeyword {
-                    keyword: Keyword::Affinity(..),
+                    keyword: Keyword::Affinity(ref filter),
                 },
                 ..
-            }
+            } if *filter == TypedFilter::new(TypeFilter::Artifact)
         ),
-        "Expected GrantNextSpellAbility(HasKeyword(Affinity)), got {:?}",
+        "expected Saheeli's exact Artifact filter, got {:?}",
         def.effect
     );
+    // SHAPE: Saheeli, the Gifted supplies the base clause. Neither suffix appears
+    // on a printed next-spell Affinity grant.
+    for suffix in [" that entered this turn", ". It also gains flying."] {
+        let hostile = format!("{line}{suffix}");
+        let lower = hostile.to_lowercase();
+        assert!(
+            try_parse_grant_next_spell_ability(TextPair::new(&hostile, &lower)).is_none(),
+            "{hostile}"
+        );
+    }
 }
 
 #[test]
@@ -84165,15 +84184,15 @@ fn rite_of_the_serpent_chain_shape() {
     );
 }
 
-/// Blocker 1 regression: Lost Isle Calling (JUD) — "…If it had seven or more
+/// Blocker 1 regression: Lost Isle Calling (LTR) — "…If it had seven or more
 /// verse counters on it, take an extra turn after this one." — is an
 /// ACTIVATED ability whose "it" is the SOURCE (exiled as a cost), not a spell
 /// target. The leading demonstrative `alt` carries only the four explicit
 /// "if that <permanent> had " forms, never a bare "if it had ", so this
-/// sentence must stay exactly as swallowed as it is today: no
-/// `ChainRootTarget` anywhere, condition still absent on the extra-turn sub.
+/// sentence must never bind to `ChainRootTarget`. Its extra-turn condition
+/// reads the exiled source's last-known verse counters.
 #[test]
-fn lost_isle_calling_second_sentence_stays_swallowed() {
+fn lost_isle_calling_second_sentence_does_not_bind_chain_root_target() {
     let parsed = parse_oracle_text(
         "Whenever you scry, put a verse counter on this enchantment.\n\
          {4}{U}{U}, Exile this enchantment: Draw a card for each verse counter on this \
@@ -92646,6 +92665,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
             champions_trigger.unless_pay,
             Some(UnlessPayModifier {
                 cost: AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: QuantityExpr::Ref {
                         qty: QuantityRef::HandSize {
                             player: PlayerScope::ScopedPlayer,

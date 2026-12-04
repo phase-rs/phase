@@ -2,6 +2,11 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState } from "../../../adapter/types.ts";
+import type { GameEvent } from "../../../adapter/types.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import type {
   InteractionChoiceId,
   InteractionId,
@@ -3367,4 +3372,69 @@ describe("PermanentCard", () => {
     });
 
   });
+});
+
+describe("PermanentCard running P/T occurrence ownership", () => {
+  // Giant Growth: "Target creature gets +3/+3 until end of turn."
+  // Grizzly Bears is textless; only engine-supplied occurrence stamps are matched.
+  const bear = (id: number, incarnation = 0) => Object.assign(
+    gameObjectFactory.creature(2, 2).onBattlefield().named("Grizzly Bears").withId(id).build(), { incarnation },
+  );
+  const growth = (id: number, incarnation = 0): GameEvent => JSON.parse(JSON.stringify({
+    type: "PowerToughnessChanged", data: { object_id: id, incarnation, kind: "BoundaryPresentation",
+      power: 5, toughness: 5, power_delta: 3, toughness_delta: 3 },
+  })) as GameEvent;
+  let handles: { card: HTMLElement; animation: Animation }[];
+  let prior: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    handles = [];
+    usePreferencesStore.setState({ vfxQuality: "full", cardAnimationStyle: "classic", animationSpeedMultiplier: 1 });
+    prior = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: function(this: HTMLElement) {
+      const animation = { onfinish: null, oncancel: null, cancel: vi.fn() } as unknown as Animation;
+      handles.push({ card: this, animation }); return animation;
+    } });
+  });
+  afterEach(() => {
+    cleanup(); useAnimationStore.getState().clearQueue(); useGameStore.getState().reset(); vi.restoreAllMocks();
+    if (prior) Object.defineProperty(HTMLElement.prototype, "animate", prior);
+    else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+  });
+  it.each(["full", "minimal"].flatMap(quality => ["member", "tokens", "directStamp", "root", "unmount"].map(reason => [quality, reason] as const)))(
+    "retires a live %s/%s binding without another event, leaving the unrelated creature alive", async (quality, reason) => {
+      usePreferencesStore.setState({ vfxQuality: quality as "full" | "minimal" });
+      const grouped = reason === "member" || reason === "tokens";
+      act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
+      const surface = (covered = [80, 81], rootKey = "initial", visible = true) => <>{visible && <PermanentCard key={rootKey} objectId={80} coveredIds={grouped ? covered : undefined} />}
+        <PermanentCard objectId={82} /><AnimationOverlay containerRef={{ current: null }} /></>;
+      const view = render(surface());
+      act(() => useAnimationStore.getState().enqueueSteps(normalizeEvents([growth(grouped ? 81 : 80, grouped ? 2 : 0), growth(82)]), 1));
+      expect(handles).toHaveLength(4);
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+      // A same-occurrence update is not a new presentation and must retain both.
+      act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
+      expect(handles[0].animation.cancel).not.toHaveBeenCalled();
+      const root = document.querySelector<HTMLElement>('[data-permanent-card][data-object-id="80"]')!;
+      if (reason === "member") act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 3), bear(82)).build() }));
+      if (reason === "tokens") view.rerender(surface([80]));
+      if (reason === "directStamp") root.dataset.objectIncarnation = "1";
+      if (reason === "root") view.rerender(surface([80, 81], "replacement"));
+      if (reason === "unmount") view.rerender(surface([80, 81], "initial", false));
+      await act(async () => { await Promise.resolve(); });
+      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(1);
+      expect(handles[1].animation.cancel).toHaveBeenCalledTimes(1);
+      expect(handles[2].animation.cancel).not.toHaveBeenCalled();
+      expect(handles[3].animation.cancel).not.toHaveBeenCalled();
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+      expect(handles, "identity changes retire work, never restart it").toHaveLength(4);
+      view.rerender(surface([80, 81], "fresh"));
+      act(() => {
+        useAnimationStore.getState().clearQueue();
+        useAnimationStore.getState().enqueueSteps(normalizeEvents([
+          growth(grouped ? 81 : 80, reason === "member" ? 3 : grouped ? 2 : 0),
+        ]), 2);
+      });
+      expect(handles, "a fresh valid presentation on the new representative is eligible").toHaveLength(6);
+    },
+  );
 });

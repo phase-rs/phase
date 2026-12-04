@@ -36,13 +36,13 @@ use crate::game::speed::{effective_speed, has_max_speed};
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    quantity_expr_uses_recipient, AbilityCost, AbilityDefinition, AbilityKind,
-    ActivationRestriction, AttachmentKind, AttachmentReferent, AttackedYouScope, BasicLandType,
-    CardTypeSetSource, CastingPermission, ChosenSubtypeKind, CommanderOwnership,
-    ContinuousModification, CopiableValues, DefinitionOrigin, Designation, Duration, Effect,
-    FilterProp, ManaContribution, ManaProduction, PlayerFilter, PlayerScope, QuantityExpr,
-    QuantityRef, StaticCondition, StaticDefinition, TargetFilter, TriggerGrantProducerKey,
-    TriggerProducerOrigin, TypedFilter,
+    filter_grammar_any, player_filter_grammar_any, quantity_expr_uses_recipient, AbilityCost,
+    AbilityDefinition, AbilityKind, ActivationRestriction, AttachmentKind, AttachmentReferent,
+    AttackedYouScope, BasicLandType, CardTypeSetSource, CastingPermission, ChosenSubtypeKind,
+    CommanderOwnership, ContinuousModification, CopiableValues, DefinitionOrigin, Designation,
+    Duration, Effect, FilterGrammarNode, FilterProp, ManaContribution, ManaProduction,
+    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, StaticCondition, StaticDefinition,
+    TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -2978,7 +2978,8 @@ fn evaluate_condition_inner(
                     .map(|obj| obj.controller)
                     .unwrap_or(controller)
             });
-            state.active_player == source_controller
+            // CR 805.4: on a shared team turn, it is the turn of each member of the active team.
+            crate::game::players::is_turn_player(state, source_controller)
         }
         // CR 102.3 + CR 805.4a: team-aware opponent relation. A teammate
         // holding `active_player` does not make this an opponent's turn.
@@ -4729,20 +4730,58 @@ fn remove_controller_changed_from_combat(
 }
 
 /// CR 400.1 + CR 404 + CR 611.3a: Does a `TargetFilter` test membership of a
-/// specific `zone`? Recurses `Or`/`And`/`Not` compounds and preserves the
-/// multiple-zone semantics of `InAnyZone`.
-fn target_filter_reads_zone(filter: &TargetFilter, zone: Zone) -> bool {
-    match filter {
-        TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| match prop {
-            FilterProp::InZone { zone: z } => *z == zone,
-            FilterProp::InAnyZone { zones } => zones.contains(&zone),
-            _ => false,
-        }),
-        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(|f| target_filter_reads_zone(f, zone))
-        }
-        TargetFilter::Not { filter } => target_filter_reads_zone(filter, zone),
-        _ => false,
+/// specific `zone`, directly or through a quantity threshold?
+pub(super) fn target_filter_reads_zone(filter: &TargetFilter, zone: Zone) -> bool {
+    filter_grammar_any(filter, &|node| filter_node_reads_zone(node, zone))
+}
+
+fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
+    match node {
+        FilterGrammarNode::Filter(TargetFilter::StackSpell) => zone == Zone::Stack,
+        FilterGrammarNode::Prop(FilterProp::InZone { zone: z }) => *z == zone,
+        FilterGrammarNode::Prop(FilterProp::InAnyZone { zones }) => zones.contains(&zone),
+        FilterGrammarNode::Prop(
+            FilterProp::Counters { count: value, .. }
+            | FilterProp::Cmc { value, .. }
+            | FilterProp::PtComparison { value, .. },
+        ) => quantity_expr_reads_zone(value, zone),
+        FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
+        // No wildcard: a missed reader leaves a stale board, so a new variant
+        // must be classified here. The walker already routes nested filters.
+        FilterGrammarNode::Player(player) => match player {
+            PlayerFilter::ControlsCount { count, .. } => quantity_expr_reads_zone(count, zone),
+            PlayerFilter::PlayerAttribute { attr, value, .. } => {
+                quantity_ref_reads_zone(attr, zone) || quantity_expr_reads_zone(value, zone)
+            }
+            PlayerFilter::OpponentDealtDamage { .. }
+            | PlayerFilter::AllExcept { .. }
+            | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::TrackedSetPossessor { .. }
+            | PlayerFilter::Controller
+            | PlayerFilter::Opponent
+            | PlayerFilter::DefendingPlayer
+            | PlayerFilter::OpponentLostLife
+            | PlayerFilter::OpponentGainedLife
+            | PlayerFilter::HasLostTheGame
+            | PlayerFilter::OpponentAttacked { .. }
+            | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::All
+            | PlayerFilter::HighestSpeed
+            | PlayerFilter::ZoneChangedThisWay
+            | PlayerFilter::PerformedActionThisWay { .. }
+            | PlayerFilter::OwnersOfCardsExiledBySource
+            | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::OpponentOtherThanTriggering
+            | PlayerFilter::OpponentOfTriggeringPlayer
+            | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+            | PlayerFilter::VotedFor { .. }
+            | PlayerFilter::ParentObjectTargetController
+            | PlayerFilter::ChosenPlayer { .. }
+            | PlayerFilter::ParentObjectTargetOwner
+            | PlayerFilter::TargetPlayer
+            | PlayerFilter::DeclaredPlayers { .. }
+            | PlayerFilter::GrantingObjectCaster => false,
+        },
     }
 }
 
@@ -4876,62 +4915,7 @@ fn quantity_expr_reads_zone(expr: &QuantityExpr, zone: Zone) -> bool {
 /// move that isn't the one full-refresh path some other unrelated static
 /// happens to trigger.
 fn player_filter_reads_zone(filter: &PlayerFilter, zone: Zone) -> bool {
-    match filter {
-        // CR 120.9: the damage-history player set can restrict by a source
-        // `TargetFilter`; route it.
-        PlayerFilter::OpponentDealtDamage { source, .. } => source
-            .as_deref()
-            .is_some_and(|f| target_filter_reads_zone(f, zone)),
-        // CR 608.2c: self-composing exclusion anchor — recurse on the exclude.
-        PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_zone(exclude, zone),
-        // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => {
-            filters.iter().any(|f| player_filter_reads_zone(f, zone))
-        }
-        // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
-        // comparison `count` expression.
-        PlayerFilter::ControlsCount { filter, count, .. } => {
-            target_filter_reads_zone(filter, zone) || quantity_expr_reads_zone(count, zone)
-        }
-        // CR 404.1 (graveyard) / CR 402.1 (hand) / etc: per-candidate scalar
-        // attribute (`attr = GraveyardSize` reads `zone` when `zone ==
-        // Graveyard`) compared against a controller-relative `value`
-        // expression (Master's Councillors / Wolfcaller's Howl class). Route
-        // both.
-        PlayerFilter::PlayerAttribute { attr, value, .. } => {
-            quantity_ref_reads_zone(attr, zone) || quantity_expr_reads_zone(value, zone)
-        }
-        // CR 608.2c + CR 109.4: the tracked-set possession predicate applies its
-        // object `filter` to each member; route it like `ControlsCount`.
-        PlayerFilter::TrackedSetPossessor { filter, .. } => target_filter_reads_zone(filter, zone),
-        // Payload-free player sets, action/vote ledgers, and combat/attack
-        // relations — none read zone membership. Enumerated explicitly (no
-        // wildcard), mirroring `player_filter_reads_life`.
-        PlayerFilter::Controller
-        | PlayerFilter::Opponent
-        | PlayerFilter::DefendingPlayer
-        | PlayerFilter::OpponentLostLife
-        | PlayerFilter::OpponentGainedLife
-        | PlayerFilter::HasLostTheGame
-        | PlayerFilter::OpponentAttacked { .. }
-        | PlayerFilter::OpponentAttackingEnchantedPlayer
-        | PlayerFilter::All
-        | PlayerFilter::HighestSpeed
-        | PlayerFilter::ZoneChangedThisWay
-        | PlayerFilter::PerformedActionThisWay { .. }
-        | PlayerFilter::OwnersOfCardsExiledBySource
-        | PlayerFilter::TriggeringPlayer
-        | PlayerFilter::OpponentOtherThanTriggering
-        | PlayerFilter::OpponentOfTriggeringPlayer
-        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
-        | PlayerFilter::VotedFor { .. }
-        | PlayerFilter::ParentObjectTargetController
-        | PlayerFilter::ChosenPlayer { .. }
-        | PlayerFilter::ParentObjectTargetOwner
-        | PlayerFilter::TargetPlayer
-        | PlayerFilter::DeclaredPlayers { .. }
-        | PlayerFilter::GrantingObjectCaster => false,
-    }
+    player_filter_grammar_any(filter, &|node| filter_node_reads_zone(node, zone))
 }
 
 /// CR 404 + CR 611.3a: Leaf classification for `quantity_expr_reads_zone` — does
@@ -4965,7 +4949,8 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         // (an `ObjectCount` filter can carry `FilterProp::InZone { zone }`).
         QuantityRef::ObjectCount { filter }
         | QuantityRef::ObjectCountDistinct { filter, .. }
-        | QuantityRef::ObjectCountBySharedQuality { filter, .. } => {
+        | QuantityRef::ObjectCountBySharedQuality { filter, .. }
+        | QuantityRef::CountersOnObjects { filter, .. } => {
             target_filter_reads_zone(filter, zone)
         }
         // CR 613.4a: A distinct-characteristic count reads `zone` only when its
@@ -4992,12 +4977,13 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         QuantityRef::PropertyAggregate(aggregate) => {
             characteristic_source_reads_zone(aggregate.source(), zone)
         }
+        // CR 601.2a + CR 611.3a: Hand size excludes spells already announced.
+        QuantityRef::HandSize { .. } => zone == Zone::Hand,
         // Everything else reads player-level state, single-object state, battle-
         // field-only population, history records, choices, or tracked sets — none
         // depend on `zone` membership. Enumerated explicitly (no wildcard) so a
         // future zone-reading variant is forced through this classification.
-        QuantityRef::HandSize { .. }
-        | QuantityRef::LifeTotal { .. }
+        QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::StartingLifeTotal { .. }
         | QuantityRef::StartingDeckSize { .. }
@@ -5005,7 +4991,6 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::TriggeringScryLookCount
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::UnspentMana { .. }
-        | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::ControlledByEachPlayer { .. }
         | QuantityRef::Devotion { .. }
         | QuantityRef::BasicLandTypeCount { .. }
@@ -5270,20 +5255,8 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 // / `quantity_expr_reads_zone` / `target_filter_reads_zone` leaves), and
 // mutually recursive exactly as the AST types themselves are (the
 // QuantityRef → TargetFilter → FilterProp → PlayerFilter → QuantityExpr
-// reference cycle). Two deliberate DIVERGENCES from that template:
-//
-//   1. NO wildcards. `target_filter_reads_zone` closes with `_ => false`; this
-//      family is EXHAUSTIVE over every walked enum (`QuantityExpr`,
-//      `QuantityRef`, `PlayerFilter`, `FilterProp`, `TargetFilter`,
-//      `StaticCondition`). Because this guard SUPPRESSES re-evaluation, a
-//      missed reader is a stale-board correctness bug — so a future variant
-//      must break the build, not fall silently into a `false` wildcard.
-//   2. Universal payload-routing. Any variant carrying a nested `TargetFilter`,
-//      `PlayerFilter`, `QuantityRef`, or `QuantityExpr` routes that payload
-//      through the corresponding walk (the six TargetFilter-bearing
-//      `FilterProp`s, `CardTypeSetSource::Objects`, `PlayerFilter` recursion,
-//      etc.) — all of which the zone template drops into its wildcard. Only
-//      payload-free leaves are classified `false` directly.
+// reference cycle). This family classifies every walked enum variant
+// explicitly and routes nested payloads through the corresponding walk.
 //
 // Correctness doctrine (`StaticSourceIndex`): over-include, never
 // under-include; output byte-identical.
@@ -5553,10 +5526,8 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
 }
 
 /// CR 119: Does a single `FilterProp` read the life family? EXHAUSTIVE over
-/// `FilterProp`, with NO wildcard — the divergence from `target_filter_reads_zone`
-/// that closes the six TargetFilter-bearing props the zone template drops into
-/// its `_ => false`. Every prop carrying a nested filter / player / quantity
-/// routes it; the `AnyOf` / `Not` combinators recurse.
+/// `FilterProp`. Every prop carrying a nested filter, player, or quantity
+/// routes it, and the `AnyOf` and `Not` combinators recurse.
 fn filter_prop_reads_life(prop: &FilterProp) -> bool {
     match prop {
         // CR 109.4 + CR 611.2c: the object's CONTROLLER is tested by a
@@ -10367,6 +10338,24 @@ pub(crate) fn bound_state_duration_holds(
     evaluate_condition_with_recipient(state, condition, controller, source_id, subject.object_id)
 }
 
+// CR 611.2b: once a state-bound duration ends it cannot restart.
+fn state_duration_lapsed(state: &GameState, tce: &TransientContinuousEffect) -> bool {
+    matches!(tce.duration, Duration::ForAsLongAs { .. })
+        && (tce
+            .affected_recipient
+            .is_some_and(|recipient| !recipient.is_current(state))
+            || !transient_duration_holds(state, tce))
+}
+
+/// Whether cached characteristics need the existing layer/duration settlement.
+pub(super) fn needs_read_settlement(state: &GameState) -> bool {
+    state.layers_dirty.is_dirty()
+        || state.transient_continuous_effects.iter().any(|tce| {
+            state_duration_lapsed(state, tce)
+                || !host_bound_duration_holds(state, &tce.duration, tce.source_id, tce.controller)
+        })
+}
+
 /// CR 611.2b: remove each ended state-duration record exactly once. Event
 /// deadlines are deliberately excluded: a stale UntilEvent subject is not an
 /// event, and its departure must not shorten the promised deadline.
@@ -10377,13 +10366,7 @@ fn prune_lapsed_state_durations(
     let ended: Vec<_> = state
         .transient_continuous_effects
         .iter()
-        .filter(|tce| {
-            matches!(tce.duration, Duration::ForAsLongAs { .. })
-                && (tce
-                    .affected_recipient
-                    .is_some_and(|recipient| !recipient.is_current(state))
-                    || !transient_duration_holds(state, tce))
-        })
+        .filter(|tce| state_duration_lapsed(state, tce))
         .cloned()
         .collect();
     retire_ended_effects(state, ended, retirement_owner)

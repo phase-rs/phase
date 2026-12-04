@@ -323,24 +323,57 @@ pub struct PriorZoneChoicePartition {
 /// (a speculative probe, a branch alternative). Both reset this field; a plain
 /// `.clone()` continues the same body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TriggerZoneChangeProvenance(Option<(Zone, Zone)>);
+pub struct TriggerZoneChangeProvenance {
+    head_phrase_pair: Option<(Zone, Zone)>,
+    parsed_pair: Option<(Zone, Zone)>,
+}
 
 impl TriggerZoneChangeProvenance {
     /// No enclosing zone-change authority.
     pub(crate) fn none() -> Self {
-        Self(None)
+        Self::default()
     }
 
-    /// The enclosing trigger head PROVED this origin → destination pair.
+    /// The enclosing trigger head's phrase proves this origin → destination pair.
     pub(crate) fn established(origin: Zone, destination: Zone) -> Self {
-        Self(Some((origin, destination)))
+        Self {
+            head_phrase_pair: Some((origin, destination)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_parsed_pair(mut self, pair: Option<(Zone, Zone)>) -> Self {
+        self.parsed_pair = pair;
+        self
+    }
+
+    /// Pair shared by every event limb in the parsed head.
+    pub(crate) fn parsed_pair(&self) -> Option<(Zone, Zone)> {
+        self.parsed_pair
     }
 
     /// The proven `(origin, destination)` pair, or `None` when this parse has no
     /// enclosing zone-change authority.
     pub(crate) fn as_pair(&self) -> Option<(Zone, Zone)> {
-        self.0
+        self.head_phrase_pair
     }
+}
+
+/// The demonstrative nouns supported by the departure counter-count grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartureSubjectNoun {
+    Creature,
+    Permanent,
+}
+
+/// CR 115.1d + CR 608.2c: whether an earlier instruction in the current
+/// trigger body declared an object target, which competes with the departure
+/// noun as the antecedent of "that creature".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PriorTriggerBodyTargets {
+    #[default]
+    NoObjectTarget,
+    ObjectTargetDeclared,
 }
 
 /// Parser-only provenance: which objects the enclosing trigger's CONDITION
@@ -528,6 +561,13 @@ pub enum BodyScope {
     #[default]
     WholeAbility,
     ModalMode,
+}
+
+/// CR 608.2c + CR 608.2k: Provenance for the next chain of a printed
+/// activated ability. Its cost can introduce the source as an antecedent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintedActivationBody {
+    pub self_exile_origin: Option<Zone>,
 }
 
 /// CR 608.2c: whether the effect chain about to be parsed is proven to resolve
@@ -1037,6 +1077,9 @@ pub struct ParseContext {
     /// (`TargetFilter::CostPaidObject`) when the ability has a non-self exile
     /// cost, an effect-exiled tracked-set reference (`TrackedSet`) otherwise.
     pub current_ability_exile_cost_zone: Option<Zone>,
+    /// CR 608.2c: Consumed by the next activated body chain so its nested
+    /// chains cannot inherit the printed activation's antecedent proofs.
+    pub pending_printed_activation_body: Option<PrintedActivationBody>,
     /// CR 608.2k: One entry per payment component of the enclosing activated
     /// ability's cost, each that component's categories
     /// (`AbilityCost::component_categories`). Set by
@@ -1365,6 +1408,9 @@ pub struct ParseContext {
     /// [`Self::clone_for_independent_body`] or [`Self::clone_throwaway`]. See
     /// [`TriggerZoneChangeProvenance`].
     pub trigger_zone_change: TriggerZoneChangeProvenance,
+    /// Comparand for a bare relative mana-value suffix in the return target
+    /// currently being parsed. Only the return grammar establishes it.
+    pub return_mana_value_comparand: Option<ObjectScope>,
     /// CR 603.1 + CR 608.2k: which objects the enclosing trigger's condition
     /// names. Set once, when the trigger body's effect context is built
     /// (`parse_trigger_line_with_index_ir`); `Unestablished` via
@@ -1373,6 +1419,11 @@ pub struct ParseContext {
     /// reads "it" as the ability's own object only under `SourceOnly`. See
     /// [`TriggerConditionObjects`].
     pub trigger_condition_objects: TriggerConditionObjects,
+
+    /// The singular noun named by a proven battlefield-departure trigger.
+    pub departure_subject_noun: Option<DepartureSubjectNoun>,
+    /// Whether earlier instructions in this trigger body declared an object target.
+    pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
     /// characteristic binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
@@ -1463,17 +1514,22 @@ impl ParseContext {
         self.diagnostics.push(d);
     }
 
-    /// CR 608.2c: a context carrying only the caller's player
-    /// antecedents — the fields `player_antecedents` reads for "that player" /
-    /// "they" — for a sub-parse that must bind an anaphoric controller phrase the
-    /// way its caller would, without re-reading object anaphors (`subject`,
-    /// `object_pronoun_ref`, …) or inheriting any other caller state.
+    pub(crate) fn departure_subject_noun(&self) -> Option<DepartureSubjectNoun> {
+        self.departure_subject_noun.filter(|_| {
+            self.prior_trigger_body_object_target == PriorTriggerBodyTargets::NoObjectTarget
+        })
+    }
+
+    /// CR 608.2c: carry the caller's player antecedents and the proven singular
+    /// departure noun for the counter-threshold grammar. Do not carry the
+    /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             relative_player_scope: self.relative_player_scope.clone(),
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
+            departure_subject_noun: self.departure_subject_noun(),
             ..Self::default()
         }
     }
@@ -1533,6 +1589,8 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            departure_subject_noun: None,
+            return_mana_value_comparand: None,
             ..self.clone()
         }
     }
@@ -1551,6 +1609,7 @@ impl ParseContext {
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
+        self.departure_subject_noun = None;
     }
 
     /// CR 608.2c + CR 608.2k: the binding a bare "that spell" anaphor takes here.

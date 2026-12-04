@@ -360,7 +360,23 @@ pub(crate) fn altar_board_with(
     db: &CardDatabase,
     customize: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new();
+    altar_board_in_with(GameScenario::new(), payoff, db, customize)
+}
+
+pub(crate) fn altar_board_in(
+    scenario: GameScenario,
+    payoff: Option<&str>,
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId, ObjectId) {
+    altar_board_in_with(scenario, payoff, db, |_| {})
+}
+
+fn altar_board_in_with(
+    mut scenario: GameScenario,
+    payoff: Option<&str>,
+    db: &CardDatabase,
+    customize: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
     let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);

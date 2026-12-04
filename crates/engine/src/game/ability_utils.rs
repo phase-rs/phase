@@ -240,6 +240,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.declares_chosen_group = def.declares_chosen_group;
     resolved.reads_chosen_group = def.reads_chosen_group;
     resolved.target_reads = def.target_reads;
+    resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
     resolved.context.face_down_in_exile = def.face_down_in_exile;
@@ -3866,7 +3867,7 @@ fn chain_needs_announced_group_ends(ability: &ResolvedAbility) -> bool {
     chain_has_coin_branches(ability) && chain_has_multi_target_node(ability)
 }
 
-fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
     ability.multi_target.is_some()
         || ability
             .child_links()
@@ -10213,6 +10214,16 @@ fn target_slot_specs(state: &GameState, ability: &ResolvedAbility) -> Vec<Target
     specs
 }
 
+pub(super) fn target_slots_read_zone_transition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    origin: Zone,
+) -> bool {
+    target_slot_specs(state, ability)
+        .iter()
+        .any(|spec| targeting::target_filter_reads_cast_transition(&spec.filter, origin))
+}
+
 /// CR 608.2c + CR 115.1a: the first player announced for each declared group in the
 /// selected prefix. `prior_specs` lines up one-for-one with `selected_slots`.
 fn announced_group_players(
@@ -13496,7 +13507,7 @@ fn chain_has_target_sink(ability: &ResolvedAbility) -> bool {
 /// The inheritance prerequisite must not invoke its own routing classifier.
 /// Preserve the pre-inheritance sink query: a rider's magnitude slot is a
 /// potential sink even when declaration routing will inherit it.
-fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
     if node_has_target_sink(ability) {
         return true;
     }

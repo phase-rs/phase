@@ -628,7 +628,7 @@ fn replay_prefix(
             state,
             step.actor,
             step.action.clone(),
-            super::engine::PublicFinalizeMode::DeferredDisplay,
+            super::engine::PublicFinalizeMode::RulesOnly,
         )?;
         events.extend(result.events);
     }

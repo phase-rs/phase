@@ -794,6 +794,7 @@ pub(crate) fn apply_actionless_priority_pass_for_prospective(
 pub enum PublicFinalizeMode {
     Immediate,
     DeferredDisplay,
+    RulesOnly,
 }
 
 /// CR 605.3a + CR 117.1d: the payment window a mana ability activated at it
@@ -979,7 +980,7 @@ pub fn resolve_all_ready_prefix_with_rejection(
 /// Explicit-actor simulation apply: [`apply`] for throwaway forward-projection
 /// clones the caller never renders (the AI velocity-policy `project_to`
 /// look-ahead). Identical rules resolution to [`apply`], but in
-/// `DeferredDisplay` mode it skips `finalize_display_state` — the board-global
+/// `RulesOnly` mode it skips `finalize_display_state` — the board-global
 /// mana-availability sweep whose frontend-only output no rules or
 /// AI-evaluation path consults. See [`apply_as_current_for_simulation`] for the
 /// actor-derived counterpart used by the search's `apply_candidate`; both keep
@@ -990,7 +991,7 @@ pub fn apply_for_simulation(
     actor: PlayerId,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
-    apply_action_boundary(state, actor, action, PublicFinalizeMode::DeferredDisplay)
+    apply_action_boundary(state, actor, action, PublicFinalizeMode::RulesOnly)
 }
 
 /// Interaction-contract action boundary. `authenticated_actor` is the trusted
@@ -1216,8 +1217,8 @@ pub fn apply_verified_ai_priority_pass_with_rejection(
 /// Simulation counterpart of [`apply_interaction`]: `authenticated_actor` is
 /// the trusted submitting connection and `semantic_owner` is the player whose
 /// decision slot the action names, which differ when another player controls
-/// that player's decisions. Runs in `DeferredDisplay` mode, so it skips the
-/// board-global mana-availability sweep for throwaway states no client
+/// that player's decisions. Runs in `RulesOnly` mode, so it skips display
+/// finalization and cosmetic publication for throwaway states no client
 /// renders. Simulation callers with no such split want
 /// [`apply_for_simulation`], the collapsed form that forwards one actor into
 /// both slots.
@@ -1232,7 +1233,7 @@ pub fn apply_interaction_for_simulation(
         authenticated_actor,
         semantic_owner,
         action,
-        PublicFinalizeMode::DeferredDisplay,
+        PublicFinalizeMode::RulesOnly,
     )
 }
 
@@ -1256,12 +1257,8 @@ pub(crate) fn apply_interaction_for_prospective_simulation(
         None,
         true,
     )?;
-    let (action, lifecycle_facts) = finish_action_boundary_with_lifecycle(
-        state,
-        raw,
-        PublicFinalizeMode::DeferredDisplay,
-        true,
-    )?;
+    let (action, lifecycle_facts) =
+        finish_action_boundary_with_lifecycle(state, raw, PublicFinalizeMode::RulesOnly, true)?;
     Ok(ProspectiveSimulationOutcome {
         action,
         lifecycle_facts,
@@ -3053,7 +3050,7 @@ fn reject_or_publish_departure(
     if matches!(mode, PublicFinalizeMode::Immediate) {
         finalize_display_state(state);
     }
-    result.log_entries = super::log::resolve_log_entries(&result.events, &snapshot, state);
+    publish_applied_boundary(&snapshot, state, &mut result, mode);
     let InteractionHandoff {
         previous_waiting,
         previous_slots,
@@ -3093,7 +3090,7 @@ fn finish_action_boundary(
 /// the deferred-trigger queue under the batch the current wait parks; the open
 /// prompt is not touched, and the abilities reach the stack when a player
 /// would next receive priority.
-fn finalize_action_rules_state(state: &mut GameState, events: &mut Vec<GameEvent>) {
+pub(super) fn finalize_action_rules_state(state: &mut GameState, events: &mut Vec<GameEvent>) {
     finalize_rules_state(state);
     let start = events.len();
     if super::layers::publish_layer_control_changes(state, events) > 0 {
@@ -3115,6 +3112,74 @@ fn finalize_action_rules_state(state: &mut GameState, events: &mut Vec<GameEvent
         state.layer_control_changes.is_empty() && state.announced_control_changes.is_empty(),
         "layer-derived and announced control changes must be settled at the action boundary"
     );
+}
+
+/// Derive logs before appending lossy endpoint presentation. Never re-enter rules observers.
+pub(super) fn publish_applied_boundary(
+    before: &GameState,
+    after: &GameState,
+    result: &mut ActionResult,
+    mode: PublicFinalizeMode,
+) {
+    result.log_entries = super::log::resolve_log_entries(&result.events, before, after);
+    if mode != PublicFinalizeMode::RulesOnly {
+        emit_power_toughness_presentation(before, after, &mut result.events);
+    }
+}
+
+pub(super) fn emit_power_toughness_presentation(
+    before: &GameState,
+    after: &GameState,
+    events: &mut Vec<GameEvent>,
+) {
+    let mut settled;
+    let before = if super::layers::needs_read_settlement(before) {
+        settled = before.clone();
+        super::layers::flush_layers(&mut settled);
+        &settled
+    } else {
+        before
+    };
+    if before.objects.ptr_eq(&after.objects) {
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    super::perf_counters::record_pt_publication_scan();
+    for id in &after.battlefield {
+        let (Some(old), Some(new)) = (before.objects.get(id), after.objects.get(id)) else {
+            continue;
+        };
+        // CR 400.7 + CR 702.26b: compare only the same phased-in permanent occurrence.
+        // CR 208.3: a noncreature supplies no P/T endpoint.
+        if old.incarnation != new.incarnation
+            || !old.is_phased_in_permanent()
+            || !new.is_phased_in_permanent()
+            || !old
+                .card_types
+                .core_types
+                .contains(&crate::types::card_type::CoreType::Creature)
+            || !new
+                .card_types
+                .core_types
+                .contains(&crate::types::card_type::CoreType::Creature)
+        {
+            continue;
+        }
+        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) =
+            (old.power, old.toughness, new.power, new.toughness)
+        else {
+            continue;
+        };
+        if (old_p, old_t) != (new_p, new_t) {
+            events.push(GameEvent::power_toughness_change(
+                *id,
+                new.incarnation,
+                crate::types::events::PowerToughnessChangeKind::BoundaryPresentation,
+                (old_p, old_t),
+                (new_p, new_t),
+            ));
+        }
+    }
 }
 
 fn finish_action_boundary_with_lifecycle(
@@ -3275,11 +3340,11 @@ fn finish_action_boundary_with_lifecycle(
     if matches!(mode, PublicFinalizeMode::Immediate) {
         finalize_display_state(state);
     }
-    result.log_entries = if reversed {
-        Vec::new()
+    if reversed {
+        result.log_entries.clear();
     } else {
-        super::log::resolve_log_entries(&result.events, &boundary_snapshot, state)
-    };
+        publish_applied_boundary(&boundary_snapshot, state, &mut result, mode);
+    }
     if preserve_interaction && !auto_pass_advanced {
         interaction::preserve_interaction_slots(state, previous_interaction_slots.clone());
     } else if interaction::rebind_interaction_slots_after_action(
@@ -3774,7 +3839,7 @@ fn mandatory_outcome(
                     state.mark_unbounded_loop(
                         winner,
                         &delta.unbounded_axes_for(winner),
-                        &delta.rising_unbounded_axes_for(winner),
+                        &delta.rising_unbounded_axes_for(winner, state),
                     );
                     super::elimination::end_game(state, Some(winner), &mut result.events);
                     return true;
@@ -3942,7 +4007,7 @@ fn build_cert(
     };
     crate::analysis::loop_check::LoopCertificate {
         unbounded: delta.unbounded_axes_for(winner),
-        rising: delta.rising_unbounded_axes_for(winner),
+        rising: delta.rising_unbounded_axes_for(winner, state),
         win_kind: Some(crate::analysis::loop_check::classify_win_kind(
             winner,
             &win_kind_delta,
@@ -5172,7 +5237,7 @@ fn entry_announces(
     let may = crate::game::effects::upfront_optional_gate(
         state,
         ability,
-        crate::game::effects::OptionalFeasibility::Probe,
+        crate::game::effects::OptionalFeasibility::ProbeEntry(entry),
     )
     .filter(|gate| gate.prompt_player == Some(proposer))
     .filter(|gate| {
@@ -9254,7 +9319,7 @@ pub(crate) fn apply_recorded_action(
         authenticated_actor,
         semantic_owner,
         action,
-        PublicFinalizeMode::Immediate,
+        PublicFinalizeMode::RulesOnly,
     )
 }
 
@@ -9277,7 +9342,7 @@ pub(crate) fn apply_admitted_recorded_action(
         None,
         false,
     )?;
-    finish_action_boundary(state, raw, PublicFinalizeMode::Immediate)
+    finish_action_boundary(state, raw, PublicFinalizeMode::RulesOnly)
 }
 
 /// Simulation-apply variant of [`apply_as_current`] for throwaway clones that
@@ -9285,11 +9350,11 @@ pub(crate) fn apply_admitted_recorded_action(
 /// `SimulationFilter` legality oracle reads only `.is_ok()`) or it keeps the
 /// state solely to read *game-logic* fields for evaluation (the AI search
 /// rollout/expansion). `finalize_rules_state` still runs, so the result is
-/// rules-correct; only `finalize_display_state` — the board-global
+/// rules-correct; cosmetic publication and `finalize_display_state` — the board-global
 /// `derive_display_state` sweep computing frontend-only hints (mana
 /// availability `has_mana_ability`/`available_mana_pips`, devotion,
 /// summoning-sickness display) that no rules, enumeration, or AI-evaluation
-/// path consults — is skipped. On a large board this removes an
+/// path consults — are skipped. On a large board this removes an
 /// O(battlefield) mana sweep from every legality probe AND every AI search
 /// node expansion; that per-node sweep, compounded across the un-timed
 /// `resolveAll` batch loop, was the AI-vs-AI "won't advance" wedge (#4798).
@@ -9297,7 +9362,7 @@ pub fn apply_as_current_for_simulation(
     state: &mut GameState,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
-    apply_as_current_with_mode(state, action, PublicFinalizeMode::DeferredDisplay)
+    apply_as_current_with_mode(state, action, PublicFinalizeMode::RulesOnly)
 }
 
 fn apply_as_current_with_mode(
@@ -10836,8 +10901,12 @@ pub(crate) fn resume_stack_resolution_session_runner(
         finalize_action_rules_state(state, &mut result.events);
         result.waiting_for = state.waiting_for.clone();
         finalize_display_state(state);
-        result.log_entries =
-            super::log::resolve_log_entries(&result.events, &boundary_snapshot, state);
+        publish_applied_boundary(
+            &boundary_snapshot,
+            state,
+            &mut result,
+            PublicFinalizeMode::Immediate,
+        );
         interaction::ensure_interaction_authority(state);
         #[cfg(debug_assertions)]
         debug_assert_runtime_resolution_invariants(state);
@@ -11368,13 +11437,20 @@ fn run_auto_pass_loop(
     state: &mut GameState,
     result: &mut ActionResult,
 ) -> Result<bool, EngineError> {
+    run_auto_pass_loop_with_event_limit(state, result, 50_000)
+}
+
+fn run_auto_pass_loop_with_event_limit(
+    state: &mut GameState,
+    result: &mut ActionResult,
+    event_limit: usize,
+) -> Result<bool, EngineError> {
     // Per-dispatch resource ceilings for a runaway mandatory cascade.
     // Sized above the largest legitimate single-dispatch burst (a Scute Swarm
     // landfall copies every Scute in one resolution — tested boards reach ~2,936
     // permanents) yet far below the WASM linear-memory exhaustion threshold
     // (hundreds of thousands of objects). The iteration cap below is the
     // sustained-growth backstop; these deltas catch heavy-per-iteration loops.
-    const MAX_EVENT_GROWTH: usize = 50_000;
     const MAX_OBJECT_GROWTH: usize = 16_000;
     let events_baseline = result.events.len();
     let objects_baseline = state.objects.len();
@@ -11494,7 +11570,7 @@ fn run_auto_pass_loop(
                         // A mandatory cascade growing the board or
                         // event stream past the resource ceiling cannot settle —
                         // halt gracefully rather than exhaust WASM memory.
-                        if result.events.len().saturating_sub(events_baseline) > MAX_EVENT_GROWTH
+                        if result.events.len().saturating_sub(events_baseline) > event_limit
                             || state.objects.len().saturating_sub(objects_baseline)
                                 > MAX_OBJECT_GROWTH
                         {
@@ -11676,6 +11752,14 @@ pub(crate) fn resume_auto_pass_after_resolve_all(
     state: &mut GameState,
     batch: &mut super::engine_resolve_batch::ResolveAllFastForwardResult,
 ) -> Result<(), EngineError> {
+    resume_auto_pass_remainder(state, batch, 50_000)
+}
+
+fn resume_auto_pass_remainder(
+    state: &mut GameState,
+    batch: &mut super::engine_resolve_batch::ResolveAllFastForwardResult,
+    event_limit: usize,
+) -> Result<(), EngineError> {
     let before = state.clone();
     let batch_before = batch.clone();
     // This seam bypasses `finish_action_boundary`, so it owns its own life
@@ -11697,19 +11781,27 @@ pub(crate) fn resume_auto_pass_after_resolve_all(
             )?;
             // CR 732.2a: a drive that did not advance re-runs only the terminal half.
             let reconcile: fn(&mut GameState, &mut ActionResult) =
-                if run_auto_pass_loop(state, &mut result)? {
+                if run_auto_pass_loop_with_event_limit(state, &mut result, event_limit)? {
                     reconcile_terminal_result
                 } else {
                     reconcile_terminal_sba
                 };
             reconcile_terminal_result_completing_resolution(state, &mut result, reconcile)?;
 
-            let log_entries = super::log::resolve_log_entries(&result.events, &before, state);
+            mark_public_state_from_events(state, &result.events);
+            finalize_action_rules_state(state, &mut result.events);
+            result.waiting_for = state.waiting_for.clone();
+            publish_applied_boundary(
+                &before,
+                state,
+                &mut result,
+                PublicFinalizeMode::DeferredDisplay,
+            );
             batch.items_resolved = batch.items_resolved.saturating_add(
                 super::engine_resolve_batch::stack_resolved_count(&result.events),
             );
             batch.events.extend(result.events);
-            batch.log_entries.extend(log_entries);
+            batch.log_entries.extend(result.log_entries);
             batch.waiting_for = state.waiting_for.clone();
             Ok(())
         })();
@@ -13507,53 +13599,19 @@ pub(super) fn auto_advance_settling_deferral(
     }
 }
 
-/// CR 117.3c + CR 117.5: the ordinary priority-window actor whose priority this
-/// pass must hand back when that actor is not the active player.
-///
-/// Returns `Some(actor)` only when all four hold:
-/// (a) the action settled into `actor`'s own `Priority` window — the pass handed
-///     priority back to the player who took the action;
-/// (b) the action itself was taken as the holder of that priority window, so a
-///     cast made during a resolution (cascade, discover, a free-cast window), a
-///     miracle/madness offer, or any other prompted step is excluded;
-/// (c) `actor` is not the active seat, so the active-player baseline is
-///     untouched (`living_priority_seat` already handles a departed active
-///     player, CR 800.4j);
-/// (d) the action is one of the ordinary priority actions with a direct
-///     `(WaitingFor::Priority, ..)` arm, each of which may grow the stack.
-///
-/// A cast or activation whose last step ran under
-/// `TargetSelection`/`ManaPayment`/`ChooseXValue` does not satisfy (b), so it
-/// supplies no actor here; the announcement settlement wrapper
-/// (`engine_priority::run_post_action_pipeline_after_announcement`) owns that
-/// seat instead. This gate still serves every action that appends no
-/// `Spell`/`ActivatedAbility`/`KeywordAction` entry — a mana-ability activation
-/// is the concrete witness (`ActivateAbility` with a mana ability pushes
-/// nothing), alongside `Transform`, `TurnFaceUp`, `UnlockRoomDoor`,
-/// `CompanionToHand`, `EndContinuousEffect`, and `RollPlanarDie`.
+/// CR 117.3c + CR 117.4 + CR 805.5a: a completed ordinary action by
+/// the member acting in the priority window starts a fresh pass sequence.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_play_window: PreActionPlayWindow,
     actor: PlayerId,
     produced: &WaitingFor,
-    state: &GameState,
 ) -> Option<PlayerId> {
-    // (a) CR 117.3c + CR 117.5: the pass handed priority back to the actor.
-    if !matches!(produced, WaitingFor::Priority { player } if *player == actor) {
+    if !pre_action_play_window.holds_priority()
+        || !matches!(produced, WaitingFor::Priority { player } if *player == actor)
+    {
         return None;
     }
-    // (b) CR 117.3c: the action answered that same player's priority window.
-    if pre_action_play_window.priority_holder != Some(actor) {
-        return None;
-    }
-    // (c) CR 117.3c + CR 800.4j: only a non-active actor changes the baseline.
-    if actor == living_priority_seat(state) {
-        return None;
-    }
-    // (d) just the ordinary priority actions, all of which have a direct
-    // `(WaitingFor::Priority, ..)` arm and may grow the stack. Miracle and
-    // madness casts reach the reducer only from their offers (CR 608.2g), so
-    // they are enumerated nowhere here.
     matches!(
         action,
         GameAction::CastSpell { .. }
@@ -13653,6 +13711,9 @@ fn apply_non_priority_pass_action(
     // whether that announcement was granted by a resolving effect (CR 608.2g).
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
+    let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
+    let turn_up_payment =
+        matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
 
@@ -17107,6 +17168,10 @@ fn apply_non_priority_pass_action(
                 casting_costs::abandon_stale_resolution_sacrifice_cursor(state, &mut events)
             {
                 waiting_for
+            } else if let Some(waiting_for) =
+                engine_replacement::refresh_legacy_damage_replacement_order(state, &mut events)?
+            {
+                waiting_for
             } else {
                 let index = replacement::remember_replacement_choice(state, choice);
                 engine_replacement::handle_replacement_choice(state, index, &mut events)?
@@ -18941,7 +19006,8 @@ fn apply_non_priority_pass_action(
         // CR 117.3c + CR 117.5 + CR 704.3: this action answers a pause the
         // settlement opened and the finisher has not already handed the seat
         // back inside its own handler.
-        let settlement_recipient = (pre_action_play_window.continues_settlement
+        let settlement_recipient = (recipient_on_entry.is_some()
+            && pre_action_play_window.continues_settlement
             && !state.trigger_construction_finisher_ran_this_action)
             .then_some(state.pending_trigger_construction_priority_recipient)
             .flatten();
@@ -18987,18 +19053,24 @@ fn apply_non_priority_pass_action(
                 owed,
             )?
         } else {
-            // CR 117.3c + CR 117.5: an ordinary priority action taken by a
-            // non-active player who is not the active seat hands that player
-            // the priority this pass settles back into. The predicate excludes
-            // every step that merely answers a prompt (and the resumed-
-            // resolution branch above).
-            let ordinary_action_actor = ordinary_priority_actor(
-                &action_for_divergence,
-                pre_action_play_window,
-                actor,
-                &waiting_for,
-                state,
-            );
+            // CR 116.3 + CR 117.5: a just-paid action starts ordinary settlement,
+            // even when a replacement choice supplied its last payment step.
+            let ordinary_action_actor = if turn_up_payment
+                && recipient_on_entry.is_none()
+                && !state.trigger_construction_finisher_ran_this_action
+            {
+                state.pending_trigger_construction_priority_recipient.take()
+            } else {
+                None
+            }
+            .or_else(|| {
+                ordinary_priority_actor(
+                    &action_for_divergence,
+                    pre_action_play_window,
+                    team_priority_acting,
+                    &waiting_for,
+                )
+            });
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
@@ -24583,6 +24655,188 @@ mod stage2_injector_tests {
         );
     }
 
+    #[test]
+    fn optional_life_loss_pin_omits_both_surviving_ascension_entries_after_restore() {
+        use crate::database::card_db::CardDatabase;
+        use crate::game::printed_cards::{
+            rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+        };
+        use crate::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+        let db = std::sync::Arc::new(
+            CardDatabase::from_mtgjson(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/optional_loss_cards.json"),
+            )
+            .unwrap(),
+        );
+        let mut frames: std::collections::HashMap<String, PersistedGameState> =
+            serde_json::from_reader(flate2::read::GzDecoder::new(
+                &include_bytes!("../../tests/fixtures/optional_loss_legacy_prompt.json.gz")[..],
+            ))
+            .unwrap();
+        let saved = frames.remove("priority").unwrap();
+        let state = saved
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    &db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                crate::game::install_card_db(state, db);
+                crate::game::combat::refresh_combat_declaration_waiting_for(state);
+                Ok(())
+            })
+            .unwrap();
+        assert!(state.players[1].is_eliminated);
+        assert!(state.current_trigger_event.is_none());
+        let mut count = 0;
+        for entry in &state.stack {
+            if state.objects[&entry.source_id].name != "Bloodchief Ascension" {
+                continue;
+            }
+            count += 1;
+            assert!(entry_publishes_pin_slots(&state, entry, P0).is_none());
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn optional_life_loss_pin_reads_the_pending_ascension_event() {
+        use crate::database::card_db::CardDatabase;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{Effect, TargetFilter, TargetRef};
+        use crate::types::counter::CounterType;
+        use crate::types::game_state::{CastPaymentMode, StackEntryKind};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+        let db = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/optional_loss_cards.json"),
+        )
+        .unwrap();
+        for lock in [Some(P1), Some(P0), None] {
+            let mut s = GameScenario::new_n_player(3, 11666);
+            s.at_phase(Phase::PreCombatMain);
+            let asc = s.add_real_card(P0, "Bloodchief Ascension", Zone::Battlefield, &db);
+            s.with_counter(asc, CounterType::Generic("quest".into()), 3);
+            if let Some(player) = lock {
+                s.add_real_card(player, "Platinum Emperion", Zone::Battlefield, &db);
+            }
+            s.add_real_card(P0, "Island", Zone::Battlefield, &db);
+            for p in [P0, P1] {
+                for _ in 0..3 {
+                    s.add_real_card(p, "Forest", Zone::Library, &db);
+                }
+            }
+            let spell = s.add_real_card(P0, "Thought Scour", Zone::Hand, &db);
+            let mut r = s.build();
+            r.act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: r.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            let mut pinned = std::collections::HashSet::new();
+            let mut answered = 0;
+            for _ in 0..100 {
+                let state = r.state();
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => {
+                        for entry in state.stack.iter().filter(|entry| entry.source_id == asc) {
+                            let StackEntryKind::TriggeredAbility {
+                                ability,
+                                trigger_event,
+                                ..
+                            } = &entry.kind
+                            else {
+                                panic!("expected Ascension trigger")
+                            };
+                            assert!(ability.optional && ability.targets.is_empty());
+                            assert!(matches!(
+                                &ability.effect,
+                                Effect::LoseLife {
+                                    target: Some(TargetFilter::ParentTargetOwner),
+                                    ..
+                                }
+                            ));
+                            assert!(
+                                matches!(trigger_event,Some(GameEvent::ZoneChanged{record,..}) if record.arrival.owner==P1)
+                            );
+                            assert!(state.current_trigger_event.is_none());
+                            let has_gate = |entry| {
+                                entry_publishes_pin_slots(state, entry, P0)
+                                    .and_then(|pins| pins.may)
+                                    .is_some()
+                            };
+                            assert_eq!(has_gate(entry), lock != Some(P1));
+                            // The exported card form uses TriggeringPlayer for the same event.
+                            let mut exported = entry.clone();
+                            if let StackEntryKind::TriggeredAbility { ability, .. } =
+                                &mut exported.kind
+                            {
+                                if let Effect::LoseLife { target, .. } = &mut ability.effect {
+                                    *target = Some(TargetFilter::TriggeringPlayer);
+                                }
+                            }
+                            assert_eq!(has_gate(&exported), lock != Some(P1));
+                            // One unresolved trigger must never borrow another entry's
+                            // owner. Change only the owner snapshot for this probe.
+                            if lock == Some(P1) {
+                                let mut other = entry.clone();
+                                if let StackEntryKind::TriggeredAbility {
+                                    trigger_event: Some(GameEvent::ZoneChanged { record, .. }),
+                                    ..
+                                } = &mut other.kind
+                                {
+                                    record.arrival.owner = P0;
+                                }
+                                assert!(has_gate(&other));
+                                assert!(!has_gate(entry));
+                            }
+                            pinned.insert(entry.id);
+                        }
+                        GameAction::PassPriority
+                    }
+                    WaitingFor::TargetSelection { .. }
+                    | WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    },
+                    WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    },
+                    WaitingFor::OptionalEffectChoice {
+                        player, source_id, ..
+                    } => {
+                        assert_eq!((*player, *source_id), (P0, asc));
+                        assert!(!pinned.is_empty());
+                        answered += 1;
+                        GameAction::DecideOptionalEffect {
+                            accept: answered == 1,
+                        }
+                    }
+                    other => panic!("unexpected decision {other:?}"),
+                };
+                r.act(action).unwrap();
+            }
+            assert!(r.state().stack.is_empty());
+            assert_eq!(pinned.len(), 2);
+            assert_eq!(answered, if lock == Some(P1) { 0 } else { 2 });
+            assert_eq!(
+                r.state().players[1].life,
+                if lock == Some(P1) { 20 } else { 18 }
+            );
+            assert_eq!(
+                r.state().players[0].life,
+                if lock.is_none() { 22 } else { 20 }
+            );
+        }
+    }
+
     /// CR 732.2a + CR 603.5: `bounded_cycle_pin_slots_for_window` publishes the per-iteration TARGET
     /// choice for a proposer-controlled player-targeting trigger, plus a second `MayChoice`
     /// point (disambiguated by `slot.point`) when that trigger is optional.
@@ -25674,7 +25928,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            59,
+            60,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -25682,15 +25936,15 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 9, 46),
+            (4, 9, 47),
             "the partition, not just the total: four PRODUCTION producers, nine PRODUCTION \
-             readers (including the two optional-subject projection reads), and 46 \
+             readers (including the two optional-subject projection reads), and 47 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
-             `types/game_state.rs`.\n\
+             `types/game_state.rs` and the pending Ascension event fixture's prompt read.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -30073,6 +30327,208 @@ mod damage_history_priority_cost_tests {
                 LOOP_DAMAGE_JOURNAL_VISITS.with(std::cell::Cell::get),
                 0,
                 "auto-pass sampling must defer unread full-history ranking"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod pt_publication_work_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+
+    #[test]
+    fn mass_pump_presentation_cannot_exhaust_the_auto_pass_rules_budget() {
+        // Shield Wall: "Creatures you control get +0/+2 until end of turn."
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bears: Vec<_> = (0..8)
+            .map(|_| {
+                s.add_real_card(
+                    P0,
+                    "Grizzly Bears",
+                    crate::types::zones::Zone::Battlefield,
+                    &db,
+                )
+            })
+            .collect();
+        let wall = s.add_real_card(P0, "Shield Wall", crate::types::zones::Zone::Hand, &db);
+        for _ in 0..2 {
+            s.add_basic_land(P0, crate::types::mana::ManaColor::White);
+        }
+        let mut runner = s.build();
+        runner.cast(wall).commit();
+        let drive = |limit| {
+            let mut state = runner.state().clone();
+            install_until_stack_empty_auto_pass(&mut state, P0);
+            let mut batch = super::super::engine_resolve_batch::ResolveAllFastForwardResult {
+                waiting_for: state.waiting_for.clone(),
+                events: Vec::new(),
+                log_entries: Vec::new(),
+                items_resolved: 0,
+                total: 1,
+                recorded_actions: Vec::new(),
+            };
+            super::super::perf_counters::reset_pt_publication_scans();
+            resume_auto_pass_remainder(&mut state, &mut batch, limit).unwrap();
+            if limit > 0 {
+                assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
+            }
+            (state, batch)
+        };
+        let (ordinary, batch) = drive(50_000);
+        assert!(ordinary.stack.is_empty());
+        let glows = |events: &[GameEvent]| {
+            events.iter().filter(|event| matches!(event,
+            GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
+        )).count()
+        };
+        assert_eq!(glows(&batch.events), bears.len());
+        assert!(bears
+            .iter()
+            .all(|id| ordinary.objects[id].power == Some(2)
+                && ordinary.objects[id].toughness == Some(4)));
+        let rules = batch.events.len() - bears.len();
+        assert!(rules > 0);
+        let (bounded, bounded_batch) = drive(rules + 1);
+        assert_eq!(bounded.stack, ordinary.stack);
+        assert_eq!(bounded_batch.events, batch.events);
+        assert!(drive(0)
+            .1
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::ResolutionHalted { .. })));
+    }
+
+    #[test]
+    fn unchanged_priority_shares_objects_and_live_growth_scans_once_at_bounded_sizes() {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for count in [32, 256] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let bears: Vec<_> = (0..count)
+                .map(|_| {
+                    s.add_real_card(
+                        P0,
+                        "Grizzly Bears",
+                        crate::types::zones::Zone::Battlefield,
+                        &db,
+                    )
+                })
+                .collect();
+            let growth = s.add_real_card(P0, "Giant Growth", crate::types::zones::Zone::Hand, &db);
+            s.add_basic_land(P0, crate::types::mana::ManaColor::Green);
+            let mut runner = s.build();
+            runner.cast(growth).target_object(bears[0]).commit();
+            let state = runner.state_mut();
+            let before = state.clone();
+            super::super::perf_counters::reset_pt_publication_scans();
+            let started = std::time::Instant::now();
+            apply(state, P0, GameAction::PassPriority).unwrap();
+            assert!(before.objects.ptr_eq(&state.objects));
+            assert_eq!(super::super::perf_counters::pt_publication_scans(), 0);
+            eprintln!(
+                "P/T no-change count={count} elapsed={:?} scans=0 layers={:?}",
+                started.elapsed(),
+                super::super::perf_counters::snapshot()
+            );
+            let started = std::time::Instant::now();
+            let result = apply(state, P1, GameAction::PassPriority).unwrap();
+            assert_eq!(state.objects[&bears[0]].power, Some(5));
+            assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
+            assert_eq!(result.events.iter().filter(|e| matches!(e,
+                GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
+            )).count(), 1);
+            eprintln!(
+                "P/T one-pump count={count} elapsed={:?} scans=1 layers={:?}",
+                started.elapsed(),
+                super::super::perf_counters::snapshot()
+            );
+        }
+    }
+    #[test]
+    fn power_toughness_boundary_readings_keep_exact_signed_extremes() {
+        // Grizzly Bears is textless; cached signed endpoints are representation-only snapshots.
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for (old, new) in [
+            (-1, i32::MAX),
+            (i32::MAX, -2),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MIN),
+        ] {
+            let mut s = GameScenario::new();
+            let bear = s.add_real_card(
+                P0,
+                "Grizzly Bears",
+                crate::types::zones::Zone::Battlefield,
+                &db,
+            );
+            let mut before = s.build().state().clone();
+            super::super::layers::flush_layers(&mut before);
+            before.objects.get_mut(&bear).unwrap().power = Some(old);
+            before.objects.get_mut(&bear).unwrap().toughness = Some(new);
+            let mut after = before.clone();
+            after.objects.get_mut(&bear).unwrap().power = Some(new);
+            after.objects.get_mut(&bear).unwrap().toughness = Some(old);
+            let mut events = Vec::new();
+            emit_power_toughness_presentation(&before, &after, &mut events);
+            assert_eq!(events.len(), 1);
+            let event = serde_json::to_value(&events[0]).unwrap();
+            assert_eq!(
+                event["data"]["power_delta"],
+                i64::from(new) - i64::from(old)
+            );
+            assert_eq!(
+                event["data"]["toughness_delta"],
+                i64::from(old) - i64::from(new)
+            );
+            assert_eq!(
+                event["data"]["incarnation"],
+                after.objects[&bear].incarnation
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_payment_replay_settles_growth_without_nested_publication() {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        for admitted in [false, true] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let bear = s.add_real_card(
+                P0,
+                "Grizzly Bears",
+                crate::types::zones::Zone::Battlefield,
+                &db,
+            );
+            let growth = s.add_real_card(P0, "Giant Growth", crate::types::zones::Zone::Hand, &db);
+            s.add_basic_land(P0, crate::types::mana::ManaColor::Green);
+            let mut r = s.build();
+            r.cast(growth).target_object(bear).commit();
+            apply(r.state_mut(), P0, GameAction::PassPriority).unwrap();
+            let result = if admitted {
+                apply_admitted_recorded_action(r.state_mut(), P1, P1, GameAction::PassPriority)
+            } else {
+                apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
+            }
+            .unwrap();
+            assert_eq!(r.state().objects[&bear].power, Some(5));
+            assert!(result.events.iter().all(
+                |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"
+            ));
+            let mut before = r.state().clone();
+            before.objects.get_mut(&bear).unwrap().power = Some(2);
+            before.objects.get_mut(&bear).unwrap().toughness = Some(2);
+            let mut outer = Vec::new();
+            emit_power_toughness_presentation(&before, r.state(), &mut outer);
+            assert_eq!(
+                outer.len(),
+                1,
+                "the accepted outer boundary remains publishable"
             );
         }
     }

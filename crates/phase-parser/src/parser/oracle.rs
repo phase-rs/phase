@@ -92,7 +92,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::parsed_clause;
 use super::oracle_ir::context::{
-    ChainPriorPublishers, ParseContext, ResolvedChainRoot, SpellAnaphorBinding,
+    ChainPriorPublishers, ParseContext, PrintedActivationBody, ResolvedChainRoot,
+    SpellAnaphorBinding,
 };
 use super::oracle_ir::diagnostic::ClauseGapKind;
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -107,7 +108,7 @@ use super::oracle_ir::effect_chain::{
     ResidualConditionPolicy, ShellStage,
 };
 use super::oracle_ir::feature::ItemIdTracks;
-use super::oracle_ir::relation::{DocumentRelationIr, LinkedChoiceKind, LinkedReturnOutcome};
+use super::oracle_ir::relation::{DocumentRelationIr, LinkedChoiceKind, LinkedExileOutcome};
 use super::oracle_ir::replacement::ReplacementIr;
 use super::oracle_ir::static_ir::StaticIr;
 use super::oracle_ir::trace::{
@@ -1930,6 +1931,7 @@ fn detect_document_relations(items: &[OracleItemIr], types: &[String]) -> Vec<Do
     detect_linked_choice_persisted_parity(items, &mut relations);
     detect_linked_choice_copy_chosen_host(items, &mut relations);
     detect_etb_exile_ltb_return(items, &mut relations);
+    detect_definite_exile_copy(items, &mut relations);
     detect_active_player_punisher(items, &mut relations);
     relations
 }
@@ -5342,7 +5344,7 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
                 DocumentRelationIr::CrossItemMassPopulationAnaphor { consumer, .. } => {
                     *consumer == item.id
                 }
-                DocumentRelationIr::EtbExileLtbReturn { .. }
+                DocumentRelationIr::LinkedExile { .. }
                 | DocumentRelationIr::ActivePlayerPunisher { .. }
                 | DocumentRelationIr::LinkedChoice(_) => false,
             })
@@ -5375,13 +5377,12 @@ pub(crate) fn lower_oracle_ir(ir: &mut OracleDocIr) -> ParsedAbilities {
     ir.diagnostics.append(&mut swallow_diagnostics);
     // ---------------------------------------------------------------------------
 
-    // CR 607.1 + CR 607.2a: Two-trigger exile-return pairing (Journey to
-    // Nowhere, Oblivion Ring — see `DocumentRelationIr::EtbExileLtbReturn`).
+    // CR 607.1 + CR 607.2a: apply the printed exile/return and exile/copy pairs.
     // CR 102.1 + CR 608.2c: active-player punisher continuity fold (Siren's
     // Call — see `DocumentRelationIr::ActivePlayerPunisher`). Applied here, after
     // the swallow audit, to preserve the pre-relocation order in which the two
     // former `synthesize`/`bind` passes ran (the audit reads `result` first).
-    apply_etb_exile_ltb_return(&mut result, &ir.relations, &trigger_ids);
+    apply_linked_exile(&mut result, ir, &trigger_ids, &ability_ids);
     apply_active_player_punisher(&mut result, &ir.relations, &ability_ids);
 
     // PLACEMENT PIN: after every document relation has composed the final
@@ -5735,7 +5736,7 @@ fn detect_etb_exile_ltb_return(items: &[OracleItemIr], relations: &mut Vec<Docum
         .find(|item| item_trigger(item).is_some_and(|trigger| trigger_is_ltb_return(&trigger)));
 
     let (ltb, outcome) = match ltb_return {
-        Some(ltb) => (ltb, LinkedReturnOutcome::ReturnsExiledBySource),
+        Some(ltb) => (ltb, LinkedExileOutcome::ReturnsExiledBySource),
         None => {
             let Some(ltb) = items.iter().find(|item| {
                 item_trigger(item)
@@ -5749,43 +5750,248 @@ fn detect_etb_exile_ltb_return(items: &[OracleItemIr], relations: &mut Vec<Docum
             let fragment = ltb.source.fragment().map(str::to_owned).unwrap_or_else(|| {
                 "return the exiled cards to the battlefield with an entry modifier".to_string()
             });
-            (ltb, LinkedReturnOutcome::ModifierUnsupported { fragment })
+            (ltb, LinkedExileOutcome::ModifierUnsupported { fragment })
         }
     };
 
     for item in items {
         if item_trigger(item).is_some_and(|trigger| trigger_is_etb_linked_exile(&trigger)) {
-            relations.push(DocumentRelationIr::EtbExileLtbReturn {
-                etb_exile: item.id,
-                ltb_return: ltb.id,
+            relations.push(DocumentRelationIr::LinkedExile {
+                supplier: Some(item.id),
+                consumer: ltb.id,
                 outcome: outcome.clone(),
             });
         }
     }
 }
 
-/// CR 607.2a + CR 607.3: Apply an ETB-exile / LTB-return pair.
+/// CR 607.2a: record the activated reader even if its definite operand cannot
+/// be bound. Only a single direct exile instruction in a printed self-ETB can
+/// supply it. Other exile instructions on the face make the pairing ambiguous.
+fn detect_definite_exile_copy(items: &[OracleItemIr], relations: &mut Vec<DocumentRelationIr>) {
+    use super::oracle_effect::token::parse_direct_exiled_card_copy;
+    use super::oracle_nom::primitives::split_sentence_units;
+    use crate::types::ability::{
+        AggregateFunction, CardTypeSetSource, CostCategory, ObjectProperty, PropertyAggregate,
+    };
+
+    for item in items {
+        if item.node.spell_payload().is_none() {
+            continue;
+        }
+        let Some(fragment) = item.source.fragment() else {
+            continue;
+        };
+        let lower = fragment.to_ascii_lowercase();
+        let Some((_, body)) = nom_on_lower(fragment, &lower, |i| {
+            value((), (take_until(":"), tag(":"), multispace0)).parse(i)
+        }) else {
+            continue;
+        };
+        let sentences = split_sentence_units(body);
+        let Some((copy, tail)) = sentences.split_first() else {
+            continue;
+        };
+        if nom_on_lower(
+            copy,
+            &copy.to_ascii_lowercase(),
+            parse_direct_exiled_card_copy,
+        )
+        .is_none()
+        {
+            continue;
+        }
+        let Some(reader) = item_ability(item) else {
+            continue;
+        };
+        if reader.kind != AbilityKind::Activated
+            || !matches!(
+                reader.effect.as_ref(),
+                Effect::CopyTokenOf {
+                    target: TargetFilter::CostPaidObject,
+                    source_filter: None,
+                    ..
+                }
+            )
+            || !reader.cost.as_ref().is_some_and(|cost| {
+                cost.component_categories().iter().all(|component| {
+                    !component.is_empty()
+                        && component.iter().all(|category| {
+                            matches!(
+                                category,
+                                CostCategory::ManaOnly
+                                    | CostCategory::TapsSelf
+                                    | CostCategory::UntapsSelf
+                                    | CostCategory::PaysLife
+                                    | CostCategory::PaysEnergy
+                                    | CostCategory::PaysLoyalty
+                                    | CostCategory::PaysSpeed
+                            )
+                        })
+                })
+            })
+        {
+            continue;
+        }
+        // CR 607.3: a defined X sums the answers from this particular linked ability.
+        let (supplier, defined_x) = match tail {
+            [] => (unique_hand_exile_supplier(items), None),
+            [sentence]
+                if nom_on_lower(sentence, &sentence.to_ascii_lowercase(), |i| {
+                    all_consuming(preceded(
+                        tag("x is "),
+                        terminated(
+                            super::oracle_effect::lower::parse_mana_value_of_that_card,
+                            opt(tag(".")),
+                        ),
+                    ))
+                    .parse(i)
+                })
+                .is_some() =>
+            {
+                let aggregate = PropertyAggregate::new(
+                    AggregateFunction::Sum,
+                    ObjectProperty::ManaValue,
+                    CardTypeSetSource::Objects {
+                        filter: TargetFilter::ExiledBySource,
+                    },
+                )
+                .expect("statically valid linked mana value aggregate");
+                (
+                    unique_hand_exile_supplier(items),
+                    Some(Box::new(QuantityExpr::Ref {
+                        qty: QuantityRef::PropertyAggregate(aggregate),
+                    })),
+                )
+            }
+            _ => (None, None),
+        };
+        relations.push(DocumentRelationIr::LinkedExile {
+            supplier,
+            consumer: item.id,
+            outcome: LinkedExileOutcome::DefiniteCopy { defined_x },
+        });
+    }
+}
+
+fn unique_hand_exile_supplier(items: &[OracleItemIr]) -> Option<OracleItemId> {
+    use crate::types::ability::TargetChoiceTiming;
+
+    let publishes_exile = |def: &AbilityDefinition| {
+        visit_ability_def_scoped(def, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            if super::oracle_effect::chain_clause_is_exile_producer(effect) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    };
+    let mut selected = None;
+    for item in items {
+        let Some(trigger) = item_trigger(item) else {
+            if item_ability(item)
+                .is_some_and(|def| def.kind == AbilityKind::Activated && publishes_exile(&def))
+            {
+                return None;
+            }
+            continue;
+        };
+        let Some(ex) = trigger.execute.as_deref().filter(|ex| publishes_exile(ex)) else {
+            continue;
+        };
+        if selected.is_some()
+            || trigger.valid_card != Some(TargetFilter::SelfRef)
+            || !trigger_is_etb_linked_exile(&trigger)
+            || trigger.constraint.is_some()
+            || trigger.condition.is_some()
+            || ex.condition.is_some()
+            || ex.optional_player.is_some()
+            || ex.optional_for.is_some()
+            || ex.target_chooser.is_some()
+            || ex.sub_ability.is_some()
+            || ex.else_ability.is_some()
+            || ex.multi_target.is_some()
+            || ex.target_choice_timing != TargetChoiceTiming::Resolution
+            || !matches!(ex.effect.as_ref(), Effect::ChangeZone {
+                origin: Some(Zone::Hand), destination: Zone::Exile,
+                target: TargetFilter::Typed(filter), ..
+            } if filter.controller == Some(ControllerRef::You))
+        {
+            return None;
+        }
+        selected = Some(item.id);
+    }
+    selected
+}
+
+/// CR 607.2a + CR 607.3: Apply the selected supplier/consumer pair.
 /// `ReturnsExiledBySource` rewrites the LTB into a return of every card exiled
 /// by this source and leaves the ETB unchanged. `ModifierUnsupported` instead
 /// marks the LTB return trigger unsupported so the modifier-bearing return is
 /// visible to coverage rather than silently dropped.
-fn apply_etb_exile_ltb_return(
+fn apply_linked_exile(
     result: &mut ParsedAbilities,
-    relations: &[DocumentRelationIr],
+    ir: &OracleDocIr,
     trigger_ids: &[OracleItemId],
+    ability_ids: &[OracleItemId],
 ) {
-    for relation in relations {
-        let DocumentRelationIr::EtbExileLtbReturn {
-            etb_exile: _,
-            ltb_return,
+    for relation in &ir.relations {
+        let DocumentRelationIr::LinkedExile {
+            supplier,
+            consumer,
             outcome,
         } = relation
         else {
             continue;
         };
         match outcome {
-            LinkedReturnOutcome::ReturnsExiledBySource => {
-                let Some(pos) = position_of(trigger_ids, *ltb_return) else {
+            LinkedExileOutcome::DefiniteCopy { defined_x } => {
+                use crate::types::ability::{LinkedExileRole, PrintedTriggerLocator};
+                let Some(pos) = position_of(ability_ids, *consumer) else {
+                    continue;
+                };
+                let reader = &mut result.abilities[pos];
+                let Some(index) = supplier.and_then(|id| position_of(trigger_ids, id)) else {
+                    *reader.effect =
+                        Effect::unimplemented("unbound_exiled_copy_source", "the exiled card");
+                    continue;
+                };
+                let Effect::CopyTokenOf { target, .. } = reader.effect.as_mut() else {
+                    continue;
+                };
+                if let Some(quantity) = defined_x {
+                    // The two parsed sentences must be the copy and its single terminal
+                    // price marker. Never consume a sibling from a different instruction.
+                    if reader.sub_ability.as_deref().is_some_and(|price| {
+                        price.sub_link == SubAbilityLink::SequentialSibling
+                            && matches!(*price.effect, Effect::Unimplemented { .. })
+                            && price.sub_ability.is_none()
+                            && price.else_ability.is_none()
+                            && price.multi_target.is_none()
+                    }) && reader
+                        .cost
+                        .as_mut()
+                        .is_some_and(|cost| bind_printed_x_cost(cost, quantity))
+                    {
+                        reader.sub_ability = None;
+                    }
+                }
+                let producer = result.triggers[index]
+                    .execute
+                    .as_deref_mut()
+                    .expect("direct exile instruction");
+                producer.linked_exile_role = Some(LinkedExileRole::Supplier);
+                *target = TargetFilter::ExiledBySource;
+                reader.linked_exile_role = Some(LinkedExileRole::Reader {
+                    supplier: PrintedTriggerLocator {
+                        face_name: ir.card_name.clone(),
+                        printed_index: index,
+                    },
+                });
+            }
+            LinkedExileOutcome::ReturnsExiledBySource => {
+                let Some(pos) = position_of(trigger_ids, *consumer) else {
                     continue;
                 };
                 let Some(execute) = result.triggers[pos].execute.as_deref_mut() else {
@@ -5796,8 +6002,8 @@ fn apply_etb_exile_ltb_return(
                     *execute.effect = promoted;
                 }
             }
-            LinkedReturnOutcome::ModifierUnsupported { fragment } => {
-                let Some(pos) = position_of(trigger_ids, *ltb_return) else {
+            LinkedExileOutcome::ModifierUnsupported { fragment } => {
+                let Some(pos) = position_of(trigger_ids, *consumer) else {
                     continue;
                 };
                 if let Some(execute) = result.triggers[pos].execute.as_deref_mut() {
@@ -5805,6 +6011,60 @@ fn apply_etb_exile_ltb_return(
                 }
             }
         }
+    }
+}
+
+/// CR 107.3c: preserve every printed shard so substituting X can retain colored
+/// requirements and charge for each occurrence of X.
+fn bind_printed_x_cost(cost: &mut AbilityCost, quantity: &QuantityExpr) -> bool {
+    match cost {
+        AbilityCost::Mana { cost: printed } if printed.has_x() => {
+            *cost = AbilityCost::ManaDynamic {
+                printed: Some(printed.clone()),
+                quantity: quantity.clone(),
+            };
+            true
+        }
+        AbilityCost::Composite { costs } => {
+            let mut bound = false;
+            for component in costs {
+                bound |= bind_printed_x_cost(component, quantity);
+            }
+            bound
+        }
+        AbilityCost::Mana { .. } => false,
+        AbilityCost::OneOf { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 
@@ -9976,26 +10236,80 @@ fn parse_normalized_oracle_ir(
     finalize_document_relations(doc, types)
 }
 
-fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+// Walk the required payments in order. Alternatives and multiplied payments
+// do not establish an unconditional single payment.
+fn find_mandatory_cost<'a, T>(
+    cost: &'a AbilityCost,
+    classify: impl Fn(&'a AbilityCost) -> Option<T> + Copy,
+) -> Option<T> {
     match cost {
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .find_map(|cost| find_mandatory_cost(cost, classify)),
+        AbilityCost::OneOf { .. } | AbilityCost::PerCounter { .. } => None,
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => classify(cost),
+    }
+}
+
+// The outer option identifies a self-exile payment. The inner option keeps
+// an implicit origin distinct from an explicitly named activation zone.
+fn mandatory_self_exile_zone(cost: &AbilityCost) -> Option<&Option<Zone>> {
+    if let AbilityCost::Exile {
+        filter: Some(TargetFilter::SelfRef),
+        zone,
+        count: 1,
+    } = cost
+    {
+        Some(zone)
+    } else {
+        None
+    }
+}
+
+fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Discard {
             self_scope: crate::types::ability::DiscardSelfScope::SourceCard,
             ..
         } => Some(Zone::Hand),
-        AbilityCost::Exile {
-            filter: Some(TargetFilter::SelfRef),
-            zone: Some(zone),
-            ..
-        } => Some(*zone),
         AbilityCost::Sacrifice(sacrifice) if sacrifice.target == TargetFilter::SelfRef => {
             Some(Zone::Battlefield)
         }
         // CR 113.6j: an ability whose cost reveals its own card from hand
         // ("Reveal this card from your hand") functions from the hand.
         AbilityCost::Reveal { filter: None, .. } => Some(Zone::Hand),
-        AbilityCost::Composite { costs } => costs.iter().find_map(activation_zone_from_self_cost),
-        _ => None,
-    }
+        _ => mandatory_self_exile_zone(cost).copied().flatten(),
+    })
 }
 
 /// Effect-side companion to `activation_zone_from_self_cost`.
@@ -10079,7 +10393,7 @@ fn activation_zone_from_self_effect(def: &AbilityDefinition) -> Option<Zone> {
 /// (Scavenge), which is auto-paid and never back-referenced as a cost-paid
 /// object. Recurses into `Composite`.
 fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
-    match cost {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Exile {
             filter: Some(TargetFilter::SelfRef),
             ..
@@ -10088,9 +10402,8 @@ fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
             zone: Some(zone @ (Zone::Hand | Zone::Graveyard)),
             ..
         } => Some(*zone),
-        AbilityCost::Composite { costs } => costs.iter().find_map(non_self_exile_cost_zone),
         _ => None,
-    }
+    })
 }
 
 fn parse_activated_ability_ir(
@@ -10118,6 +10431,10 @@ fn parse_activated_ability_ir(
     // reference. Restored after the effect parse — no leak to sibling abilities.
     let prev_exile_zone = ctx.current_ability_exile_cost_zone.take();
     ctx.current_ability_exile_cost_zone = non_self_exile_cost_zone(&cost);
+    let activation_body = PrintedActivationBody {
+        self_exile_origin: find_mandatory_cost(&cost, mandatory_self_exile_zone)
+            .map(|zone| zone.unwrap_or(Zone::Battlefield)),
+    };
     // CR 608.2k: likewise expose the cost's payment components (the
     // `AbilityCost` classifier, one entry per component, no deduplication) so
     // "the discarded card" / "the sacrificed creature" name a cost-paid object
@@ -10135,7 +10452,9 @@ fn parse_activated_ability_ir(
 
     // Retry with `~` normalization if the first pass left an Unimplemented node
     // or emitted a target-fallback warning.
+    let previous_body = ctx.pending_printed_activation_body.replace(activation_body);
     let mut ir = parse_activated_ability_ir_with_self_ref_fallback(&effect_text, card_name, ctx);
+    ctx.pending_printed_activation_body = previous_body;
 
     ctx.current_ability_exile_cost_zone = prev_exile_zone;
     ctx.current_ability_cost_components = prev_cost_components;
@@ -10468,6 +10787,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         instruction_join: _,
         unlowered_guard: _,
         linked_exile_return: _,
+        linked_exile_role: _,
         face_down_in_exile: _,
         granting_object: _,
         grant_chain: _,
@@ -13524,7 +13844,13 @@ fn parse_loyalty_ability_ir(
     };
     ctx.subject = None;
     ctx.actor = None;
+    let previous_body = ctx
+        .pending_printed_activation_body
+        .replace(PrintedActivationBody {
+            self_exile_origin: None,
+        });
     let mut ir = parse_ability_ir_with_context(effect_text, AbilityKind::Activated, ctx);
+    ctx.pending_printed_activation_body = previous_body;
     ir.shell.cost = Some(cost);
     ir.shell.description = Some(description.to_string());
     if has_supported_restrictions {
@@ -14987,6 +15313,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
     ctx: &mut ParseContext,
 ) -> AbilityIr {
     // Pre-diagnostics stay in ctx naturally — only manage trial-parse diagnostics.
+    let activation_body = ctx.pending_printed_activation_body;
     let pre_snapshot = ctx.diagnostics.len();
 
     ctx.subject = None;
@@ -15014,6 +15341,7 @@ pub(super) fn parse_activated_ability_ir_with_self_ref_fallback(
 
     ctx.subject = None;
     ctx.actor = None;
+    ctx.pending_printed_activation_body = activation_body;
     let alt = parse_activated_effect_ir(&normalized, ctx);
     let alt_has_target_fallback = ctx.diagnostics[pre_snapshot..]
         .iter()

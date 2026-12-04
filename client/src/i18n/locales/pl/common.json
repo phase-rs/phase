@@ -148,6 +148,8 @@
     "startGame": "Rozpocznij grę",
     "startNow": "Rozpocznij teraz",
     "fillWithAi": "Wypełnij przez AI",
+    "hordeNeedsAiSeat": "Nie ma już miejsca SI dla Hordy, więc Start się nie powiedzie. Zastąp gracza SI albo hostuj ponownie z dodatkowym miejscem dla SI.",
+    "hordeSeat": "Horda",
     "joinLinkCopied": "Skopiowano link dołączenia",
     "copyJoinLink": "Kopiuj link dołączenia: {{joinShare}}"
   },

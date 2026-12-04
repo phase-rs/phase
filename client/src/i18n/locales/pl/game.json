@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Poprzednie wybory",
+    "declined": "Nie wybrano obiektu",
+    "object": "Obiekt nr {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Oczekiwanie",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Przec {{seat}}",
+    "seat": "Miejsce {{seat}}",
     "cardsInHand": "Karty w ręce",
     "hand": "Ręka",
     "creaturesAbbr": "Stw",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Wspólne życie drużyny",
     "libraryLabel": "KARTY",
     "libraryTooltip": "Horda nie ma punktów życia — obrażenia zamiast tego mielą jej bibliotekę. Horda przegrywa, gdy jej biblioteki są puste i nie kontroluje żadnych stworów (ta talia: {{library}} kart, {{creatures}} stworów).",
     "creaturesLeft_one": "pozostał {{count}} stwór",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Powrót do draftu",
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
-      "rematch": "Rewanż"
+      "rematch": "Rewanż",
+      "viewBoard": "Zobacz pole bitwy",
+      "showResults": "Pokaż wyniki",
+      "reviewBanner": "Koniec gry: przegląd pola bitwy",
+      "finalBoardUnavailable": "Końcowe pole bitwy jest niedostępne"
     },
     "abilityChoice": {
       "subtitleSneak": "Wybierz, którego atakującego zwrócić (koszt Sneak)",
@@ -2243,7 +2254,7 @@
     "title": "Wybierz przeciwnika",
     "subtitle": "Wybierz, który przeciwnik dokonuje wyboru.",
     "orderTitle": "Wybierz następnego gracza",
-    "orderSubtitle": "Wybierz, dla kogo dokonać następnego wyboru.",
+    "orderSubtitle": "Wskaż gracza, którego wybór będzie następny.",
     "substituteTitle": "Wybierz gracza",
     "substituteSubtitle": "Wybierz, kto dokona tego wyboru."
   },

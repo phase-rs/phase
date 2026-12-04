@@ -121,7 +121,7 @@ pub fn activates_mana_ability(state: &GameState, action: &GameAction) -> bool {
 /// Filter `candidate_actions` down to the actions that are actually legal now.
 ///
 /// Runs the default [`FilterPipeline`] — cheap structural checks first, then
-/// an `apply_as_current` simulation as a catch-all. The `cheap ⊆ sim`
+/// an `apply_interaction_for_simulation` catch-all. The `cheap ⊆ sim`
 /// invariant (enforced by `filter::tests::basic_legality_is_subset_of_simulation`)
 /// guarantees that no candidate accepted by the simulation is silently
 /// dropped by a cheap filter.
@@ -1776,7 +1776,7 @@ pub fn shortened_priority_state(
     let mut scratch = state.clone();
     let mut answer = shorten.clone();
     loop {
-        crate::game::engine::apply_as_current(&mut scratch, answer).ok()?;
+        crate::game::engine::apply_as_current_for_simulation(&mut scratch, answer).ok()?;
         answer = match &scratch.waiting_for {
             WaitingFor::RespondToShortcut { .. } => GameAction::RespondToShortcut {
                 response: crate::analysis::loop_check::ShortcutResponse::Accept,
@@ -4812,6 +4812,7 @@ mod tests {
             for count in [0, 2] {
                 for cards in [choices.clone(), vec![]] {
                     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                        prior_choices: Default::default(),
                         player: PlayerId(0),
                         cards,
                         count,
