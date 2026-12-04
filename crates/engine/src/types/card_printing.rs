@@ -75,11 +75,26 @@ pub enum CardFinish {
     Etched,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FoilTreatment {
     Standard,
     Surge,
+    Fracture,
+    Galaxy,
+    Retro,
+    Ripple,
+    Rainbow,
+    DoubleRainbow,
+    Halo,
+    Confetti,
+    OilSlick,
+    StepAndCompleat,
+    Mana,
+    Textured,
+    Masterpiece,
+    FirstPlace,
+    ChocoboTrack,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -97,9 +112,51 @@ pub struct FinishResolutionInput {
     pub games: Option<Vec<String>>,
     pub finishes: Option<Vec<String>>,
     pub promo_types: Option<Vec<String>>,
+    pub set_code: Option<String>,
+    pub frame: Option<String>,
 }
 
 impl FinishResolutionInput {
+    fn foil_treatment(&self) -> FoilTreatment {
+        use FoilTreatment::*;
+
+        // Priority follows the treatment, independent of catalog tag order.
+        const PROMOS: [(&str, FoilTreatment); 14] = [
+            ("surgefoil", Surge),
+            ("fracturefoil", Fracture),
+            ("galaxyfoil", Galaxy),
+            ("ripplefoil", Ripple),
+            ("rainbowfoil", Rainbow),
+            ("doublerainbow", DoubleRainbow),
+            ("halofoil", Halo),
+            ("confettifoil", Confetti),
+            ("oilslick", OilSlick),
+            ("stepandcompleat", StepAndCompleat),
+            ("manafoil", Mana),
+            ("textured", Textured),
+            ("firstplacefoil", FirstPlace),
+            ("chocobotrackfoil", ChocoboTrack),
+        ];
+        if let Some(tags) = &self.promo_types {
+            if let Some((_, treatment)) = PROMOS
+                .into_iter()
+                .find(|(tag, _)| tags.iter().any(|value| value.as_str() == *tag))
+            {
+                return treatment;
+            }
+        }
+        if matches!(
+            self.set_code.as_deref(),
+            Some("exp" | "mps" | "mp2" | "med" | "puma")
+        ) {
+            Masterpiece
+        } else if matches!(self.frame.as_deref(), Some("1993" | "1997")) {
+            Retro
+        } else {
+            Standard
+        }
+    }
+
     pub fn resolve(&self) -> CardFinish {
         let contains = |values: &Option<Vec<String>>, expected| {
             values
@@ -109,12 +166,8 @@ impl FinishResolutionInput {
         if !contains(&self.games, "paper") {
             return CardFinish::Nonfoil;
         }
-        let treatment = if contains(&self.promo_types, "surgefoil") {
-            FoilTreatment::Surge
-        } else {
-            FoilTreatment::Standard
-        };
-        let foil = contains(&self.finishes, "foil").then_some(CardFinish::Foil(treatment));
+        let foil =
+            contains(&self.finishes, "foil").then(|| CardFinish::Foil(self.foil_treatment()));
         let etched = contains(&self.finishes, "etched").then_some(CardFinish::Etched);
         let requested = match self.intent {
             Some(FinishIntent::Foil | FinishIntent::Surge) => foil,
@@ -210,10 +263,9 @@ fn resolve_retained_finish(finish: &Value) -> CardFinish {
     match finish {
         Value::String(value) if value == "etched" => CardFinish::Etched,
         Value::Object(fields) if fields.len() == 1 => match fields.get("foil") {
-            Some(Value::String(value)) if value == "surge" => {
-                CardFinish::Foil(FoilTreatment::Surge)
-            }
-            Some(Value::String(_)) => CardFinish::Foil(FoilTreatment::Standard),
+            Some(value @ Value::String(_)) => CardFinish::Foil(
+                FoilTreatment::deserialize(value).unwrap_or(FoilTreatment::Standard),
+            ),
             _ => CardFinish::Nonfoil,
         },
         _ => CardFinish::Nonfoil,
@@ -224,11 +276,7 @@ impl From<SubmittedDeckPrinting> for DeckPrinting {
     fn from(SubmittedDeckPrinting { mut row, finish }: SubmittedDeckPrinting) -> Self {
         row.printing.finish = match finish {
             CardFinish::Nonfoil => None,
-            CardFinish::Etched => Some(Value::String("etched".to_owned())),
-            CardFinish::Foil(FoilTreatment::Standard) => {
-                Some(serde_json::json!({"foil":"standard"}))
-            }
-            CardFinish::Foil(FoilTreatment::Surge) => Some(serde_json::json!({"foil":"surge"})),
+            CardFinish::Etched | CardFinish::Foil(_) => Some(serde_json::json!(finish)),
         };
         row
     }
@@ -1098,6 +1146,325 @@ mod tests {
     }
 
     #[test]
+    fn classifies_and_admits_real_printing_treatments() {
+        use serde_json::json;
+
+        // The metadata columns project the facts that affect finish resolution.
+        for (name, set, number, frame, finishes, promos, token) in [
+            (
+                "Mox Opal",
+                "2xm",
+                "275",
+                "2015",
+                &["nonfoil", "foil"][..],
+                &[][..],
+                "standard",
+            ),
+            (
+                "Squall, SeeD Mercenary",
+                "fin",
+                "547",
+                "2015",
+                &["foil"],
+                &["surgefoil"],
+                "surge",
+            ),
+            (
+                "Emrakul, the Exigent Doom",
+                "fra",
+                "413",
+                "2015",
+                &["foil"],
+                &["fracturefoil"],
+                "fracture",
+            ),
+            (
+                "Hallowed Fountain",
+                "unf",
+                "528",
+                "2015",
+                &["foil"],
+                &["galaxyfoil"],
+                "galaxy",
+            ),
+            (
+                "Grand Abolisher",
+                "cmm",
+                "460",
+                "2015",
+                &["etched"],
+                &[],
+                "etched",
+            ),
+            (
+                "Sol Ring",
+                "sld",
+                "1664",
+                "1997",
+                &["nonfoil", "foil"],
+                &[],
+                "retro",
+            ),
+            (
+                "Satya, Aetherflux Genius",
+                "m3c",
+                "142",
+                "2015",
+                &["foil"],
+                &["ripplefoil"],
+                "ripple",
+            ),
+            (
+                "Bitterblossom",
+                "sld",
+                "1898",
+                "2015",
+                &["foil"],
+                &["rainbowfoil"],
+                "rainbow",
+            ),
+            (
+                "Howling Mine",
+                "brr",
+                "83z",
+                "1997",
+                &["foil"],
+                &["serialized", "doublerainbow"],
+                "double_rainbow",
+            ),
+            (
+                "Questing Beast",
+                "sld",
+                "1263",
+                "2015",
+                &["foil"],
+                &["halofoil"],
+                "halo",
+            ),
+            (
+                "Nature's Will",
+                "wot",
+                "102",
+                "2015",
+                &["foil"],
+                &["confettifoil"],
+                "confetti",
+            ),
+            (
+                "Tyrranax Rex",
+                "one",
+                "355",
+                "2015",
+                &["foil"],
+                &["oilslick", "raisedfoil"],
+                "oil_slick",
+            ),
+            (
+                "Sheoldred, the Apocalypse",
+                "dmu",
+                "436",
+                "2015",
+                &["foil"],
+                &["stepandcompleat"],
+                "step_and_compleat",
+            ),
+            (
+                "Koma, World-Eater",
+                "fdn",
+                "408",
+                "2015",
+                &["foil"],
+                &["manafoil"],
+                "mana",
+            ),
+            (
+                "Liliana, the Last Hope",
+                "2x2",
+                "573",
+                "2015",
+                &["foil"],
+                &["textured"],
+                "textured",
+            ),
+            (
+                "Mox Opal",
+                "mps",
+                "19",
+                "2015",
+                &["foil"],
+                &[],
+                "masterpiece",
+            ),
+            (
+                "Aatchik, Emerald Radian",
+                "dft",
+                "473",
+                "2015",
+                &["foil"],
+                &["firstplacefoil"],
+                "first_place",
+            ),
+            (
+                "Island",
+                "fic",
+                "479",
+                "2015",
+                &["foil"],
+                &["chocobotrackfoil"],
+                "chocobo_track",
+            ),
+        ] {
+            let expected = expected_finish(token);
+            let intent = if token == "etched" { "etched" } else { "foil" };
+            let input: FinishResolutionInput = serde_json::from_value(json!({
+                "set_code": set, "frame": frame, "games": ["paper"], "finishes": finishes,
+                "promo_types": promos, "intent": intent
+            }))
+            .unwrap();
+            let result = json!(input.resolve());
+            assert_eq!(result, expected, "{name} {set} {number}");
+            assert_fresh_finish(name, set, number, Some(result), Some(expected));
+
+            let automatic = FinishResolutionInput {
+                intent: None,
+                ..input
+            };
+            let expected_automatic = if finishes.len() == 1 {
+                expected_finish(token)
+            } else {
+                json!("nonfoil")
+            };
+            assert_eq!(
+                json!(automatic.resolve()),
+                expected_automatic,
+                "{name} {set} {number}, automatic"
+            );
+        }
+    }
+
+    fn expected_finish(token: &str) -> Value {
+        if token == "etched" {
+            serde_json::json!("etched")
+        } else {
+            serde_json::json!({"foil": token})
+        }
+    }
+
+    fn assert_fresh_finish(
+        name: &str,
+        set: &str,
+        number: &str,
+        incoming: Option<Value>,
+        expected: Option<Value>,
+    ) {
+        use serde_json::json;
+
+        let mut row = entry(name, set, number);
+        row.printing.finish = incoming;
+        let mut rows = vec![row];
+        validate_deck_printings_bounds("printings", &rows).unwrap();
+        admit_validated_deck_printings(&mut rows);
+        let [row] = rows.as_slice() else {
+            panic!("missing admitted printing")
+        };
+        let mut printing = json!({"set_code": set, "collector_number": number});
+        if let Some(finish) = expected {
+            printing["finish"] = finish.clone();
+            printing["resolved_finish"] = finish;
+        }
+        assert_eq!(json!(row.printing), printing, "{name} {set} {number}");
+        printing.as_object_mut().unwrap().remove("resolved_finish");
+        assert_eq!(
+            json!(row),
+            json!({"section": "main_deck", "name": name, "count": 1, "printing": printing})
+        );
+    }
+
+    #[test]
+    fn admits_historical_future_and_malformed_finishes_on_a_specialized_printing() {
+        use serde_json::json;
+
+        // Howling Mine BRR 83z classifies as Double Rainbow for a fresh selection.
+        for (input, expected) in [
+            (
+                Some(json!({"foil": "double_rainbow"})),
+                Some(json!({"foil": "double_rainbow"})),
+            ),
+            (
+                Some(json!({"foil": "standard"})),
+                Some(json!({"foil": "standard"})),
+            ),
+            (
+                Some(json!({"foil": "surge"})),
+                Some(json!({"foil": "surge"})),
+            ),
+            (Some(json!("etched")), Some(json!("etched"))),
+            (None, None),
+            (
+                Some(json!({"foil": "future-treatment"})),
+                Some(json!({"foil": "standard"})),
+            ),
+            (Some(json!({"foil": 7})), None),
+        ] {
+            assert_fresh_finish("Howling Mine", "brr", "83z", input, expected);
+        }
+    }
+
+    #[test]
+    fn finish_resolution_prioritizes_promos_then_masterpiece_then_retro() {
+        use serde_json::json;
+
+        // Augment the Mox Opal MPS 19 and Howling Mine BRR 83z inputs to isolate overlaps.
+        for (set, frame, tags, expected) in [
+            ("mps", "2015", &["fracturefoil"][..], "fracture"),
+            ("mps", "1997", &[], "masterpiece"),
+            ("2xm", "1997", &[], "retro"),
+            ("brr", "1997", &["doublerainbow"], "double_rainbow"),
+            ("brr", "1997", &["surgefoil", "doublerainbow"], "surge"),
+            ("brr", "1997", &["doublerainbow", "surgefoil"], "surge"),
+        ] {
+            let input: FinishResolutionInput = serde_json::from_value(json!({
+                "set_code": set, "frame": frame, "promo_types": tags,
+                "games": ["paper"], "finishes": ["foil"], "intent": "foil"
+            }))
+            .unwrap();
+            assert_eq!(
+                json!(input.resolve()),
+                json!({"foil": expected}),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_resolution_accepts_legacy_requests_without_printing_metadata() {
+        use serde_json::json;
+
+        // Howling Mine BRR 83z with progressively fewer selected-row facts.
+        for (input, expected) in [
+            (
+                json!({"games": ["paper"], "finishes": ["foil"], "promo_types": ["doublerainbow"]}),
+                json!({"foil": "double_rainbow"}),
+            ),
+            (
+                json!({"games": ["paper"], "finishes": ["foil"]}),
+                json!({"foil": "standard"}),
+            ),
+            (
+                json!({"games": ["paper"], "intent": "foil"}),
+                json!("nonfoil"),
+            ),
+            (
+                json!({"finishes": ["foil"], "intent": "foil"}),
+                json!("nonfoil"),
+            ),
+        ] {
+            let input: FinishResolutionInput = serde_json::from_value(input).unwrap();
+            assert_eq!(json!(input.resolve()), expected, "{input:?}");
+        }
+    }
+
+    #[test]
     fn resolves_finishes_only_from_the_selected_printings_availability() {
         use CardFinish::{Etched, Foil, Nonfoil};
         use FoilTreatment::{Standard, Surge};
@@ -1141,7 +1508,27 @@ mod tests {
                 &[],
                 Foil(Standard),
             ), // FIN 243
-            (FinishIntent::Foil, &[], &["foil"], &[], Nonfoil),
+            (
+                FinishIntent::Foil,
+                &[],
+                &["foil"],
+                &["fracturefoil"],
+                Nonfoil,
+            ),
+            (
+                FinishIntent::Foil,
+                &["paper"],
+                &["nonfoil"],
+                &["fracturefoil"],
+                Nonfoil,
+            ),
+            (
+                FinishIntent::Etched,
+                &["paper"],
+                &["foil"],
+                &["fracturefoil"],
+                Foil(FoilTreatment::Fracture),
+            ),
             (FinishIntent::Foil, &["unknown"], &["foil"], &[], Nonfoil),
             (FinishIntent::Foil, &["paper"], &[], &[], Nonfoil),
             (FinishIntent::Foil, &["paper"], &["unknown"], &[], Nonfoil),
@@ -1160,6 +1547,8 @@ mod tests {
                 games: strings(games),
                 finishes: strings(finishes),
                 promo_types: strings(promo_types),
+                set_code: None,
+                frame: None,
             };
             assert_eq!(input.resolve(), expected, "{input:?}");
         }

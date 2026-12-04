@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod fizzle_resolution_outcome;
 pub mod support;
 
 mod dark_confidant_upkeep;
@@ -54,6 +55,7 @@ mod departed_active_player_priority;
 mod departed_recipient_control_exchange;
 mod departure_completed_announcement_settlement;
 mod departure_pin_narrowed;
+mod departure_refreshes_open_zone_choice;
 mod descendants_path_shared_creature_type_gate;
 mod desperate_futurescribe_instead;
 mod destroy_and_change_zone_batch;
@@ -231,6 +233,7 @@ mod fight_for_the_throne_monarch_gated_on_commander;
 mod filtered_cost_reduction_only_first_cast;
 mod finale_of_promise_8750;
 mod finality_counter_death_to_exile;
+mod finality_optional_counters;
 mod fire_lord_ozai_each_opponent_library_top;
 mod fire_prophecy;
 mod fireball_x_cost_surcharge_timing;

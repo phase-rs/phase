@@ -350,3 +350,38 @@ fn season_bold_delayed_damage_mode_resolves_without_panic_known_body_gap() {
         "the weight-3 mode resolves without panicking and clears the stack"
     );
 }
+
+#[test]
+fn season_gathering_grants_keywords_when_mandatory_counter_is_prohibited() {
+    use engine::game::keywords::has_keyword;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::WaitingFor;
+    use engine::types::keywords::Keyword;
+
+    let db = load_db().expect("Season of Gathering fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let season = scenario.add_real_card(P0, "Season of Gathering", Zone::Hand, db);
+    let keepers = scenario.add_real_card(P0, "Melira's Keepers", Zone::Battlefield, db);
+    fund_season_pool(&mut scenario, P0, ManaType::Green);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let outcome = runner.cast(season).modes(&[0]).resolve();
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    let creature = &outcome.state().objects[&keepers];
+    assert_eq!(
+        creature
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+    assert!(has_keyword(creature, &Keyword::Vigilance));
+    assert!(has_keyword(creature, &Keyword::Trample));
+}

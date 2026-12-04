@@ -1037,6 +1037,24 @@ fn finish_abandoned_replacement(
     boundary: &ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 608.2n: cancellation does not deliver a terminal spell move.
+    if let Some(crate::types::game_state::StackReportDebt::SpellDelivery {
+        spell,
+        destination,
+        ..
+    }) = state.resolving_stack_outcome
+    {
+        if matches!(boundary, ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+            if *object_id == spell.object_id && *to == destination)
+            && !spell.is_current(state)
+        {
+            super::stack::finish_resolving_stack_entry(
+                state,
+                super::lifecycle::DelayedTerminalDisposition::Eliminated,
+            );
+            state.resolution_source_relatch = None;
+        }
+    }
     // This is cancellation, not replacement prevention: no paid-cost completion,
     // occurrence, or Prevented staged terminal is fabricated for the lost member.
     // CR 800.4j + CR 500.8: a continuing game's BeginPhase menu is obsolete,
@@ -1915,6 +1933,7 @@ fn credit_parked_loyalty_cost_receipt(state: &mut GameState, removed: u32) {
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::CounterCostRemovalPayment { pending: None, .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. }
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_),
@@ -2117,6 +2136,10 @@ fn handle_replacement_choice_inner(
                 inherited_arrangements: Vec::new(),
             })
     });
+    let parked_spell_report = state
+        .pending_replacement
+        .as_ref()
+        .and_then(PendingReplacement::terminal_spell_report);
     // CR 101.4 + CR 616.1: a staged member's consultation result is retained by
     // the same owner that parked it — never delivered here. The shared helper
     // matches the exact parked boundary, so a changed proposal or incarnation
@@ -2419,6 +2442,24 @@ fn handle_replacement_choice_inner(
                             );
                         }
                     }
+                    if let Some(paused) = &parked_zone_change_delivery {
+                        if matches!(
+                            delivery,
+                            crate::game::zone_pipeline::ZoneDeliveryResult::Done
+                        ) {
+                            super::stack::complete_parked_spell_delivery(
+                                state,
+                                paused.member,
+                                events,
+                            );
+                        } else {
+                            super::stack::publish_delivered_stack_report(
+                                state,
+                                events,
+                                delivery_start,
+                            );
+                        }
+                    }
                     match delivery {
                         crate::game::zone_pipeline::ZoneDeliveryResult::Done => {}
                         // CR 614.1c / CR 614.12a: the delivery tail parked a
@@ -2514,7 +2555,7 @@ fn handle_replacement_choice_inner(
                     // CR 305.1 + CR 603.2: a played land whose pre-entry
                     // shock/payment choice (`ReplacementResult::NeedsChoice`)
                     // paused this delivery parked its `LandPlayed` occurrence in
-                    // `deferred_entry_events` (`park_land_played_for_deferred_entry`).
+                    // `deferred_entry_events` (`park_pending_entry`).
                     // The land has now entered, so flush the parked events into
                     // this action's `events` for the priority-time trigger scan,
                     // so "play a land" observers (City of Traitors) fire against
@@ -3350,6 +3391,9 @@ fn handle_replacement_choice_inner(
                 // current proposal has become a ZoneChange.
                 if let Some(boundary) = parked_delivery_boundary {
                     pending.inherit_delivery_boundary(boundary);
+                    if let Some(outcome) = parked_spell_report {
+                        pending.bind_terminal_spell_report(outcome);
+                    }
                 }
             }
             // CR 616.1 + CR 101.4: a choice handed to a later player waits
@@ -3414,6 +3458,9 @@ fn handle_replacement_choice_inner(
             Ok(state.waiting_for.clone())
         }
         super::replacement::ReplacementResult::Prevented => {
+            if let Some(paused) = &parked_zone_change_delivery {
+                super::stack::complete_parked_spell_delivery(state, paused.member, events);
+            }
             if let Some((recipient, owner)) = parked_life_gain {
                 super::effects::deal_damage::return_split_lifelink_answer(
                     state, owner, recipient, None,
@@ -6379,7 +6426,7 @@ fn owner_held_delivery_events(state: &mut GameState) -> Vec<GameEvent> {
 /// choice (`ReplacementResult::NeedsChoice`) or delivery-tail counter-order
 /// choice (`ZoneDeliveryResult::NeedsChoice`) paused its entry parked its
 /// `LandPlayed` occurrence in `state.deferred_entry_events`
-/// (`park_land_played_for_deferred_entry`). Once the entry completes, that resume
+/// (`park_pending_entry`). Once the entry completes, that resume
 /// settles to `Priority`, so move the parked events into the action's `events`
 /// for the ordinary priority-time trigger scan (`run_post_action_pipeline`) to
 /// fire "play a land" observers (City of Traitors) against the realized object
@@ -8688,7 +8735,7 @@ pub(crate) fn is_enters_counter_choice(branches: &[AbilityDefinition]) -> bool {
 /// Soul Warden, …) sees the entry against the fully realized post-choice object.
 ///
 /// For a played land, the sibling `GameEvent::LandPlayed` (emitted by
-/// `finalize_committed_land_play` in the land-play path) is captured alongside
+/// `commit_land_play` before it dispatches the continuation) is captured alongside
 /// the entry `ZoneChanged`, so "play a land" observers (City of Traitors'
 /// "When you play another land, sacrifice this land", CR 305.1 + CR 603.2) also
 /// fire against the realized post-choice object rather than being dropped when
@@ -15132,6 +15179,7 @@ mod entry_continuation_release_tests {
             object_id,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let attached = |source_id| GameEvent::EffectResolved {
             kind: EffectKind::Attach,
@@ -15831,6 +15879,7 @@ mod entry_continuation_release_tests {
                         object_id: entrant,
                         player_id: P0,
                         from_zone: Zone::Hand,
+                        linked_exile: Vec::new(),
                     };
                     state.deferred_entry_events = vec![
                         seeded(own.clone(), own_state),
@@ -16477,6 +16526,7 @@ mod entry_continuation_release_tests {
             object_id: x,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let mut owed = seeded(stamped.clone(), PENDING);
         owed.entry_attack = Some(EntryAttackDestination::AnyDefender);

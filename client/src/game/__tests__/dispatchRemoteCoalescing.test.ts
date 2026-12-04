@@ -1,16 +1,13 @@
 /**
- * Remote-update queue is bounded, and a backgrounded tab does not stall on timers.
+ * Remote-update queue retention is limited (see `MAX_ANIMATED_BACKLOG` for its exception), and a backgrounded tab does not stall on timers.
  *
  * Observed: in a long multi-seat game, a hidden tab throttles `setTimeout` to
  * >= 1 s (about once a minute when intensively throttled) while the server
  * keeps pushing updates. Every update that arrived during an animation was
  * queued with its full engine snapshot, so the queue grew without bound until
  * the browser discarded the tab, and the board was minutes stale on return.
- *
- * Fix under test: adjacent queued remote updates are coalesced into one entry
- * (newest-by-seq snapshot, events/log entries concatenated in arrival order),
- * and animation waits are skipped while the document is hidden or the client is
- * far behind.
+ * Hidden arrivals coalesce. Visible bursts keep up to four queued snapshots;
+ * overflow merges into the tail and skips presentation of that catch-up batch.
  *
  * Commit counts show how many queue entries ran (each commits once); they are
  * not memory evidence. Snapshot retention is checked directly by test (f),
@@ -139,13 +136,14 @@ describe("processRemoteUpdate queue coalescing", () => {
     vi.useRealTimers();
   });
 
-  it("(a) coalesces 50 updates delivered during an animation into at most 2 retained entries", async () => {
+  it("(a) coalesces 50 background updates behind an in-flight animation", async () => {
     const commits = recordCommits();
 
     // Update 1 starts animating immediately and holds the mutex on a timer.
     const settled: number[] = [];
     const calls: Promise<void>[] = [];
     for (let i = 1; i <= 50; i++) {
+      if (i === 2) setDocumentHidden(true);
       calls.push(
         processRemoteUpdate(snapshot(i), lifeEvent(-i), [logEntry(`log-${i}`)]).then(() => {
           settled.push(i);
@@ -159,7 +157,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     await Promise.all(calls);
 
     // In-flight update + ONE merged entry for the other 49 — not 50 entries.
-    expect(commits.length).toBeLessThanOrEqual(2);
+    expect(commits).toEqual([1, 50]);
     expect(useGameStore.getState().gameState?.turn_number).toBe(50);
     expect(logLabels()).toEqual(Array.from({ length: 50 }, (_, i) => `log-${i + 1}`));
     // No event lost or duplicated by the merge, and history keeps arrival order.
@@ -170,6 +168,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it("(e) settles 20,000 merged callers without unbounded recursion", async () => {
+    setDocumentHidden(true);
     let resolved = 0;
     const calls = Array.from({ length: 20_000 }, (_, i) =>
       processRemoteUpdate(snapshot(i + 1), [], []).then(() => {
@@ -186,6 +185,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     const first = lifeEvent();
     const firstLog = [logEntry("log-1")];
     const calls: Promise<void>[] = [processRemoteUpdate(snapshot(1), lifeEvent(), [logEntry("log-0")])];
+    setDocumentHidden(true);
     calls.push(processRemoteUpdate(snapshot(2), first, firstLog));
     for (let i = 3; i <= 2_000; i++) {
       calls.push(processRemoteUpdate(snapshot(i), lifeEvent(), [logEntry(`log-${i - 1}`)]));
@@ -208,6 +208,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     async () => {
       // Update 1 holds the mutex on its animation timer; 2..101 merge into one entry.
       const calls: Promise<void>[] = [processRemoteUpdate(snapshot(1), lifeEvent(), [])];
+      setDocumentHidden(true);
       const refs: { deref(): object | undefined }[] = [];
       for (let i = 2; i <= 101; i++) {
         const snap = snapshot(i);
@@ -287,7 +288,7 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(useGameStore.getState().gameState?.turn_number).toBe(20);
     expect(logLabels()).toEqual(Array.from({ length: 20 }, (_, i) => `log-${i + 1}`));
-    expect(commits.length).toBeLessThanOrEqual(2);
+    expect(commits).toEqual([1, 20]);
     expect(sfx).not.toHaveBeenCalled();
     expect(isDispatchIdle()).toBe(true);
   });
@@ -308,36 +309,62 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(useGameStore.getState().gameState?.turn_number).toBe(2);
   });
 
-  it("(k) a visible client animates an unmerged update but commits any merged batch without animation", async () => {
-    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
-    const sfx = vi.spyOn(audioManager, "playSfxForStep");
-
-    // A single queued update behind the in-flight one is not merged: both animate.
-    const single = [1, 2].map((i) => processRemoteUpdate(snapshot(i), lifeEvent(-i), []));
-    await vi.runAllTimersAsync();
-    await Promise.all(single);
-    expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(sfx).toHaveBeenCalledTimes(2);
-
-    // In flight + a merge of 2: the merged batch carries only the later snapshot,
-    // so it commits without animation or SFX (only the in-flight update animates).
-    enqueue.mockClear();
-    sfx.mockClear();
-    const merged = [3, 4, 5].map((i) => processRemoteUpdate(snapshot(i), lifeEvent(-i), []));
-    await vi.runAllTimersAsync();
-    await Promise.all(merged);
-    expect(enqueue).toHaveBeenCalledTimes(1);
-    expect(sfx).toHaveBeenCalledTimes(1);
-    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+  it("plays every visible update for its full beat before committing its own snapshot", async () => {
+    const commits = recordCommits();
+    const [beat] = normalizeEvents(lifeEvent());
+    const updates = [1, 2, 3, 4, 5];
+    const settled: number[] = [];
+    const pending = updates.map((i) =>
+      processRemoteUpdate(snapshot(i), lifeEvent(-i)).then(() => { settled.push(i); }),
+    );
+    for (const i of updates) {
+      await vi.advanceTimersByTimeAsync(beat.duration - 1);
+      expect(commits).toEqual(updates.slice(0, i - 1));
+      expect(settled).toEqual(updates.slice(0, i - 1));
+      expect(useAnimationStore.getState().animationNewState?.turn_number).toBe(i);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(commits).toEqual(updates.slice(0, i));
+    }
+    await Promise.all(pending);
+    expect(settled).toEqual(updates);
     expect(lifeAmounts()).toEqual([-1, -2, -3, -4, -5]);
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("bounds a visible burst while retaining ordered history and settling every caller", async () => {
+    const commits = recordCommits();
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const updates = Array.from({ length: 50 }, (_, i) => i + 1);
+    const settled: number[] = [];
+    const calls = updates.map((i) =>
+      processRemoteUpdate(snapshot(i), lifeEvent(-i), [logEntry(`log-${i}`)])
+        .then(() => { settled.push(i); }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commits).toEqual([]);
+    expect(settled).toEqual([]);
+
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+
+    // One in flight plus four queued snapshots; overflow shares the last pair.
+    expect(commits).toEqual([1, 2, 3, 4, 50]);
+    expect(enqueue).toHaveBeenCalledTimes(4);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(50);
+    expect(logLabels()).toEqual(updates.map((i) => `log-${i}`));
+    expect(lifeAmounts()).toEqual(updates.map((i) => -i));
+    expect(settled).toEqual(updates);
+    expect(isDispatchIdle()).toBe(true);
   });
 
   it("(l) a merged batch spanning several turn starts flashes only the latest turn's banner", async () => {
     const me = getPlayerId();
     const opponent = me === 0 ? 1 : 0;
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
+    const first = processRemoteUpdate(snapshot(1), lifeEvent(), []); // in flight
+    setDocumentHidden(true);
     const calls = [
-      processRemoteUpdate(snapshot(1), lifeEvent(), []), // in flight
+      first,
       processRemoteUpdate(snapshot(2), [turnStarted(opponent)], []),
       processRemoteUpdate(snapshot(3), [turnStarted(me)], []),
     ];
@@ -380,17 +407,62 @@ describe("processRemoteUpdate queue coalescing", () => {
       processRemoteUpdate(r1, lifeEvent(), [logEntry("r1")]), // in flight (animating)
       dispatchAction(PASS, 0), // queued local
       processRemoteUpdate(r2, lifeEvent(), [logEntry("r2")]), // queued after the local
-      processRemoteUpdate(r3, lifeEvent(), [logEntry("r3")]), // coalesces with r2 only
+      processRemoteUpdate(r3, lifeEvent(), [logEntry("r3")]),
     ];
     await vi.runAllTimersAsync();
     await Promise.all(calls);
 
     expect(adapter.submitAction).toHaveBeenCalledTimes(1);
-    // r1, then the local action's snapshot, then ONE merged entry (r2+r3): the
-    // two remotes were not merged across the local action, and not reordered.
-    expect(commits).toEqual([1, 2, 4]);
+    // Visible remote entries retain their own snapshots, on either side of a local.
+    expect(commits).toEqual([1, 2, 3, 4]);
     expect(logLabels()).toEqual(["r1", "local", "r2", "r3"]);
     expect(useGameStore.getState().gameState?.turn_number).toBe(4);
+  });
+
+  it("(c2) a full queue ending in a local action: the next remote gets its own entry and the one after merges into it", async () => {
+    const [r1, a, b, c, d, localSnap, e, f] = Array.from({ length: 8 }, (_, i) => snapshot(i + 1));
+    const commits = recordCommits();
+    const adapter = {
+      initialize: vi.fn(),
+      initializeGame: vi.fn(),
+      restoreState: vi.fn(),
+      estimateBracket: vi.fn(),
+      dispose: vi.fn(),
+      submitAction: vi.fn(async (): Promise<SubmitResult> => ({
+        events: [],
+        log_entries: [logEntry("local")],
+      })),
+      getSnapshot: vi.fn(async () => localSnap),
+    } as unknown as EngineAdapter;
+    useGameStore.setState({
+      gameId: null,
+      gameMode: "ai",
+      adapter,
+      gameState: buildGameState({ waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }) }),
+      waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }),
+      legalActions: [PASS],
+    });
+
+    const calls = [
+      processRemoteUpdate(r1, lifeEvent(), [logEntry("r1")]), // in flight
+      // Four visible entries fill the queue to MAX_ANIMATED_BACKLOG...
+      processRemoteUpdate(a, lifeEvent(), [logEntry("a")]),
+      processRemoteUpdate(b, lifeEvent(), [logEntry("b")]),
+      processRemoteUpdate(c, lifeEvent(), [logEntry("c")]),
+      processRemoteUpdate(d, lifeEvent(), [logEntry("d")]),
+      dispatchAction(PASS, 0), // ...a local action sits at the tail...
+      processRemoteUpdate(e, lifeEvent(), [logEntry("e")]), // ...so e gets its own entry
+      processRemoteUpdate(f, lifeEvent(), [logEntry("f")]), // ...and f merges into e
+    ];
+    await vi.runAllTimersAsync();
+    await Promise.all(calls);
+
+    expect(adapter.submitAction).toHaveBeenCalledTimes(1);
+    // The local action is a barrier: nothing merged across it, and e+f shared one pair.
+    expect(commits).toEqual([1, 2, 3, 4, 5, 6, 8]);
+    expect(logLabels()).toEqual(["r1", "a", "b", "c", "d", "local", "e", "f"]);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(8);
+    expect(isDispatchIdle()).toBe(true);
   });
 
   it("(i) a hidden local action queues no animation steps and does not wait on timers", async () => {
@@ -429,6 +501,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it("(d) keeps revision gating: an older-seq update merged after a newer one never wins", async () => {
+    setDocumentHidden(true);
     const blocker = snapshot(1);
     const older = snapshot(10);
     const newer = snapshot(11);
@@ -448,6 +521,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it("(d2) rewind targets follow the winning snapshot, and undefined never erases a published list", async () => {
+    setDocumentHidden(true);
     const targets = [{ turn_number: 3, active_player: 1 }];
     const calls = [
       processRemoteUpdate(snapshot(1), lifeEvent(), [], undefined), // in flight
@@ -461,6 +535,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it("(d3) an older-seq update merged after a newer one does not replace the newer one's rewind targets", async () => {
+    setDocumentHidden(true);
     const blocker = snapshot(1);
     const older = snapshot(2);
     const newer = snapshot(3);
@@ -479,6 +554,7 @@ describe("processRemoteUpdate queue coalescing", () => {
   });
 
   it("rejects every coalesced caller together when the merged entry fails", async () => {
+    setDocumentHidden(true);
     const boom = new Error("commit failed");
     const original = useGameStore.getState().commitEngineSnapshot;
     let n = 0;
@@ -497,5 +573,90 @@ describe("processRemoteUpdate queue coalescing", () => {
 
     const results = await outcomes;
     expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+  });
+
+  it("keeps hidden coalescing separate from a later visible arrival when the queue drains", async () => {
+    const commits = recordCommits();
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const first = processRemoteUpdate(snapshot(1), lifeEvent(-1));
+    setDocumentHidden(true);
+    const second = processRemoteUpdate(snapshot(2), lifeEvent(-2));
+    const third = processRemoteUpdate(snapshot(3), lifeEvent(-3));
+    setDocumentHidden(false);
+    const fourth = processRemoteUpdate(snapshot(4), lifeEvent(-4));
+    await vi.runAllTimersAsync();
+    await Promise.all([first, second, third, fourth]);
+    expect(commits).toEqual([1, 3, 4]);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(lifeAmounts()).toEqual([-1, -2, -3, -4]);
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("does not replace current rewind targets when a remote snapshot loses the revision gate", async () => {
+    const older = snapshot(1);
+    const newer = snapshot(2);
+    const targets = [{ turn_number: 2, active_player: 0 }];
+    useGameStore.getState().commitEngineSnapshot(newer);
+    useGameStore.getState().setRewindTargets(targets);
+    await processRemoteUpdate(older, lifeEvent(-3), [logEntry("older")],
+      [{ turn_number: 1, active_player: 1 }]);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(useGameStore.getState().rewindTargets).toEqual(targets);
+    expect(logLabels()).toEqual(["older"]);
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
+    const me = getPlayerId();
+    const gameOver = (winner: number): GameEvent[] => [{ type: "GameOver", data: { winner } }];
+
+    // Accepted: nothing newer is committed, so the pair lands and the stinger plays.
+    const accepted = processRemoteUpdate(snapshot(1), gameOver(me), []);
+    await vi.runAllTimersAsync();
+    await accepted;
+    expect(useGameStore.getState().gameState?.turn_number).toBe(1);
+    expect(stinger).toHaveBeenCalledTimes(1);
+    expect(stinger).toHaveBeenLastCalledWith("victory");
+
+    // Superseded: a newer pair is already committed, so the gate rejects this one.
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    useGameStore.getState().commitEngineSnapshot(newer);
+    stinger.mockClear();
+    const superseded = processRemoteUpdate(older, gameOver(me), []);
+    await vi.runAllTimersAsync();
+    await superseded;
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(stinger).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("a stale remote update skips the turn banner and animation steps; an accepted one plays them", async () => {
+    const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
+    const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
+    const me = getPlayerId();
+    const events = [turnStarted(me), ...lifeEvent()];
+
+    // Accepted: nothing newer is committed, so the banner shows and the step animates.
+    const accepted = processRemoteUpdate(snapshot(1), events, []);
+    await vi.runAllTimersAsync();
+    await accepted;
+    expect(banner).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalled();
+
+    // Stale: a newer pair is already committed, so this one is a history-only batch.
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    useGameStore.getState().commitEngineSnapshot(newer);
+    banner.mockClear();
+    enqueue.mockClear();
+    const stale = processRemoteUpdate(older, events, []);
+    await vi.runAllTimersAsync();
+    await stale;
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);
+    expect(banner).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
   });
 });

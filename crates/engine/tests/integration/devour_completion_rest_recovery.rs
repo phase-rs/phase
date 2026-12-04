@@ -507,10 +507,74 @@ fn a_stale_pass_does_not_recover_a_devour_rest_owing_a_final_part() {
             .iter()
             .filter(|event| matches!(
                 event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         0,
         "nothing reports the spell resolved"
     );
+}
+
+#[test]
+fn devour_rest_cannot_discharge_an_abilitys_outstanding_instruction_report() {
+    use engine::game::{scenario::GameScenario, scenario_db::GameScenarioDbExt};
+    use engine::types::game_state::CastPaymentMode;
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db);
+    let discard = s.add_real_card(P0, "Island", Zone::Hand, db);
+    s.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut runner = s.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: looter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let entry = runner.state().stack.back().unwrap().id;
+    runner.act(GameAction::PassPriority).unwrap();
+    let prompt = runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    let reports = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(event,
+        GameEvent::StackResolved { object_id, .. } if *object_id == entry)
+            })
+            .count()
+    };
+    assert_eq!(reports(&prompt.events), 0);
+    let raw = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert_eq!(
+        raw["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
+        serde_json::json!(entry)
+    );
+    let mut rest = runner.state().clone();
+    *rest.resolution_stack = Default::default();
+    rest.resolution_stack
+        .push_post_replacement(PostReplacementDrainStack::default());
+    rest.push_devour_change_zone_snapshot([looter].into_iter().collect());
+    rest.waiting_for = WaitingFor::Priority { player: P0 };
+    rest.priority_player = P0;
+    assert!(PersistedGameState::capture(rest).into_game_state().is_err());
+    let mut honest = serde_json::from_value::<PersistedGameState>(raw)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    let done = apply(
+        &mut honest,
+        P0,
+        GameAction::SelectCards {
+            cards: vec![discard],
+        },
+    )
+    .unwrap();
+    assert_eq!(honest.objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(reports(&done.events), 1);
 }

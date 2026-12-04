@@ -429,6 +429,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
         target_choice_timing: _, // Stack/Resolution tag
@@ -3154,10 +3155,14 @@ fn scan_pending_enters(rider: &PendingEntersModifications, mode: ScanMode) -> Ax
     let PendingEntersModifications {
         modifications,
         cast_filter,
+        duration,
     } = rider;
     let mut acc = modifications.iter().fold(Axes::NONE, |acc, m| {
         acc.or(scan_continuous_modification(m, mode))
     });
+    acc = acc.or(duration
+        .as_ref()
+        .map_or(Axes::NONE, |d| scan_duration(d, mode)));
     if let Some(filter) = cast_filter {
         acc = acc.or(scan_target_filter(
             filter,
@@ -5436,6 +5441,9 @@ fn scan_trigger_definition(
         damage_kind: _,
         secondary: _,
         spell_cast_origin: _,
+        // CR 607.2a: compares the trigger occurrence with provenance already
+        // captured on the event. It does not read the live linked pile.
+        play_origin_qualifier: _,
         description: _,
         counter_filter: _,
         saga_chapter: _,
@@ -9206,8 +9214,13 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         } => cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
             .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::TopOfLibraryCastPermission {
-            library, alt_cost, ..
-        } => scan_controller_ref(library).or(cost_opt(alt_cost.as_ref(), mode)),
+            library,
+            alt_cost,
+            enters_modifications,
+            ..
+        } => scan_controller_ref(library)
+            .or(cost_opt(alt_cost.as_ref(), mode))
+            .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::MayLookAtTopOfLibrary { library } => scan_controller_ref(library),
         StaticMode::ExileCastPermission { extra_cost, .. } => {
             cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)

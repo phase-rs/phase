@@ -13,6 +13,7 @@ use crate::types::zones::Zone;
 
 const LINKED_EXILE_CONSUMER_TAGS: &[&str] = &[
     "ExiledBySource",
+    "ExiledWithSource",
     "CardsExiledBySource",
     "OwnersOfCardsExiledBySource",
     "ChoiceAmongExiledColors",
@@ -308,6 +309,49 @@ pub(crate) fn tracked_exile_of_acting_incarnation(
         .any(|link| link.exiled_id == exiled_id && link.kind == ExileLinkKind::TrackedBySource)
         || lki_snapshots_for_reader(state, source_id, reader)
             .any(|snap| snap.exiled_id == exiled_id)
+}
+
+/// CR 400.7 + CR 607.2a: Capture the paired suppliers while this exact card
+/// occurrence is still in exile. Live links are pruned on departure. LKI
+/// snapshots also check the card's incarnation before contributing.
+pub(super) fn paired_suppliers_for_play(
+    state: &GameState,
+    object_id: ObjectId,
+    origin: Zone,
+) -> Vec<LinkedAbilitySource> {
+    if origin != Zone::Exile
+        || !state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.is_represented_by_a_card())
+    {
+        return Vec::new();
+    }
+
+    let live = state
+        .exile_links
+        .iter()
+        .filter(|link| link.exiled_id == object_id)
+        .map(|link| link.supplier);
+    let mut departed: Vec<_> = state.linked_exile_lki.iter().collect();
+    departed.sort_by_key(|(source, _)| **source);
+    let snapshots = departed
+        .into_iter()
+        .flat_map(|(_, piles)| piles)
+        .flat_map(|pile| &pile.snapshot)
+        .filter(|entry| entry.exiled_id == object_id && entry.is_still_exiled(state))
+        .map(|entry| entry.supplier);
+
+    let mut suppliers = Vec::new();
+    for supplier in live.chain(snapshots).flatten() {
+        let ExileSupplier::Paired(pair) = supplier else {
+            continue;
+        };
+        if !suppliers.contains(&pair) {
+            suppliers.push(pair);
+        }
+    }
+    suppliers
 }
 
 /// CR 607.2a: `exiled_id` as an entry of a "cards exiled with" pile, or `None`

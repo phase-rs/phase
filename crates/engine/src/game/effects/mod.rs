@@ -2628,6 +2628,9 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     let entry_position = state.resolution_stack.position();
 
     match frame {
+        ResolutionFrame::UnlessCompletion(_) => {
+            super::stack::settle_answered_unless_reports(state, events)
+        }
         ResolutionFrame::AbilityContinuation(_) | ResolutionFrame::ChangeZone(_) => {
             drain_pending_continuation(state, events)
         }
@@ -7209,7 +7212,47 @@ fn change_zone_forwards_chosen_attach_host(sub: &ResolvedAbility) -> bool {
         )
 }
 
+/// CR 608.2c + CR 608.2d: these prompts carry an instruction's outstanding
+/// choice themselves. Even the last instruction, with no continuation to
+/// resume, is unfinished until its answer has been applied.
+pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
+    use crate::types::game_state::{CollectEvidenceResume, CostResume, ManaChoiceContext};
+
+    match waiting_for {
+        WaitingFor::CollectEvidenceChoice { resume, .. } => matches!(
+            resume.as_ref(),
+            CollectEvidenceResume::Effect { .. } | CollectEvidenceResume::Resolution { .. }
+        ),
+        WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ResolvingEffect(_),
+            ..
+        }
+        | WaitingFor::PayCost {
+            resume: CostResume::Resolution | CostResume::TeamTapPayment { .. },
+            ..
+        }
+        | WaitingFor::PairChoice { .. }
+        // CR 608.2c: the "if you win" rider reads the result after the contest settles.
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        // CR 608.2c + CR 608.2h: Tetravus's token creation reads the answered removal count.
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        // CR 608.2c: token creation still needs its host, then any entry replacement choices.
+        | WaitingFor::ChooseTokenHost { .. } => true,
+        _ => false,
+    }
+}
+
 fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
+    if waits_for_instruction_choice(waiting_for) {
+        return true;
+    }
     matches!(
         waiting_for,
         WaitingFor::MeldPairChoice { .. }
@@ -7268,7 +7311,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::UnlessPayment { .. }
             | WaitingFor::UnlessPaymentChooseCost { .. }
-            | WaitingFor::PairChoice { .. }
             | WaitingFor::OpponentMayChoice { .. }
             | WaitingFor::TributeChoice { .. }
             | WaitingFor::CastOffer {
@@ -7293,26 +7335,11 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
                 kind: CastOfferKind::FreeCastWindow { .. },
                 ..
             }
-            // CR 608.2c: a contest's "if you win" rider must read the settled
-            // result, so every later instruction waits in the continuation until the
-            // host drives the contest to a terminal state (`game::contest::settle`).
-            | WaitingFor::PhysicalContest { .. }
             | WaitingFor::TopOrBottomChoice { .. }
             | WaitingFor::ProliferateChoice { .. }
             // CR 701.54a + CR 608.2c: later instructions read the settled bearer.
             | WaitingFor::ChooseRingBearer { .. }
-            | WaitingFor::TimeTravelChoice { .. }
-            | WaitingFor::ChooseObjectsSelection { .. }
-            | WaitingFor::ExploreChoice { .. }
             | WaitingFor::CopyRetarget { .. }
-            | WaitingFor::DistributeAmong { .. }
-            | WaitingFor::MoveCountersDistribution { .. }
-            // CR 608.2c + CR 608.2h: a "remove any number of counters" prompt
-            // pauses resolution; Tetravus's chained "create that many ... tokens"
-            // sub-ability must run only after the removal count is known, so
-            // stash it as a continuation here (drained after the removal stamps
-            // `last_effect_count`).
-            | WaitingFor::RemoveCountersChoice { .. }
             | WaitingFor::PayAmountChoice { .. }
             // CR 118.12 + CR 608.2c: resolution-time costs that need object
             // selection, such as "you may tap two untapped creatures you
@@ -7321,7 +7348,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::PayCost { .. }
             // CR 701.59a: the evidence to exile is chosen during resolution.
             | WaitingFor::CollectEvidenceChoice { .. }
-            | WaitingFor::RetargetChoice { .. }
             | WaitingFor::ChooseFromZoneChoice { .. }
             // CR 608.2d + CR 608.2e: the controller's pick of WHICH opponent
             // will make a `ChooseFromZone` selection is itself a resolution
@@ -7333,11 +7359,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             // exactly like the `ChooseFromZoneChoice` pause it precedes.
             | WaitingFor::ChooseFromZoneOpponentChooser { .. }
             | WaitingFor::ChooseOneOfBranch { .. }
-            | WaitingFor::ReturnAsAuraTarget { .. }
-            // CR 608.2c: a "one of them" host choice pauses token creation;
-            // anything chained after it must wait for the host (and any
-            // replacement work the resumed creation opens).
-            | WaitingFor::ChooseTokenHost { .. }
             | WaitingFor::ChooseManaColor { .. }
             | WaitingFor::ManifestDreadChoice { .. }
             | WaitingFor::DiscardChoice { .. }
@@ -7859,6 +7880,7 @@ fn batch_completion_matches(
             resolved_chain_matches(ability, query)
         }
         BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::DestroyEventsOnlySettled
         | BatchCompletion::StateBasedDestroyPopulationSettled { .. } => false,
         BatchCompletion::LibrarySearchDeliverySettled { resume }
@@ -8007,6 +8029,7 @@ fn frame_matches(frame: &ResolutionFrame, query: LaterInstructionQuery) -> bool 
         | ResolutionFrame::ConniveReentry(_)
         | ResolutionFrame::LifeTotalAssignment(_)
         | ResolutionFrame::SpellResolution(_)
+        | ResolutionFrame::UnlessCompletion(_)
         | ResolutionFrame::MutateMerge(_)
         | ResolutionFrame::CipherEncode(_)
         | ResolutionFrame::EntryAttackSeat(_) => false,
@@ -9381,6 +9404,14 @@ pub(super) fn resolve_optional_effect_decision(
     resolve_optional_effect_decision_step(state, ability, choice, events, depth).map(|_| ())
 }
 
+/// CR 608.2d: accepting an optional counter placement retains its feasibility
+/// requirement through the subsequent recipient choice.
+pub(super) fn lower_accepted_optional_effect(ability: &mut ResolvedAbility) {
+    ability.accepted_counter_placement = counters::awaits_resolution_recipient_choice(ability)
+        .then_some(crate::types::ability::AcceptedCounterPlacement {});
+    ability.optional = false;
+}
+
 fn resolve_optional_effect_decision_step(
     state: &mut GameState,
     mut ability: ResolvedAbility,
@@ -9455,8 +9486,28 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 608.2d + CR 118.12 + CR 800.4a: a recipient can leave with its
+    // owner while the offer is open. Decline before recording acceptance.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && ability.optional_for.is_none()
+        && counters::awaits_resolution_recipient_choice(&ability)
+        && counters::resolution_recipient_candidates(state, &ability).is_empty()
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
-    ability.optional = false;
+    if choice == AutoMayChoice::Accept {
+        lower_accepted_optional_effect(&mut ability);
+    } else {
+        ability.optional = false;
+    }
     // CR 608.2c: the enclosing repeat driver owns progression. This answer
     // performs only its current iteration, retaining optionality on the parent.
     ability.repeat_until = None;
@@ -11295,6 +11346,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
+        accepted_counter_placement: _, // resolution-only acceptance
         unless_pay,
         modal,
         mode_abilities,
@@ -12400,15 +12452,19 @@ fn effect_fields_read_filter_population(
     // CR 608.2c + CR 611.2a: the cast-this-way gains rider — its modifications
     // apply to the spell cast under the permission, and its printed
     // spell-quality predicate is matched against that spell at cast
-    // finalization (CR 601.2a), so both positions are read later.
+    // finalization (CR 601.2a), so both positions are read later; its stated
+    // duration (CR 611.2a) is read when the grant is installed and expires.
     // Destructured without `..`: a new rider field is a compile error here
     // until it is classified.
     let has_pending_enters = |rider: &crate::types::ability::PendingEntersModifications| {
         let crate::types::ability::PendingEntersModifications {
             modifications,
             cast_filter,
+            duration,
         } = rider;
-        modifications.iter().any(has_modification) || cast_filter.as_ref().is_some_and(has_filter)
+        modifications.iter().any(has_modification)
+            || cast_filter.as_ref().is_some_and(has_filter)
+            || duration.as_deref().is_some_and(has_duration)
     };
     // CR 202.3 + CR 601.2e: the mana-value bound a later cast is checked against.
     let has_cast_constraint =
@@ -13514,6 +13570,7 @@ fn trigger_matchers_read_filter_population(
         valid_subject_player,
         valid_source,
         spell_cast_origin: _,
+        play_origin_qualifier: _,
         description: _,
         constraint,
         condition,
@@ -16256,6 +16313,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
+        accepted_counter_placement: _,   // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
         instruction_join: _, // CR 608.2c instruction-identity marker, read only by the instruction scope
@@ -17000,6 +17058,19 @@ impl ResolutionProgress {
         match self {
             Self::Complete => false,
             Self::Queued | Self::Waiting => true,
+        }
+    }
+
+    /// CR 608.2c: a sequence of instructions is pending while any of them is.
+    /// A parked player choice outranks queued work, which outranks completion.
+    fn combined_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Waiting, Self::Complete | Self::Queued | Self::Waiting)
+            | (Self::Complete | Self::Queued, Self::Waiting) => Self::Waiting,
+            (Self::Queued, Self::Complete | Self::Queued) | (Self::Complete, Self::Queued) => {
+                Self::Queued
+            }
+            (Self::Complete, Self::Complete) => Self::Complete,
         }
     }
 }
@@ -18087,16 +18158,22 @@ pub(super) fn publish_settled_mill_to_continuation_reader(
     }
 }
 
-/// CR 608.2d: the objects a parked untargeted `TargetOnly` choice ("choose a
-/// creature you control") may pick NOW, when that choice owns the open
+/// CR 608.2d: the objects a parked untargeted choice or counter placement
+/// may pick now, when that instruction owns the open
 /// `ChooseFromZoneChoice` prompt. The candidates stored on the prompt were
 /// scanned when it was raised; objects can leave or change controller while it
 /// is open (CR 800.4a: a player who leaves the game takes the objects they own,
 /// and control effects they owned end), and a player can't choose an illegal or
 /// impossible option. `None` when the open prompt is not such a choice.
 pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Option<Vec<ObjectId>> {
-    let (chain, target) = open_resolution_object_choice(state)?;
-    Some(resolution_choice_candidates(state, chain, target, |_| true))
+    let chain = open_resolution_object_choice(state)?;
+    match &chain.effect {
+        Effect::TargetOnly { target } => {
+            Some(resolution_choice_candidates(state, chain, target, |_| true))
+        }
+        Effect::PutCounter { .. } => Some(counters::resolution_recipient_candidates(state, chain)),
+        _ => None,
+    }
 }
 
 /// CR 109.5 + CR 608.2c + CR 800.4a: the player an open resolution-time object
@@ -18110,7 +18187,12 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
 pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     state: &mut GameState,
 ) -> Option<PlayerId> {
-    open_resolution_object_choice(state)?;
+    let chain = open_resolution_object_choice(state)?;
+    // CR 608.2c: a scoped placement asks that seat, even when another player
+    // controls the resolving ability.
+    if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
+        return None;
+    }
     rebind_parked_ability_to_live_controller(state, |state| {
         Some(
             state
@@ -18138,15 +18220,17 @@ fn rebind_parked_ability_to_live_controller(
     Some(live)
 }
 
-fn open_resolution_object_choice(state: &GameState) -> Option<(&ResolvedAbility, &TargetFilter)> {
+fn open_resolution_object_choice(state: &GameState) -> Option<&ResolvedAbility> {
     if !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }) {
         return None;
     }
     let chain = &state.active_ability_continuation_frame()?.pending.chain;
-    let Effect::TargetOnly { target } = &chain.effect else {
-        return None;
+    let awaits_choice = match &chain.effect {
+        Effect::TargetOnly { .. } => awaits_resolution_object_choice(chain),
+        Effect::PutCounter { .. } => counters::awaits_resolution_recipient_choice(chain),
+        _ => false,
     };
-    awaits_resolution_object_choice(chain).then_some((chain.as_ref(), target))
+    awaits_choice.then_some(chain.as_ref())
 }
 
 /// CR 608.2c + CR 608.2d: once its resolution-time object choice is answered,
@@ -23156,6 +23240,13 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             deal_damage::awaits_resolution_recipient_choice(ability)
                 && deal_damage::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 608.2d + CR 118.12 + CR 614.17b: an optional placement
+        // requires an object that can receive the counters.
+        Effect::PutCounter { .. } => {
+            ability.optional_for.is_none()
+                && counters::awaits_resolution_recipient_choice(ability)
+                && counters::resolution_recipient_candidates(state, ability).is_empty()
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -23313,8 +23404,9 @@ pub(crate) fn opponent_may_selection_pool(
 /// CR 608.2d + CR 701.68b + CR 701.21a + CR 701.26a: the seat-bound options a seat
 /// can't take — an exact counted graveyard exile it lacks the cards for, a blight
 /// with no creature that can take the counters (`blight::blighting_player_cannot_blight`,
-/// judged for the seat this offer binds), or a sacrifice/tap with no legal
-/// pool. The only per-seat feasibility judgment, asked when a seat is offered
+/// judged for the seat this offer binds), an optional counter placement with no
+/// legal recipient, or a sacrifice/tap with no legal pool.
+/// The only per-seat feasibility judgment, asked when a seat is offered
 /// (through `next_offerable_seat`) and again when it accepts. `ability` is the
 /// unbound offer; the seat is bound on a clone.
 pub(crate) fn offered_seat_cannot_accept(
@@ -23326,6 +23418,8 @@ pub(crate) fn offered_seat_cannot_accept(
     bind_accepting_seat(&mut bound, seat);
     change_zone::exact_scoped_graveyard_exile_is_infeasible(state, &bound) == Some(true)
         || blight::blighting_player_cannot_blight(state, &bound)
+        || (counters::awaits_resolution_recipient_choice(&bound)
+            && counters::resolution_recipient_candidates(state, &bound).is_empty())
         || opponent_may_selection_pool(state, &bound, seat)
             .is_some_and(|pool| pool.legal.is_empty())
         || seat_cannot_pay_offered_cost(state, &bound, seat)
@@ -23580,7 +23674,16 @@ pub(crate) fn upfront_optional_gate(
     if infeasible {
         return None;
     }
-    let prompt_player = optional_prompt_player(state, ability);
+    // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
+    // `scoped_player` — a seat leg of an "each player/opponent" instruction, or a
+    // single bound player (the upkeep player of Braids, Conjurer Adept; a damaged or
+    // lone target player) — is offered to no one once that player has left the game,
+    // since they are no longer a player; it resolves as declined (the resolver's
+    // `None` arm). Judged when the offer is reached, as `next_offerable_seat` judges
+    // an any-player offer.
+    let prompt_player = optional_prompt_player(state, ability).filter(|&player| {
+        ability.scoped_player != Some(player) || crate::game::players::is_alive(state, player)
+    });
     Some(UpfrontOptionalGate {
         prompt_player,
         key: ability
@@ -24159,6 +24262,17 @@ pub(crate) fn resolve_player_for_context_ref(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> Option<PlayerId> {
+    // CR 609.3 + CR 800.4a: the triggering event can still identify a
+    // player who left. The effect cannot act on them or choose another seat.
+    if matches!(target_filter, TargetFilter::TriggeringPlayer) {
+        if let Some(player) = state
+            .current_trigger_event
+            .as_ref()
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
+        {
+            return crate::game::players::is_alive(state, player).then_some(player);
+        }
+    }
     match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.
@@ -31277,7 +31391,8 @@ fn resolve_chain_body(
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
-    );
+    ) || (ability.optional_for.is_none()
+        && matches!(&ability.effect, Effect::PutCounter { .. }));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
     // through would let the resolver sacrifice the short pool and run the
@@ -31397,8 +31512,10 @@ fn resolve_chain_body(
             prompt_player,
             key: may_trigger_key,
         } = gate;
-        // CR 608.2b: an instruction addressed to no one is not performed, which is
-        // how a declined "may" resolves.
+        // CR 608.2b: a declared player target that is illegal is not affected by the
+        // instruction. CR 102.1 + CR 800.4a: a seat that left the game is no longer a
+        // player, so its untargeted "may" is offered to no one. Either way the
+        // instruction is not performed, which is how a declined "may" resolves.
         let Some(prompt_player) = prompt_player else {
             progress = resolve_optional_effect_decision_step(
                 state,
@@ -31685,11 +31802,14 @@ fn resolve_chain_body(
                 }
             }
         }
-        if let Effect::PutCounter { target, .. } | Effect::ChooseCounterKind { target, .. } =
-            &ability.effect
-        {
-            if !target.contains_source_attachment_host() {
-                let legal = resolution_choice_candidates(state, ability, target, |id| {
+        let counter_recipients = match &ability.effect {
+            Effect::PutCounter { target, .. } if !target.contains_source_attachment_host() => {
+                Some(counters::resolution_recipient_candidates(state, ability))
+            }
+            Effect::ChooseCounterKind { target, domain, .. }
+                if !target.contains_source_attachment_host() =>
+            {
+                Some(resolution_choice_candidates(state, ability, target, |id| {
                     // CR 608.2d: "a player can't choose an impossible
                     // option" — an object with no counters offers nothing
                     // to an ON-TARGET choice, so it is not a legal subject.
@@ -31700,49 +31820,47 @@ fn resolve_chain_body(
                     // never gives `Resolution` timing. The predicate names
                     // the domain rather than the effect so that it stays
                     // true if one ever does.
-                    !matches!(
-                        ability.effect,
-                        Effect::ChooseCounterKind {
-                            domain: CounterKindDomain::OnTarget,
-                            ..
+                    *domain != CounterKindDomain::OnTarget
+                        || state
+                            .objects
+                            .get(&id)
+                            .is_some_and(|object| object.counters.values().any(|count| *count > 0))
+                }))
+            }
+            _ => None,
+        };
+        if let Some(legal) = counter_recipients {
+            match legal.len() {
+                0 => {}
+                1 => {
+                    let mut bound = ability.clone();
+                    if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
+                        *target = TargetFilter::SpecificObject { id: legal[0] };
+                        if let Some(object) = state.objects.get(&legal[0]) {
+                            bound.set_effect_context_object_recursive(
+                                crate::types::ability::CostPaidObjectSnapshot::capture(
+                                    object,
+                                    object.snapshot_for_mana_spent(),
+                                ),
+                            );
                         }
-                    ) || state
-                        .objects
-                        .get(&id)
-                        .is_some_and(|object| object.counters.values().any(|count| *count > 0))
-                });
-                match legal.len() {
-                    0 => {}
-                    1 => {
-                        let mut bound = ability.clone();
-                        if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
-                            *target = TargetFilter::SpecificObject { id: legal[0] };
-                            if let Some(object) = state.objects.get(&legal[0]) {
-                                bound.set_effect_context_object_recursive(
-                                    crate::types::ability::CostPaidObjectSnapshot::capture(
-                                        object,
-                                        object.snapshot_for_mana_spent(),
-                                    ),
-                                );
-                            }
-                        } else {
-                            bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
-                        }
-                        return resolve_ability_chain_with_payment_choice(
-                            state,
-                            &bound,
-                            events,
-                            depth,
-                            payment_choice,
-                        );
+                    } else {
+                        bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
                     }
-                    _ => {
-                        let mut cont = ability.clone();
-                        if matches!(cont.effect, Effect::PutCounter { .. }) {
-                            cont.clear_targets();
-                        }
-                        return Ok(park_resolution_object_choice(state, ability, cont, legal));
+                    return resolve_ability_chain_with_payment_choice(
+                        state,
+                        &bound,
+                        events,
+                        depth,
+                        payment_choice,
+                    );
+                }
+                _ => {
+                    let mut cont = ability.clone();
+                    if matches!(cont.effect, Effect::PutCounter { .. }) {
+                        cont.clear_targets();
                     }
+                    return Ok(park_resolution_object_choice(state, ability, cont, legal));
                 }
             }
         }
@@ -32964,7 +33082,14 @@ fn resolve_chain_body(
     //   - Counter-adding effects → `CounterAdded` (CR 122.1), so "those
     //     creatures" after a mass counter instruction means the permanents that
     //     actually received counters.
-    if resolution_next_needs_tracked_set(state, ability) {
+    // CR 608.2c: a counter which parked on its victim's move owns its
+    // whole result until all physical deliveries have settled. Its first action
+    // already contains the cancellations, but the result is not yet due.
+    let counter_result_pending = matches!(
+        ability.effect,
+        Effect::Counter { .. } | Effect::CounterAll { .. }
+    ) && state.staged_population_parent.is_some();
+    if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
             ability,
@@ -33763,17 +33888,7 @@ fn resolve_chain_body(
                         };
                     // CR 603.7a + CR 608.2c: metadata registration must precede
                     // the cast, but completing it does not settle the open offer.
-                    progress = match (progress, tail_progress) {
-                        (ResolutionProgress::Waiting, _) | (_, ResolutionProgress::Waiting) => {
-                            ResolutionProgress::Waiting
-                        }
-                        (ResolutionProgress::Queued, _) | (_, ResolutionProgress::Queued) => {
-                            ResolutionProgress::Queued
-                        }
-                        (ResolutionProgress::Complete, ResolutionProgress::Complete) => {
-                            ResolutionProgress::Complete
-                        }
-                    };
+                    progress = progress.combined_with(tail_progress);
                 }
             }
             return Ok(progress);
@@ -36051,7 +36166,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPayment {
                     player: payer,
                     cost: available_costs.into_iter().next().unwrap(),
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining: remaining_payers.to_vec(),
@@ -36062,7 +36177,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPaymentChooseCost {
                     player: payer,
                     costs: available_costs,
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining_choices: vec![],
@@ -36104,7 +36219,7 @@ pub(crate) fn unless_payment_prompt(
             WaitingFor::UnlessPaymentChooseCost {
                 player: payer,
                 costs: first,
-                pending_effect: Box::new(pending),
+                pending_effect: Box::new(pending.into()),
                 trigger_event: state.current_trigger_event.clone(),
                 effect_description: ability.description.clone(),
                 remaining_choices: queue,
@@ -36115,7 +36230,7 @@ pub(crate) fn unless_payment_prompt(
         cost => WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: state.current_trigger_event.clone(),
             effect_description: ability.description.clone(),
             remaining: remaining_payers.to_vec(),
@@ -51545,6 +51660,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let mut events = Vec::new();
@@ -66432,6 +66548,7 @@ mod tests {
                             crate::types::ability::PendingEntersModifications {
                                 modifications: vec![],
                                 cast_filter: Some(filter),
+                                duration: None,
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
@@ -66449,6 +66566,7 @@ mod tests {
                         rider: crate::types::ability::PendingEntersModifications {
                             modifications: vec![],
                             cast_filter: Some(filter),
+                            duration: None,
                         },
                     }
                 })),
@@ -76636,6 +76754,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         assert!(
@@ -77112,6 +77231,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // The caster (seat 0) and its teammate (seat 1) are NOT opponents.
@@ -79695,6 +79815,32 @@ mod resolution_progress_contract_tests {
             ObjectId(100),
             PlayerId(0),
         )
+    }
+
+    /// CR 608.2c: a sequence of instructions is pending while any of them is —
+    /// a parked choice outranks queued work, which outranks completion, in
+    /// either operand order.
+    #[test]
+    fn combined_progress_keeps_the_most_pending_operand() {
+        use ResolutionProgress::{Complete, Queued, Waiting};
+        let table = [
+            (Complete, Complete, Complete),
+            (Complete, Queued, Queued),
+            (Complete, Waiting, Waiting),
+            (Queued, Complete, Queued),
+            (Queued, Queued, Queued),
+            (Queued, Waiting, Waiting),
+            (Waiting, Complete, Waiting),
+            (Waiting, Queued, Waiting),
+            (Waiting, Waiting, Waiting),
+        ];
+        for (left, right, expected) in table {
+            assert_eq!(
+                left.combined_with(right),
+                expected,
+                "{left:?} combined with {right:?}"
+            );
+        }
     }
 
     #[test]

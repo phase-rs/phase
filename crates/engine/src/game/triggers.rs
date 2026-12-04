@@ -4535,6 +4535,16 @@ fn collect_matching_triggers_inner(
                     &match_context,
                     state,
                 )
+            } else if trig_def.play_origin_qualifier.is_some()
+                && trig_def.mode == TriggerMode::PlayCard
+            {
+                super::trigger_matchers::match_play_card(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    linked_play_reader(definition_ref.as_ref()),
+                )
             } else {
                 matcher(event, trig_def, &match_context, state)
             };
@@ -10727,7 +10737,7 @@ fn ring_level_four_ability(source_id: ObjectId, controller: PlayerId) -> Resolve
 /// Process events and place triggered abilities on the stack in APNAP order.
 /// CR 603.3b: Process triggered abilities waiting to be put on the stack.
 pub fn process_triggers(state: &mut GameState, events: &[GameEvent]) {
-    process_triggers_observing(state, events, None);
+    process_triggers_observing(state, events, None, &mut Vec::new());
 }
 
 /// [`process_triggers`] with the action's battlefield departures discovered
@@ -10737,22 +10747,20 @@ pub(crate) fn process_triggers_observing(
     state: &mut GameState,
     events: &[GameEvent],
     action_departures: Option<ActionDepartures>,
+    events_out: &mut Vec<GameEvent>,
 ) {
-    // CR 603.3 + CR 603.3b + CR 608.2n: while an instant or sorcery owes its final
-    // part, what triggers waits in the queue for the resolution's batch instead
-    // of being put on the stack now.
+    // CR 603.3b + CR 608.2n: unfinished completion holds the resolution's batch.
     // CR 603.3 + CR 117.2e: likewise while a choose-all-then-act unless poll holds
     // its resolution open (Rottenmouth Viper): no player receives priority until it
     // is delivered.
-    if super::stack::resolving_spell_owes_final_part(state)
+    if super::stack::resolution_holds_trigger_placement(state)
         || super::effects::simultaneous_unless::holds_resolution(state)
     {
         collect_triggers_into_deferred_observing(state, events, action_departures);
         return;
     }
     let pending = collect_pending_triggers_observing(state, events, action_departures);
-    let mut events_out = Vec::new();
-    process_collected_triggers_with_delayed_phase_events(state, pending, &[], &mut events_out);
+    process_collected_triggers_with_delayed_phase_events(state, pending, &[], events_out);
 }
 
 /// CR 700.13 + CR 601.2c + CR 603.3b: Target-lock events (`BecomesTarget`,
@@ -10814,7 +10822,7 @@ fn ability_resolution_is_placing_its_first_ability(state: &GameState) -> bool {
 /// CR 603.3b + CR 603.12: an ability's resolution is under way and has put at
 /// least one ability on the stack, so what is queued may include contexts it
 /// joined to a placement process (a legacy save cannot say which).
-fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
+pub(super) fn ability_resolution_has_put_an_ability_on_the_stack(state: &GameState) -> bool {
     abilities_put_on_the_stack_by_resolution(state) >= 1
 }
 
@@ -14997,6 +15005,13 @@ fn emit_ability_triggered(
     });
 }
 
+/// CR 603.3d: live placement and required-target removal share one identity allocator.
+pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
+    let id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
+    id
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -15049,8 +15064,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     );
     seed_event_referent_pins(state, &mut ability, trigger_event.as_ref(), 0);
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
+    let entry_id = allocate_trigger_entry(state);
     if trigger_events.len() > 1 {
         state
             .stack_trigger_event_batches
@@ -15484,23 +15498,12 @@ enum PreparedTriggerTargets {
 }
 
 fn prepare_trigger_targets(state: &GameState, trigger: &PendingTrigger) -> PreparedTriggerTargets {
-    let mut target_slots = match super::ability_utils::build_target_slots(state, &trigger.ability) {
-        Ok(target_slots) => target_slots,
-        Err(_) => {
-            return if matches!(
-                super::ability_utils::simple_legal_target_assignment_exists_for_ability(
-                    state,
-                    &trigger.ability,
-                    &trigger.target_constraints,
-                ),
-                Some(false)
-            ) {
-                PreparedTriggerTargets::NoLegalRequiredTarget
-            } else {
-                PreparedTriggerTargets::NeedsFallbackPush
-            };
-        }
-    };
+    let mut target_slots =
+        match super::ability_utils::build_trigger_target_slots(state, &trigger.ability) {
+            Ok(Some(target_slots)) => target_slots,
+            Ok(None) => return PreparedTriggerTargets::NoLegalRequiredTarget,
+            Err(_) => return PreparedTriggerTargets::NeedsFallbackPush,
+        };
     // CR 603.3d: putting a triggered ability on the stack follows the spell
     // process of CR 601.2c–d for choosing targets and dividing an effect, so a
     // triggered divided effect ("deals N damage divided as you choose among any
@@ -15924,78 +15927,38 @@ fn dispatch_pending_trigger_context_core(
                 );
                 return TriggerDispatchDisposition::DroppedNoLegalMode;
             }
-            // CR 603.3c + CR 603.3d: a triggered modal's mode choice is announced as
-            // the ability is put on the stack, by the same process as casting a spell
-            // (CR 601.2c-d). The triggering event must be live for the ENTIRE choice,
-            // including the "choose up to X" dynamic cap resolved by
-            // modal_choice_for_player -- push the event window BEFORE cap resolution,
-            // not just around target-legality filtering, so event-context quantity
-            // refs (e.g. EventContextSourceModesChosen, Riku of Many Paths) resolve
-            // against the triggering spell rather than an unset event.
-            let context_snapshot = push_trigger_event_context(
-                state,
-                trigger.trigger_event.as_ref(),
-                &trigger_events,
-                trigger.subject_match_count,
-            );
-            let modal_for_player = super::ability_utils::modal_choice_for_player(
-                state,
-                trigger.controller,
-                trigger.source_id,
-                modal_ref,
-                &crate::types::ability::SpellContext::default(),
-            );
-            let mut unavailable_modes = super::ability_utils::compute_unavailable_modes(
-                state,
-                trigger.modal_history_source(state),
-                &modal_for_player,
-            );
-            super::ability_utils::filter_modes_by_target_legality(
-                state,
-                trigger.source_id,
-                trigger.controller,
-                &trigger.mode_abilities,
-                &modal_for_player,
-                &mut unavailable_modes,
-            );
-            restore_trigger_event_context(state, context_snapshot);
-            let Some(modal_for_player) =
-                super::ability_utils::modal_choice_with_target_assignment_limit(
+            let (modal_for_player, unavailable_modes) =
+                match super::ability_utils::prepare_trigger_modal(
                     state,
-                    trigger.source_id,
-                    trigger.controller,
-                    &modal_for_player,
-                    &trigger.mode_abilities,
-                    &unavailable_modes,
-                )
-            else {
-                // CR 603.2 + CR 603.3c + CR 700.2b: no mode can be chosen, so the
-                // ability is removed before its push; it triggered, so it emits.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            };
-            if unavailable_modes.len() >= modal_for_player.mode_count {
-                // CR 603.3c: No legal mode; drop the trigger entirely.
-                // CR 603.2 + CR 700.2b: it triggered, so it emits before the drop.
-                emit_ability_triggered(
-                    state,
-                    events_out,
-                    None,
-                    trigger.source_id,
-                    trigger.controller,
-                    firing,
-                    causes,
-                );
-                return TriggerDispatchDisposition::DroppedNoLegalMode;
-            }
+                    &trigger,
+                    &trigger_events,
+                    modal_ref,
+                ) {
+                    Ok(offer) => offer,
+                    Err(reason) => {
+                        // CR 603.2 + CR 603.3c: it triggered even when no mode can be chosen.
+                        emit_ability_triggered(
+                            state,
+                            events_out,
+                            None,
+                            trigger.source_id,
+                            trigger.controller,
+                            firing,
+                            causes,
+                        );
+                        return match reason {
+                            super::ability_utils::ModalPlacementFailure::NoLegalTarget => {
+                                super::stack::report_unplaced_trigger_without_legal_target(
+                                    state, events_out,
+                                );
+                                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                            }
+                            super::ability_utils::ModalPlacementFailure::NoLegalMode => {
+                                TriggerDispatchDisposition::DroppedNoLegalMode
+                            }
+                        };
+                    }
+                };
             let mode_abilities = trigger.mode_abilities.clone();
             let controller = trigger.controller;
             let source_id = trigger.source_id;
@@ -16248,8 +16211,8 @@ fn dispatch_pending_trigger_context_core(
         }
         PreparedTriggerTargets::NoLegalRequiredTarget => {
             restore_trigger_event_context(state, context_snapshot);
-            // CR 603.2 + CR 603.3d: no legal choice for a required target, so
-            // the ability is removed during placement; it triggered, so it emits.
+            // CR 603.3d: allocate removal identity without an actionable push.
+            // Occurrence publication still requires real causes and an observer.
             emit_ability_triggered(
                 state,
                 events_out,
@@ -16259,6 +16222,7 @@ fn dispatch_pending_trigger_context_core(
                 firing,
                 causes,
             );
+            super::stack::report_unplaced_trigger_without_legal_target(state, events_out);
             TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
         }
         PreparedTriggerTargets::NeedsFallbackPush => {
@@ -16991,6 +16955,7 @@ pub(crate) fn resolution_completion_can_settle(state: &GameState) -> bool {
     // prompts; it stays the resolving object until the poll is delivered.
     if state.resolving_stack_entry.is_some()
         && (super::engine_resolution_choices::handles(&state.waiting_for)
+            || super::effects::waits_for_instruction_choice(&state.waiting_for)
             || matches!(state.waiting_for, WaitingFor::CopyRetarget { .. })
             || super::effects::simultaneous_unless::holds_resolution(state))
     {
@@ -17099,7 +17064,7 @@ pub(super) fn can_drain_deferred_triggers(
     // stack before that part runs, so the whole batch is placed together afterwards.
     // Not part of `resolution_completion_can_settle`: that predicate feeds
     // `engine::resolution_instructions_are_done`, which gates the final part itself.
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolution_holds_trigger_placement(state) {
         return false;
     }
     // CR 405.5 + CR 608.1: a spell waiting below has not begun to resolve, so it
@@ -25818,6 +25783,25 @@ fn record_trigger_fired(
     );
 }
 
+/// CR 607.2a: Bind the reader to the occurrence of the characteristic
+/// ability that is matching, including its incarnation and copiable set.
+pub(super) fn linked_play_reader(
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> Option<super::game_object::LinkedAbilitySource> {
+    use crate::types::ability::AbilityProvenance;
+
+    let definition_ref = definition_ref?;
+    match definition_ref.occurrence.provenance()? {
+        AbilityProvenance::Characteristic(characteristic_set) => {
+            Some(super::game_object::LinkedAbilitySource {
+                creator: definition_ref.source,
+                characteristic_set,
+            })
+        }
+        AbilityProvenance::Granted => None,
+    }
+}
+
 /// CR 201.5a + CR 603.2 + CR 603.4: the source context a trigger definition is
 /// matched, checked and instantiated with carries exactly that definition's granter stamp.
 pub(super) fn source_context_for_definition<'a>(
@@ -31180,9 +31164,10 @@ pub mod tests {
                 declaration_records: Vec::new(),
             };
             process_triggers(&mut state, &[singleton_event]);
+            let mut selection_events = Vec::new();
             let waiting = crate::game::engine::begin_pending_trigger_target_selection(
                 &mut state,
-                &mut Vec::new(),
+                &mut selection_events,
             )
             .expect("target selection setup must succeed")
             .expect("Tolsimir trigger must request its target");
@@ -32748,6 +32733,7 @@ pub mod tests {
         });
 
         let prior_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Sorcery],
             supertypes: Vec::new(),
@@ -32765,6 +32751,7 @@ pub mod tests {
             prepared_copy_source: None,
         };
         let current_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: Vec::new(),
@@ -32798,6 +32785,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -34299,6 +34287,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34355,6 +34344,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34411,6 +34401,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34979,9 +34970,10 @@ pub mod tests {
             )],
         );
 
+        let mut selection_events = Vec::new();
         let waiting = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("target selection should build")
         .expect("trigger should require target selection");
@@ -35173,13 +35165,14 @@ pub mod tests {
             provenance: None,
         };
 
+        let mut dispatch_events = Vec::new();
         dispatch_collected_triggers(
             runner.state_mut(),
             vec![
                 PendingTriggerContext::single(desert_pending),
                 PendingTriggerContext::single(draw_pending),
             ],
-            &mut Vec::new(),
+            &mut dispatch_events,
         );
 
         assert_eq!(
@@ -35799,6 +35792,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -35928,6 +35922,7 @@ pub mod tests {
                 object_id: land,
                 player_id: player,
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -36218,6 +36213,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -40441,14 +40437,9 @@ pub mod tests {
         );
     }
 
-    /// Builds and dispatches a "choose one — deal 3 to target creature; or deal
-    /// 3 to target creature" modal trigger from `source`, returning the live
-    /// dispatch disposition.
-    fn dispatch_two_mode_creature_target_modal(
-        state: &mut GameState,
-        source: ObjectId,
-        controller: PlayerId,
-    ) -> TriggerDispatchDisposition {
+    /// Builds a "choose one — deal 3 to target creature; or deal
+    /// 3 to target creature" modal trigger from `source`.
+    fn two_mode_creature_target_trigger(source: ObjectId, controller: PlayerId) -> PendingTrigger {
         let mode = || {
             AbilityDefinition::new(
                 AbilityKind::Database,
@@ -40462,7 +40453,7 @@ pub mod tests {
                 },
             )
         };
-        let pending = PendingTrigger {
+        PendingTrigger {
             source_id: source,
             controller,
             condition: None,
@@ -40485,6 +40476,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -40498,16 +40490,12 @@ pub mod tests {
             subject_match_count: None,
             die_result: None,
             provenance: None,
-        };
-        let context = PendingTriggerContext::single(pending);
-        let mut events_out = Vec::new();
-        dispatch_pending_trigger_context(state, context, &mut events_out)
+        }
     }
 
     /// CR 603.3c: a required modal trigger whose every mode needs a target and
     /// none is available on an empty board is dropped at dispatch
-    /// (`DroppedNoLegalMode`) — the live contract the AI payoff preflight
-    /// (`execute_targets_satisfiable`) mirrors.
+    /// as a required-target removal. The AI payoff preflight also treats it as nonactionable.
     #[test]
     fn modal_trigger_all_target_required_modes_no_targets_is_dropped() {
         let mut state = GameState::new_two_player(42);
@@ -40519,9 +40507,16 @@ pub mod tests {
             "Modal Engine".to_string(),
             Zone::Battlefield,
         );
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
+        );
         assert!(
-            matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
+            matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+            ),
             "all-target-required modal with no legal target must drop, got {disposition:?}"
         );
     }
@@ -40541,11 +40536,292 @@ pub mod tests {
             Zone::Battlefield,
         );
         let _creature = make_creature(&mut state, PlayerId(1), "Bear", 2, 2);
-        let disposition = dispatch_two_mode_creature_target_modal(&mut state, source, controller);
-        assert!(
-            !matches!(disposition, TriggerDispatchDisposition::DroppedNoLegalMode),
-            "a legal target makes a mode choosable — must not drop, got {disposition:?}"
+        let disposition = dispatch_pending_trigger_context(
+            &mut state,
+            PendingTriggerContext::single(two_mode_creature_target_trigger(source, controller)),
+            &mut Vec::new(),
         );
+        assert!(
+            matches!(disposition, TriggerDispatchDisposition::Paused),
+            "a legal target makes a mode choosable, so the trigger waits for its mode, got {disposition:?}"
+        );
+    }
+
+    /// CR 603.3c-d: choosing zero and lacking a binding for X are different
+    /// from a proven absence of required targets. The latter two invariants
+    /// vary the existing two-mode fixture at the ordinary placement dispatcher.
+    #[test]
+    fn optional_and_indeterminate_modal_drops_have_no_target_receipt() {
+        for (minimum, unresolved_modes) in [(0, 0), (1, 1), (1, 2)] {
+            let mut state = GameState::new_two_player(42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            pending.modal.as_mut().unwrap().min_choices = minimum;
+            for mode in pending.mode_abilities.iter_mut().take(unresolved_modes) {
+                mode.multi_target = Some(crate::types::ability::MultiTargetSpec::up_to(
+                    QuantityExpr::Ref {
+                        qty: crate::types::ability::QuantityRef::Variable { name: "X".into() },
+                    },
+                ));
+                let ability =
+                    super::super::ability_utils::build_resolved_from_def(mode, source, player);
+                assert!(
+                    super::super::ability_utils::build_trigger_target_slots(&state, &ability)
+                        .is_err()
+                );
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            assert!(matches!(
+                disposition,
+                TriggerDispatchDisposition::DroppedNoLegalMode
+            ));
+            assert!(state.pending_trigger_entry.is_none());
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::StackResolved { .. } | GameEvent::StackPushed { .. }
+            )));
+        }
+    }
+
+    /// CR 700.2f: Vindictive Lich allows one or more opponent-targeted modes,
+    /// each targeting a different player. The stricter two-mode minimum here
+    /// exercises combined absence at placement; the printed duel cap is one.
+    #[test]
+    fn modal_placement_distinguishes_combined_target_absence_from_exhausted_history() {
+        use crate::types::ability::ModalSelectionConstraint;
+        for (players, history) in [(2, false), (3, false), (3, true)] {
+            let mut state =
+                GameState::new(crate::types::format::FormatConfig::commander(), players, 42);
+            let player = PlayerId(0);
+            let source = create_object(
+                &mut state,
+                CardId(41),
+                player,
+                "Modal source".into(),
+                Zone::Battlefield,
+            );
+            let mut pending = two_mode_creature_target_trigger(source, player);
+            let pin = pending.modal_history_source(&state);
+            let modal = pending.modal.as_mut().unwrap();
+            modal.min_choices = 2;
+            modal.max_choices = 2;
+            modal.mode_count = 3;
+            modal.constraints = vec![
+                ModalSelectionConstraint::DifferentTargetPlayers,
+                ModalSelectionConstraint::NoRepeatThisGame,
+            ];
+            pending.mode_abilities = vec![
+                AbilityDefinition::new(
+                    AbilityKind::Database,
+                    Effect::LoseLife {
+                        amount: QuantityExpr::Fixed { value: 5 },
+                        target: Some(TargetFilter::Typed(
+                            TypedFilter::default().controller(ControllerRef::Opponent)
+                        ))
+                    }
+                );
+                3
+            ];
+            if history {
+                for index in 0..3 {
+                    state.modal_modes_chosen_this_game.insert((pin, index));
+                }
+            }
+            let mut events = Vec::new();
+            let disposition = dispatch_pending_trigger_context(
+                &mut state,
+                PendingTriggerContext::single(pending),
+                &mut events,
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { outcome, .. } => Some(*outcome),
+                    _ => None,
+                })
+                .collect();
+            if players == 2 {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalRequiredTarget
+                ));
+                assert_eq!(
+                    reports,
+                    [crate::types::events::StackResolutionOutcome::NoLegalTarget]
+                );
+            } else if history {
+                assert!(matches!(
+                    disposition,
+                    TriggerDispatchDisposition::DroppedNoLegalMode
+                ));
+                assert!(reports.is_empty());
+            } else {
+                assert!(disposition.paused());
+                let offer = super::super::engine::begin_pending_trigger_target_selection(
+                    &mut state,
+                    &mut events,
+                )
+                .unwrap()
+                .expect("the pushed trigger must offer its legal modes");
+                assert!(
+                    matches!(offer, WaitingFor::AbilityModeChoice { modal, unavailable_modes, .. } if modal.max_choices == 2 && unavailable_modes.is_empty())
+                );
+                assert!(reports.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn modal_trigger_keeps_its_occurrence_for_filtering_and_the_outer_cap_window() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::ModalSelectionConstraint;
+        // Internal context invariant: the per-mode filter sees the triggering
+        // player, while the existing constrained-cap evaluator sees its caller.
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let mut pending = two_mode_creature_target_trigger(source, P0);
+        let mut state = scenario.build().state().clone();
+        pending.trigger_event = Some(GameEvent::CrimeCommitted { player_id: P0 });
+        let modal = pending.modal.as_mut().unwrap();
+        modal.max_choices = 2;
+        modal
+            .constraints
+            .push(ModalSelectionConstraint::DifferentTargetPlayers);
+        pending.mode_abilities[1] = AbilityDefinition::new(
+            AbilityKind::Database,
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::TriggeringPlayer),
+                ),
+                cant_regenerate: false,
+            },
+        );
+        for (outer, expected_cap) in [(P0, 2), (P1, 1)] {
+            let event = GameEvent::CrimeCommitted { player_id: outer };
+            state.current_trigger_event = Some(event.clone());
+            state.current_trigger_events = vec![event.clone()];
+            let (offer, disabled) = super::super::ability_utils::prepare_trigger_modal(
+                &mut state,
+                &pending,
+                &[],
+                pending.modal.as_ref().unwrap(),
+            )
+            .unwrap_or_else(|_| panic!("at least the first creature target is legal"));
+            assert_eq!(offer.max_choices, expected_cap);
+            assert!(
+                disabled.is_empty(),
+                "both modes were individually legal for P0"
+            );
+            assert_eq!(state.current_trigger_event, Some(event.clone()));
+            assert_eq!(state.current_trigger_events, vec![event]);
+        }
+    }
+
+    // Revalidation is an internal placement boundary, not a priority window.
+    #[test]
+    fn modal_trigger_revalidation_only_reports_an_entry_it_actually_pops() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        let source = scenario.add_creature_to_hand_from_oracle(
+            P0, "Damage Control Crew", 3, 3,
+            "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."
+        ).id();
+        let artifact = scenario
+            .add_artifact_from_oracle(P1, "Darksteel Relic", "Indestructible")
+            .id();
+        let mut state = scenario.build().state().clone();
+        let mut input = Vec::new();
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+        let mut output = Vec::new();
+        process_triggers_observing(&mut state, &input, None, &mut output);
+        let entry = state
+            .pending_trigger_entry
+            .expect("legal Impound pushed this modal trigger");
+        assert!(output
+            .iter()
+            .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
+        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // construction without a failed-target decision. Neither owns that receipt.
+        for departing in [Some(P0), Some(PlayerId(2)), None] {
+            let mut cleanup = state.clone();
+            let mut suffix = Vec::new();
+            if let Some(seat) = departing {
+                let _ = crate::game::elimination::concede(&mut cleanup, seat, &mut suffix);
+            } else {
+                let end = ResolvedAbility::new(Effect::EndTheTurn, vec![], ObjectId(99_999), P1);
+                crate::game::effects::end_the_turn::resolve(&mut cleanup, &end, &mut suffix)
+                    .unwrap();
+            }
+            if departing == Some(PlayerId(2)) {
+                assert_eq!(
+                    cleanup.pending_trigger_entry,
+                    Some(entry),
+                    "unaffected trigger remains"
+                );
+            } else {
+                assert!(cleanup.pending_trigger_entry.is_none());
+                assert!(
+                    super::super::engine::remove_mid_construction_pending_trigger(&mut cleanup)
+                        .is_none()
+                );
+            }
+            assert!(!suffix.iter().any(|event| matches!(event,
+                GameEvent::StackResolved { object_id, .. } if *object_id == entry)));
+        }
+        move_to_zone(&mut state, artifact, Zone::Exile, &mut Vec::new());
+        for mismatched in [false, true] {
+            let mut state = state.clone();
+            if mismatched {
+                // A different construction cursor has no authority over this top.
+                state.pending_trigger_entry = Some(ObjectId(state.next_object_id));
+            }
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                assert!(
+                    super::super::engine::begin_pending_trigger_target_selection(
+                        &mut state,
+                        &mut events
+                    )
+                    .unwrap()
+                    .is_none()
+                );
+            }
+            assert!(state.pending_trigger_entry.is_none());
+            assert_eq!(
+                state.stack.back().map(|e| e.id),
+                mismatched.then_some(entry)
+            );
+            let reports: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+                    _ => None,
+                })
+                .collect();
+            if mismatched {
+                assert!(reports.is_empty());
+            } else {
+                assert_eq!(
+                    reports,
+                    [(
+                        entry,
+                        crate::types::events::StackResolutionOutcome::NoLegalTarget
+                    )]
+                );
+            }
+        }
     }
 
     /// CR 603.3c + CR 603.3d: a random-modal trigger whose construction fails
@@ -40592,6 +40868,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -40624,6 +40901,9 @@ pub mod tests {
             &mut events_out,
         );
 
+        assert!(!events_out
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
         // Reach guard: the entry was pushed before construction failed.
         assert!(
             events_out
@@ -41007,9 +41287,10 @@ pub mod tests {
                 Vec::new(),
             )],
         );
+        let mut selection_events = Vec::new();
         let waiting_for = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("begin target selection")
         .expect("any-number trigger must prompt when targets exist");
@@ -41087,9 +41368,10 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
+        let mut selection_events = Vec::new();
         let wf = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("begin trigger target selection")
         .expect("target selection required");
@@ -41230,9 +41512,10 @@ pub mod tests {
         )];
         process_triggers(&mut state, &events);
 
+        let mut selection_events = Vec::new();
         let wf = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("begin trigger target selection")
         .expect("target selection required");
@@ -41640,9 +41923,10 @@ pub mod tests {
             }],
         );
 
+        let mut selection_events = Vec::new();
         let waiting = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("target selection should build")
         .expect("trigger should require target selection");
@@ -41838,9 +42122,10 @@ pub mod tests {
         process_triggers(&mut state, &events);
 
         // Advance pending trigger → TriggerTargetSelection.
+        let mut selection_events = Vec::new();
         let wf = crate::game::engine::begin_pending_trigger_target_selection(
             &mut state,
-            &mut Vec::new(),
+            &mut selection_events,
         )
         .expect("begin selection")
         .expect("selection needed");
@@ -42551,6 +42836,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -42568,6 +42854,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Creature],
                     supertypes: vec![],
@@ -42594,6 +42881,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -49088,6 +49376,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // 2 mana spent: 2 > 3 false, 2 > 4 false — trigger does NOT fire.
@@ -49192,6 +49481,7 @@ pub mod tests {
             cast_mana_value: Some(4),
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         assert!(
@@ -49263,6 +49553,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         state
@@ -49324,12 +49615,14 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Case A: first qualifying spell — record has exactly one X-cost cast.
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Sorcery],
                 supertypes: vec![],
@@ -49356,6 +49649,7 @@ pub mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -49383,6 +49677,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49400,6 +49695,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49430,6 +49726,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49447,6 +49744,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -49475,6 +49773,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49492,6 +49791,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -49509,6 +49809,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49537,6 +49838,7 @@ pub mod tests {
     fn nth_spell_you_trigger_matches_source_controller_spell_only() {
         fn spell_record() -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -49605,6 +49907,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
         assert!(
@@ -49632,6 +49935,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52305,6 +52609,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52353,6 +52658,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52418,6 +52724,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52464,6 +52771,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52549,6 +52857,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52608,6 +52917,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52651,6 +52961,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52692,6 +53003,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52775,6 +53087,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52869,6 +53182,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52955,6 +53269,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -55046,7 +55361,7 @@ pub mod tests {
             player: PlayerId(1),
             repeat: None,
             cost: unless_cost,
-            pending_effect: Box::new(pending_effect),
+            pending_effect: Box::new(pending_effect.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -67121,6 +67436,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Attacking: the copy trigger lands on the stack.
@@ -68094,6 +68410,79 @@ pub mod tests {
             "reach-guard: Player remains compatible with itself"
         );
     }
+    #[test]
+    fn ordered_placement_removal_reaches_the_answer_buffer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        for (name, power, toughness, oracle) in [
+            ("Manic Vandal", 2, 2, "When this creature enters, destroy target artifact."),
+            ("Damage Control Crew", 3, 3, "When this creature enters, choose one —\n• Repair — Return target card with mana value 4 or greater from your graveyard to your hand.\n• Impound — Exile target artifact or enchantment."),
+        ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let kavu = s
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Flametongue Kavu",
+                4,
+                2,
+                "When this creature enters, it deals 4 damage to target creature.",
+            )
+            .id();
+        let removed_source = s.add_creature_to_hand_from_oracle(P0, name, power, toughness, oracle).id();
+        let angel = s.add_creature(P1, "Serra Angel", 4, 4).id();
+        let mut r = s.build();
+        let mut input = Vec::new();
+        for entrant in [kavu, removed_source] {
+            move_to_zone(r.state_mut(), entrant, Zone::Battlefield, &mut input);
+        }
+        let mut output = Vec::new();
+        process_triggers_observing(r.state_mut(), &input, None, &mut output);
+        let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for else {
+            panic!(
+                "both real ETBs must reach ordering: {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(triggers.len(), 2);
+        assert!(!output
+            .iter()
+            .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+        let answer = r
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+        let removed: Vec<_> = answer
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: crate::types::events::StackResolutionOutcome::NoLegalTarget,
+                } => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed.len(), 1);
+        assert_ne!(removed[0], removed_source);
+        assert!(matches!(
+            answer.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
+        assert_eq!(r.state().stack.back().unwrap().source_id, kavu);
+        let entry = r.state().stack.back().unwrap().id;
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(angel)),
+        })
+        .unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        let done = r.act(GameAction::PassPriority).unwrap();
+        assert!(done.events.iter().any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 4, .. } if *source_id == kavu && *id == angel)));
+        assert_eq!(done.events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+        assert!(!done.events.iter().any(|event| matches!(event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == removed[0])));
+        }
+    }
 }
 
 /// Regression tests for the foundational trigger double-fire defect
@@ -68196,6 +68585,7 @@ mod pending_trigger_pin_reassignment_tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 }),
                 description: None,
                 source_name: String::new(),

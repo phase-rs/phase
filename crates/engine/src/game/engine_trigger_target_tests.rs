@@ -312,6 +312,7 @@ fn triggered_modal_modes_with_targets_wait_for_target_selection() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,
@@ -525,7 +526,8 @@ fn vindictive_lich_duel_caps_mode_choice_to_one_opponent() {
     let mut state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut state);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+    let mut selection_events = Vec::new();
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut selection_events)
         .unwrap()
         .expect("modal choice should be required");
 
@@ -549,7 +551,8 @@ fn vindictive_lich_multiplayer_caps_mode_choice_to_opponent_count() {
     let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
     setup_vindictive_lich_pending_trigger(&mut state);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+    let mut selection_events = Vec::new();
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut selection_events)
         .unwrap()
         .expect("modal choice should be required");
 
@@ -567,8 +570,9 @@ fn vindictive_lich_multiplayer_caps_mode_choice_to_opponent_count() {
 fn vindictive_lich_duel_rejects_overselected_modes_and_accepts_one() {
     let mut invalid_state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut invalid_state);
+    let mut selection_events = Vec::new();
     invalid_state.waiting_for =
-        begin_pending_trigger_target_selection(&mut invalid_state, &mut Vec::new())
+        begin_pending_trigger_target_selection(&mut invalid_state, &mut selection_events)
             .unwrap()
             .expect("modal choice should be required");
 
@@ -585,8 +589,9 @@ fn vindictive_lich_duel_rejects_overselected_modes_and_accepts_one() {
 
     let mut valid_state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut valid_state);
+    let mut selection_events = Vec::new();
     valid_state.waiting_for =
-        begin_pending_trigger_target_selection(&mut valid_state, &mut Vec::new())
+        begin_pending_trigger_target_selection(&mut valid_state, &mut selection_events)
             .unwrap()
             .expect("modal choice should be required");
 
@@ -629,6 +634,7 @@ fn triggered_modal_modes_without_targets_consume_pending_trigger() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 1,
@@ -798,7 +804,8 @@ fn triggered_commander_modal_cap_uses_controller_board_state() {
     state.pending_trigger = Some(Box::new(pending_for_state));
     mark_ordinary_pending_trigger_construction(&mut state, entry_id);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+    let mut selection_events = Vec::new();
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut selection_events)
         .unwrap()
         .expect("modal choice should be required");
     match waiting {
@@ -816,7 +823,8 @@ fn triggered_commander_modal_cap_uses_controller_board_state() {
         Zone::Battlefield,
     );
     state.objects.get_mut(&commander_id).unwrap().is_commander = true;
-    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+    let mut selection_events = Vec::new();
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut selection_events)
         .unwrap()
         .expect("modal choice should still be required");
     match waiting {
@@ -1129,6 +1137,7 @@ fn triggered_modal_modes_reject_unsatisfiable_target_constraints() {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,
@@ -1290,7 +1299,8 @@ fn all_modes_exhausted_clears_pending_trigger() {
     mark_ordinary_pending_trigger_construction(&mut state, entry_id);
 
     // Call the private function via the engine path.
-    let result = begin_pending_trigger_target_selection(&mut state, &mut Vec::new()).unwrap();
+    let mut selection_events = Vec::new();
+    let result = begin_pending_trigger_target_selection(&mut state, &mut selection_events).unwrap();
 
     // CR 700.2b + CR 603.3c: All modes exhausted — no AbilityModeChoice
     // produced, defensive cleanup pops the in-construction entry and
@@ -1413,9 +1423,12 @@ fn no_legal_target_trigger_drop_releases_pending_trigger_event_batch() {
         "fixture must enter the drop path with a populated carrier"
     );
 
-    let waiting =
-        crate::game::engine::begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
-            .expect("no-legal-target drop is not an engine error");
+    let mut selection_events = Vec::new();
+    let waiting = crate::game::engine::begin_pending_trigger_target_selection(
+        &mut state,
+        &mut selection_events,
+    )
+    .expect("no-legal-target drop is not an engine error");
 
     assert!(
         waiting.is_none(),
@@ -1429,4 +1442,158 @@ fn no_legal_target_trigger_drop_releases_pending_trigger_event_batch() {
     assert!(state.pending_trigger.is_none());
     assert!(state.pending_trigger_entry.is_none());
     assert!(state.pending_trigger_firing.is_none());
+}
+
+#[test]
+fn required_target_loss_during_vandal_construction_reports_the_pending_entry() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+    // CR 117.1a + CR 702.8a: the creature needs a real flash permission
+    // to leave Reach Through Mists below it.
+    s.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, &db);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+    let source = s
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Manic Vandal",
+            2,
+            2,
+            "When this creature enters, destroy target artifact.",
+        )
+        .with_subtypes(vec!["Human", "Warrior"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        })
+        .id();
+    let first = s.add_real_card(P1, "Ornithopter", Zone::Battlefield, &db);
+    let second = s.add_real_card(P1, "Ornithopter", Zone::Battlefield, &db);
+    let mut pool: Vec<_> = (0..3)
+        .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+        .collect();
+    pool.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    s.with_mana_pool(P0, pool);
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.cast(source).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    let placed = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        placed.waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    let entry = r.state().pending_trigger_entry.unwrap();
+    assert_eq!(r.state().stack.back().unwrap().id, entry);
+    assert_eq!(
+        r.state().pending_trigger_firing,
+        r.state().stack_trigger_firings.get(&entry).copied()
+    );
+    // Recovery invariant: the real Vandal construction above has two legal
+    // artifacts. No public action can insert an unresolved X at this point.
+    // Give a copy the X-sized target count used by Curse of the Swine,
+    // without the X its caster would already have chosen.
+    let mut unresolved = r.state().clone();
+    let ability = &mut unresolved.pending_trigger.as_mut().unwrap().ability;
+    ability.multi_target = Some(crate::types::ability::MultiTargetSpec::exact(
+        QuantityExpr::Ref {
+            qty: crate::types::ability::QuantityRef::Variable { name: "X".into() },
+        },
+    ));
+    ability.chosen_x = None;
+    ability.trigger_source = None;
+    *unresolved.stack.back_mut().unwrap().ability_mut().unwrap() = ability.as_ref().clone();
+    let mut incompatible = unresolved.clone();
+    assert!(matches!(
+        crate::game::ability_utils::build_target_slots_for_announcement(
+            &unresolved,
+            &unresolved.pending_trigger.as_ref().unwrap().ability
+        )
+        .unwrap(),
+        crate::game::ability_utils::TargetSlotBuildOutcome::RequiresChosenX
+    ));
+    let mut unknown_events = Vec::new();
+    assert!(
+        begin_pending_trigger_target_selection(&mut unresolved, &mut unknown_events)
+            .expect("an unresolved target count retires the construction")
+            .is_none()
+    );
+    assert!(unresolved.pending_trigger.is_none() && unresolved.pending_trigger_entry.is_none());
+    assert!(
+        unresolved.pending_trigger_firing.is_none()
+            && unresolved.pending_trigger_event_batch.is_empty()
+    );
+    assert!(!unresolved.stack_trigger_firings.contains_key(&entry));
+    assert!(!unresolved.stack_trigger_event_batches.contains_key(&entry));
+    assert_eq!(unresolved.stack.len(), 1);
+    assert_eq!(unresolved.stack.back().unwrap().id, lower);
+    assert!(!unknown_events
+        .iter()
+        .any(|event| matches!(event, GameEvent::StackResolved { .. })));
+
+    // With X supplied, both individual slots can be built. As on Lagrella,
+    // the Magpie, a different-controller constraint can still disallow a pair.
+    // Both available artifacts here belong to P1. Starting selection must
+    // return its own error and leave recovery to the action boundary.
+    let pending = incompatible.pending_trigger.as_mut().unwrap();
+    pending.ability.chosen_x = Some(2);
+    incompatible
+        .stack
+        .back_mut()
+        .unwrap()
+        .ability_mut()
+        .unwrap()
+        .chosen_x = Some(2);
+    pending
+        .target_constraints
+        .push(TargetSelectionConstraint::DifferentObjectControllers);
+    let slots = crate::game::ability_utils::build_trigger_target_slots(
+        &incompatible,
+        &incompatible.pending_trigger.as_ref().unwrap().ability,
+    )
+    .unwrap()
+    .expect("both artifacts are individually targetable");
+    assert_eq!(slots.len(), 2);
+    let mut output = Vec::new();
+    assert!(
+        matches!(begin_pending_trigger_target_selection(&mut incompatible, &mut output),
+        Err(EngineError::ActionNotAllowed(message)) if message == "No legal target combinations available")
+    );
+    assert_eq!(incompatible.pending_trigger_entry, Some(entry));
+    assert_eq!(incompatible.stack.back().unwrap().id, entry);
+    assert!(output.is_empty());
+
+    // Supplemental coherence recovery only: construction grants no response window.
+    let mut departures = Vec::new();
+    for target in [first, second] {
+        crate::game::zones::move_to_zone(r.state_mut(), target, Zone::Graveyard, &mut departures);
+    }
+    let mut output = Vec::new();
+    assert!(
+        begin_pending_trigger_target_selection(r.state_mut(), &mut output)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(output.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::NoLegalTarget } if *object_id == entry)).count(), 1);
+    assert!(!output.iter().any(|event| matches!(
+        event,
+        GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. }
+    )));
+    assert!(r.state().pending_trigger.is_none() && r.state().pending_trigger_entry.is_none());
+    assert!(
+        r.state().pending_trigger_firing.is_none()
+            && r.state().pending_trigger_event_batch.is_empty()
+    );
+    assert!(!r.state().stack_trigger_firings.contains_key(&entry));
+    assert!(!r.state().stack_trigger_event_batches.contains_key(&entry));
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack.back().unwrap().id, lower);
+    assert!(!output.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == lower)
+    ));
 }

@@ -16040,6 +16040,194 @@ mod state_transport_derived_tests {
     use engine::types::phase::Phase;
 
     #[tokio::test]
+    async fn parked_fizzle_is_private_until_delivery_on_every_shared_turn_frame() {
+        use engine::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use engine::types::{
+            events::{GameEvent, StackResolutionOutcome},
+            format::FormatConfig,
+            game_state::PersistedGameState,
+            mana::ManaColor,
+            zones::Zone,
+        };
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let format = FormatConfig::two_headed_giant();
+        let mut manager = SessionManager::new();
+        let (code, host) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                4,
+                Default::default(),
+                Some(format.clone()),
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let shared = Arc::new(Mutex::new(manager));
+        let mut session = handle.lock().await;
+        let seats = [P0, P1, PlayerId(2), PlayerId(3)];
+        let mut tokens = vec![host];
+        for seat in &seats[1..] {
+            tokens.push(
+                session
+                    .join_with_reservation(
+                        Default::default(),
+                        None,
+                        format!("Seat {}", seat.0),
+                        None,
+                    )
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut s = GameScenario::new_with_format(format, 4, 7);
+        s.at_phase(Phase::PreCombatMain);
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+        let blink = s.add_real_card(P0, "Ephemerate", Zone::Hand, &db);
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let own_secret = s.add_real_card(P0, "Island", Zone::Hand, &db);
+        let other_secret = s.add_real_card(P1, "Forest", Zone::Hand, &db);
+        for _ in 0..2 {
+            s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, &db);
+        }
+        s.add_basic_land(P0, ManaColor::Red);
+        s.add_basic_land(P0, ManaColor::White);
+        let mut r = s.build();
+        r.cast(bolt).target_object(bear).commit();
+        r.cast(blink).target_object(bear).commit();
+        for _ in 0..12 {
+            match r.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    r.pass_holding_team().unwrap();
+                }
+                WaitingFor::ReplacementChoice { .. }
+                    if r.state().objects[&blink].zone == Zone::Stack =>
+                {
+                    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+                }
+                WaitingFor::ReplacementChoice { .. } => break,
+                ref wait => panic!("unexpected Bolt/blink wait: {wait:?}"),
+            }
+        }
+        let WaitingFor::ReplacementChoice { player, .. } = r.state().waiting_for else {
+            panic!("Bolt final move");
+        };
+        let archive = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+        assert_eq!(
+            archive["state"]["resolving_stack_outcome"]["SpellDelivery"]["outcome"],
+            "AllTargetsIllegal"
+        );
+        session.state = serde_json::from_value::<PersistedGameState>(archive)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let disconnected_at = Instant::now();
+        session.mark_disconnected_at(player, disconnected_at);
+        shared
+            .lock()
+            .await
+            .record_disconnect(&code, player, disconnected_at);
+        reconnect_seat_while_session_locked(
+            &shared,
+            &mut session,
+            &tokens[usize::from(player.0)],
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+        let decision = DecisionSnapshot::from_state(&session.state);
+        for viewer in seats.into_iter().chain([SPECTATOR_PLAYER_ID]) {
+            let frame = if viewer == SPECTATOR_PLAYER_ID {
+                build_spectator_game_started_message(&session).unwrap()
+            } else {
+                build_game_started_message(&session, &decision, viewer, None, vec![])
+            };
+            let wire = serde_json::to_value(frame).unwrap();
+            assert_eq!(
+                wire["data"]["state"]["objects"][bolt.0.to_string()]["zone"],
+                "Stack"
+            );
+            for (owner, id, name) in [(P0, own_secret, "Island"), (P1, other_secret, "Forest")] {
+                // CR 810.5: teammates may review one another's hands;
+                // opponents and the spectator still receive hidden identities.
+                if seats.contains(&viewer)
+                    && !engine::game::players::is_opponent(&session.state, owner, viewer)
+                {
+                    assert_eq!(
+                        wire["data"]["state"]["objects"][id.0.to_string()]["name"],
+                        name
+                    );
+                } else {
+                    assert_ne!(
+                        wire["data"]["state"]["objects"][id.0.to_string()]["name"],
+                        name
+                    );
+                }
+            }
+            let json = wire.to_string();
+            for private in [
+                "resolving_stack_outcome",
+                "terminal_spell_report",
+                "AllTargetsIllegal",
+            ] {
+                assert!(
+                    !json.contains(private),
+                    "viewer {viewer:?} learned {private}"
+                );
+            }
+        }
+        let result = session
+            .handle_action(
+                &tokens[usize::from(player.0)],
+                GameAction::ChooseReplacement { index: 0 },
+            )
+            .unwrap();
+        let source = game_executor::StateUpdateSource::from_result(&result, session.state_revision)
+            .guarded(&code)
+            .unwrap();
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        for viewer in seats.into_iter().chain([SPECTATOR_PLAYER_ID]) {
+            let frame = if viewer == SPECTATOR_PLAYER_ID {
+                build_spectator_state_update_message(
+                    &key,
+                    &session.state,
+                    &result.1,
+                    &[],
+                    session.state_revision,
+                )
+                .unwrap()
+            } else {
+                build_state_update_message(&source, &key, viewer, vec![], &[])
+            };
+            let ServerMessage::StateUpdate { events, .. } = frame else {
+                panic!("StateUpdate");
+            };
+            let exit = events.iter().position(|event| matches!(event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. } if *object_id == bolt)).unwrap();
+            let reports: Vec<_> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| match event {
+                    GameEvent::StackResolved { object_id, outcome } if *object_id == bolt => {
+                        Some((index, *outcome))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                matches!(reports.as_slice(), [(index, StackResolutionOutcome::AllTargetsIllegal)] if *index > exit)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn shared_life_update_and_reconnect_read_the_damaged_side_not_the_seat_share() {
         use engine::game::{
             scenario::{GameScenario, P0, P1},
@@ -26055,14 +26243,19 @@ mod game_submission_tests {
     async fn full_websocket_admits_constructed_finishes_by_section_for_both_decks() {
         use engine::types::card_printing::CardPrinting;
         use engine::types::format::FormatConfig;
+        use futures_util::StreamExt;
         use serde_json::{json, Value};
 
-        let commander = "Isamaru, Hound of Konda";
+        let commander = "Raff Capashen, Ship's Mage";
         let mut cards = serde_json::Map::new();
         for (fixture, key) in [
             (
+                include_str!("../../engine/tests/fixtures/integration_cards/r.jsonl"),
+                "raff capashen, ship's mage",
+            ),
+            (
                 include_str!("../../engine/tests/fixtures/integration_cards/i.jsonl"),
-                "isamaru, hound of konda",
+                "island",
             ),
             (
                 include_str!("../../engine/tests/fixtures/integration_cards/p.jsonl"),
@@ -26078,24 +26271,27 @@ mod game_submission_tests {
         }
         let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
         let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
-        let result =
-            tokio::time::timeout(Duration::from_secs(10), async {
+        for (name, set, collector, submitted, admitted) in [
+            ("Island", "fic", "479", "chocobo_track", "chocobo_track"),
+            ("Plains", "m21", "260", "future-treatment", "standard"),
+        ] {
+            let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let mut host = connect_and_hello(url.clone()).await;
                 let deck: DeckData = serde_json::from_value(json!({
-                    "main_deck": vec!["Plains"; 99],
+                    "main_deck": vec![name; 99],
                     "commander": [commander],
                     "printings": [
                         {"section":"commander", "name":commander, "count":1,
-                         "printing":{"set_code":"chk","collector_number":"19","finish":{"foil":"standard"}}},
-                        {"section":"main_deck", "name":"Plains", "count":99,
-                         "printing":{"set_code":"m21","collector_number":"260","finish":{"foil":"standard"}}}
+                         "printing":{"set_code":"dom","collector_number":"202","finish":{"foil":"standard"}}},
+                        {"section":"main_deck", "name":name, "count":99,
+                         "printing":{"set_code":set,"collector_number":collector,"finish":{"foil":submitted}}}
                     ],
                 }))
                 .unwrap();
-                let mut commander_art = CardPrinting::owner("chk", "19");
+                let mut commander_art = CardPrinting::owner("dom", "202");
                 commander_art.finish = Some(json!({"foil":"standard"}));
-                let mut main_art = CardPrinting::owner("m21", "260");
-                main_art.finish = Some(json!({"foil":"standard"}));
+                let mut main_art = CardPrinting::owner(set, collector);
+                main_art.finish = Some(json!({"foil":admitted}));
                 let (game_code, player_token, full_key) = create_started_ai_game(
                     &mut host,
                     None,
@@ -26129,7 +26325,7 @@ mod game_submission_tests {
                     }
                 }
 
-                let mut current = connect_and_hello(url).await;
+                let mut current = connect_and_hello(url.clone()).await;
                 send_test_message(
                     &mut current,
                     &ClientMessage::Reconnect {
@@ -26141,7 +26337,46 @@ mod game_submission_tests {
                 )
                 .await;
                 loop {
-                    match recv_server_message(&mut current).await {
+                    let frame = current
+                        .next()
+                        .await
+                        .expect("reconnect message")
+                        .expect("reconnect frame");
+                    let WsMessage::Text(text) = frame else {
+                        panic!("expected JSON reconnect frame, got {frame:?}");
+                    };
+                    let raw: Value = serde_json::from_str(&text).expect("reconnect JSON");
+                    if raw["type"] == "GameStarted" {
+                        let state = &raw["data"]["state"];
+                        let objects = state["objects"].as_object().expect("wire objects");
+                        let commander_object = objects
+                            .values()
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == commander)
+                            .expect("visible commander");
+                        let hand = state["players"][0]["hand"].as_array().expect("wire hand");
+                        let main_object = hand
+                            .iter()
+                            .filter_map(|id| objects.get(&id.to_string()))
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == name)
+                            .expect("visible main-deck card in the reconnecting player's hand");
+                        for (object, printing) in [
+                            (commander_object, &commander_art),
+                            (main_object, &main_art),
+                        ] {
+                            let wire = &object["printing"];
+                            assert_eq!(wire["set_code"], printing.set_code);
+                            assert_eq!(wire["collector_number"], printing.collector_number);
+                            let expected = printing.finish.as_ref().expect("fixture finish");
+                            assert_eq!(wire.get("finish"), Some(expected), "{}", object["name"]);
+                            assert_eq!(
+                                wire.get("resolved_finish"),
+                                Some(expected),
+                                "{}",
+                                object["name"]
+                            );
+                        }
+                    }
+                    match serde_json::from_str::<ServerMessage>(&text).expect("reconnect message") {
                         ServerMessage::GameStarted {
                             state, your_player, ..
                         } => {
@@ -26150,7 +26385,7 @@ mod game_submission_tests {
                                 .objects
                                 .values()
                                 .filter(|object| object.owner == your_player);
-                            assert!(visible.any(|object| object.name == "Plains"
+                            assert!(visible.any(|object| object.name == name
                                 && object.printing.get().as_deref() == Some(&main_art)));
                             break;
                         }
@@ -26162,8 +26397,9 @@ mod game_submission_tests {
                 }
             })
             .await;
+            result.expect("Full WebSocket construction and projection timed out");
+        }
         server.abort();
-        result.expect("Full WebSocket construction and projection timed out");
     }
 
     #[tokio::test]

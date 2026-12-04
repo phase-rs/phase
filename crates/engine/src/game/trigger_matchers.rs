@@ -2,11 +2,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
     DamageKindFilter, DestinationConstraint, DieResultFilter, EffectKind, FilterProp,
-    ManaAbilityProducedFilter, OriginConstraint, TargetFilter, TargetRef, TriggerDefinition,
-    TypedFilter,
+    ManaAbilityProducedFilter, OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef,
+    TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
     BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
@@ -152,7 +153,7 @@ fn trigger_route(mode: &TriggerMode) -> Option<TriggerRoute> {
         }
         TriggerMode::BecomesTarget | TriggerMode::BecomesTargetOnce => silent(match_becomes_target),
         TriggerMode::LandPlayed => silent(match_land_played),
-        TriggerMode::PlayCard => silent(match_play_card),
+        TriggerMode::PlayCard => silent(match_play_card_without_reader),
         TriggerMode::ManaAdded => silent(match_mana_added),
         TriggerMode::ManaAbilityProduced => silent(match_mana_ability_produced),
         TriggerMode::SearchedLibrary
@@ -398,7 +399,7 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     r.insert(TriggerMode::BecomesTarget, match_becomes_target);
     r.insert(TriggerMode::BecomesTargetOnce, match_becomes_target);
     r.insert(TriggerMode::LandPlayed, match_land_played);
-    r.insert(TriggerMode::PlayCard, match_play_card);
+    r.insert(TriggerMode::PlayCard, match_play_card_without_reader);
     r.insert(TriggerMode::SpellCopy, match_spell_cast);
     r.insert(TriggerMode::ManaAdded, match_mana_added);
     r.insert(
@@ -4051,6 +4052,7 @@ pub(super) fn match_land_played(
         object_id,
         player_id,
         from_zone,
+        ..
     } = event
     {
         // CR 305.1 + CR 603.2: Scope the trigger to the acting player.
@@ -4080,12 +4082,37 @@ pub(super) fn match_land_played(
 /// `SpellCast` event by the relevant player — the union of the two underlying
 /// matchers. (A spell *copy* is not played — CR 707.10 — and is rejected by
 /// `match_spell_cast`'s class gate for the `PlayCard` mode.)
-pub(super) fn match_play_card(
+fn match_play_card_without_reader(
     event: &GameEvent,
     trigger: &TriggerDefinition,
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
+    match_play_card(event, trigger, source_context, state, None)
+}
+
+pub(super) fn match_play_card(
+    event: &GameEvent,
+    trigger: &TriggerDefinition,
+    source_context: &TriggerSourceContext,
+    state: &GameState,
+    reader: Option<LinkedAbilitySource>,
+) -> bool {
+    // CR 607.2a + CR 603.2: Test the pair captured by the play itself.
+    // The permission used to play the card is independent of this link.
+    match trigger.play_origin_qualifier {
+        None => {}
+        Some(PlayOriginQualifier::ExiledWithSource) => {
+            let linked_exile = match event {
+                GameEvent::SpellCast { linked_exile, .. }
+                | GameEvent::LandPlayed { linked_exile, .. } => linked_exile,
+                _ => return false,
+            };
+            if !reader.is_some_and(|reader| linked_exile.contains(&reader)) {
+                return false;
+            }
+        }
+    }
     if match_spell_cast(event, trigger, source_context, state) {
         return true;
     }
@@ -9119,6 +9146,7 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Exile,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9129,11 +9157,77 @@ mod tests {
                 object_id: land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
             &state,
         ));
+    }
+
+    #[test]
+    fn linked_play_card_reads_only_the_observing_characteristic_set() {
+        use crate::types::ability::{
+            CharacteristicSetRef, CopyEffectInstanceRef, TriggerBaseSetInstanceRef,
+            TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerGrantInstanceRef,
+        };
+
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Linked observer".to_string(),
+            Zone::Battlefield,
+        );
+        let context = test_trigger_source_context(&state, source);
+        let mut trigger = make_trigger(TriggerMode::PlayCard);
+        trigger.play_origin_qualifier = Some(PlayOriginQualifier::ExiledWithSource);
+        let reference = |occurrence| TriggerDefinitionRef {
+            source: context.identity.reference,
+            occurrence,
+        };
+        let printed = reference(TriggerDefinitionOccurrenceRef::Printed {
+            base_set: TriggerBaseSetInstanceRef(1),
+            printed_index: 0,
+        });
+        let granted = reference(TriggerDefinitionOccurrenceRef::Granted {
+            grant_instance: TriggerGrantInstanceRef(1),
+        });
+        let copy = |continuous_effect_id| CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        };
+        let copied = reference(TriggerDefinitionOccurrenceRef::CopiedValue {
+            copy_effect: copy(1),
+            copied_slot: 0,
+            printed_origin: None,
+        });
+        let matches = |supplier, definition_ref: Option<&TriggerDefinitionRef>| {
+            let event = GameEvent::LandPlayed {
+                object_id: ObjectId(10),
+                player_id: PlayerId(0),
+                from_zone: Zone::Exile,
+                linked_exile: vec![LinkedAbilitySource {
+                    creator: context.identity.reference,
+                    characteristic_set: supplier,
+                }],
+            };
+            let reader = super::super::triggers::linked_play_reader(definition_ref);
+            match_play_card(&event, &trigger, &context, &state, reader)
+        };
+        assert!(matches(CharacteristicSetRef::Own, Some(&printed)));
+        assert!(!matches(CharacteristicSetRef::Own, Some(&granted)));
+        assert!(!matches(CharacteristicSetRef::Own, None));
+        assert!(matches(
+            CharacteristicSetRef::Copied(copy(1)),
+            Some(&copied)
+        ));
+        assert!(!matches(
+            CharacteristicSetRef::Copied(copy(2)),
+            Some(&copied)
+        ));
+        assert!(!matches(CharacteristicSetRef::Own, Some(&copied)));
     }
 
     // CR 601.1a + CR 701.18b: "Whenever you play a card" fires on BOTH casting a
@@ -9161,8 +9255,9 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
-        assert!(match_play_card(
+        assert!(match_play_card_without_reader(
             &spell_event,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9176,7 +9271,7 @@ mod tests {
             object_id: ObjectId(11),
             original_id: ObjectId(10),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &copied_spell,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9195,8 +9290,9 @@ mod tests {
             object_id: land,
             player_id: PlayerId(0),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
-        assert!(match_play_card(
+        assert!(match_play_card_without_reader(
             &land_event,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9208,7 +9304,7 @@ mod tests {
             player_id: PlayerId(0),
             count: 1,
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &unrelated,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9237,8 +9333,9 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &opponent_spell,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9256,8 +9353,9 @@ mod tests {
             object_id: land,
             player_id: PlayerId(1),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
-        assert!(!match_play_card(
+        assert!(!match_play_card_without_reader(
             &opponent_land,
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9376,6 +9474,7 @@ mod tests {
                 object_id: city,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9386,6 +9485,7 @@ mod tests {
                 object_id: other_land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9396,6 +9496,7 @@ mod tests {
                 object_id: opponent_land,
                 player_id: PlayerId(1),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, city),
@@ -9824,6 +9925,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -13052,6 +13154,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13128,6 +13231,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,
@@ -13169,6 +13273,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13206,6 +13311,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(match_spell_cast(
             &event,
@@ -13224,6 +13330,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!match_spell_cast(
             &event,

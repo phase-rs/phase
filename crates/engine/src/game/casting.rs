@@ -935,6 +935,7 @@ enum CastingMode {
 
 #[derive(Debug, Clone)]
 struct PreparedSpellCast {
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     object_id: ObjectId,
     card_id: CardId,
     /// The spell's ability definition. `None` for permanent spells with no
@@ -3754,6 +3755,7 @@ fn begin_emerge_cost_before_targets(
         distribute,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -7978,6 +7980,9 @@ pub(crate) struct TopOfLibraryGrant<'a> {
     pub(crate) frequency: CastFrequency,
     pub(crate) alt_cost: Option<&'a crate::types::ability::AbilityCost>,
     pub(crate) mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    /// CR 611.3d: the permission's "this way" gains rider (Thundermane Dragon),
+    /// part of the elected terms the latch keeps.
+    pub(crate) enters_modifications: &'a crate::types::ability::PendingEntersModifications,
 }
 
 impl TopOfLibraryGrant<'_> {
@@ -8005,6 +8010,7 @@ impl TopOfLibraryGrant<'_> {
             frequency: self.frequency,
             alt_cost: self.alt_cost.cloned(),
             mana_spend_permission: self.mana_spend_permission,
+            enters_modifications: self.enters_modifications.clone(),
         }
     }
 }
@@ -8050,6 +8056,7 @@ fn top_of_library_grants(
                 frequency,
                 alt_cost,
                 mana_spend_permission,
+                enters_modifications,
             } = mode
             else {
                 return None;
@@ -8076,6 +8083,7 @@ fn top_of_library_grants(
                 frequency: *frequency,
                 alt_cost: alt_cost.as_ref(),
                 mana_spend_permission: *mana_spend_permission,
+                enters_modifications,
             })
         })
 }
@@ -10236,8 +10244,13 @@ fn hand_alternative_cost_keyword_candidates(
         .keywords
         .iter()
         .any(|k| matches!(k, crate::types::keywords::Keyword::Mutate(_)))
-        && !targeting::find_legal_targets(state, &mutate_target_filter(), player, object_id)
-            .is_empty()
+        && !targeting::find_legal_targets(
+            state,
+            &mutate_target_filter(obj.owner),
+            player,
+            object_id,
+        )
+        .is_empty()
     {
         out.push(CastingVariant::Mutate);
     }
@@ -10399,6 +10412,22 @@ fn casting_candidates(
             .casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::ExileWithAltCost { .. }));
+        // CR 702.140a + CR 118.9a: mutate can use a normal-cost exile
+        // permission, but cannot combine with a permission's alternative cost.
+        if obj
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Mutate(_)))
+            && has_exile_cast_permission(
+                state,
+                obj,
+                player,
+                state.turn_number,
+                Some(CastingVariant::Mutate),
+            )
+        {
+            candidates.push(CastingVariant::Mutate);
+        }
         // CR 702.37c / CR 702.168b + CR 708.4: the face-down cast is a
         // candidate from exile exactly when it is a candidate from hand —
         // effective keyword present and the FaceDown prepare admitted
@@ -12143,6 +12172,7 @@ fn prepare_spell_cast_announced_inner(
 
     let origin_zone = obj.zone;
     Ok(PreparedSpellCast {
+        linked_exile: Vec::new(),
         object_id,
         card_id: obj.card_id,
         ability_def,
@@ -18546,15 +18576,10 @@ pub(crate) fn revert_bestow_aura_form(obj: &mut crate::game::game_object::GameOb
     obj.restore_token_art_baseline();
 }
 
-/// CR 702.140a + CR 108.3 (B1): The mutate spell's target — "a non-Human creature
-/// with the same owner as this spell." For a cast spell the owner is the caster,
-/// so this is a non-Human creature the caster owns. Built from existing typed
-/// primitives (no new `FilterProp`/variant): `Creature`, `Non(Subtype("Human"))`,
-/// and `Owned { controller: You }`. Single authority used by both the cast-offer
-/// gate and the target-attachment branch in `continue_with_prepared`. Also reused
-/// by the CR 608.2b resolution-time re-validation in `stack::resolve_top` so the
-/// cast-time and resolution-time legality predicates cannot drift.
-pub(crate) fn mutate_target_filter() -> TargetFilter {
+/// CR 702.140a: mutate targets a non-Human creature with the spell's owner.
+/// The caster/controller can differ from that owner; protection remains
+/// controller-relative in the targeting authority.
+pub(crate) fn mutate_target_filter(owner: PlayerId) -> TargetFilter {
     use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
     TargetFilter::Typed(
         TypedFilter::creature()
@@ -18562,7 +18587,7 @@ pub(crate) fn mutate_target_filter() -> TargetFilter {
                 "Human".to_string(),
             ))))
             .properties(vec![FilterProp::Owned {
-                controller: ControllerRef::You,
+                controller: ControllerRef::SpecificPlayer { id: owner },
             }]),
     )
 }
@@ -20173,8 +20198,9 @@ pub(super) struct ResolutionCastRequest {
     /// CR 608.2c + CR 611.2a + CR 611.2c: the cast-permission
     /// gains-modifications rider ("If you cast a [quality] spell this way, it
     /// gains …", Strago and Relm) rides the elected resolution permission into
-    /// the cast finalization, which applies it as a `Duration::Permanent`
-    /// continuous effect scoped to the cast object. Empty for every other
+    /// the cast finalization, which applies it for its stated duration
+    /// (`Duration::Permanent` when none is stated) as a continuous effect
+    /// scoped to the cast object. Empty for every other
     /// during-resolution route.
     pub(super) enters_with_modifications: crate::types::ability::PendingEntersModifications,
     /// CR 608.2g + CR 609.4b + CR 118.9: whether the during-resolution cast
@@ -21789,23 +21815,28 @@ fn continue_cast_after_face_choice(
     // Bestow opt-in flow: mutate is opt-in via `variant_override`, so a
     // fall-through proceeds as a normal creature cast.
     //
-    // Offered from the hand and from the command zone — CR 702.140a places no
-    // zone restriction, and a mutate creature that is also a commander (e.g.
-    // Otrimi, the Ever-Playful) is cast for its mutate cost straight from the
-    // command zone (CR 903.9 cast permission applies; commander tax is added by
-    // the normal cost pipeline).
+    // CR 702.140a + CR 118.9a: exile is also eligible when the existing zone
+    // authority admits mutate's independent alternative cost. An impulse
+    // permission such as Siphon Insight does not require the printed cost;
+    // a without-paying permission cannot be combined with mutate.
     //
-    // CR 702.140a + CR 108.3: "a non-Human creature with the same owner as this
-    // spell" == a non-Human creature the caster owns (for a cast spell the owner
-    // is the caster). B1: `TypeFilter::Non(Subtype("Human"))` +
-    // `FilterProp::Owned { controller: You }` — no new filter prop / variant.
+    // CR 702.140a: bind ownership to the spell, not the caster.
     if let Some(obj) = state.objects.get(&object_id) {
-        if matches!(obj.zone, Zone::Hand | Zone::Command) {
+        if matches!(obj.zone, Zone::Hand | Zone::Command)
+            || (obj.zone == Zone::Exile
+                && has_exile_cast_permission(
+                    state,
+                    obj,
+                    player,
+                    state.turn_number,
+                    Some(CastingVariant::Mutate),
+                ))
+        {
             if let Some(mutate_cost) = obj.keywords.iter().find_map(|k| match k {
                 crate::types::keywords::Keyword::Mutate(cost) => Some(cost.clone()),
                 _ => None,
             }) {
-                let mutate_target_filter = mutate_target_filter();
+                let mutate_target_filter = mutate_target_filter(obj.owner);
                 let has_legal_mutate_target =
                     !targeting::find_legal_targets(state, &mutate_target_filter, player, object_id)
                         .is_empty();
@@ -22373,6 +22404,7 @@ fn pending_cast_from_prepared(
         .as_ref()
         .and_then(|a| a.distribute.clone());
     pending.origin_zone = prepared.origin_zone;
+    pending.linked_exile.clone_from(&prepared.linked_exile);
     pending.payment_mode = prepared.payment_mode;
     pending
 }
@@ -22389,17 +22421,15 @@ pub(super) fn keyword_spell_target_slot(
         // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
         // (including Bestow) targets what its enchant ability can attach to.
         (filter, EffectKind::Attach)
-    } else if state
-        .objects
-        .get(&object_id)
-        .is_some_and(|obj| obj.mutate_form.is_some())
-    {
+    } else {
+        let obj = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.mutate_form.is_some())?;
         // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
         // with the same owner as the spell. It merges during resolution, not
         // via an effect, so its slot displays the neutral Choose intent.
-        (mutate_target_filter(), EffectKind::NoOp)
-    } else {
-        return None;
+        (mutate_target_filter(obj.owner), EffectKind::NoOp)
     };
     Some(TargetSelectionSlot {
         legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
@@ -22416,7 +22446,7 @@ pub(super) fn keyword_spell_target_slot(
 fn continue_with_prepared(
     state: &mut GameState,
     player: PlayerId,
-    prepared: PreparedSpellCast,
+    mut prepared: PreparedSpellCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 601.2e + CR 701.68a: even the minimum Blight X needs a controlled
@@ -22445,6 +22475,11 @@ fn continue_with_prepared(
     // CR 601.2a + CR 110.4: a cast still waiting for its per-type slot never
     // reaches announcement or payment.
     ensure_graveyard_slot_announced(&prepared)?;
+    prepared.linked_exile = super::exile_links::paired_suppliers_for_play(
+        state,
+        prepared.object_id,
+        prepared.origin_zone,
+    );
     if prepared.ability_def.is_none() {
         let obj = state.objects.get(&prepared.object_id);
         let is_aura = obj
@@ -22505,6 +22540,7 @@ fn continue_with_prepared(
                     ability_def.distribute.clone(),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22537,6 +22573,9 @@ fn continue_with_prepared(
             pending_modal.distribute = ability_def.distribute.clone();
             pending_modal.target_constraints = target_constraints;
             pending_modal.origin_zone = prepared.origin_zone;
+            pending_modal
+                .linked_exile
+                .clone_from(&prepared.linked_exile);
             pending_modal.payment_mode = prepared.payment_mode;
             // CR 700.2e: the mode-choice prompt is routed to the modal's
             // chooser (the controller for standard modals; the opponent for
@@ -22632,6 +22671,7 @@ fn continue_with_prepared(
                     prepared.cast_timing_permission,
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22690,6 +22730,7 @@ fn continue_with_prepared(
                     prepared.cast_timing_permission,
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22733,6 +22774,7 @@ fn continue_with_prepared(
             player,
             splice_eligible,
             prepared.alternative_cost_keyword.clone(),
+            prepared.linked_exile,
         ));
     }
 
@@ -22797,6 +22839,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22823,6 +22866,7 @@ fn continue_with_prepared(
                 .map(|ability| ability.target_constraints.clone())
                 .unwrap_or_default();
             pending_x.origin_zone = prepared.origin_zone;
+            pending_x.linked_exile.clone_from(&prepared.linked_exile);
             pending_x.payment_mode = prepared.payment_mode;
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
@@ -22855,6 +22899,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22885,6 +22930,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22935,6 +22981,7 @@ fn continue_with_prepared(
                     .as_ref()
                     .and_then(|a| a.distribute.clone());
                 pending.origin_zone = prepared.origin_zone;
+                pending.linked_exile.clone_from(&prepared.linked_exile);
                 pending.payment_mode = prepared.payment_mode;
                 pending.target_constraints = target_constraints;
                 pending.deferred_target_selection = true;
@@ -22973,6 +23020,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23002,6 +23050,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23042,6 +23091,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -23065,6 +23115,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -23108,6 +23159,7 @@ fn continue_with_prepared(
                 prepared.cast_timing_permission,
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -23144,6 +23196,7 @@ fn continue_with_prepared(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -23284,6 +23337,7 @@ fn continue_with_no_ability(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -23499,7 +23553,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     if obj.mutate_form.is_some() {
         let legal = targeting::find_legal_targets(
             state,
-            &mutate_target_filter(),
+            &mutate_target_filter(obj.owner),
             player,
             prepared.object_id,
         );
@@ -40512,6 +40566,7 @@ mod castable_zone_authority_tests {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         });
         def.affected = Some(crate::types::ability::TargetFilter::Any);
         def

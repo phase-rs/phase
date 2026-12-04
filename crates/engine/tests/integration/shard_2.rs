@@ -97,6 +97,7 @@ mod ark_of_hunger_play_from_graveyard_751;
 mod arm_the_cathars_conjunct_anaphor_p6;
 mod armored_kincaller_or_condition;
 mod armored_transport_blocker_prevention;
+mod artifact_type_replacement;
 mod as_enters_dice_copy_work;
 mod as_enters_dice_counters;
 mod ashaya_nontoken_lands;
