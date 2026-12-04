@@ -10968,10 +10968,13 @@ fn parse_descriptive_attachment_host<'a>(
 }
 
 fn filter_props_include_cast_origin(props: &[FilterProp]) -> bool {
-    props.iter().any(|prop| match prop {
-        FilterProp::CastFromZone { .. } => true,
-        FilterProp::Not { prop } => matches!(prop.as_ref(), FilterProp::CastFromZone { .. }),
-        _ => false,
+    props.iter().any(|prop| {
+        matches!(prop, FilterProp::CastFromZone { zone: _ })
+            || matches!(
+                prop,
+                FilterProp::Not { prop }
+                    if matches!(prop.as_ref(), FilterProp::CastFromZone { zone: _ })
+            )
     })
 }
 
@@ -19765,14 +19768,7 @@ mod tests {
     }
 
     fn filter_has_property(filter: &TargetFilter, expected: &FilterProp) -> bool {
-        match filter {
-            TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| prop == expected),
-            TargetFilter::And { filters } | TargetFilter::Or { filters } => filters
-                .iter()
-                .any(|filter| filter_has_property(filter, expected)),
-            TargetFilter::Not { filter } => filter_has_property(filter, expected),
-            _ => false,
-        }
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| prop == expected)
     }
 
     /// CR 601.2a: cast-origin target qualifiers must not be lowered to the
@@ -19874,10 +19870,10 @@ mod tests {
         }
 
         let parsed = crate::parser::oracle::parse_oracle_text(
-            "Cleave {1}{U}{U} (You may cast this spell for its cleave cost. If you do, remove the words in square brackets.)\nCounter target spell [that wasn't cast from its owner's hand].",
+            "Counter target spell that wasn't cast from its owner's hand.",
             "Wash Away",
-            &["Cleave".to_string()],
-            &["Instant".to_string()],
+            &[],
+            &[],
             &[],
         );
         assert!(

@@ -20,7 +20,7 @@ use crate::parser::oracle_effect::imperative::try_parse_em_dash_die_result_line;
 use crate::parser::oracle_ir::diagnostic::{
     ClauseGap, ClauseGapKind, OracleDiagnostic, OracleItemId, OracleSourceSpan, SpanPrecision,
 };
-use crate::parser::oracle_util::normalize_card_name_refs;
+use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
@@ -10836,14 +10836,6 @@ fn strip_parenthesized_reminder(line: &str) -> String {
     result
 }
 
-/// Remove cleave's structural square-bracket delimiters while retaining the
-/// enclosed Oracle words (CR 702.148a-b). The parser preserves the words in the
-/// printed face's description, so semantic-audit matching must compare the same
-/// normalized text on both sides.
-fn strip_square_bracket_delimiters(line: &str) -> String {
-    line.chars().filter(|ch| !matches!(ch, '[' | ']')).collect()
-}
-
 /// Count parse-tree roots that represent independent Oracle lines.
 ///
 /// Children record semantics nested inside the same printed ability: a trigger
@@ -14447,6 +14439,15 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
         // Strip structural prefixes (bullet, saga chapter, spree mode,
         // attraction/dungeon) to get the semantic effect text for matching.
         let effective_lower = strip_structural_prefix(&lower).unwrap_or_else(|| lower.clone());
+        // CR 702.148a-b: only a face with Cleave uses square brackets as
+        // structural text-changing delimiters. Other cards use brackets for
+        // their printed semantics (notably planeswalker loyalty costs), so
+        // those faces must retain their original audit input unchanged.
+        let effective_lower = if face.cleave_variant.is_some() {
+            apply_bracket_mode(&effective_lower, BracketMode::KeepContent)
+        } else {
+            effective_lower
+        };
 
         if !pt_cost_qualifier_covered(&effective_lower, &card_name_lower, &face.static_abilities) {
             findings.push(SemanticFinding::SilentDrop {
@@ -14457,13 +14458,6 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
 
         // Normalize self-references for matching
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
-        // CR 702.148a-b: the base face retains cleave's bracketed words as
-        // ordinary Oracle text, while the parser description stores the same
-        // words without the structural delimiters. Keep the structural form
-        // for the other audit detectors, but compare both spellings here.
-        let bracketless_lower = strip_square_bracket_delimiters(&effective_lower);
-        let bracketless_norm = normalize_for_matching(&bracketless_lower, &card_name_lower);
-
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
         let mut matched: Vec<&ParsedElement<'_>> = elements
@@ -14480,10 +14474,6 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         || norm.contains(desc.as_str())
                         || desc_norm.contains(&norm)
                         || norm.contains(desc_norm.as_str())
-                        || desc.contains(bracketless_lower.as_str())
-                        || bracketless_lower.contains(desc.as_str())
-                        || desc.contains(&bracketless_norm)
-                        || bracketless_norm.contains(desc_norm.as_str())
                 } else {
                     false
                 }

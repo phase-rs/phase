@@ -5,8 +5,9 @@
 
 use engine::game::filter::{matches_target_filter_on_zone_change_record, FilterContext};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::EngineError;
-use engine::types::ability::{FilterProp, TargetFilter, TargetRef, TypedFilter};
+use engine::types::ability::{Effect, FilterProp, TargetFilter, TargetRef, TypedFilter};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
@@ -15,6 +16,8 @@ use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const WASH_AWAY: &str = "Cleave {1}{U}{U} (You may cast this spell for its cleave cost. If you do, remove the words in square brackets.)\nCounter target spell [that wasn't cast from its owner's hand].";
 
@@ -196,27 +199,133 @@ fn outside_game_copy_never_matches_cast_from_zone_in_zone_change_history() {
     );
 }
 
-/// CR 601.2a + CR 702.34a: the production casting path, rather than a fixture
-/// stamp, records the non-hand origin used by a later cast-origin filter.
+/// CR 601.2a + CR 702.34a + CR 702.148a: use printed card data and the public
+/// casting pipeline to put Think Twice onto the stack once from the graveyard
+/// with Flashback and once from hand. Wash Away's base face must accept only
+/// the former, its Cleave face must accept either, and Laquatus's Disdain must
+/// accept only the former. The second Think Twice cast keeps both spell objects
+/// live on the stack so each target decision is made against production cast
+/// provenance rather than a hand-written `cast_from_zone` stamp.
 #[test]
-fn production_flashback_cast_records_graveyard_origin() {
+fn printed_cast_origin_filters_reach_real_casts() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let spell = scenario
-        .add_spell_to_graveyard(P0, "Cast Origin Probe", true)
-        .with_mana_cost(ManaCost::zero())
-        .from_oracle_text("Flashback {0}\nYou gain 1 life.")
-        .id();
-    let mut runner = scenario.build();
+    let blue_mana: Vec<ManaUnit> = (0..12)
+        .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+        .collect();
+    scenario.with_mana_pool(P0, blue_mana.clone());
+    scenario.with_mana_pool(P1, blue_mana);
 
-    let committed = runner
-        .cast(spell)
+    let flashback_think_twice = scenario.add_real_card(P1, "Think Twice", Zone::Graveyard, db);
+    let hand_think_twice = scenario.add_real_card(P1, "Think Twice", Zone::Hand, db);
+    let wash_base = scenario.add_real_card(P0, "Wash Away", Zone::Hand, db);
+    let wash_cleave = scenario.add_real_card(P0, "Wash Away", Zone::Hand, db);
+    let wash_reject = scenario.add_real_card(P0, "Wash Away", Zone::Hand, db);
+    let disdain_flashback = scenario.add_real_card(P0, "Laquatus's Disdain", Zone::Hand, db);
+    let disdain_reject = scenario.add_real_card(P0, "Laquatus's Disdain", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let mut committed = runner
+        .cast(flashback_think_twice)
         .casting_variant(CastingVariant::Flashback)
         .commit();
     assert_eq!(
-        committed.state().objects[&spell].cast_from_zone,
-        Some(Zone::Graveyard),
-        "the production flashback cast must preserve its graveyard origin"
+        committed.state().objects[&flashback_think_twice].cast_origin_zone(),
+        Some(Zone::Graveyard)
+    );
+
+    // P1 holds the ordinary priority window after the Flashback cast and casts
+    // the printed sibling from hand before P0 responds.
+    let mut committed = committed
+        .cast(hand_think_twice)
+        .alternative_cast(AlternativeCastDecision::Normal)
+        .commit();
+    assert_eq!(
+        committed.state().objects[&hand_think_twice].cast_origin_zone(),
+        Some(Zone::Hand)
+    );
+
+    // The harness normally leaves priority with P1 after P1's cast. Move the
+    // live priority window to P0 to model P0 taking the response window without
+    // resolving either Think Twice.
+    committed.state_mut().priority_player = P0;
+    committed.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    // Wash Away's base printed face can target the real Flashback cast.
+    let mut committed = committed
+        .cast(wash_base)
+        .alternative_cast(AlternativeCastDecision::Normal)
+        .target_object(flashback_think_twice)
+        .commit();
+
+    let base_target_filter = match committed.state().objects[&wash_base].abilities[0]
+        .effect
+        .as_ref()
+    {
+        Effect::Counter { target, .. } => target,
+        other => panic!("Wash Away's printed effect must be Counter, got {other:?}"),
+    };
+    assert!(
+        !engine::game::filter::matches_target_filter(
+            committed.state(),
+            hand_think_twice,
+            base_target_filter,
+            &FilterContext::from_source(committed.state(), wash_base),
+        ),
+        "Wash Away's live target filter must reject the hand-cast Think Twice"
+    );
+
+    // The same base face cannot target the hand-cast sibling. This is the
+    // production target-enumeration path used by cast-time target prompts.
+    let legal_base_targets = engine::game::targeting::find_legal_targets(
+        committed.state(),
+        base_target_filter,
+        P0,
+        wash_reject,
+    );
+    assert!(
+        !legal_base_targets.contains(&TargetRef::Object(hand_think_twice)),
+        "Wash Away's base face must reject the hand-cast Think Twice"
+    );
+
+    // Cleave removes the bracketed restriction through the production face
+    // swap, so the hand-cast sibling is legal on the same live stack.
+    let mut committed = committed
+        .cast(wash_cleave)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(hand_think_twice)
+        .commit();
+
+    // Laquatus's Disdain is a printed positive cast-origin restriction: it can
+    // answer the Flashback cast, but not the hand-cast sibling.
+    let committed = committed
+        .cast(disdain_flashback)
+        .target_object(flashback_think_twice)
+        .commit();
+    let disdain_target_filter = match committed.state().objects[&disdain_flashback].abilities[0]
+        .effect
+        .as_ref()
+    {
+        Effect::Counter { target, .. } => target,
+        other => panic!("Laquatus's Disdain effect must be Counter, got {other:?}"),
+    };
+    let legal_disdain_targets = engine::game::targeting::find_legal_targets(
+        committed.state(),
+        disdain_target_filter,
+        P0,
+        disdain_reject,
+    );
+    assert!(
+        !legal_disdain_targets.contains(&TargetRef::Object(hand_think_twice)),
+        "Laquatus's Disdain must reject the hand-cast Think Twice"
     );
 }
 

@@ -11980,10 +11980,7 @@ fn matches_filter_prop(
         // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
         // authority so stack ability context, object stamps, outside-game
         // spells, and uncast copies all share one origin interpretation.
-        FilterProp::CastFromZone { zone } => {
-            crate::game::casting::spell_cast_provenance(state, object_id)
-                .is_some_and(|provenance| provenance.is_from(*zone))
-        }
+        FilterProp::CastFromZone { zone } => obj.cast_origin_zone() == Some(*zone),
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
         // journal lookup also rejects coordinates left over from earlier turns.

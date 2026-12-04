@@ -87,8 +87,7 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
 
 /// Parse a zone name with NO preposition lead-in: "exile", "a graveyard",
 /// "their graveyard", "a library", "their library", "the stack", and the
-/// corresponding hand, battlefield, command-zone, plural, and possessive
-/// forms.
+/// corresponding hand, battlefield, command-zone, and plural forms.
 ///
 /// Companion to [`parse_zone_filter`] (which requires an "in/on/of/from <zone>"
 /// preposition) and [`parse_enters_origin_zone`] (which requires the "from
@@ -98,7 +97,9 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
 /// `tag("from exile")` does not fit because the grammatical lead-in is "being
 /// cast from ". For the plain "would enter from <zone>" suffix, prefer
 /// [`parse_enters_origin_zone`] directly. Composed in the same
-/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`].
+/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`]. Possessives are
+/// intentionally not part of this parser; callers that own the grammatical
+/// qualifier must parse it before calling this zone-name combinator.
 pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
     alt((
         value(
@@ -115,27 +116,7 @@ pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
             Zone::Command,
             alt((tag("the command zone"), tag("command zone"))),
         ),
-        value(
-            Zone::Graveyard,
-            alt((
-                tag("an opponent's graveyard"),
-                tag("each opponent's graveyard"),
-                tag("the chosen player's graveyard"),
-                tag("target opponent's graveyard"),
-                tag("target player's graveyard"),
-                tag("defending player's graveyard"),
-                tag("its owner's graveyard"),
-                tag("that player's graveyard"),
-                tag("each player's graveyard"),
-                tag("a player's graveyard"),
-                tag("your graveyard"),
-                tag("their graveyard"),
-                tag("the graveyard"),
-                tag("a graveyard"),
-                tag("graveyards"),
-                tag("graveyard"),
-            )),
-        ),
+        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
         value(
             Zone::Exile,
             alt((
@@ -146,48 +127,8 @@ pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
                 tag("exile"),
             )),
         ),
-        value(
-            Zone::Hand,
-            alt((
-                tag("an opponent's hand"),
-                tag("each opponent's hand"),
-                tag("the chosen player's hand"),
-                tag("target opponent's hand"),
-                tag("target player's hand"),
-                tag("defending player's hand"),
-                tag("its owner's hand"),
-                tag("that player's hand"),
-                tag("each player's hand"),
-                tag("a player's hand"),
-                tag("your hand"),
-                tag("their hand"),
-                tag("the hand"),
-                tag("a hand"),
-                tag("hands"),
-                tag("hand"),
-            )),
-        ),
-        value(
-            Zone::Library,
-            alt((
-                tag("an opponent's library"),
-                tag("each opponent's library"),
-                tag("the chosen player's library"),
-                tag("target opponent's library"),
-                tag("target player's library"),
-                tag("defending player's library"),
-                tag("its owner's library"),
-                tag("that player's library"),
-                tag("each player's library"),
-                tag("a player's library"),
-                tag("your library"),
-                tag("their library"),
-                tag("the library"),
-                tag("a library"),
-                tag("libraries"),
-                tag("library"),
-            )),
-        ),
+        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
+        value(Zone::Library, alt((tag("libraries"), tag("library")))),
         value(Zone::Stack, alt((tag("the stack"), tag("stack")))),
     ))
     .parse(input)
@@ -1045,19 +986,17 @@ mod tests {
     }
 
     /// The zone-token vocabulary is shared by target type suffixes and
-    /// cast-origin suffixes; keep possessive and multi-word forms on the same
-    /// combinator so the two callers cannot drift.
+    /// cast-origin suffixes; grammatical possessives belong to the caller's
+    /// qualifier parser rather than to this zone-name combinator.
     #[test]
     fn test_parse_zone_word_shared_vocabulary() {
         for (text, expected) in [
             ("battlefield", Zone::Battlefield),
             ("the battlefield", Zone::Battlefield),
-            ("a hand", Zone::Hand),
-            ("your hand", Zone::Hand),
-            ("their graveyard", Zone::Graveyard),
-            ("the graveyard", Zone::Graveyard),
+            ("hands", Zone::Hand),
+            ("graveyard", Zone::Graveyard),
             ("exiles", Zone::Exile),
-            ("a library", Zone::Library),
+            ("libraries", Zone::Library),
             ("the command zone", Zone::Command),
             ("the stack", Zone::Stack),
         ] {
