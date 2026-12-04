@@ -8526,6 +8526,94 @@ fn removed_plus_counters(events: &[GameEvent], host: ObjectId) -> Vec<(usize, u3
         .collect()
 }
 
+/// CR 602.2 + CR 613.4c: Hexmage removes all six counters and Glorious Anthem
+/// keeps Polukranos alive as a 1/1. Its prevention requires a +1/+1 counter,
+/// so ordinary Lightning Bolt damage is lethal (CR 120.4b + CR 704.5g).
+#[test]
+fn polukranos_without_counters_takes_preventable_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Glorious Anthem", Zone::Battlefield, db);
+    let hexmage = scenario.add_real_card(P0, "Vampire Hexmage", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+    assert_eq!(plus_counters(&runner, host), 6);
+
+    let resolve_targeting_host = |runner: &mut GameRunner, action| {
+        let mut events = runner.act(action).expect("announce action").events;
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "expected one target, got {:?}",
+            runner.state().waiting_for,
+        );
+        events.extend(
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(host)),
+                })
+                .expect("target Polukranos")
+                .events,
+        );
+        for _ in 0..2 {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "expected priority, got {:?}",
+                runner.state().waiting_for,
+            );
+            events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority")
+                    .events,
+            );
+        }
+        assert_settled(runner);
+        events
+    };
+
+    let ability_index = runner.state().objects[&hexmage]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Hexmage has its printed activated ability");
+    let events = resolve_targeting_host(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: hexmage,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert_eq!(runner.state().objects[&hexmage].zone, Zone::Graveyard);
+    assert!(matches!(
+        removed_plus_counters(&events, host).as_slice(),
+        [(_, 6)]
+    ));
+    assert_eq!(plus_counters(&runner, host), 0);
+    let recipient = &runner.state().objects[&host];
+    assert_eq!(recipient.zone, Zone::Battlefield);
+    assert_eq!((recipient.power, recipient.toughness), (Some(1), Some(1)));
+
+    let card_id = runner.state().objects[&bolt].card_id;
+    let events = resolve_targeting_host(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert!(matches!(dealt(&events, bolt, host).as_slice(), [(_, 3)]));
+    assert_eq!(prevented(&events), 0);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+}
+
 /// CR 615.12 + CR 616.1: Furnace of Rath doubles Lightning Bolt either way.
 /// Polukranos removes the amount at its replacement's point in the order.
 #[test]

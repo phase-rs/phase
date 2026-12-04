@@ -9,9 +9,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
     CombatDamageScope, ContinuousModification, ControllerRef, CopyTargetPurpose,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
     PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
     QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
@@ -4505,7 +4505,7 @@ fn with_settled_damage_guards<T>(
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
-            suppress_unpreventable_riders: false,
+            damage_instruction_result: None,
             split_portions: None,
         }));
     let result = body(state);
@@ -8742,8 +8742,10 @@ fn unpreventable_counter_removal<'a>(
         return None;
     }
     let ledger = state.damage_batch_ledger.as_ref()?;
-    if ledger.suppress_unpreventable_riders
-        || (ledger.held_riders.is_none() && ledger.unpreventable_combat_riders.is_none())
+    if matches!(
+        ledger.damage_instruction_result,
+        Some(DamageInstructionResult::ContinuationPortion)
+    ) || (ledger.held_riders.is_none() && ledger.unpreventable_combat_riders.is_none())
     {
         return None;
     }
@@ -19405,7 +19407,7 @@ pub(crate) fn replace_combat_damage_batch(
             unpreventable_combat_riders: Some(std::mem::take(
                 &mut pass.unpreventable_counter_riders,
             )),
-            suppress_unpreventable_riders: false,
+            damage_instruction_result: None,
             split_portions: Some(Vec::new()),
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -26393,7 +26395,7 @@ mod tests {
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
-            suppress_unpreventable_riders: false,
+            damage_instruction_result: None,
             split_portions: None,
         }));
 
@@ -26463,7 +26465,7 @@ mod tests {
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
-            suppress_unpreventable_riders: false,
+            damage_instruction_result: None,
             split_portions: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(

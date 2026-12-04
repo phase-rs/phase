@@ -5,8 +5,8 @@ use crate::ai_support::copy_target_mana_value_ceiling;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
-    Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr, ResolvedAbility,
-    TargetFilter, TargetRef, TokenAttackDestination,
+    DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -3995,12 +3995,6 @@ fn handle_replacement_choice_inner(
     }
 }
 
-enum DamagePauseObservers {
-    None,
-    Ordinary,
-    All,
-}
-
 /// CR 120.4b + CR 603.2: read the active damage continuation before the drain
 /// takes it. A flagged batch can finish dealing before a printed follow-up
 /// opens another choice, so the batch's own pause collector cannot see it.
@@ -4009,15 +4003,18 @@ fn damage_parent_continuation_pending(state: &GameState) -> DamagePauseObservers
         return DamagePauseObservers::None;
     };
     let chain = &frame.pending.chain;
+    let pause_observers = chain
+        .context
+        .parked_damage_batch
+        .as_deref()
+        .map_or(DamagePauseObservers::None, |batch| {
+            batch.schedule.pause_observers
+        });
     if matches!(chain.effect, Effect::ResumeDamageBatch { .. })
         && chain.context.damage_delivery_owner.is_some()
-        && chain
-            .context
-            .parked_damage_batch
-            .as_deref()
-            .is_some_and(|batch| batch.schedule.collect_delivery_observers_on_pause)
+        && pause_observers != DamagePauseObservers::None
     {
-        return DamagePauseObservers::All;
+        return pause_observers;
     }
     // A later old `DealDamage` leg can re-park after the drain that emitted
     // its original parent kind. Retain the old ordinary collection for it.
@@ -4045,7 +4042,7 @@ fn damage_parent_continuation_pending(state: &GameState) -> DamagePauseObservers
 /// start is used (the filter skips occurrences another collector claimed,
 /// CR 603.2c). Only damage-parent continuations defer here (see
 /// [`damage_parent_continuation_pending`]).
-fn defer_damage_chain_observers_at_pause(
+pub(super) fn defer_damage_chain_observers_at_pause(
     state: &mut GameState,
     damage_chain: DamagePauseObservers,
     events: &mut Vec<GameEvent>,

@@ -27,8 +27,8 @@ use super::ability::{
     CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
     CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
     CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
-    CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind,
-    DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
+    CounterCostSelection, DamageContextSnapshot, DamageInstructionResult, DelayedTriggerCondition,
+    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
     EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
     LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
@@ -39599,9 +39599,9 @@ pub(crate) struct DamageBatchLedger {
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
     /// CR 615.12: combat holds only the selected unpreventable counter removals.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
-    /// An already-started legacy instruction may open a batch to finish its
-    /// original work without admitting new unpreventable-damage riders.
-    pub(crate) suppress_unpreventable_riders: bool,
+    /// `ContinuationPortion` identifies an already-started legacy instruction
+    /// finishing its work under the replacement policy it started with.
+    pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
     /// CR 614.9 + CR 120.4b: portions a capped redirect split off while the batch settles its
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.

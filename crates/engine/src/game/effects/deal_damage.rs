@@ -20,12 +20,12 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
     CommittedDamageRecipient, DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit,
-    DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePortionGate,
-    DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind,
-    EventOutcomes, ExcessRecipient, NamedDamageSource, ParkedDamageBatch, PlayerFilter,
-    QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
-    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
-    TargetFilter, TargetRef,
+    DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePauseObservers,
+    DamagePortionGate, DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect,
+    EffectError, EffectKind, EventOutcomes, ExcessRecipient, NamedDamageSource, ParkedDamageBatch,
+    PlayerFilter, QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility,
+    SplitDamagePortion, SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming,
+    TargetDamageSourceBinding, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -2577,7 +2577,7 @@ fn run_damage_batch_phases(
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
         ledger.held_riders = Some(held);
         ledger.split_portions = Some(Vec::new());
-        ledger.suppress_unpreventable_riders = legacy_damage_portion(ability);
+        ledger.damage_instruction_result = ability.context.direct_damage_result;
     }
     let order = crate::game::players::apnap_order(state);
     let mut portions: std::collections::VecDeque<BatchPortion> =
@@ -2756,8 +2756,9 @@ fn run_damage_batch_phases(
     }
     // CR 616.1: every original choice is made; what the batch held runs after its damage.
     let held = take_held_riders(state);
-    schedule.collect_delivery_observers_on_pause |=
-        held.iter().any(|rider| rider.host_incarnation.is_some());
+    if held.iter().any(|rider| rider.host_incarnation.is_some()) {
+        schedule.pause_observers = DamagePauseObservers::All;
+    }
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
         ledger.split_portions = None;
     }
@@ -2777,7 +2778,7 @@ fn run_damage_batch_phases(
                          remainder: &[(DamageContext, ProposedEvent)],
                          parked: ParkedDamageBatch,
                          events: &mut Vec<GameEvent>| {
-        let collect = parked.schedule.collect_delivery_observers_on_pause;
+        let observers = parked.schedule.pause_observers;
         let result = park_damage_batch(
             state,
             ability,
@@ -2790,13 +2791,12 @@ fn run_damage_batch_phases(
             &damage_deliveries_since(dealing_from),
         )?;
         // CR 120.4b + CR 603.2: the next choice runs with a new action event buffer.
-        if collect {
-            crate::game::triggers::park_observer_triggers_if_paused(
-                state,
-                events,
-                delivery_events_start,
-            );
-        }
+        crate::game::engine_replacement::defer_damage_chain_observers_at_pause(
+            state,
+            observers,
+            events,
+            delivery_events_start,
+        );
         Ok(result)
     };
     let legacy_credit = match &mut schedule.origin {
@@ -3614,15 +3614,19 @@ fn damage_instruction_schedule(
     ability: &ResolvedAbility,
     ctx: &DamageContext,
 ) -> Option<DamageBatchSchedule> {
-    let collect_delivery_observers_on_pause = !legacy_damage_portion(ability)
-        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id);
-    (collect_delivery_observers_on_pause || replacement::damage_may_split(state)).then_some(
-        DamageBatchSchedule {
+    let pause_observers = if !legacy_damage_portion(ability)
+        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id)
+    {
+        DamagePauseObservers::All
+    } else {
+        DamagePauseObservers::None
+    };
+    (pause_observers == DamagePauseObservers::All || replacement::damage_may_split(state))
+        .then_some(DamageBatchSchedule {
             origin: DamageBatchOrigin::IndividualDamageInstruction,
-            collect_delivery_observers_on_pause,
+            pause_observers,
             ..DamageBatchSchedule::default()
-        },
-    )
+        })
 }
 
 fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
@@ -3678,7 +3682,13 @@ pub(crate) fn resolve_internal_damage_step(
         apply_damage_to_target(state, &ctx, target, amount, false, events)?;
         return Ok(None);
     }
-    run_owned_hero_damage(state, ctx, vec![(target, amount)], false, events)
+    run_owned_hero_damage(
+        state,
+        ctx,
+        vec![(target, amount)],
+        DamagePauseObservers::None,
+        events,
+    )
 }
 
 /// CR 120.4b + CR 615.12: the contiguous hits of a Hero Event's damage
@@ -3689,26 +3699,19 @@ pub(crate) fn resolve_internal_damage_group(
     targets: Vec<(TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
-    run_owned_hero_damage(state, ctx, targets, true, events)
+    run_owned_hero_damage(state, ctx, targets, DamagePauseObservers::All, events)
 }
 
 fn run_owned_hero_damage(
     state: &mut GameState,
     ctx: DamageContext,
     targets: Vec<(TargetRef, u32)>,
-    collect_delivery_observers_on_pause: bool,
+    pause_observers: DamagePauseObservers,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
     let owner = state.allocate_damage_delivery_owner();
     super::resume_damage_delivery(state, Some(owner), |state| {
-        run_internal_damage_batch(
-            state,
-            ctx,
-            targets,
-            collect_delivery_observers_on_pause,
-            false,
-            events,
-        )
+        run_internal_damage_batch(state, ctx, targets, pause_observers, None, events)
     })?;
     let parked = state
         .resolution_stack
@@ -3721,8 +3724,8 @@ fn run_internal_damage_batch(
     state: &mut GameState,
     ctx: DamageContext,
     targets: Vec<(TargetRef, u32)>,
-    collect_delivery_observers_on_pause: bool,
-    legacy_excess: bool,
+    pause_observers: DamagePauseObservers,
+    damage_instruction_result: Option<DamageInstructionResult>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
     let mut ability = ResolvedAbility::new(
@@ -3736,10 +3739,7 @@ fn run_internal_damage_batch(
         ctx.source_id,
         ctx.controller,
     );
-    // CR 120.4a: this old overflow resumed after its primary was dealt.
-    if legacy_excess {
-        ability.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
-    }
+    ability.context.direct_damage_result = damage_instruction_result;
     let lifelink_credit =
         (ctx.has_lifelink && ctx.lifelink_bonus > 0).then_some(PendingLifelinkGain {
             controller: ctx.controller,
@@ -3763,7 +3763,7 @@ fn run_internal_damage_batch(
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
                     origin: DamageBatchOrigin::InternalDamage { lifelink_credit },
-                    collect_delivery_observers_on_pause,
+                    pause_observers,
                     ..DamageBatchSchedule::default()
                 },
                 ..ParkedDamageBatch::default()
@@ -3803,8 +3803,8 @@ fn deliver_legacy_excess(
             state,
             context,
             vec![(TargetRef::Player(target), amount)],
-            false,
-            true,
+            DamagePauseObservers::None,
+            Some(DamageInstructionResult::ContinuationPortion),
             events,
         )
     };
@@ -4153,12 +4153,17 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
     {
         return false;
     }
-    let Some((carrier, replace_frame)) =
+    let Some((carrier, replaced_depth)) =
         legacy_damage_batch_carrier(state, source, incarnation, owner)
     else {
         return false;
     };
-    if replace_frame {
+    if let Some(depth) = replaced_depth {
+        // The match and this update are synchronous. Nothing can move the matched
+        // top frame while the carrier is built from the immutable state.
+        if state.resolution_stack.capture_child_boundary() != depth {
+            return false;
+        }
         let frame = state
             .active_ability_continuation_frame_mut()
             .expect("validated active damage continuation");
@@ -4175,10 +4180,10 @@ fn legacy_damage_batch_carrier(
     source: ObjectId,
     incarnation: u64,
     owner: DamageDeliveryOwnerId,
-) -> Option<(ResolvedAbility, bool)> {
+) -> Option<(ResolvedAbility, Option<ChildStackDepth>)> {
     let pending = state.pending_replacement.as_ref()?;
     let awaiting = damage_portion_raw(&pending.proposed)?;
-    let (parent, kind, origin, mut first, late_amount, replace_frame) =
+    let (parent, kind, origin, mut first, late_amount, replaced_depth) =
         if let Some(root) = legacy_single_damage_spell(state, source, incarnation, owner) {
             (
                 root,
@@ -4186,7 +4191,7 @@ fn legacy_damage_batch_carrier(
                 DamageBatchOrigin::IndividualDamageInstruction,
                 None,
                 None,
-                false,
+                None,
             )
         } else {
             let frame = state.active_ability_continuation_frame()?;
@@ -4194,6 +4199,7 @@ fn legacy_damage_batch_carrier(
             if chain.context.damage_delivery_owner != Some(owner) {
                 return None;
             }
+            let depth = state.resolution_stack.capture_child_boundary();
             if let Some(kind @ (EffectKind::DamageAll | EffectKind::DamageEachPlayer)) =
                 frame.pending.parent_kind
             {
@@ -4206,7 +4212,7 @@ fn legacy_damage_batch_carrier(
                     DamageBatchOrigin::IndividualDamageInstruction,
                     Some(chain),
                     None,
-                    true,
+                    Some(depth),
                 )
             } else {
                 let amount = late_legacy_group_amount(state, &awaiting, incarnation, owner)?;
@@ -4218,7 +4224,7 @@ fn legacy_damage_batch_carrier(
                     },
                     Some(chain),
                     Some(amount),
-                    true,
+                    Some(depth),
                 )
             }
         };
@@ -4272,7 +4278,8 @@ fn legacy_damage_batch_carrier(
         first = node.sub_ability.as_deref();
     }
     // A flat late group has no printed tail. Its entire raw suffix must be proven.
-    if (replace_frame && queue.is_empty()) || (late_amount.is_some() && first.is_some()) {
+    if (replaced_depth.is_some() && queue.is_empty()) || (late_amount.is_some() && first.is_some())
+    {
         return None;
     }
 
@@ -4308,7 +4315,7 @@ fn legacy_damage_batch_carrier(
         split: queue,
         schedule: DamageBatchSchedule {
             origin,
-            collect_delivery_observers_on_pause: true,
+            pause_observers: DamagePauseObservers::All,
             ..DamageBatchSchedule::default()
         },
         awaited_context: Some(ctx.named_source()),
@@ -4316,7 +4323,7 @@ fn legacy_damage_batch_carrier(
     }));
     carrier.trigger_source = parent.trigger_source.clone();
     carrier.sub_ability = first.cloned().map(Box::new);
-    Some((carrier, replace_frame))
+    Some((carrier, replaced_depth))
 }
 
 /// CR 608.2c: keep an existing printed continuation below the adopted single
@@ -4479,7 +4486,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
     let Some(batch) = awaiting_batch(state, source, incarnation, owner) else {
         return answer(state);
     };
-    let suppress_unpreventable_riders = legacy_damage_portion(batch);
+    let damage_instruction_result = batch.context.direct_damage_result;
     let context = batch
         .context
         .parked_damage_batch
@@ -4504,7 +4511,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         held_riders: Some(Vec::new()),
         split_portions: Some(Vec::new()),
         unpreventable_combat_riders: None,
-        suppress_unpreventable_riders,
+        damage_instruction_result,
         ..ledger
     }));
     // CR 615.13: the answered portion's prevention is part of its batch's one application, so
