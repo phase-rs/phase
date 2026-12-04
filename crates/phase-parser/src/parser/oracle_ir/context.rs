@@ -323,23 +323,39 @@ pub struct PriorZoneChoicePartition {
 /// (a speculative probe, a branch alternative). Both reset this field; a plain
 /// `.clone()` continues the same body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TriggerZoneChangeProvenance(Option<(Zone, Zone)>);
+pub struct TriggerZoneChangeProvenance {
+    head_phrase_pair: Option<(Zone, Zone)>,
+    parsed_pair: Option<(Zone, Zone)>,
+}
 
 impl TriggerZoneChangeProvenance {
     /// No enclosing zone-change authority.
     pub(crate) fn none() -> Self {
-        Self(None)
+        Self::default()
     }
 
-    /// The enclosing trigger head PROVED this origin → destination pair.
+    /// The enclosing trigger head's phrase proves this origin → destination pair.
     pub(crate) fn established(origin: Zone, destination: Zone) -> Self {
-        Self(Some((origin, destination)))
+        Self {
+            head_phrase_pair: Some((origin, destination)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_parsed_pair(mut self, pair: Option<(Zone, Zone)>) -> Self {
+        self.parsed_pair = pair;
+        self
+    }
+
+    /// Pair shared by every event limb in the parsed head.
+    pub(crate) fn parsed_pair(&self) -> Option<(Zone, Zone)> {
+        self.parsed_pair
     }
 
     /// The proven `(origin, destination)` pair, or `None` when this parse has no
     /// enclosing zone-change authority.
     pub(crate) fn as_pair(&self) -> Option<(Zone, Zone)> {
-        self.0
+        self.head_phrase_pair
     }
 }
 
@@ -1365,6 +1381,9 @@ pub struct ParseContext {
     /// [`Self::clone_for_independent_body`] or [`Self::clone_throwaway`]. See
     /// [`TriggerZoneChangeProvenance`].
     pub trigger_zone_change: TriggerZoneChangeProvenance,
+    /// Comparand for a bare relative mana-value suffix in the return target
+    /// currently being parsed. Only the return grammar establishes it.
+    pub return_mana_value_comparand: Option<ObjectScope>,
     /// CR 603.1 + CR 608.2k: which objects the enclosing trigger's condition
     /// names. Set once, when the trigger body's effect context is built
     /// (`parse_trigger_line_with_index_ir`); `Unestablished` via
@@ -1533,6 +1552,7 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            return_mana_value_comparand: None,
             ..self.clone()
         }
     }
