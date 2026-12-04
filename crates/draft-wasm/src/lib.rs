@@ -1272,7 +1272,9 @@ fn parse_copy_selection(json: Option<&str>) -> Result<Option<Vec<Option<String>>
     };
     let mut deserializer = serde_json::Deserializer::from_str(json);
     let parse_error = |error| format!("Failed to parse copy selection: {error}");
-    let selection = deserialize_copy_selection(&mut deserializer).map_err(parse_error)?;
+    let selection =
+        deserialize_copy_selection_with_limit(&mut deserializer, MAX_LOCAL_DECK_COPY_SELECTION)
+            .map_err(parse_error)?;
     deserializer.end().map_err(parse_error)?;
     Ok(selection)
 }
@@ -9344,7 +9346,7 @@ mod local_fifo_runtime_tests {
             }
         }
 
-        for foil in [false, true] {
+        for (foil, deck_size) in [(false, 40), (true, 501), (true, 1_001)] {
             reset();
             let local = start(
                 local_quick_config(DraftSource::single_set("ISD"), 8, 2, 0),
@@ -9373,10 +9375,10 @@ mod local_fifo_runtime_tests {
             assert_eq!(end.status, DraftStatus::Deckbuilding);
             assert!(end.pool.iter().any(|card| card.instance_id == selected_id));
 
-            let mut deck = vec!["Walking Corpse"; 40];
-            deck[1..].fill("Swamp");
+            let mut deck = vec!["Swamp"; deck_size];
+            deck[0] = "Walking Corpse";
             let deck_json = serde_json::to_string(&deck).unwrap();
-            let mut slots = vec![None; 40];
+            let mut slots = vec![None; deck_size];
             slots[0] = Some(selected_id);
             let before = guard_cells_snapshot();
             let malformed = local_fifo_submit_deck_inner(

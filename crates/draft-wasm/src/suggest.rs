@@ -925,6 +925,71 @@ mod tests {
     }
 
     #[test]
+    fn drafted_tranquil_cove_keeps_its_foil_printing_in_the_suggested_main_deck() {
+        use engine::types::card_printing::{CardPrinting, DeckSection};
+
+        let db = CardDatabase::from_json_str(
+            r#"{"tranquil cove": {
+                "name": "Tranquil Cove", "mana_cost": {"type": "NoCost"},
+                "card_type": {"supertypes": [], "core_types": ["Land"], "subtypes": []},
+                "oracle_text": "This land enters tapped.\nWhen this land enters, you gain 1 life.\n{T}: Add {W} or {U}.",
+                "abilities": [{
+                    "kind": "Activated",
+                    "effect": {"type": "Mana", "produced": {
+                        "type": "AnyOneColor", "count": {"type": "Fixed", "value": 1},
+                        "color_options": ["White", "Blue"]
+                    }},
+                    "cost": {"type": "Tap"}, "is_mana_ability": true
+                }],
+                "triggers": [], "static_abilities": [], "replacements": [], "keywords": []
+            }, "pearled unicorn": {
+                "name": "Pearled Unicorn", "mana_cost": {"type": "Cost", "shards": ["White"], "generic": 2},
+                "card_type": {"supertypes": [], "core_types": ["Creature"], "subtypes": ["Unicorn"]},
+                "power": "2", "toughness": "2", "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": []
+            }, "wind drake": {
+                "name": "Wind Drake", "mana_cost": {"type": "Cost", "shards": ["Blue"], "generic": 2},
+                "card_type": {"supertypes": [], "core_types": ["Creature"], "subtypes": ["Drake"]},
+                "power": "2", "toughness": "2", "oracle_text": "Flying", "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": ["Flying"]
+            }}"#,
+        )
+        .unwrap();
+        let printing = CardPrinting {
+            finish: Some(serde_json::json!({"foil":"standard"})),
+            ..CardPrinting::owner("KTK", "246")
+        };
+        let mut cove = instance("Tranquil Cove", &[], 0, "Land");
+        cove.instance_id = "ktk-246-foil".into();
+        cove.set_code = "KTK".into();
+        cove.collector_number = "246".into();
+        cove.printing = Some(printing.clone());
+        let deck = suggest_deck(
+            &[
+                instance("Pearled Unicorn", &["W"], 3, "Creature — Unicorn"),
+                instance("Wind Drake", &["U"], 3, "Creature — Drake"),
+                cove,
+            ],
+            AiDifficulty::Medium,
+            Some(&db),
+            6,
+            0,
+            &DeckAddableCards::standard_basics(),
+        );
+
+        assert!(deck.main_deck.iter().any(|name| name == "Tranquil Cove"));
+        assert_eq!(
+            deck.main_printings,
+            [DeckPrinting {
+                section: DeckSection::MainDeck,
+                name: "Tranquil Cove".into(),
+                count: 1,
+                printing,
+            }]
+        );
+    }
+
+    #[test]
     fn admitting_nonbasics_keeps_deck_total_exact() {
         let db = fixture_db();
         let deck = suggest_deck(

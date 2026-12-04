@@ -2729,7 +2729,7 @@ fn bind_main_deck_copies<'a>(
     let invalid = |reason: &str| DraftError::InvalidConfiguration {
         reason: reason.to_owned(),
     };
-    validate_copy_selection_bounds(selection).map_err(invalid)?;
+    validate_copy_selection_bounds(selection, MAX_LOCAL_DECK_COPY_SELECTION).map_err(invalid)?;
     if selection.len() != main_deck.len() {
         return Err(invalid("copy selection must cover every main-deck slot"));
     }

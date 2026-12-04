@@ -2201,8 +2201,16 @@ pub fn valid_draft_id(id: &str) -> bool {
 /// Same slot budget as native main-deck lists.
 pub const MAX_DECK_COPY_SELECTION: usize = 500;
 
-pub fn validate_copy_selection_bounds(selection: &[Option<String>]) -> Result<(), &'static str> {
-    if selection.len() > MAX_DECK_COPY_SELECTION {
+/// The workspace allows 1,000 virtual basics in addition to the opened pool.
+/// A four-seat shared-stack cube can put the whole pod's cards in one pool.
+pub const MAX_LOCAL_DECK_COPY_SELECTION: usize =
+    1_000 + 4 * MAX_PACK_COUNT as usize * u8::MAX as usize;
+
+pub fn validate_copy_selection_bounds(
+    selection: &[Option<String>],
+    max_slots: usize,
+) -> Result<(), &'static str> {
+    if selection.len() > max_slots {
         return Err("SubmitDeck.copy_selection exceeds the slot limit");
     }
     if selection.iter().flatten().any(|id| !valid_draft_id(id)) {
@@ -2218,7 +2226,19 @@ pub fn deserialize_copy_selection<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    struct CopySelectionVisitor;
+    deserialize_copy_selection_with_limit(deserializer, MAX_DECK_COPY_SELECTION)
+}
+
+pub fn deserialize_copy_selection_with_limit<'de, D>(
+    deserializer: D,
+    max_slots: usize,
+) -> Result<Option<Vec<Option<String>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct CopySelectionVisitor {
+        max_slots: usize,
+    }
 
     impl<'de> serde::de::Visitor<'de> for CopySelectionVisitor {
         type Value = Option<Vec<Option<String>>>;
@@ -2234,25 +2254,23 @@ where
             use serde::de::{Error, IgnoredAny};
 
             let mut selection = Vec::new();
-            while selection.len() < MAX_DECK_COPY_SELECTION {
+            while selection.len() < self.max_slots {
                 match seq.next_element()? {
                     Some(slot) => selection.push(slot),
                     None => break,
                 }
             }
-            if selection.len() == MAX_DECK_COPY_SELECTION
-                && seq.next_element::<IgnoredAny>()?.is_some()
-            {
+            if selection.len() == self.max_slots && seq.next_element::<IgnoredAny>()?.is_some() {
                 return Err(Error::custom(
                     "SubmitDeck.copy_selection exceeds the slot limit",
                 ));
             }
-            validate_copy_selection_bounds(&selection).map_err(Error::custom)?;
+            validate_copy_selection_bounds(&selection, self.max_slots).map_err(Error::custom)?;
             Ok(Some(selection))
         }
     }
 
-    deserializer.deserialize_seq(CopySelectionVisitor)
+    deserializer.deserialize_seq(CopySelectionVisitor { max_slots })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

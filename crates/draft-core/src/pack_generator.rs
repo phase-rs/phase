@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use engine::types::card_printing::{CardPrinting, FinishResolutionInput};
+use engine::types::card_printing::CardPrinting;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
@@ -314,19 +314,17 @@ impl PackSource for PackGenerator {
                 name: card.name.clone(),
                 set_code: card.set_code.clone(),
                 collector_number: card.collector_number.clone(),
-                printing: Some(CardPrinting {
-                    finish: sheet.foil.then(|| {
-                        serde_json::json!(card.foil_finish.unwrap_or_else(|| {
-                            // Older pools retain the printing set but lack finish inputs.
-                            FinishResolutionInput {
-                                set_code: Some(card.set_code.to_ascii_lowercase()),
-                                ..Default::default()
-                            }
-                            .resolve_foil_sheet()
-                        }))
+                printing: match (sheet.foil, card.foil_finish) {
+                    (true, None) => None,
+                    (true, Some(finish)) => Some(CardPrinting {
+                        finish: Some(serde_json::json!(finish)),
+                        ..CardPrinting::owner(card.set_code.clone(), card.collector_number.clone())
                     }),
-                    ..CardPrinting::owner(card.set_code.clone(), card.collector_number.clone())
-                }),
+                    (false, _) => Some(CardPrinting::owner(
+                        card.set_code.clone(),
+                        card.collector_number.clone(),
+                    )),
+                },
                 rarity: format!("{:?}", card.rarity).to_lowercase(),
                 colors: card.colors.clone(),
                 cmc: card.cmc,

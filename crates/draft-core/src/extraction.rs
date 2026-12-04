@@ -924,7 +924,7 @@ mod tests {
                 assert!(cards.iter().any(|card| {
                     card.set_code == "DMR"
                         && card.collector_number == "388"
-                        && finish(card) == standard
+                        && card.printing.is_none()
                 }));
             }
         }

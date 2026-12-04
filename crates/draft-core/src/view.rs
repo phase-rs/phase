@@ -1330,6 +1330,7 @@ pub fn filter_for_spectator(
     visibility: SpectatorVisibility,
 ) -> SpectatorDraftView {
     let is_drafting = session.status == DraftStatus::Drafting;
+    let distribution = session.kind.procedure().distribution;
 
     let seats = session
         .seats
@@ -1372,7 +1373,7 @@ pub fn filter_for_spectator(
                 // never by this.
                 active_pack_count: active_pack_count(session, i as u8),
                 drafted_card_count: session.pools[i].len(),
-                face_up_draft_cards: face_up_draft_cards(&session.pools[i]),
+                face_up_draft_cards: face_up_draft_cards(distribution, &session.pools[i]),
             }
         })
         .collect();
@@ -1509,26 +1510,25 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
         });
 
     let pool = session.pools.get(idx).cloned().unwrap_or_default();
-    let draft_effects = face_up_draft_cards(&pool);
+    let distribution = session.kind.procedure().distribution;
+    let draft_effects = face_up_draft_cards(distribution, &pool);
     // Only an all-at-once kind has unopened packs to project onto the view; a
     // pick-and-pass kind's pool is not chunked into packs. The split follows the
     // per-pack sizes the session recorded rather than a single uniform chunk
     // width, because a multi-set event's boosters differ in size.
-    let sealed_packs = match session.kind.procedure().distribution {
-        PackDistribution::AllAtOnce => Some(split_by_pack_size(&pool, session)),
-        PackDistribution::PickAndPass => None,
-        // A shared stack is not chunked into per-seat boosters at all: the
-        // packs are opened without looking and shuffled into one stack, so
-        // there is nothing per-seat to project.
-        PackDistribution::SharedStackPiles { .. } => None,
-    };
-    let pool_groups = match session.kind {
-        DraftKind::Sealed => DraftPoolGroups::from_pool_with_type_grouping(
-            &pool,
-            &session.config.source,
-            same_card_printing,
+    let (sealed_packs, pool_groups) = match distribution {
+        PackDistribution::AllAtOnce => (
+            Some(split_by_pack_size(&pool, session)),
+            DraftPoolGroups::from_pool_with_type_grouping(
+                &pool,
+                &session.config.source,
+                same_card_printing,
+            ),
         ),
-        _ => DraftPoolGroups::from_pool(&pool, &session.config.source),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => (
+            None,
+            DraftPoolGroups::from_pool(&pool, &session.config.source),
+        ),
     };
 
     let is_drafting = session.status == DraftStatus::Drafting;
@@ -1574,7 +1574,7 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
                 // never by this.
                 active_pack_count: active_pack_count(session, i as u8),
                 drafted_card_count: session.pools[i].len(),
-                face_up_draft_cards: face_up_draft_cards(&session.pools[i]),
+                face_up_draft_cards: face_up_draft_cards(distribution, &session.pools[i]),
             }
         })
         .collect();
@@ -1597,7 +1597,7 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
         kind: session.kind,
         source: source_view_for_player(session, seat_index),
         launch_capability: session.kind.procedure().launch_capability(),
-        distribution: session.kind.procedure().distribution,
+        distribution,
         commanders_required: session.kind.procedure().commanders_required,
         current_pack_number: session.current_pack_number,
         pick_number: session.pick_number,
@@ -1667,11 +1667,18 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
     }
 }
 
-fn face_up_draft_cards(pool: &[DraftCardInstance]) -> Vec<DraftCardInstance> {
-    pool.iter()
-        .filter(|card| card.draft_effect.is_some())
-        .cloned()
-        .collect()
+fn face_up_draft_cards(
+    distribution: PackDistribution,
+    pool: &[DraftCardInstance],
+) -> Vec<DraftCardInstance> {
+    match distribution {
+        PackDistribution::AllAtOnce | PackDistribution::SharedStackPiles { .. } => Vec::new(),
+        PackDistribution::PickAndPass => pool
+            .iter()
+            .filter(|card| card.draft_effect.is_some())
+            .cloned()
+            .collect(),
+    }
 }
 
 const COLOR_GROUP_ORDER: [DraftPoolGroupKind; 7] = [
@@ -2270,6 +2277,84 @@ mod tests {
         assert!(view.draft_effects.is_empty());
         let json = serde_json::to_string(&view).unwrap();
         assert!(!json.contains(&hidden.instance_id));
+    }
+
+    #[test]
+    fn cogwork_librarian_is_public_after_a_pick_but_private_in_sealed() {
+        use crate::pack_source::PackSource;
+        use engine::types::card::DraftEffect;
+        use engine::types::card_printing::CardPrinting;
+
+        struct ConspiracyPack;
+
+        impl PackSource for ConspiracyPack {
+            fn generate_pack(&self, _: &mut dyn rand::RngCore, seat: u8, pack: u8) -> DraftPack {
+                let mut card =
+                    draft_card("Cogwork Librarian", &[], 4, "Artifact Creature — Construct");
+                card.instance_id = format!("cns-58-{seat}-{pack}");
+                card.set_code = "CNS".into();
+                card.collector_number = "58".into();
+                card.rarity = "common".into();
+                card.draft_effect = Some(DraftEffect::AdditionalPick);
+                card.printing = Some(CardPrinting {
+                    finish: Some(serde_json::json!({"foil":"standard"})),
+                    ..CardPrinting::owner("CNS", "58")
+                });
+                DraftPack(vec![card])
+            }
+        }
+
+        for kind in [DraftKind::Sealed, DraftKind::Premier] {
+            let (mut session, _) = test_session(2);
+            session.kind = kind;
+            session.set_code = "CNS".into();
+            session.config.kind = kind;
+            session.config.set_code = "CNS".into();
+            session.config.source = DraftSource::single_set("CNS");
+            session.config.pack_count = kind.procedure().packs_per_player;
+            session.config.cards_per_pack = 1;
+            session::apply(&mut session, DraftAction::StartDraft, Some(&ConspiracyPack)).unwrap();
+            if kind == DraftKind::Premier {
+                session::apply(
+                    &mut session,
+                    DraftAction::Pick {
+                        seat: 1,
+                        card_instance_ids: vec!["cns-58-1-0".into()],
+                    },
+                    None,
+                )
+                .unwrap();
+            } else {
+                assert_eq!(session.status, DraftStatus::Deckbuilding);
+            }
+
+            let owner = filter_for_player(&session, 1);
+            let opened = owner
+                .pool
+                .iter()
+                .find(|card| card.instance_id == "cns-58-1-0")
+                .unwrap();
+            let printing = opened.printing.as_ref().unwrap();
+            assert_eq!(printing.set_code, "CNS");
+            assert_eq!(printing.collector_number, "58");
+            assert_eq!(
+                printing.finish,
+                Some(serde_json::json!({"foil":"standard"}))
+            );
+
+            let opponent = filter_for_player(&session, 0);
+            let spectator = filter_for_spectator(&session, SpectatorVisibility::Public);
+            for seats in [&owner.seats, &opponent.seats, &spectator.seats] {
+                if kind == DraftKind::Sealed {
+                    assert!(seats.iter().all(|seat| seat.face_up_draft_cards.is_empty()));
+                } else {
+                    assert_eq!(
+                        seats[1].face_up_draft_cards.as_slice(),
+                        std::slice::from_ref(opened)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

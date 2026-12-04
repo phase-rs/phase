@@ -1956,6 +1956,10 @@ mod tests {
         for (slots, error) in [
             (json!([]), "only for local drafts"),
             (json!(vec![Value::Null; 40]), "only for local drafts"),
+            (
+                json!(vec![Value::Null; MAX_DECK_COPY_SELECTION]),
+                "only for local drafts",
+            ),
         ] {
             let explicit = decode(&frame(Some(slots)));
             assert!(guard_draft_action_payload(&explicit)

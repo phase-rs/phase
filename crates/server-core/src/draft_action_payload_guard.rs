@@ -19,7 +19,11 @@ pub(crate) fn refuse_native_copy_selection(
     selection: Option<&[Option<String>]>,
 ) -> Result<(), String> {
     if let Some(selection) = selection {
-        draft_core::types::validate_copy_selection_bounds(selection).map_err(str::to_owned)?;
+        draft_core::types::validate_copy_selection_bounds(
+            selection,
+            draft_core::types::MAX_DECK_COPY_SELECTION,
+        )
+        .map_err(str::to_owned)?;
         return Err("SubmitDeck.copy_selection is available only for local drafts".into());
     }
     Ok(())
