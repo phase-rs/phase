@@ -21003,6 +21003,10 @@ pub enum AbilityCost {
     /// which is fully static.
     ManaDynamic {
         quantity: QuantityExpr,
+        /// Printed mana symbols when the text defines the value of each {X} (CR 107.3c).
+        /// Without a printed cost, the quantity is the entire generic payment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed: Option<ManaCost>,
     },
     Tap,
     Untap,
@@ -21496,7 +21500,7 @@ macro_rules! define_ability_cost_quantity_walk {
     pub fn $name<'a>(&'a $($mut_)? self, f: &mut dyn FnMut(&'a $($mut_)? QuantityExpr)) {
         match self {
             // --- Direct `QuantityExpr` carriers ---
-            AbilityCost::ManaDynamic { quantity } => f(quantity),
+            AbilityCost::ManaDynamic { quantity, .. } => f(quantity),
             AbilityCost::PayLife { amount }
             | AbilityCost::PayEnergy { amount }
             | AbilityCost::PaySpeed { amount } => f(amount),
@@ -22674,7 +22678,10 @@ impl LegacyUnlessCost {
     fn into_ability_cost(self) -> AbilityCost {
         match self {
             LegacyUnlessCost::Fixed { cost } => AbilityCost::Mana { cost },
-            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic { quantity },
+            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic {
+                quantity,
+                printed: None,
+            },
             LegacyUnlessCost::PayLife { amount } => AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: amount },
             },

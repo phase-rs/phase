@@ -431,7 +431,15 @@ pub(crate) fn split_declared_mana_addition_and_residual(
             residual: None,
             payment_mode: None,
         }),
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic {
+            printed: Some(_), ..
+        } => Err(EngineError::ActionNotAllowed(
+            "Defined activation cost must be priced at announcement".into(),
+        )),
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: None,
+        } => {
             let (state, pending) = match (state, pending) {
                 (Some(s), Some(p)) => (s, p),
                 _ => {
@@ -24227,9 +24235,7 @@ pub fn ability_cost_has_x(cost: &crate::types::ability::AbilityCost) -> bool {
             costs.iter().any(ability_cost_has_x)
         }
         AbilityCost::PerCounter { base, .. } => ability_cost_has_x(base),
-        // A resolution-time payment quantity: it does not record whether a
-        // printed `{X}` produced it, and no activated ability carries it.
-        AbilityCost::ManaDynamic { .. } => false,
+        AbilityCost::ManaDynamic { printed, .. } => printed.as_ref().is_some_and(cost_has_x),
         // A cast-time borrowed mana cost, never an activation cost.
         AbilityCost::KeywordCostOfCastSpell { .. } => false,
         // No `{X}` symbol is represented: fail closed.
@@ -25678,6 +25684,10 @@ mod tests {
         };
         let x_mana_leg = AbilityCost::Mana { cost: x_mana(&[]) };
         let with_x = [
+            AbilityCost::ManaDynamic {
+                quantity: x_sentinel.clone(),
+                printed: Some(x_mana(&[ManaCostShard::Blue])),
+            },
             x_mana_leg.clone(),
             // Pernicious Deed: "{X}, Sacrifice this enchantment".
             AbilityCost::Composite {
@@ -25760,6 +25770,7 @@ mod tests {
                 amount: x_sentinel.clone(),
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: x_sentinel,
             },
             AbilityCost::Unimplemented {
@@ -37551,6 +37562,7 @@ its replicate cost was paid.)\nDraw a card.";
             (
                 "dynamic mana",
                 AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: QuantityExpr::Fixed { value: 1 },
                 },
             ),

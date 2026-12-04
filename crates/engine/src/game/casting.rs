@@ -30221,6 +30221,109 @@ fn alternative_keyword_kind(tag: AbilityTag) -> Option<KeywordKind> {
 /// Every ability tag [`alternative_keyword_kind`] maps, for the inverse lookup.
 const ALTERNATIVE_KEYWORD_TAGS: [AbilityTag; 2] = [AbilityTag::Equip, AbilityTag::Cycling];
 
+/// CR 607.3 + CR 107.3c: a linked variable sums the answers from its own
+/// supplier. No answer leaves the activation price undefined.
+fn prepare_activation_cost(
+    state: &GameState,
+    ability: &AbilityDefinition,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    mut base: AbilityCost,
+) -> Result<(AbilityCost, Option<u32>), EngineError> {
+    let mut defined_x = None;
+    substitute_defined_activation_x(&mut base, &mut |quantity| {
+        let source = state.objects.get(&source_id)?;
+        let reader = activation_linked_exile_reader(
+            source,
+            ability_index,
+            ability.linked_exile_role.as_ref()?,
+        )?;
+        let value = super::quantity::linked_activation_x(state, reader, quantity)?;
+        defined_x = Some(value);
+        Some(value)
+    })
+    .ok_or_else(|| {
+        EngineError::ActionNotAllowed("The activation's defined X has no payable value".into())
+    })?;
+    Ok((
+        activation_cost_with_alternative_keyword_costs(state, ability, player, source_id, base),
+        defined_x,
+    ))
+}
+
+/// CR 107.3c: substitute the defined number for each printed mana symbol
+/// before the ordinary activation-cost fold sees the cost.
+fn substitute_defined_activation_x(
+    cost: &mut AbilityCost,
+    price: &mut impl FnMut(&QuantityExpr) -> Option<u32>,
+) -> Option<()> {
+    match cost {
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: Some(printed),
+        } => {
+            if !casting_costs::cost_has_x(printed) {
+                return None;
+            }
+            printed.concretize_x(price(quantity)?);
+            *cost = AbilityCost::Mana {
+                cost: printed.clone(),
+            };
+        }
+        AbilityCost::Composite { costs } => {
+            for leg in costs {
+                substitute_defined_activation_x(leg, price)?;
+            }
+        }
+        AbilityCost::OneOf { .. } | AbilityCost::PerCounter { .. } => {
+            let mut has_definition = false;
+            cost.for_each_cost_node(&mut |leg| {
+                has_definition |= matches!(
+                    leg,
+                    AbilityCost::ManaDynamic {
+                        printed: Some(_),
+                        ..
+                    }
+                )
+            });
+            if has_definition {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    Some(())
+}
+
+fn build_activation_with_defined_x(
+    ability: &AbilityDefinition,
+    source_id: ObjectId,
+    player: PlayerId,
+    defined_x: Option<u32>,
+) -> ResolvedAbility {
+    let mut resolved = build_resolved_from_def(ability, source_id, player);
+    if let Some(x) = defined_x {
+        resolved.set_chosen_x_recursive(x);
+    }
+    resolved
+}
+
+fn activation_linked_exile_reader(
+    source: &GameObject,
+    ability_index: usize,
+    role: &crate::types::ability::LinkedExileRole,
+) -> Option<super::game_object::PairedExileSupplier> {
+    let crate::types::ability::LinkedExileRole::Reader { supplier } = role else {
+        return None;
+    };
+    source.bind_linked_exile_reader(
+        ObjectIncarnationRef::of(source.id, source.incarnation),
+        Some(source.activated_ability_provenance(ability_index)),
+        supplier,
+    )
+}
+
 /// CR 602.2b + CR 118.9: An active keyword-cost static adds an alternative
 /// activation-cost branch before the shared cost lock. Its condition is already
 /// applied by `battlefield_active_statics`; the source filter and first-use
@@ -32404,14 +32507,20 @@ pub(crate) fn activation_verdict(
         )
         .map_or(ActivationVerdict::Illegal, |_| ActivationVerdict::Legal);
     }
+    let mut defined_x = None;
     if let Some(base_cost) = ability_def.cost.take() {
-        ability_def.cost = Some(activation_cost_with_alternative_keyword_costs(
+        let Ok((base, value)) = prepare_activation_cost(
             state,
             &ability_def,
             player,
             source_id,
+            ability_index,
             base_cost,
-        ));
+        ) else {
+            return ActivationVerdict::Illegal;
+        };
+        ability_def.cost = Some(base);
+        defined_x = value;
     }
     if !matches!(
         activation_structural_eligibility(state, player, source_id, &ability_def),
@@ -32513,6 +32622,7 @@ pub(crate) fn activation_verdict(
         player,
         source_id,
         ability_index,
+        defined_x,
         &life,
     );
     let affordability_cost = ability_def
@@ -32578,7 +32688,7 @@ pub(crate) fn activation_verdict(
         // collection sees `multi_target`, `target_choice_timing`, `player_scope`,
         // and the rest of the ability surface that affects legality. Mirrors the
         // spell-cast path fix from issue #310.
-        let resolved = build_resolved_from_def(&ability_def, source_id, player);
+        let resolved = build_activation_with_defined_x(&ability_def, source_id, player, defined_x);
 
         // CR 613.1: an object's characteristics are determined by starting with
         // the actual object, so when `layers_dirty` is clean the live state IS
@@ -33947,9 +34057,6 @@ fn activate_with_cost_carrier(
     if !state.objects.contains_key(&source_id) {
         return Err(EngineError::InvalidAction("Object not found".to_string()));
     }
-    // CR 602.2a + CR 603.2: the activation's announcement owns this action's
-    // events from here on.
-    super::announcement_triggers::begin_announcement(state, events.len());
 
     // CR 602.2: Only players permitted by `activator_filter` may begin activation.
     let Some(mut ability_def) = activation_ability_definition(state, source_id, ability_index)
@@ -34027,6 +34134,20 @@ fn activate_with_cost_carrier(
     // once (or, resuming the caster's election, take the snapshot its prompt
     // carried) and fold the PREVIEW the gates below read. The ability's cost
     // itself is written only by the lock, further down.
+    let prepared = if carrier.is_none() {
+        ability_def
+            .cost
+            .clone()
+            .map(|cost| {
+                prepare_activation_cost(state, &ability_def, player, source_id, ability_index, cost)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    // CR 602.2a + CR 603.2: the activation's announcement owns this action's
+    // events from here on.
+    super::announcement_triggers::begin_announcement(state, events.len());
     let mut carrier = match carrier {
         Some(snapshot) => {
             // CR 118.13a + CR 601.2b: only a manual activation resumed from its
@@ -34043,14 +34164,7 @@ fn activate_with_cost_carrier(
             }
             Some(snapshot)
         }
-        None => ability_def.cost.clone().map(|base_cost| {
-            let base_cost = activation_cost_with_alternative_keyword_costs(
-                state,
-                &ability_def,
-                player,
-                source_id,
-                base_cost,
-            );
+        None => prepared.map(|(base_cost, defined_x)| {
             let modifiers = collect_activation_cost_modifiers(
                 state,
                 &ability_def,
@@ -34078,6 +34192,7 @@ fn activate_with_cost_carrier(
             };
             Box::new(ActivationCostSnapshot {
                 base_cost,
+                defined_x,
                 raise_total: modifiers.raise_total,
                 reductions: modifiers.reductions,
                 mana_carrier: ManaCarrier::Whole,
@@ -34086,6 +34201,7 @@ fn activate_with_cost_carrier(
             })
         }),
     };
+    let defined_x = carrier.as_deref().and_then(|snapshot| snapshot.defined_x);
     // CR 601.2c + CR 601.2f + CR 602.2b: an activation whose cost may depend on
     // its targets is locked at target settlement, not here. Its printed cost is
     // carried unfolded, with the target-independent modifiers already collected.
@@ -34226,7 +34342,7 @@ fn activate_with_cost_carrier(
             {
                 let mut root = PendingCast::for_activation(
                     source_id,
-                    build_resolved_from_def(&ability_def, source_id, player),
+                    build_activation_with_defined_x(&ability_def, source_id, player, defined_x),
                     ManaCost::NoCost,
                     ability_index,
                     carrier.clone(),
@@ -34329,7 +34445,7 @@ fn activate_with_cost_carrier(
         let reductions = snapshot.reductions.clone();
         let mut pending = PendingCast::for_activation(
             source_id,
-            build_resolved_from_def(&ability_def, source_id, player),
+            build_activation_with_defined_x(&ability_def, source_id, player, defined_x),
             ManaCost::NoCost,
             ability_index,
             Some(snapshot),
@@ -34489,7 +34605,7 @@ fn activate_with_cost_carrier(
     // `multi_target`, `target_choice_timing`, `unless_pay`, `description`,
     // `else_ability`, and other typed fields survive into resolution
     // (issue #310 — same root cause as the spell-cast path).
-    let mut resolved = build_resolved_from_def(&ability_def, source_id, player);
+    let mut resolved = build_activation_with_defined_x(&ability_def, source_id, player, defined_x);
     // CR 113.7a + CR 602.2a + CR 608.2h + CR 400.7: pin the activation-time
     // source identity (id + announcement incarnation) over the whole chain.
     // This deliberately does NOT build a `TriggerSourceContext`: activated
@@ -35629,16 +35745,9 @@ fn bind_activation_provenance(
     let source = state.objects.get(&source_id);
     let provenance = source.map(|source| source.activated_ability_provenance(ability_index));
     ability.set_source_ability_provenance_recursive(provenance);
-    if let Some(crate::types::ability::LinkedExileRole::Reader { supplier }) =
-        &ability.linked_exile_role
-    {
-        ability.context.linked_exile_reader = source.and_then(|source| {
-            source.bind_linked_exile_reader(
-                ObjectIncarnationRef::of(source.id, source.incarnation),
-                provenance,
-                supplier,
-            )
-        });
+    if let Some(role) = &ability.linked_exile_role {
+        ability.context.linked_exile_reader =
+            source.and_then(|source| activation_linked_exile_reader(source, ability_index, role));
     }
 }
 
@@ -37439,6 +37548,7 @@ fn fold_activation_cost_for_feasibility(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     life: &ActivationLifeWindow,
 ) -> bool {
     if !may_gain_target_gated_modifiers(state, ability_def, player, source_id) {
@@ -37503,6 +37613,7 @@ fn fold_activation_cost_for_feasibility(
         player,
         source_id,
         ability_index,
+        defined_x,
         &base,
         &independent,
         &mut budget,
@@ -37524,6 +37635,7 @@ pub(crate) fn activation_cost_feasibility_search(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     base: &AbilityCost,
     independent: &ActivationCostModifiers,
     budget: &mut super::ability_utils::WorkBudget,
@@ -37535,6 +37647,7 @@ pub(crate) fn activation_cost_feasibility_search(
         player,
         source_id,
         ability_index,
+        defined_x,
         base,
         independent,
         budget,
@@ -37552,6 +37665,7 @@ pub(crate) fn activation_cost_feasibility_search_with_witness(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     base: &AbilityCost,
     independent: &ActivationCostModifiers,
     budget: &mut super::ability_utils::WorkBudget,
@@ -37560,7 +37674,7 @@ pub(crate) fn activation_cost_feasibility_search_with_witness(
     if ability_def.modal.is_some() {
         return (ActivationCostFeasibility::Undecided, None);
     }
-    let ability = build_resolved_from_def(ability_def, source_id, player);
+    let ability = build_activation_with_defined_x(ability_def, source_id, player, defined_x);
     let Ok(TargetSlotBuildOutcome::Slots(target_slots)) =
         build_target_slots_for_announcement(state, &ability)
     else {

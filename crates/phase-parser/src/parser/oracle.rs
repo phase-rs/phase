@@ -5770,7 +5770,9 @@ fn detect_etb_exile_ltb_return(items: &[OracleItemIr], relations: &mut Vec<Docum
 fn detect_definite_exile_copy(items: &[OracleItemIr], relations: &mut Vec<DocumentRelationIr>) {
     use super::oracle_effect::token::parse_direct_exiled_card_copy;
     use super::oracle_nom::primitives::split_sentence_units;
-    use crate::types::ability::CostCategory;
+    use crate::types::ability::{
+        AggregateFunction, CardTypeSetSource, CostCategory, ObjectProperty, PropertyAggregate,
+    };
 
     for item in items {
         if item.node.spell_payload().is_none() {
@@ -5830,30 +5832,43 @@ fn detect_definite_exile_copy(items: &[OracleItemIr], relations: &mut Vec<Docume
         {
             continue;
         }
-        // The printed price definition survives as its own strict sibling.
-        // A further sentence cannot silently become part of this relation.
-        let price_only = match tail {
-            [] => true,
-            [sentence] => nom_on_lower(sentence, &sentence.to_ascii_lowercase(), |i| {
-                all_consuming(preceded(
-                    tag("x is "),
-                    terminated(
-                        super::oracle_effect::lower::parse_mana_value_of_that_card,
-                        opt(tag(".")),
-                    ),
-                ))
-                .parse(i)
-            })
-            .is_some(),
-            _ => false,
+        // CR 607.3: a defined X sums the answers from this particular linked ability.
+        let (supplier, defined_x) = match tail {
+            [] => (unique_hand_exile_supplier(items), None),
+            [sentence]
+                if nom_on_lower(sentence, &sentence.to_ascii_lowercase(), |i| {
+                    all_consuming(preceded(
+                        tag("x is "),
+                        terminated(
+                            super::oracle_effect::lower::parse_mana_value_of_that_card,
+                            opt(tag(".")),
+                        ),
+                    ))
+                    .parse(i)
+                })
+                .is_some() =>
+            {
+                let aggregate = PropertyAggregate::new(
+                    AggregateFunction::Sum,
+                    ObjectProperty::ManaValue,
+                    CardTypeSetSource::Objects {
+                        filter: TargetFilter::ExiledBySource,
+                    },
+                )
+                .expect("statically valid linked mana value aggregate");
+                (
+                    unique_hand_exile_supplier(items),
+                    Some(Box::new(QuantityExpr::Ref {
+                        qty: QuantityRef::PropertyAggregate(aggregate),
+                    })),
+                )
+            }
+            _ => (None, None),
         };
-        let supplier = price_only
-            .then(|| unique_hand_exile_supplier(items))
-            .flatten();
         relations.push(DocumentRelationIr::LinkedExile {
             supplier,
             consumer: item.id,
-            outcome: LinkedExileOutcome::DefiniteCopy,
+            outcome: LinkedExileOutcome::DefiniteCopy { defined_x },
         });
     }
 }
@@ -5930,7 +5945,7 @@ fn apply_linked_exile(
             continue;
         };
         match outcome {
-            LinkedExileOutcome::DefiniteCopy => {
+            LinkedExileOutcome::DefiniteCopy { defined_x } => {
                 use crate::types::ability::{LinkedExileRole, PrintedTriggerLocator};
                 let Some(pos) = position_of(ability_ids, *consumer) else {
                     continue;
@@ -5944,6 +5959,23 @@ fn apply_linked_exile(
                 let Effect::CopyTokenOf { target, .. } = reader.effect.as_mut() else {
                     continue;
                 };
+                if let Some(quantity) = defined_x {
+                    // The two parsed sentences must be the copy and its single terminal
+                    // price marker. Never consume a sibling from a different instruction.
+                    if reader.sub_ability.as_deref().is_some_and(|price| {
+                        price.sub_link == SubAbilityLink::SequentialSibling
+                            && matches!(*price.effect, Effect::Unimplemented { .. })
+                            && price.sub_ability.is_none()
+                            && price.else_ability.is_none()
+                            && price.multi_target.is_none()
+                    }) && reader
+                        .cost
+                        .as_mut()
+                        .is_some_and(|cost| bind_printed_x_cost(cost, quantity))
+                    {
+                        reader.sub_ability = None;
+                    }
+                }
                 let producer = result.triggers[index]
                     .execute
                     .as_deref_mut()
@@ -5978,6 +6010,28 @@ fn apply_linked_exile(
                 }
             }
         }
+    }
+}
+
+/// CR 107.3c: preserve every printed shard so substituting X can retain colored
+/// requirements and charge for each occurrence of X.
+fn bind_printed_x_cost(cost: &mut AbilityCost, quantity: &QuantityExpr) -> bool {
+    match cost {
+        AbilityCost::Mana { cost: printed } if printed.has_x() => {
+            *cost = AbilityCost::ManaDynamic {
+                printed: Some(printed.clone()),
+                quantity: quantity.clone(),
+            };
+            true
+        }
+        AbilityCost::Composite { costs } => {
+            let mut bound = false;
+            for component in costs {
+                bound |= bind_printed_x_cost(component, quantity);
+            }
+            bound
+        }
+        _ => false,
     }
 }
 

@@ -23,7 +23,7 @@
 
 use super::doc::OracleItemId;
 use crate::types::{
-    ability::{AbilityCondition, ChosenSubtypeKind, TargetFilter},
+    ability::{AbilityCondition, ChosenSubtypeKind, QuantityExpr, TargetFilter},
     card_type::CoreType,
 };
 
@@ -97,7 +97,9 @@ pub(crate) enum DocumentRelationIr {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) enum LinkedExileOutcome {
     /// CR 607.3: copy each card still in exile from the selected ETB.
-    DefiniteCopy,
+    DefiniteCopy {
+        defined_x: Option<Box<QuantityExpr>>,
+    },
     /// CR 607.2a + CR 607.3: The LTB return is unmodified. Applying the relation
     /// rewrites the LTB into a return of every card exiled by this source.
     ReturnsExiledBySource,

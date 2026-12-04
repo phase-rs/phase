@@ -15174,7 +15174,7 @@ fn apply_where_x_to_ability_cost(
         AbilityCost::PayLife { amount }
         | AbilityCost::PaySpeed { amount }
         | AbilityCost::PayEnergy { amount }
-        | AbilityCost::ManaDynamic { quantity: amount } => {
+        | AbilityCost::ManaDynamic { quantity: amount, .. } => {
             bind_where_x_quantity(amount, where_x, unbound);
         }
         // CR 701.9 / CR 701.20a: discard/reveal counts are QuantityExpr and

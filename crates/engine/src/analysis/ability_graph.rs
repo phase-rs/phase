@@ -2731,6 +2731,7 @@ mod tests {
         fold_cost(
             &mut acc,
             &AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: dynamic(),
             },
         );

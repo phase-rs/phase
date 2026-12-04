@@ -19133,6 +19133,7 @@ fn trigger_esper_sentinel_unless_pay() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source
@@ -22081,6 +22082,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         matches!(
             unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref { .. }
             }
         ),
@@ -45201,6 +45203,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
     assert_eq!(
         cost,
         &AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45362,6 +45365,7 @@ fn may_pay_decline_accepts_non_hand_quantity() {
         matches!(
             modifier.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power { .. },
                 },
@@ -45388,6 +45392,7 @@ fn may_pay_decline_rebinds_that_player_hand() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45414,6 +45419,7 @@ fn may_pay_decline_rebinds_discarded_this_turn() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::CardsDiscardedThisTurn {
                     player: PlayerScope::ScopedPlayer,

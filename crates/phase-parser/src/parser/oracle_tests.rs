@@ -30081,8 +30081,11 @@ const DEFINITE_COPY: &str =
     "{X}, {T}: Create a token that's a copy of the exiled card. X is the mana value of that card.";
 
 #[test]
-fn definite_exile_copy_binds_the_printed_trigger_slot_and_preserves_the_price_sibling() {
-    use crate::types::ability::{LinkedExileRole, PrintedTriggerLocator, TargetChoiceTiming};
+fn definite_exile_copy_binds_the_printed_trigger_slot_and_its_defined_price() {
+    use crate::types::ability::{
+        AggregateFunction, CardTypeSetSource, LinkedExileRole, ObjectProperty,
+        PrintedTriggerLocator, TargetChoiceTiming,
+    };
     use crate::types::mana::ManaCostShard;
     for (name, noun, ty, prefix, index) in [
         (
@@ -30132,29 +30135,112 @@ fn definite_exile_copy_binds_the_printed_trigger_slot_and_preserves_the_price_si
                 }
             })
         );
-        assert!(
-            matches!(reader.cost.as_ref(), Some(AbilityCost::Composite { costs }) if matches!(costs.as_slice(), [AbilityCost::Mana { cost: ManaCost::Cost { shards, generic: 0 } }, AbilityCost::Tap] if shards == &[ManaCostShard::X]))
-        );
-        let price = reader
-            .sub_ability
-            .as_deref()
-            .expect("separate strict price definition");
-        assert_eq!(price.sub_link, SubAbilityLink::SequentialSibling);
+        let Some(AbilityCost::Composite { costs }) = &reader.cost else {
+            panic!("expected printed activation cost")
+        };
+        let [AbilityCost::ManaDynamic {
+            printed: Some(ManaCost::Cost { shards, generic: 0 }),
+            quantity:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(price),
+                },
+        }, AbilityCost::Tap] = costs.as_slice()
+        else {
+            panic!("unexpected cost {costs:?}")
+        };
+        assert_eq!(shards, &[ManaCostShard::X]);
+        assert_eq!(price.function(), AggregateFunction::Sum);
+        assert_eq!(price.property(), ObjectProperty::ManaValue);
         assert_eq!(
-            price.effect.unimplemented_description(),
-            Some("X is the mana value of that card")
+            price.source(),
+            &CardTypeSetSource::Objects {
+                filter: TargetFilter::ExiledBySource
+            }
         );
-        assert!(price.linked_exile_role.is_none());
+        assert!(reader.sub_ability.is_none());
         let wire = serde_json::to_value(reader).unwrap();
         assert_eq!(
             serde_json::from_value::<AbilityDefinition>(wire).unwrap(),
             *reader
         );
-        assert!(serde_json::to_value(price)
-            .unwrap()
-            .get("linked_exile_role")
-            .is_none());
     }
+}
+
+#[test]
+fn definite_exile_copy_price_retains_mixed_shards_and_requires_a_printed_x() {
+    use crate::types::mana::ManaCostShard::{Blue, X};
+    let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
+    let copy = "Create a token that's a copy of the exiled card.";
+    let definition = " X is the mana value of that card.";
+    for (symbols, tail) in [
+        ("{2}{X}{X}{U}", definition),
+        ("{2}", definition),
+        ("{X}", ""),
+    ] {
+        let parsed = parse(
+            &format!("{supplier}\n{symbols}, {{T}}: {copy}{tail}"),
+            "Probe",
+            &[],
+            &["Artifact"],
+            &[],
+        );
+        let reader = &parsed.abilities[0];
+        assert!(matches!(
+            reader.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::ExiledBySource,
+                ..
+            }
+        ));
+        let Some(AbilityCost::Composite { costs }) = &reader.cost else {
+            panic!("missing mana and tap cost")
+        };
+        let [mana, AbilityCost::Tap] = costs.as_slice() else {
+            panic!("unexpected costs {costs:?}")
+        };
+        match symbols {
+            "{2}{X}{X}{U}" => {
+                let AbilityCost::ManaDynamic {
+                    printed: Some(ManaCost::Cost { generic: 2, shards }),
+                    ..
+                } = mana
+                else {
+                    panic!("missing defined price {mana:?}")
+                };
+                assert_eq!(shards, &[X, X, Blue]);
+                let wire = serde_json::to_value(mana).unwrap();
+                assert!(wire.get("printed").is_some());
+                assert_eq!(&serde_json::from_value::<AbilityCost>(wire).unwrap(), mana);
+                assert!(reader.sub_ability.is_none());
+            }
+            "{2}" => {
+                assert!(
+                    matches!(mana, AbilityCost::Mana { cost: ManaCost::Cost { generic: 2, shards } } if shards.is_empty())
+                );
+                let marker = reader
+                    .sub_ability
+                    .as_deref()
+                    .expect("unbound price stays strict");
+                assert_eq!(
+                    marker.effect.unimplemented_description(),
+                    Some("X is the mana value of that card")
+                );
+            }
+            _ => {
+                assert!(
+                    matches!(mana, AbilityCost::Mana { cost: ManaCost::Cost { generic: 0, shards } } if shards == &[X])
+                );
+                assert!(reader.sub_ability.is_none());
+            }
+        }
+    }
+    let legacy = serde_json::json!({"type":"ManaDynamic","quantity":{"type":"Fixed","value":3}});
+    let parsed: AbilityCost = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(matches!(
+        parsed,
+        AbilityCost::ManaDynamic { printed: None, .. }
+    ));
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
 }
 
 #[test]
@@ -30176,6 +30262,23 @@ fn definite_exile_copy_requires_one_direct_self_etb_and_a_complete_reader() {
         assert!(matches!(reader.effect.as_ref(), Effect::Unimplemented { .. }), "{oracle}: {:?}", reader.effect);
         assert!(parsed.triggers.iter().all(|t| t.execute.as_deref().is_none_or(|ex| ex.linked_exile_role.is_none())));
     }
+    let wrong_referent = DEFINITE_COPY.replace("of that card", "of this artifact");
+    let parsed = parse(
+        &format!("{supplier}\n{wrong_referent}"),
+        "Probe",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+    let reader = &parsed.abilities[0];
+    assert!(matches!(
+        reader.effect.as_ref(),
+        Effect::Unimplemented { .. }
+    ));
+    assert!(reader.linked_exile_role.is_none());
+    assert!(
+        matches!(reader.cost.as_ref(), Some(AbilityCost::Composite { costs }) if matches!(&costs[..], [AbilityCost::Mana { cost }, AbilityCost::Tap] if cost.has_x()))
+    );
 }
 
 #[test]
