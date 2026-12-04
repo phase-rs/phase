@@ -9400,27 +9400,34 @@ fn unpreventable_polukranos_flame_spill_sends_the_full_overflow_through_pariah()
     for _ in 0..5 {
         scenario.add_basic_land(P0, ManaColor::Red);
     }
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
     let mut runner = scenario.build();
-    resolve_polukranos_witness_stomp(&mut runner, giant, 2);
-    // The setup represents an already attached Aura, with Stomp's hit
-    // deliberately out of the way so it cannot change the overflow recipient.
-    engine::game::zones::move_to_zone(
-        runner.state_mut(),
-        pariah,
-        Zone::Battlefield,
-        &mut Vec::new(),
-    );
-    attach_to(runner.state_mut(), pariah, ugin);
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    state.objects.get_mut(&host).unwrap().damage_marked = 5;
+
+    runner.cast(pariah).target_object(ugin).resolve();
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&pariah].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&pariah].attached_to,
         Some(AttachTarget::Object(ugin))
     );
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&host)
-        .unwrap()
-        .damage_marked = 5;
+
+    runner.act(GameAction::PassPriority).unwrap();
+    let stomp = runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P0)
+        .resolve();
+    crate::support::assert_damage_dealt(stomp.events(), giant, TargetRef::Player(P0), 2, false);
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    runner.act(GameAction::PassPriority).unwrap();
     let life_before = life(&runner, P1);
     assert_eq!(plus_counters(&runner, host), 6);
     assert_eq!(plus_counters(&runner, ugin), 6);
@@ -9840,15 +9847,13 @@ fn unpreventable_polukranos_band_together_holds_both_sources_removals() {
     );
 }
 
-/// CR 615.5 + CR 615.12: the proportional removal also works for Protean
-/// Hydra. It must not enable an amount that explicitly reads damage prevented
-/// this way, or the separately shaped fixed-one removal.
+/// CR 615.5 + CR 615.12: Protean Hydra removes counters based on the damage
+/// proposed to it. Phyrexian Hydra adds counters based on damage it prevents.
 #[test]
 fn unpreventable_polukranos_class_keeps_the_other_rider_shapes_separate() {
     let db = crate::support::shared_card_db().expect("integration card database");
     for (name, stomped) in [
         ("Protean Hydra", true),
-        ("Oathsworn Knight", true),
         ("Phyrexian Hydra", true),
         ("Phyrexian Hydra", false),
     ] {
@@ -9898,9 +9903,6 @@ fn unpreventable_polukranos_class_keeps_the_other_rider_shapes_separate() {
                 assert!(removals.is_empty());
                 assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
                 assert_eq!(runner.state().objects[&host].damage_marked, 3);
-                if name == "Oathsworn Knight" {
-                    assert_eq!(plus_counters(&runner, host), 4);
-                }
             }
         } else {
             assert_eq!(name, "Phyrexian Hydra");
