@@ -1757,6 +1757,7 @@ mod pt_cap_tests {
                     events: input.as_slice().into(),
                     log_entries: &[],
                     decision: None,
+                    saying: false,
                 }
                 .guarded("PTCAP")
                 .unwrap();
@@ -1810,6 +1811,7 @@ mod pt_cap_tests {
                     events: input.as_slice().into(),
                     log_entries: &[],
                     decision: None,
+                    saying: false,
                 }
                 .guarded("PTTAIL")
                 .unwrap();

@@ -33732,6 +33732,7 @@ mod pt_projection_tests {
             events: events.as_slice().into(),
             log_entries: &[],
             decision: None,
+            saying: false,
         }
         .guarded("PTPROJ")
         .unwrap();
