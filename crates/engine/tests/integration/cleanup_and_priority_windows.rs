@@ -3746,9 +3746,9 @@ fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
     let spellbook = sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
     let profusion = sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
     let tameshi = sc.add_real_card(P0, "Tameshi, Reality Architect", Zone::Battlefield, db);
-    for _ in 0..3 {
-        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
-    }
+    let plains: Vec<_> = (0..3)
+        .map(|_| sc.add_real_card(P0, "Plains", Zone::Battlefield, db))
+        .collect();
     islands(&mut sc, P0, 9);
     sc.with_library_top(P0, &["Island"; 4]);
     sc.with_library_top(P1, &["Island"; 4]);
@@ -3763,11 +3763,13 @@ fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
         .activate(tameshi, 0)
         .x(0)
         .target_object(spellbook)
+        .pay_with(&[plains[0]])
         .resolve();
     runner
         .activate(tameshi, 0)
         .x(6)
         .target_object(profusion)
+        .pay_with(&[plains[1]])
         .resolve();
     let on_battlefield =
         |runner: &GameRunner, id: ObjectId| runner.state().battlefield.contains(&id);
