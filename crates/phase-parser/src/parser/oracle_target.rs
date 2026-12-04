@@ -10516,12 +10516,13 @@ pub(crate) fn parse_mass_graveyard_population(
     ctx: &mut ParseContext,
 ) -> Option<TargetFilter> {
     let lower = text.to_lowercase();
-    let (offset, (mut properties, controller, _), after_zone) =
-        nom_primitives::scan_at_word_boundaries_with_offset(&lower, |input| {
-            alt((parse_opponents_graveyard_pool, |i| {
+    let (zone_suffix, (mut properties, controller, _), after_zone) =
+        nom_primitives::scan_at_word_boundaries(&lower, |input| {
+            let (rest, zone) = alt((parse_opponents_graveyard_pool, |i| {
                 parse_zone_suffix_nom(i, NounPhraseOwnership::Unestablished)
             }))
-            .parse(input)
+            .parse(input)?;
+            Ok((rest, (input, zone, rest)))
         })?;
     if !properties.contains(&FilterProp::InZone {
         zone: Zone::Graveyard,
@@ -10543,7 +10544,13 @@ pub(crate) fn parse_mass_graveyard_population(
     ))
     .parse(after_provenance)
     .ok()?;
-    let (noun, remainder) = parse_type_phrase_folding_with_ctx(text[..offset].trim_end(), ctx);
+    let pair = TextPair {
+        original: text,
+        lower: &lower,
+    };
+    let original_suffix = pair.original_remainder(zone_suffix)?;
+    let noun_text = &text[..text.len() - original_suffix.len()];
+    let (noun, remainder) = parse_type_phrase_folding_with_ctx(noun_text.trim_end(), ctx);
     if !remainder.trim().is_empty() || matches!(noun, TargetFilter::Any | TargetFilter::None) {
         return None;
     }
@@ -13552,6 +13559,17 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn mass_reanimation_riders_reject_unknown_unicode_graveyard_nouns() {
+        for descriptor in ["Ké in all graveyards", "İé in all graveyards"] {
+            assert_eq!(
+                parse_mass_graveyard_population(descriptor, &mut ParseContext::default()),
+                None,
+                "{descriptor}"
+            );
+        }
+    }
 
     #[test]
     fn recipient_graveyard_threshold_is_licensed_at_target_mana_value() {

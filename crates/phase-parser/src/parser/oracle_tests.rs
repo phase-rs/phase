@@ -41420,3 +41420,56 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
         Some(Effect::DealDamage { .. })
     ));
 }
+
+#[test]
+fn mass_reanimation_riders_printed_returns_keep_history_without_duration() {
+    use crate::types::ability::{filter_grammar_any, FilterGrammarNode};
+    use crate::types::ability_visit::ability_tree_any;
+
+    // Full Oracle text from data/mtgjson/AtomicCards.json.
+    for (name, card_type, oracle) in [
+        (
+            "Second Sunrise",
+            "Instant",
+            "Each player returns to the battlefield all artifact, creature, enchantment, and land cards in their graveyard that were put there from the battlefield this turn.",
+        ),
+        (
+            "Gerrard's Hourglass Pendant",
+            "Artifact",
+            "Flash\nIf a player would begin an extra turn, that player skips that turn instead.\n{4}, {T}, Exile Gerrard's Hourglass Pendant: Return to the battlefield tapped all artifact, creature, enchantment, and land cards in your graveyard that were put there from the battlefield this turn.",
+        ),
+        (
+            "Gerrard, Weatherlight Hero",
+            "Creature",
+            "First strike\nWhen Gerrard dies, exile it and return to the battlefield all artifact and creature cards in your graveyard that were put there from the battlefield this turn.",
+        ),
+    ] {
+        let parsed = parse(oracle, name, &[], &[card_type], &[]);
+        let roots = parsed.abilities.iter().chain(
+            parsed.triggers.iter().filter_map(|trigger| trigger.execute.as_deref()),
+        );
+        let mut found_return = false;
+        for root in roots {
+            found_return |= ability_tree_any(root, &|ability| {
+                let Effect::ChangeZoneAll {
+                    target,
+                    destination: Zone::Battlefield,
+                    ..
+                } = ability.effect.as_ref()
+                else {
+                    return false;
+                };
+                assert_eq!(ability.duration, None, "{name}");
+                assert!(filter_grammar_any(target, &|node| matches!(
+                    node,
+                    FilterGrammarNode::Prop(FilterProp::ZoneChangedThisTurn {
+                        from: Some(Zone::Battlefield),
+                        to: Some(Zone::Graveyard),
+                    })
+                )), "{name}: missing battlefield-to-graveyard history in {target:?}");
+                true
+            });
+        }
+        assert!(found_return, "{name}: missing mass return in {parsed:#?}");
+    }
+}

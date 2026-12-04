@@ -10992,8 +10992,8 @@ fn abbreviated_bottom_placement_tail(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 400.7 + CR 110.2a: a destination-first put over a graveyard population
-/// uses the same non-targeting move as a mass return.
+/// CR 115.10a: a destination-first put affects the entire matching graveyard
+/// population without targeting those cards.
 fn parse_destination_first_mass_put(
     text: &str,
     lower: &str,

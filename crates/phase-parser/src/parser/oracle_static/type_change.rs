@@ -969,7 +969,15 @@ pub(crate) fn parse_replacement_type_with_quoted_ability(
     text: &str,
 ) -> Option<Vec<ContinuousModification>> {
     let lower = text.to_lowercase();
-    let (type_line, quoted) = TextPair::new(text, &lower).split_around(" with ")?;
+    let (quoted_lower, type_line) =
+        terminated(take_until(" with "), tag::<_, _, OracleError<'_>>(" with "))
+            .parse(lower.as_str())
+            .ok()?;
+    let pair = TextPair {
+        original: text,
+        lower: &lower,
+    };
+    let quoted = pair.original_remainder(quoted_lower)?;
     all_consuming((
         delimited(
             tag::<_, _, OracleError<'_>>("\""),
@@ -979,10 +987,10 @@ pub(crate) fn parse_replacement_type_with_quoted_ability(
         opt(tag(".")),
         multispace0,
     ))
-    .parse(quoted.original.trim_start())
+    .parse(quoted.trim_start())
     .ok()?;
-    let mut modifications = parse_replacement_type_line(type_line.lower)?;
-    let grants = parse_quoted_ability_modifications(quoted.original);
+    let mut modifications = parse_replacement_type_line(type_line)?;
+    let grants = parse_quoted_ability_modifications(quoted);
     if grants.is_empty() {
         return None;
     }
