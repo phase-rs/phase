@@ -3,6 +3,7 @@
 //! end of combat.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -12,7 +13,9 @@ use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
+use super::issue_3883_kari_zev_ragavan::choose_token_destination;
 use super::rules::AttackTarget;
+use super::support::shared_card_db;
 
 const FLAMERUSH_RIDER_ORACLE: &str = "Whenever this creature attacks, create a token that's a copy of another target attacking creature and that's tapped and attacking. Exile the token at end of combat.\n\
     Dash {2}{R}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)";
@@ -73,6 +76,10 @@ fn resolve_rider_trigger(
                 runner
                     .act(GameAction::OrderTriggers { order: vec![] })
                     .expect("order attack triggers");
+            }
+            WaitingFor::EntryAttackTargetChoice { .. } => {
+                assert!(selected_target, "Rider's target selection must occur");
+                return;
             }
             other => panic!("unexpected wait while resolving Flamerush Rider: {other:?}"),
         }
@@ -156,6 +163,66 @@ fn flamerush_rider_copies_an_attacker_tapped_attacking_until_end_of_combat() {
         !runner.state().objects[&source].tapped,
         "Vigilance leaves the selected copy source untapped after attacking"
     );
+    assert_rider_token_exiled(&mut runner, token);
+    assert_eq!(
+        runner.state().objects[&source].zone,
+        Zone::Battlefield,
+        "exiling the copy must leave its source on the battlefield"
+    );
+    assert!(
+        !runner.state().objects[&source].tapped,
+        "the vigilant copy source remains untapped through combat"
+    );
+}
+
+#[test]
+fn flamerush_rider_copy_can_attack_a_planeswalker_and_is_exiled() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let rider = scenario.add_real_card(P0, "Flamerush Rider", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let second_source = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (rider, AttackTarget::Player(P1)),
+            (source, AttackTarget::Player(P1)),
+            (second_source, AttackTarget::Player(P1)),
+        ])
+        .expect("declare Rider and both copy candidates attacking P1");
+    resolve_rider_trigger(&mut runner, rider, source, second_source);
+
+    // CR 508.4: the copy can attack a different destination from the source.
+    let target = AttackTarget::Planeswalker(liliana);
+    let token = choose_token_destination(&mut runner, target, &[AttackTarget::Player(P1), target]);
+    let copy = &runner.state().objects[&token];
+    assert!(copy.is_token && copy.tapped);
+    assert_eq!(copy.name, "Grizzly Bears");
+    let attack = runner
+        .state()
+        .combat
+        .as_ref()
+        .unwrap()
+        .attackers
+        .iter()
+        .find(|attack| attack.object_id == token)
+        .expect("the copy is in combat");
+    assert_eq!(attack.attack_target, target);
+    assert_eq!(attack.defending_player, P1);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    assert_rider_token_exiled(&mut runner, token);
+}
+
+fn assert_rider_token_exiled(runner: &mut GameRunner, token: ObjectId) {
     let mut events = runner.combat_damage().events().to_vec();
     assert_eq!(runner.state().phase, Phase::EndCombat);
     for _ in 0..40 {
@@ -197,13 +264,4 @@ fn flamerush_rider_copies_an_attacker_tapped_attacking_until_end_of_combat() {
     );
     // CR 704.5d: once exiled, the token ceases to exist.
     assert!(!runner.state().objects.contains_key(&token));
-    assert_eq!(
-        runner.state().objects[&source].zone,
-        Zone::Battlefield,
-        "exiling the copy must leave its source on the battlefield"
-    );
-    assert!(
-        !runner.state().objects[&source].tapped,
-        "the vigilant copy source remains untapped through combat"
-    );
 }

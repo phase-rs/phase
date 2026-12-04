@@ -1330,6 +1330,21 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        let entry_attack_choice =
+            match super::engine_resolution_choices::settle_entry_attack_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry attack choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry attack choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 800.4a + CR 608.2d + CR 609.3: an open resolution-time player choice
         // ("choose a different opponent") stored its options when it was raised.
         // The departed player is no longer one that can be chosen: the prompt is
@@ -1683,6 +1698,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_attack_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1744,6 +1763,7 @@ pub(crate) fn eliminate_players(
                 player_scope_sacrifice,
                 player_scope_choice,
                 resolution_object_choice,
+                entry_attack_choice,
                 resolution_player_choice,
                 staged_batch_settlement,
                 scoped_unless_poll,

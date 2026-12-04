@@ -134,6 +134,14 @@ pub(super) fn choose_token_destination(
     target: AttackTarget,
     expected_options: &[AttackTarget],
 ) -> ObjectId {
+    let entrant = offered_token_destination(runner, expected_options);
+    runner
+        .act(GameAction::ChooseEntryAttackTarget { target })
+        .expect("choose the token's attack destination");
+    entrant
+}
+
+fn offered_token_destination(runner: &GameRunner, expected_options: &[AttackTarget]) -> ObjectId {
     let WaitingFor::EntryAttackTargetChoice {
         player: P0,
         object_id,
@@ -150,11 +158,7 @@ pub(super) fn choose_token_destination(
     assert!(expected_options
         .iter()
         .all(|option| valid_targets.contains(option)));
-    let entrant = *object_id;
-    runner
-        .act(GameAction::ChooseEntryAttackTarget { target })
-        .expect("choose the token's attack destination");
-    entrant
+    *object_id
 }
 
 fn kari_attack(mut scenario: GameScenario) -> GameRunner {
@@ -212,12 +216,17 @@ fn ragavan_can_attack_liliana_and_is_exiled_at_end_of_combat() {
         3
     );
 
-    let mut events = runner.combat_damage().events().to_vec();
+    let events = runner.combat_damage().events().to_vec();
     assert_eq!(runner.state().phase, Phase::EndCombat);
     assert_eq!(
         runner.state().objects[&liliana].counters[&CounterType::Loyalty],
         1
     );
+    assert_ragavan_exiled(&mut runner, ragavan, events);
+}
+
+fn assert_ragavan_exiled(runner: &mut GameRunner, ragavan: ObjectId, mut events: Vec<GameEvent>) {
+    assert_eq!(runner.state().phase, Phase::EndCombat);
     for _ in 0..8 {
         if runner.state().stack.is_empty() {
             break;
@@ -252,6 +261,23 @@ fn ragavan_can_attack_an_opponent_kari_did_not_attack() {
     let ragavan =
         choose_token_destination(&mut runner, target, &[AttackTarget::Player(P1), target]);
     assert_ragavan_attack(&runner, ragavan, target, p2);
+}
+
+#[test]
+fn ragavan_attacks_the_remaining_defender_after_a_concession() {
+    let mut runner = kari_attack(GameScenario::new_n_player(3, 42));
+    let p2 = PlayerId(2);
+    let target = AttackTarget::Player(P1);
+    let ragavan = offered_token_destination(&runner, &[target, AttackTarget::Player(p2)]);
+
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concedes while Ragavan's destination is pending");
+    // CR 508.4 + CR 608.2d + CR 800.4a: P1 is the sole legal destination now.
+    assert_ragavan_attack(&runner, ragavan, target, P1);
+
+    let events = runner.combat_damage().events().to_vec();
+    assert_ragavan_exiled(&mut runner, ragavan, events);
 }
 
 #[test]
