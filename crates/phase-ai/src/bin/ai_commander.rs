@@ -1916,6 +1916,7 @@ mod tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 }],
                 log_entries: Vec::new(),
             },
@@ -2007,6 +2008,7 @@ mod tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 },
                 GameEvent::CardDrawn {
                     player_id: PlayerId(2),
@@ -2021,6 +2023,7 @@ mod tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 },
                 GameEvent::CardDrawn {
                     player_id: PlayerId(1),

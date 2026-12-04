@@ -7906,6 +7906,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // The exile-until hit — Target, mana value 1.
@@ -8066,6 +8067,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // Two exile-until hits — both bound as object targets on the parent, so the
