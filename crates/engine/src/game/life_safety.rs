@@ -11,7 +11,7 @@ use crate::types::ability::{
     AdditionalCostRepeatability,
 };
 use crate::types::actions::GameAction;
-use crate::types::game_state::{GameState, PendingCast, WaitingFor};
+use crate::types::game_state::{GameState, PendingCast, SpellAlternativeCostElection, WaitingFor};
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
 
@@ -67,8 +67,8 @@ enum OptionalAdditionalCostPath {
     Flow {
         repeatability: AdditionalCostRepeatability,
     },
-    /// A card's own once-only Optional/Choice cost reaches the prompt directly
-    /// before any queue or flow carrier is installed.
+    /// An unkeyed decision with no carrier, or a printed choice whose
+    /// complete original menu is retained until the spell's decision.
     Direct,
 }
 
@@ -557,12 +557,35 @@ pub(crate) fn begin_optional_additional_cost_attempt(
                             matches_flow(pending_after)
                         }
                 }
-                OptionalAdditionalCostPath::Direct => {
-                    pending_before.additional_cost_queue.is_empty()
-                        && pending_before.additional_cost_flow.is_none()
-                        && pending_after.additional_cost_queue.is_empty()
-                        && pending_after.additional_cost_flow.is_none()
-                }
+                OptionalAdditionalCostPath::Direct => match &pending_before.additional_cost_flow {
+                    None => {
+                        pending_before.additional_cost_queue.is_empty()
+                            && pending_after.additional_cost_queue.is_empty()
+                            && pending_after.additional_cost_flow.is_none()
+                    }
+                    Some(AdditionalCost::Choice(original)) => {
+                        pending_before.additional_cost_prompt.is_none()
+                            && pending_after.additional_cost_prompt.is_none()
+                            && pending_before.activation_ability_index.is_none()
+                            && pending_after.activation_ability_index.is_none()
+                            && pending_before.alternative_cost_election
+                                != SpellAlternativeCostElection::Offered
+                            && pending_after.alternative_cost_election
+                                == pending_before.alternative_cost_election
+                            && *waiting_origin == AdditionalCostOrigin::Other
+                            && matches!(witness.branch, OptionalAdditionalCostBranch::Choice { .. })
+                            && original.contains(materialized_cost)
+                            && pending_after.additional_cost_flow.is_none()
+                            && pending_after.additional_cost_decided
+                            && pending_after.additional_cost_queue
+                                == pending_before.additional_cost_queue
+                    }
+                    Some(
+                        AdditionalCost::Optional { .. }
+                        | AdditionalCost::Kicker { .. }
+                        | AdditionalCost::Required(_),
+                    ) => false,
+                },
             };
             matches_selected
                 && matches_prompt
@@ -730,17 +753,8 @@ mod tests {
         .is_none());
     }
 
-    #[test]
-    fn once_only_optional_life_cost_keeps_its_receipt_authority_after_target_deferral() {
+    fn pending_life_choice(flow: AdditionalCost) -> PendingCast {
         let player = PlayerId(0);
-        let life_cost = AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value: 2 },
-        };
-        let additional_cost = AdditionalCost::Optional {
-            cost: life_cost.clone(),
-            printed_additional_cost_ordinal: None,
-            repeatability: AdditionalCostRepeatability::Once,
-        };
         let ability = ResolvedAbility::new(
             Effect::Draw {
                 count: QuantityExpr::Fixed { value: 0 },
@@ -752,9 +766,16 @@ mod tests {
         );
         let mut pending_before =
             PendingCast::new(ObjectId(91), CardId(91), ability, ManaCost::zero());
-        pending_before.additional_cost_flow = Some(additional_cost.clone());
+        pending_before.additional_cost_flow = Some(flow);
         pending_before.deferred_target_selection = true;
+        pending_before
+    }
 
+    fn arm_life_choice(
+        pending_before: &PendingCast,
+        additional_cost: &AdditionalCost,
+    ) -> GameState {
+        let player = PlayerId(0);
         let mut state = GameState::new_two_player(42);
         state.active_player = player;
         state.priority_player = player;
@@ -778,7 +799,22 @@ mod tests {
         let root = extract_life_cost_root(&state, &candidate)
             .expect("the generated optional-life decision must have a receipt root");
         state.life_safety_probe.arm(root);
+        state
+    }
 
+    #[test]
+    fn once_only_optional_life_cost_keeps_its_receipt_authority_after_target_deferral() {
+        let player = PlayerId(0);
+        let life_cost = AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 2 },
+        };
+        let additional_cost = AdditionalCost::Optional {
+            cost: life_cost.clone(),
+            printed_additional_cost_ordinal: None,
+            repeatability: AdditionalCostRepeatability::Once,
+        };
+        let pending_before = pending_life_choice(additional_cost.clone());
+        let mut state = arm_life_choice(&pending_before, &additional_cost);
         let mut pending_after = pending_before.clone();
         pending_after.additional_cost_flow = None;
         pending_after.additional_cost_decided = true;
@@ -799,6 +835,74 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn printed_choice_receipt_requires_the_selected_cost_and_consumed_carrier() {
+        use crate::types::ability::AdditionalCostInstance;
+        let player = PlayerId(0);
+        let life = AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 2 },
+        };
+        let other = AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 3 },
+        };
+        let menu = AdditionalCost::Choice(vec![life.clone()]);
+        let mut before =
+            pending_life_choice(AdditionalCost::Choice(vec![other.clone(), life.clone()]));
+        before
+            .additional_cost_queue
+            .push(AdditionalCostInstance::new(
+                AdditionalCostOrigin::Other,
+                AdditionalCost::Required(other.clone()),
+            ));
+        let mut after = before.clone();
+        after.additional_cost_flow = None;
+        after.additional_cost_decided = true;
+        let verdict = |before: &PendingCast, after: &PendingCast, committed: &AbilityCost| {
+            let mut state = arm_life_choice(before, &menu);
+            begin_optional_additional_cost_attempt(
+                &mut state, player, before, &menu, 0, committed, after,
+            );
+            record_life_mutation_receipt(&mut state, player, 2, 0, 2);
+            state.life_safety_probe.take_lethal_receipt()
+        };
+        assert_eq!(
+            verdict(&before, &after, &life),
+            CandidateLifeSafety::Unsafe {
+                before: 2,
+                after: 0,
+                committed: 2
+            }
+        );
+        assert_eq!(
+            verdict(&before, &after, &other),
+            CandidateLifeSafety::NotUnsafe
+        );
+        let mut unconsumed = after.clone();
+        unconsumed.additional_cost_flow = before.additional_cost_flow.clone();
+        assert_eq!(
+            verdict(&before, &unconsumed, &life),
+            CandidateLifeSafety::NotUnsafe
+        );
+        let mut dequeued = after.clone();
+        dequeued.additional_cost_queue.clear();
+        assert_eq!(
+            verdict(&before, &dequeued, &life),
+            CandidateLifeSafety::NotUnsafe
+        );
+        let mut different_original = before.clone();
+        different_original.additional_cost_flow = Some(AdditionalCost::Choice(vec![other]));
+        assert_eq!(
+            verdict(&different_original, &after, &life),
+            CandidateLifeSafety::NotUnsafe
+        );
+        before.alternative_cost_election = SpellAlternativeCostElection::Offered;
+        after.alternative_cost_election = SpellAlternativeCostElection::Offered;
+        assert_eq!(
+            verdict(&before, &after, &life),
+            CandidateLifeSafety::NotUnsafe
+        );
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //! the caster may pick any option they can actually pay. A caster with no
 //! creatures and less than 4 life must still be able to discard a card.
 
+use engine::ai_support::CandidateAction;
 use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafety};
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, AdditionalCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
@@ -197,6 +198,48 @@ fn two_payable_methods_keep_discard_then_life_order() {
 }
 
 #[test]
+fn projected_dusk_menu_preserves_the_lethal_answer_across_restore() {
+    let (scenario, mangler, fodder) = dusk_mangler_board(4);
+    let mut runner = scenario.build();
+    cast_mangler(&mut runner, mangler);
+    let restored = restore_prompt(&runner);
+    for prompt in [&runner, &restored] {
+        assert!(
+            matches!(&prompt.state().waiting_for, WaitingFor::OptionalCostChoice {
+            cost: AdditionalCost::Choice(costs), ..
+        } if matches!(costs.as_slice(), [AbilityCost::Discard { .. }, AbilityCost::PayLife { .. }]))
+        );
+        assert_eq!(
+            preview_candidate_life_safety(prompt.state(), &choice_answer(prompt, 1)),
+            CandidateLifeSafety::Unsafe {
+                before: 4,
+                after: 0,
+                committed: 4
+            }
+        );
+        assert_eq!(
+            preview_candidate_life_safety(prompt.state(), &choice_answer(prompt, 0)),
+            CandidateLifeSafety::NotUnsafe
+        );
+    }
+    let mut runner = restored;
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .unwrap();
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::PayCost { kind: PayCostKind::Discard, choices, .. } if choices == &[fodder])
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .unwrap();
+    assert_cast_committed(&runner, mangler);
+    assert_eq!(runner.state().players[0].life, 4);
+    assert_eq!(runner.state().objects[&fodder].zone, Zone::Graveyard);
+}
+
+#[test]
 fn historical_unfiltered_dusk_menu_keeps_its_original_life_index() {
     let (scenario, mangler, fodder) = dusk_mangler_board(8);
     let mut runner = scenario.build();
@@ -213,16 +256,18 @@ fn historical_unfiltered_dusk_menu_keeps_its_original_life_index() {
     };
     *cost = printed;
     pending_cast.additional_cost_flow = None;
-    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
-    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
-    let state = serde_json::from_str::<PersistedGameState>(&json)
-        .unwrap()
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .unwrap()
-        .finalize_after_rehydration(|_| Ok(()))
-        .unwrap();
-    let mut runner = engine::game::scenario::GameRunner::from_state(state);
+    let mut runner = restore_prompt(&runner);
     assert_three_way_choice(&runner.state().waiting_for);
+    let mut lethal = GameRunner::from_state(runner.state().clone());
+    lethal.state_mut().players[0].life = 4;
+    assert_eq!(
+        preview_candidate_life_safety(lethal.state(), &choice_answer(&lethal, 2)),
+        CandidateLifeSafety::Unsafe {
+            before: 4,
+            after: 0,
+            committed: 4
+        }
+    );
     assert!(runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .is_err());
@@ -232,6 +277,18 @@ fn historical_unfiltered_dusk_menu_keeps_its_original_life_index() {
     assert_cast_committed(&runner, mangler);
     assert_eq!(runner.state().players[0].life, 4);
     assert_eq!(runner.state().objects[&fodder].zone, Zone::Hand);
+}
+
+fn restore_prompt(runner: &GameRunner) -> GameRunner {
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    GameRunner::from_state(state)
 }
 
 /// Adds a creature the caster could sacrifice, so every one of Dusk Mangler's
@@ -382,6 +439,11 @@ fn sole_payable_life_option_is_still_prompted() {
         "no life is paid before the caster answers"
     );
 
+    let before = runner.state().clone();
+    assert!(runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .is_err());
+    assert_eq!(runner.state(), &before);
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("paying 4 life is the payable option");
@@ -475,13 +537,49 @@ fn cast_final_payment(
     (runner, final_payment, bloodletter)
 }
 
-/// The generated "pay 5 life" answer and its life-safety verdict.
-fn pay_life_verdict(runner: &engine::game::scenario::GameRunner) -> CandidateLifeSafety {
-    let candidate = engine::ai_support::candidate_actions(runner.state())
+fn choice_answer(runner: &GameRunner, index: usize) -> CandidateAction {
+    engine::ai_support::candidate_actions(runner.state())
         .into_iter()
-        .find(|candidate| candidate.action == GameAction::DecideOptionalCost { index: 0 })
-        .expect("the prompt must generate the pay-life answer");
-    preview_candidate_life_safety(runner.state(), &candidate)
+        .find(|candidate| candidate.action == GameAction::DecideOptionalCost { index })
+        .expect("the prompt must generate the selected answer")
+}
+
+fn pay_life_verdict(runner: &GameRunner) -> CandidateLifeSafety {
+    preview_candidate_life_safety(runner.state(), &choice_answer(runner, 0))
+}
+
+#[test]
+fn final_payment_receipt_requires_the_generated_answer_and_live_affordability() {
+    let (mut runner, _, _) = cast_final_payment(5, Turn::Caster);
+    let answer = choice_answer(&runner, 0);
+    let mut forged_actor = answer.clone();
+    forged_actor.metadata.actor = Some(P1);
+    let mut forged_index = answer.clone();
+    forged_index.action = GameAction::DecideOptionalCost { index: 1 };
+    for forged in [forged_actor, forged_index] {
+        assert_eq!(
+            preview_candidate_life_safety(runner.state(), &forged),
+            CandidateLifeSafety::NotUnsafe
+        );
+    }
+    runner.state_mut().players[0].life = 4;
+    let stale = runner.state().clone();
+    assert_eq!(choice_answer(&runner, 0).action, answer.action);
+    assert_eq!(
+        preview_candidate_life_safety(runner.state(), &answer),
+        CandidateLifeSafety::NotUnsafe
+    );
+    assert!(runner.act(answer.action.clone()).is_err());
+    assert_eq!(runner.state(), &stale);
+    runner.state_mut().players[0].life = 5;
+    assert_eq!(
+        preview_candidate_life_safety(runner.state(), &answer),
+        CandidateLifeSafety::Unsafe {
+            before: 5,
+            after: 0,
+            committed: 5
+        }
+    );
 }
 
 /// CR 119.4 + CR 704.5a: paying 5 life at 5 life is legal but leaves the caster
