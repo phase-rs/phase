@@ -477,7 +477,15 @@ impl CharacteristicTriggerSlot {
             } => Some(Self::CopiedValue {
                 copied_slot: *copied_slot,
             }),
-            _ => None,
+            TriggerDefinitionOccurrenceRef::CopiedValue {
+                printed_origin: None,
+                ..
+            }
+            | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+            | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+            | TriggerDefinitionOccurrenceRef::Granted { .. }
+            | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+            | TriggerDefinitionOccurrenceRef::Unmaterialized => None,
         }
     }
 }
@@ -4107,10 +4115,18 @@ impl GameObject {
                                 copy_effect,
                                 copied_slot,
                                 printed_origin: Some(origin),
-                            } if *copy_effect == effect && matches_origin(origin) => {
-                                Some(*copied_slot)
+                            } => (*copy_effect == effect && matches_origin(origin))
+                                .then_some(*copied_slot),
+                            TriggerDefinitionOccurrenceRef::Printed { .. }
+                            | TriggerDefinitionOccurrenceRef::CopiedValue {
+                                printed_origin: None,
+                                ..
                             }
-                            _ => None,
+                            | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+                            | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+                            | TriggerDefinitionOccurrenceRef::Granted { .. }
+                            | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+                            | TriggerDefinitionOccurrenceRef::Unmaterialized => None,
                         }
                     });
                 let copied_slot = slots.next()?;

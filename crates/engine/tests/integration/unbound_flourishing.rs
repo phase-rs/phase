@@ -755,12 +755,21 @@ fn deed_activation_is_copied(x: u32, expected_ring_zone: Zone) {
         stack_entries(runner.state()),
         vec![Entry::Activated(deed, Some(x)), Entry::Triggered(unbound)]
     );
+    let original = runner.state().stack.front().unwrap().id;
     pass_both(&mut runner);
     assert_eq!(
         activated_entries_of(&runner, deed),
         2,
         "CR 707.10: Unbound copied Deed's ability"
     );
+    assert_eq!(runner.state().objects[&ring].zone, Zone::Battlefield);
+    pass_both(&mut runner);
+    assert_eq!(
+        stack_entries(runner.state()),
+        vec![Entry::Activated(deed, Some(x))]
+    );
+    assert_eq!(runner.state().stack.front().unwrap().id, original);
+    assert_eq!(runner.state().objects[&ring].zone, expected_ring_zone);
     drain_stack(&mut runner);
     assert_eq!(runner.state().objects[&ring].zone, expected_ring_zone);
 }

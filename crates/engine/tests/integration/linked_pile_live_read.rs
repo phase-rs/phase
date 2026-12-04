@@ -273,6 +273,13 @@ mod imprint_copy {
                 .from_oracle_text("When this creature enters, you gain 2 life.\nWhen this creature leaves the battlefield, draw a card.")
                 .with_mana_cost(ManaCost::generic(3)).id();
             let b = donor(&mut s, "Sibling donor", 1);
+            let seize = s.add_spell_to_hand(P1, "Word of Seizing", true)
+                .from_oracle_text_with_keywords(&["Split second"],
+                    "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nUntap target permanent and gain control of it until end of turn. It gains haste until end of turn.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}{R}")).id();
+            for _ in 0..2 {
+                s.add_basic_land(P1, ManaColor::Red);
+            }
             let mut r = s.build();
             let mut cast_control = GameRunner::from_state(r.state().clone());
             let cast = cast_control.cast(a).resolve();
@@ -307,9 +314,12 @@ mod imprint_copy {
                         }))
                     )));
             }
-            let source = r.state_mut().objects.get_mut(&first).unwrap();
-            source.base_controller = Some(P1);
-            source.controller = P1;
+            assert_eq!(r.state().objects[&first].controller, P0);
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(seize).target_object(first).resolve();
+            assert_eq!(r.state().objects[&first].controller, P1);
+            assert_eq!(r.state().objects[&a].owner, P0);
+            assert_eq!(r.state().objects[&sibling].controller, P0);
             r.act(GameAction::PassPriority).unwrap();
             assert!(matches!(
                 r.state().waiting_for,
