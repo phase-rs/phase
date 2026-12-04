@@ -10,7 +10,6 @@ import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassing
 import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { useUiStore } from "../stores/uiStore";
 
 type LastSent = {
   adapter: EngineAdapter;
@@ -227,23 +226,10 @@ export function useGameplayPreferencesSync(): void {
       { fireImmediately: true },
     );
     const unsubPreferences = usePreferencesStore.subscribe(sendGameplayPreferences);
-    // Full Control lives in `uiStore` (a per-session toggle, not a persisted
-    // preference), so it needs its own subscription to reach the engine.
-    // `uiStore` is a plain zustand store with no `subscribeWithSelector`
-    // middleware, so the selector overload is unavailable — hence the explicit
-    // previous-value guard, which also keeps unrelated UI state changes from
-    // re-dispatching the preference.
-    let lastFullControl = useUiStore.getState().fullControl;
-    const unsubFullControl = useUiStore.subscribe((state) => {
-      if (state.fullControl === lastFullControl) return;
-      lastFullControl = state.fullControl;
-      sendGameplayPreferences();
-    });
 
     return () => {
       unsubGame();
       unsubPreferences();
-      unsubFullControl();
     };
   }, []);
 }

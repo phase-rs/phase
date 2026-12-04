@@ -31,7 +31,6 @@ describe("useGameplayPreferencesSync", () => {
       gameSessionGeneration: nextGameSessionGeneration(),
       viewerInteraction: null,
     });
-    useUiStore.setState({ fullControl: false });
   });
 
   afterEach(() => cleanup());
@@ -218,9 +217,9 @@ describe("useGameplayPreferencesSync", () => {
       expect.any(Number),
     );
 
-    // Full Control lives in `uiStore`, not `preferencesStore`, so it reaches the
-    // engine only through its own subscription.
-    act(() => useUiStore.getState().toggleFullControl());
+    // Full Control is one value of the selected priority mode, so choosing it
+    // reaches the engine through the same preference subscription.
+    act(() => usePreferencesStore.getState().setPriorityPassingMode("FullControl"));
     await waitFor(() => {
       expect(dispatchActionForGameSession).toHaveBeenLastCalledWith(
         { type: "SetPriorityPassingMode", data: { mode: "FullControl" } },
@@ -229,13 +228,12 @@ describe("useGameplayPreferencesSync", () => {
       );
     });
 
-    // An unrelated `uiStore` write must not re-dispatch: the subscription is a
-    // plain (non-selector) one guarded on the previous `fullControl` value.
+    // An unrelated UI write must not re-dispatch the standing mode.
     const callsAfterOverride = vi.mocked(dispatchActionForGameSession).mock.calls.length;
     act(() => useUiStore.setState({ selectedCardIds: [] }));
     expect(dispatchActionForGameSession).toHaveBeenCalledTimes(callsAfterOverride);
 
-    act(() => useUiStore.getState().toggleFullControl());
+    act(() => usePreferencesStore.getState().setPriorityPassingMode("Standard"));
     await waitFor(() => {
       expect(dispatchActionForGameSession).toHaveBeenLastCalledWith(
         { type: "SetPriorityPassingMode", data: { mode: "Standard" } },

@@ -86,6 +86,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     playerAvatars: new Map<string, string>(),
     connectionStatus: "disconnected",
     isSpectator: false,
+    spectators: [] as string[],
     // Keyed Map, matching the real store — ConnectionToast reads `.size`.
     toasts: new Map<string, { message: string; expiresAt: number; showCountdown: boolean }>(),
     hostGameCode: null,
@@ -195,9 +196,10 @@ vi.mock("../../stores/gameStore", async () => {
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
       {
-        getState: snapshot,
+        getState: () => ({ ...snapshot(), gameSessionGeneration: 0 }),
         setState: mockSetGameState,
         // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        // The shared priority clock observes store transitions.
         subscribe: vi.fn(() => vi.fn()),
       },
     ),
@@ -1489,6 +1491,28 @@ class FakeWebSocketAdapter extends WebSocketAdapter {
     super("ws://test/ws", "host", { main_deck: [], sideboard: [] });
   }
 }
+
+describe("GamePage — the priority control mount", () => {
+  it("mounts the one priority control for a seated player", () => {
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(screen.getByTestId("priority-control")).toBeInTheDocument();
+  });
+
+  it("withholds it from a spectator, who has no priority to pass", () => {
+    mockMultiplayerState.isSpectator = true;
+    try {
+      renderGamePage("/game/test-game-123?mode=spectate");
+
+      // Reach guard: the page itself rendered (the spectator branch of the
+      // action rail), so the missing control is the gate, not an empty page.
+      expect(capturedGameMenuProps).toBeDefined();
+      expect(screen.queryByTestId("priority-control")).toBeNull();
+    } finally {
+      mockMultiplayerState.isSpectator = false;
+    }
+  });
+});
 
 describe("GamePage — takeback is a transport capability", () => {
   it("offers takeback for a WebSocketAdapter in desktop-solo mode", () => {

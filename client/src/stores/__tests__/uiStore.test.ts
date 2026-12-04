@@ -15,7 +15,6 @@ describe("uiStore", () => {
         inspectedFaceIndex: 0,
         altHeld: false,
         selectedCardIds: [],
-        fullControl: false,
         autoPass: false,
         blockerAssignments: new Map(),
       });
@@ -125,14 +124,6 @@ describe("uiStore", () => {
     });
 
     expect(useUiStore.getState().selectedCardIds).toEqual([]);
-  });
-
-  it("toggleFullControl flips fullControl boolean", () => {
-    expect(useUiStore.getState().fullControl).toBe(false);
-    act(() => useUiStore.getState().toggleFullControl());
-    expect(useUiStore.getState().fullControl).toBe(true);
-    act(() => useUiStore.getState().toggleFullControl());
-    expect(useUiStore.getState().fullControl).toBe(false);
   });
 
   it("toggleAutoPass flips autoPass boolean", () => {

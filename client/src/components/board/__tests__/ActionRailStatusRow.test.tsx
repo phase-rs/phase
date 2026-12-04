@@ -19,7 +19,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
   buildPlayers,
@@ -29,7 +28,6 @@ import { ActionRailStatusRow } from "../ActionRailStatusRow.tsx";
 
 const initialViewport = { width: window.innerWidth, height: window.innerHeight };
 const initialFlexLayout = usePreferencesStore.getState().flexLayout;
-const initialFullControl = useUiStore.getState().fullControl;
 
 function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
@@ -105,6 +103,13 @@ type HudFixture = ReturnType<typeof mountPlayerHud>;
 /** Renders the row inside a stand-in rail widget and gives the row its screen
  *  rect, docked by default. The resize event stands in for the first real
  *  layout. */
+/** The day/night chip only mounts once the game has a day/night state. */
+function mountDayNightChip() {
+  const state = useGameStore.getState().gameState;
+  if (!state) throw new Error("mountPlayerHud seeds a game state");
+  useGameStore.setState({ gameState: { ...state, day_night: "Day" } });
+}
+
 function renderRow(playerHud: HTMLElement, rowRect = new DOMRect(520, 318, 318, 26)) {
   render(
     <div data-flex-zone="actionRail">
@@ -228,7 +233,6 @@ describe("ActionRailStatusRow", () => {
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
     usePreferencesStore.setState({ flexLayout: initialFlexLayout });
-    useUiStore.setState({ fullControl: initialFullControl });
   });
 
   it("shows compact chips on a short landscape screen and wraps them upward", () => {
@@ -289,15 +293,15 @@ describe("ActionRailStatusRow", () => {
     expect(row.style.maxWidth).toBe("302px");
 
     // The plate has moved, but no resize or drag reports it (the controlled
-    // ResizeObserver fires only when a test reports a resize). Turning Full
-    // Control on mounts its chip in the row, and that alone has to bring the
-    // bound up to date.
+    // ResizeObserver fires only when a test reports a resize). The day/night
+    // chip mounts in the row when the game gains a day/night state, and that
+    // alone has to bring the bound up to date.
     playerHud.getBoundingClientRect = () => new DOMRect(400, 300, 150, 46);
     sideControls.getBoundingClientRect = () => new DOMRect(554, 296, 46, 54);
     await act(async () => {
-      useUiStore.setState({ fullControl: true });
+      mountDayNightChip();
     });
-    expect(screen.getByRole("button", { name: "Full Control On" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Day" })).toBeInTheDocument();
     await waitFor(() => expect(row.style.maxWidth).toBe("232px"));
   });
 
@@ -334,19 +338,21 @@ describe("ActionRailStatusRow", () => {
     const row = renderRow(playerHud);
     expect(row.style.maxWidth).toBe("302px");
 
-    // The plate moves, then Full Control's chip mounts: the mount's own
+    // The plate moves, then the day/night chip mounts: the mount's own
     // remeasure picks up the 232px of room the moved plate leaves.
     playerHud.getBoundingClientRect = () => new DOMRect(400, 300, 150, 46);
     sideControls.getBoundingClientRect = () => new DOMRect(554, 296, 46, 54);
     await act(async () => {
-      useUiStore.setState({ fullControl: true });
+      mountDayNightChip();
     });
     await waitFor(() => expect(row.style.maxWidth).toBe("232px"));
 
     // Then the new chip grows wider than that room, reported as a resize alone.
-    const fullControlChip = screen.getByRole("button", { name: "Full Control On" });
-    fullControlChip.getBoundingClientRect = () => new DOMRect(598, 320, 240, 22);
-    reportResize(fullControlChip);
+    // The row observes its direct children: the badge's own wrapper is the chip.
+    const dayNightChip = Array.from(row.children).find((chip) => chip.contains(screen.getByRole("img", { name: "Day" })));
+    if (!dayNightChip) throw new Error("the day/night chip is a child of the row");
+    dayNightChip.getBoundingClientRect = () => new DOMRect(598, 320, 240, 22);
+    reportResize(dayNightChip);
     expect(row.style.maxWidth).toBe("");
   });
 
