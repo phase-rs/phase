@@ -739,10 +739,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         onBlur={() => setShowControllerName(false)}
         className="group absolute left-[7px] z-20 flex max-w-[min(80px,65%)] items-start bg-transparent p-0 outline-none"
         style={{
-          top: stackNameTagHitTopPx(cardSize.height),
+          top: stackNameTagHitTopPx(cardSize.height, isSpell),
           height: STACK_NAME_TAG_HIT_PX,
           minWidth: STACK_NAME_TAG_HIT_PX,
-          paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height),
+          paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell),
         }}
       >
         <span

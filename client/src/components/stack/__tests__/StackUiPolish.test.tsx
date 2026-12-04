@@ -330,7 +330,7 @@ describe("stack count and fan", () => {
     expect(Number.parseFloat(next.style.top)).toBeGreaterThanOrEqual(tagBottom);
   });
 
-  it("draws the controller tag as a 16px pill inside a transparent 44px hit area that ends at the fan step", () => {
+  it("draws the controller tag as a 16px pill inside a transparent 44px hit area that ends a gutter above the fan step", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1700 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
     seedPanel();
@@ -351,14 +351,16 @@ describe("stack count and fan", () => {
     const pillTop = hitTop + Number.parseFloat(tag.style.paddingTop);
     expect(pillTop).toBeGreaterThanOrEqual(hitTop);
     expect(pillTop + 16).toBeLessThanOrEqual(hitTop + 44);
-    // It may rise a few px above the card, never past the Next badge row.
-    expect(hitTop).toBeGreaterThanOrEqual(-8);
+    // It stays inside its own card's exposed strip, so no other card covers any of it.
+    expect(hitTop).toBeGreaterThanOrEqual(0);
     expect(Number.parseFloat(covered.style.top) + hitTop + 44).toBeLessThanOrEqual(Number.parseFloat(next.style.top));
     // The visible fan is the pill plus its 2px clearance, not the touch target.
     // (stackFanStepPx rounds up to a whole pixel.)
     const step = Number.parseFloat(next.style.top) - Number.parseFloat(covered.style.top);
     expect(step).toBeGreaterThanOrEqual(pillTop + 16 + 3);
-    expect(step).toBeLessThan(pillTop + 16 + 3 + 1);
+    // A 4px gutter separates the hit box from the next card, so adjacent boxes never touch.
+    expect(step).toBe(hitTop + 44 + 4);
+    expect(step).toBeGreaterThanOrEqual(48);
   });
 
   it("keeps a long controller name on one truncated pill with the full name for assistive tech", () => {
