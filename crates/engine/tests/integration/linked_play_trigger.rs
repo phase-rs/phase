@@ -97,12 +97,13 @@ fn linked_supplier(runner: &GameRunner, source: ObjectId, card: ObjectId) -> Lin
     let Some(ExileSupplier::Paired(supplier)) = link.supplier else {
         panic!("expected paired supplier, got {link:?}");
     };
-    assert_eq!(supplier.creator.object_id, source);
+    let pair = supplier.pair;
+    assert_eq!(pair.creator.object_id, source);
     assert_eq!(
-        supplier.creator.incarnation,
+        pair.creator.incarnation,
         runner.state().objects[&source].incarnation
     );
-    supplier
+    pair
 }
 
 fn payoffs(runner: &GameRunner, source: ObjectId) -> usize {

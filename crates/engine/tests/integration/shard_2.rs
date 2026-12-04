@@ -233,6 +233,7 @@ mod carry_forward_counter_conjunct_picard;
 mod carry_forward_mass_exile_conjunct;
 mod cascade_intervening_if_pipeline;
 mod cascade_spell_ability_spells;
+mod cast_announcement_target_projection;
 mod cast_cost_exile_links;
 mod cast_decline_branch_is_not_a_graveyard_rider;
 mod cast_during_resolution_pipeline;
