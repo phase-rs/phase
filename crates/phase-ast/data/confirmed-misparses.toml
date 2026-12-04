@@ -1103,6 +1103,7 @@ face = [
   { key = "jace, telepath unbound", class = "condition_wrong", clauses = ["If that spell would be put into your graveyard, exile it instead."] },
   { key = "jace, the living guildpact", class = "wrong_player", clauses = ["Put one of them into your graveyard.", "You draw seven cards."] },
   { key = "jack of hearts, volatile hero", class = "cost_wrong", clauses = ["Power-up — {4}{R}{R}: Discard your hand, then draw three cards. Put two +1/+1 counters on Jack of Hearts."] },
+  { key = "jackdaw savior", class = "wrong_object", clauses = ["Whenever this creature or another creature you control with flying dies, return another target creature card with lesser mana value from your graveyard to the battlefield."] },
   { key = "jacob frye", class = "target_wrong", clauses = ["exile up to one target Assassin card or card with freerunning from your graveyard."] },
   { key = "jade monolith", class = "wrong_duration", clauses = ["{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead."] },
   { key = "jaded response", class = "wrong_object", clauses = ["Counter target spell if it shares a color with a creature you control."] },

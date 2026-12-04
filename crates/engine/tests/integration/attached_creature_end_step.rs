@@ -2,10 +2,10 @@
 
 use engine::game::effects::attach::attach_to_with_events;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -138,12 +138,13 @@ fn cz309_end_step_rechecks_host_power_on_resolution() {
 #[test]
 fn cz309_web_with_no_host_cannot_check_a_different_auras_host() {
     let (mut scenario, web, host, other_aura, bystander) = setup("Arachnus Web", WEB, 4);
+    let db = crate::support::shared_card_db().expect("card db");
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
     let song = scenario
         .add_spell_to_hand(P0, "Song of the Dryads", false)
         .as_enchantment()
         .with_subtypes(vec!["Aura"])
         .from_oracle_text_with_keywords(&["Enchant"], SONG)
-        .with_keyword(Keyword::Flash)
         .with_mana_cost(ManaCost::generic(0))
         .id();
     let mut runner = start_end_step(scenario, web, host, other_aura, bystander, P0);

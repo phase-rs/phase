@@ -51416,6 +51416,7 @@ fn cz309_brainstealer_binds_owner_and_entrant_separately() {
 
 #[test]
 fn cz309_death_returns_compare_against_the_event_object() {
+    // Jackdaw stays in the census because “another” must exclude the departed object’s graveyard card (CR 400.7).
     for (name, types, oracle) in [
         ("Scrap Trawler", &["Artifact", "Creature"][..], "Whenever this creature dies or another artifact you control is put into a graveyard from the battlefield, return to your hand target artifact card in your graveyard with lesser mana value."),
         ("Havi, the All-Father", &["Creature"][..], "Havi has indestructible as long as there are four or more historic cards in your graveyard. (Artifacts, legendaries, and Sagas are historic.)\nSage Project — Whenever Havi or another legendary creature you control dies, return target legendary creature card with lesser mana value from your graveyard to the battlefield tapped."),
@@ -51469,6 +51470,8 @@ fn cz309_aura_end_step_compares_the_attached_creature() {
 
 #[test]
 fn cz309_entrant_owner_draw_uses_entrant_mana_value() {
+    // Brainstealer Dragon is the nearest printed analogue. Substituting “draw”
+    // for “lose life” verifies that the rebind is independent of the effect.
     let trigger = parse_trigger_line(
         "Whenever a nonland permanent an opponent owns enters the battlefield under your control, they draw cards equal to its mana value.",
         "Owner Draw Probe",

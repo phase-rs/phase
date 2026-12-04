@@ -1,5 +1,8 @@
 use engine::game::scenario::{GameScenario, P0};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{
+    filter_contains_filter_prop, Comparator, FilterProp, ObjectScope, QuantityExpr, QuantityRef,
+    TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -12,6 +15,9 @@ const STEEL: &str =
     "You may have this artifact enter as a copy of any artifact on the battlefield.";
 
 /// CR 603.3d + CR 603.10a + CR 608.2h: target eligibility uses the departing artifact's last battlefield mana value.
+///
+/// This is a parity check of the shared departure resolver. The parser test
+/// `cz309_death_returns_compare_against_the_event_object` is the revert-sensitive witness.
 #[test]
 fn cz309_scrap_trawler_death_limbs_check_the_departure_mana_value() {
     for copied_departure in [false, true] {
@@ -58,6 +64,32 @@ fn cz309_scrap_trawler_death_limbs_check_the_departure_mana_value() {
                 .collect(),
         );
         let mut runner = scenario.build();
+        let [trigger] = runner.state().objects[&trawler]
+            .base_trigger_definitions
+            .as_slice()
+        else {
+            panic!("expected one parsed Scrap Trawler trigger");
+        };
+        let target = trigger
+            .execute
+            .as_deref()
+            .and_then(|ability| ability.effect.target_filter())
+            .expect("Scrap Trawler return target filter");
+        assert!(
+            filter_contains_filter_prop(target, &|prop| matches!(
+                prop,
+                FilterProp::Cmc {
+                    comparator: Comparator::LT,
+                    value: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectManaValue {
+                            scope: ObjectScope::EventSource,
+                        },
+                    },
+                }
+            )),
+            "{target:?}"
+        );
+
         let departing = if copied_departure {
             runner
                 .cast(steel)
