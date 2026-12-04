@@ -193,3 +193,52 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     expect(useGameStore.getState().lastCommittedSeq).toBe(0);
   });
 });
+
+describe("local match checkpoint admission", () => {
+  it("retires both rings before admitting the finishing action's pre-action history", () => {
+    useGameStore.getState().reset();
+    const before = snapshotOf(PRIORITY, []);
+    const old = { state: before.state };
+    useGameStore.getState().commitEngineSnapshot(before);
+    useGameStore.setState({
+      stateHistory: [{ state: old, logSeq: 0 }],
+      turnCheckpoints: [old],
+    });
+
+    const next = snapshotOf(PRIORITY, []);
+    next.state.game_number = 2;
+    next.state.match_phase = "BetweenGames";
+    useGameStore.getState().commitEngineSnapshot(next, {
+      undoCheckpoint: old,
+      turnCheckpoint: { state: old, turnNumber: before.state.turn_number },
+    });
+
+    expect(useGameStore.getState().gameState?.game_number).toBe(2);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+  });
+
+  it("keeps current-game history when dropping a late game-one completion", () => {
+    useGameStore.getState().reset();
+    const old = snapshotOf(PRIORITY, []);
+    const current = snapshotOf(PRIORITY, []);
+    current.state.game_number = 2;
+    const live = { state: current.state };
+    useGameStore.getState().commitEngineSnapshot(current, {
+      undoCheckpoint: live,
+      turnCheckpoint: { state: live, turnNumber: current.state.turn_number },
+    });
+
+    expect(useGameStore.getState().commitEngineSnapshot(old, {
+      undoCheckpoint: { state: old.state },
+      turnCheckpoint: { state: old.state, turnNumber: old.state.turn_number },
+      logEntries: [logEntry("late game-one log")],
+    })).toBe(false);
+
+    const store = useGameStore.getState();
+    expect(store.gameState).toBe(current.state);
+    expect(store.stateHistory.map(({ state }) => state)).toEqual([live]);
+    expect(store.turnCheckpoints).toEqual([live]);
+    expect(store.logHistory).toHaveLength(1);
+  });
+});

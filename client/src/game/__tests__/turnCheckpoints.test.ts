@@ -129,3 +129,30 @@ describe("turn checkpoints", () => {
     expect(useGameStore.getState().turnCheckpoints).toHaveLength(0);
   });
 });
+
+it("does not attribute an export from a different turn to TurnStarted", async () => {
+  useGameStore.getState().reset();
+  const before = buildGameState({ game_number: 2, turn_number: 4, stack: [] });
+  const post = buildGameState({ game_number: 2, turn_number: 5, stack: [] });
+  const later = buildGameState({ game_number: 2, turn_number: 6, stack: [] });
+  const exportPersistenceState = vi.fn()
+    .mockResolvedValueOnce(JSON.stringify({ state: before }))
+    .mockResolvedValueOnce(JSON.stringify({ state: later }));
+  const submitAction = vi.fn().mockResolvedValue({
+    events: [{ type: "TurnStarted", data: { player_id: 0, turn_number: 5 } }],
+  });
+  const adapter = buildEngineAdapterMock(before, {
+    exportPersistenceState,
+    submitAction,
+    getState: vi.fn().mockResolvedValue(post),
+  });
+  useGameStore.setState({ adapter, gameMode: "local", gameState: before, waitingFor: before.waiting_for });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+
+  await dispatchAction({ type: "PassPriority" }, 0);
+
+  expect(submitAction).toHaveBeenCalledOnce();
+  expect(exportPersistenceState).toHaveBeenCalledTimes(2);
+  expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+  expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+});

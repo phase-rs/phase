@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActionRejection, EngineAdapter, GameEvent, PersistedGameState } from "../../adapter/types";
 import { actionRejectionError, persistedGameStateView } from "../../adapter/types";
-import { saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../../services/gamePersistence";
+import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -23,6 +23,8 @@ import {
 
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
+  loadCheckpoints: vi.fn().mockResolvedValue([]),
+  saveCheckpoints: vi.fn().mockResolvedValue(undefined),
   saveAuthoritativeGame: vi.fn().mockResolvedValue(undefined),
   saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
 }));
@@ -435,7 +437,7 @@ describe("gameStore", () => {
     expect(store.gameState?.turn_number).toBe(1);
     expect(store.stateHistory).toHaveLength(0);
     expect(store.events).toEqual([]);
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope);
+    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, "checkpoint");
   });
 
   it("undo calls adapter.restoreState with previous state", async () => {
@@ -454,7 +456,7 @@ describe("gameStore", () => {
     act(() => undoLastAction());
 
     expect(adapter.restoreState).toHaveBeenCalledOnce();
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope);
+    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, "checkpoint");
   });
 
   it("undo with no adapter does nothing", () => {
@@ -569,5 +571,27 @@ describe("gameStore", () => {
     expect(store.adapter).toBeNull();
     expect(store.stateHistory).toEqual([]);
     expect(adapter.dispose).toHaveBeenCalled();
+  });
+});
+
+describe("resuming local match checkpoints", () => {
+  it.each(["InGame", "BetweenGames"] as const)("retires legacy game-one turn points on %s resume", async (match_phase) => {
+    useGameStore.getState().reset();
+    const oldRaw = buildGameState();
+    delete oldRaw.game_number;
+    delete oldRaw.match_phase;
+    const oldEnvelope = { state: { ...oldRaw } };
+    const next = buildGameState({ game_number: 2, match_phase, match_score: { p0_wins: 1, p1_wins: 0, draws: 0 } });
+    const current = { state: buildGameState({ game_number: 2, match_phase: "InGame" }) };
+    const adapter = buildEngineAdapterMock(next);
+    vi.mocked(loadCheckpoints).mockResolvedValueOnce([oldRaw, oldEnvelope, current]);
+
+    await act(() => useGameStore.getState().resumeGame("match-resume", adapter, { state: next }));
+
+    expect(adapter.restoreState).toHaveBeenCalledWith({ state: next });
+    expect(useGameStore.getState().gameState?.match_score?.p0_wins).toBe(1);
+    const eligible = match_phase === "InGame" ? [current] : [];
+    expect(useGameStore.getState().turnCheckpoints).toEqual(eligible);
+    expect(saveCheckpoints).toHaveBeenLastCalledWith("match-resume", eligible);
   });
 });

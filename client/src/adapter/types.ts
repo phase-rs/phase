@@ -5395,6 +5395,8 @@ export interface TrustedGameStateEnvelope {
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
 
+export type GameRestoreSource = "external" | "checkpoint";
+
 /** Extract the public game state without exposing trusted runtime internals. */
 export function persistedGameStateView(state: PersistedGameState): GameState {
   return "state" in state ? state.state : state;
@@ -6322,8 +6324,8 @@ export interface EngineAdapter {
   ): Promise<AiLlmProposalResult | null>;
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
-  /** Use the external source for user-imported files or text, including trusted-format envelopes. */
-  restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
+  /** External imports validate user-provided saves. Checkpoint restores require the active local game. */
+  restoreState(state: PersistedGameState, source?: GameRestoreSource): void | Promise<void>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

@@ -152,12 +152,27 @@ describe("restoreGameState", () => {
 
     const store = useGameStore.getState();
     expect(err).toBeNull();
+    expect(adapter.restoreState).toHaveBeenCalledWith(restoredState, "checkpoint");
     expect(store.turnCheckpoints).toEqual([checkpoint]);
     expect(idbSet).toHaveBeenCalledWith(
       GAME_CHECKPOINTS_PREFIX + "debug-checkpoint",
       [checkpoint],
       expect.anything(),
     );
+  });
+
+  it("does not abandon gameplay or call the adapter for a rendered game-one debug point in game two", async () => {
+    const checkpoint = createMockState({ game_number: 1 });
+    const current = createMockState({ game_number: 2 });
+    const adapter = createMockAdapter(current);
+    useGameStore.setState({ adapter, gameState: current });
+    const before = useGameStore.getState().rewindCount;
+
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeTruthy();
+
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(useGameStore.getState().rewindCount).toBe(before);
+    expect(useGameStore.getState().gameState).toBe(current);
   });
 
   it("releases the dispatch mutex before accepting actions for the restored state", async () => {

@@ -759,6 +759,11 @@ export function respond_takeback_js(actor: number, approve: boolean, ai_players:
 export function restore_game_state(json_str: string): void;
 
 /**
+ * Restore a local checkpoint while its game is still the active playable game.
+ */
+export function restore_game_checkpoint(json_str: string): void;
+
+/**
  * Resume a multiplayer host session from a persisted `GameState`.
  *
  * Called when a P2P host returns after a crash/reload and needs to restore
@@ -1027,6 +1032,7 @@ export interface InitOutput {
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
     readonly respond_takeback_js: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly restore_game_checkpoint: (a: number, b: number) => [number, number];
     readonly restore_game_state: (a: number, b: number) => [number, number];
     readonly resume_multiplayer_host_state: (a: number, b: number) => [number, number, number];
     readonly resume_restored_game_state: () => [number, number, number];

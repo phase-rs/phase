@@ -21,12 +21,13 @@ import type {
   StuckDecisionDiagnostic,
   WaitingFor,
 } from "../adapter/types";
+import { persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
-import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
+import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints } from "../services/gamePersistence";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -405,7 +406,7 @@ interface GameStoreActions {
    *
    * Events, log entries, and undo checkpoints are applied ALWAYS, even for a
    * dropped pair: history is ordered by arrival, not by engine epoch, and a
-   * checkpoint is a pre-action state that stays valid whichever pair wins.
+   * checkpoint is a pre-action state eligible while its game is still active.
    *
    * Known residue (documented, not fixed here): because history applies
    * unconditionally, a leftover cross-match commit can append game-1 entries
@@ -429,9 +430,11 @@ interface GameStoreActions {
        * The trusted pre-action checkpoint this commit's action can be undone
        * to. Pushed onto the undo ring (capped at `MAX_UNDO_HISTORY`) with the
        * log position this commit's own entries start at. Applied even when the
-       * pair is dropped.
+       * pair is dropped if the checkpoint still belongs to the active game.
        */
       undoCheckpoint?: PersistedGameState;
+      /** Trusted post-action envelope for the reported TurnStarted event. */
+      turnCheckpoint?: { state: PersistedGameState; turnNumber: number };
       /**
        * Site-specific fields applied in the SAME `set()` — but only when the
        * pair commit is accepted, and after the base commit + history handling,
@@ -460,6 +463,20 @@ export function nextGameSessionGeneration(): number {
 
 export type GameStore = GameStoreState & GameStoreActions;
 
+export function isPlayableGame(state: GameState): boolean {
+  const prompt = state.waiting_for.type;
+  return (state.match_phase ?? "InGame") === "InGame"
+    && prompt !== "GameOver"
+    && prompt !== "BetweenGamesSideboard"
+    && prompt !== "BetweenGamesChoosePlayDraw";
+}
+
+export function belongsToActiveGame(checkpoint: PersistedGameState, live: GameState | null): boolean {
+  if (!live || !isPlayableGame(live)) return false;
+  const saved = persistedGameStateView(checkpoint);
+  return isPlayableGame(saved) && (saved.game_number ?? 1) === (live.game_number ?? 1);
+}
+
 /**
  * Whether an undo would take an action back now: this client owns the engine
  * state, the ring holds a checkpoint to restore, and no undo is running yet.
@@ -467,11 +484,13 @@ export type GameStore = GameStoreState & GameStoreActions;
  * nothing to undo leaves that work alone.
  */
 export function canUndo(store: GameStore): store is GameStore & { adapter: EngineAdapter } {
+  const checkpoint = store.stateHistory[store.stateHistory.length - 1]?.state;
   return (
     store.adapter !== null
     && store.pendingUndoId === null
     && !isAuthorityRemote(store.gameMode)
-    && store.stateHistory.length > 0
+    && checkpoint !== undefined
+    && belongsToActiveGame(checkpoint, store.gameState)
   );
 }
 
@@ -556,7 +575,25 @@ export const useGameStore = create<GameStore>()(
       // Decide the gate BEFORE `set`, so the updater stays a pure reducer.
       // Safe: `get()` → `set()` runs synchronously with no `await` between, so
       // no other commit can land in the window.
-      const accepted = snapshot.seq >= get().lastCommittedSeq;
+      const previous = get();
+      const accepted = snapshot.seq >= previous.lastCommittedSeq;
+      const live = accepted ? snapshot.state : previous.gameState;
+      const retired = accepted && previous.gameState !== null
+        && !belongsToActiveGame(previous.gameState, live)
+        && (isPlayableGame(previous.gameState)
+          || previous.stateHistory.length > 0 || previous.turnCheckpoints.length > 0);
+      const undoCheckpoint = opts?.undoCheckpoint;
+      const addUndo = undoCheckpoint !== undefined
+        && belongsToActiveGame(undoCheckpoint, live);
+      const turnCheckpoint = opts?.turnCheckpoint;
+      const addTurn = turnCheckpoint !== undefined
+        && turnCheckpoint.turnNumber === snapshot.state.turn_number
+        && turnCheckpoint.turnNumber === persistedGameStateView(turnCheckpoint.state).turn_number
+        && belongsToActiveGame(turnCheckpoint.state, snapshot.state)
+        && belongsToActiveGame(turnCheckpoint.state, live);
+      const nextTurnCheckpoints = addTurn
+        ? [...(retired ? [] : previous.turnCheckpoints), turnCheckpoint.state].slice(-MAX_UNDO_HISTORY)
+        : retired ? [] : previous.turnCheckpoints;
 
       set((prev) => {
         // Seq-stamp incoming log entries against the CURRENT counter.
@@ -591,22 +628,32 @@ export const useGameStore = create<GameStore>()(
                 nextLogSeq,
               }
             : {}),
-          ...(opts?.undoCheckpoint
+          ...(addUndo || retired
             ? {
-                // The position is read in the same update that stamps this
-                // commit's entries, so it is exactly where they begin: undoing
-                // the action takes back its own lines and every later one.
-                stateHistory: [
-                  ...prev.stateHistory,
-                  { state: opts.undoCheckpoint, logSeq: prev.nextLogSeq },
-                ].slice(-MAX_UNDO_HISTORY),
+                // The checkpoint names the first log position of this action.
+                stateHistory: addUndo
+                  ? [
+                      ...(retired ? [] : prev.stateHistory),
+                      { state: undoCheckpoint, logSeq: prev.nextLogSeq },
+                    ].slice(-MAX_UNDO_HISTORY)
+                  : [],
               }
             : {}),
+          ...(addTurn || retired ? { turnCheckpoints: nextTurnCheckpoints } : {}),
           // 3. Site-specific fields last, so an init/resume/restore reset wins
           //    over the history append above.
           ...(accepted ? opts?.extraState : undefined),
         };
       });
+      const current = get();
+      if ((addTurn || retired)
+        && !(accepted && opts?.extraState?.turnCheckpoints !== undefined)
+        && current.gameId !== null
+        && current.gameId === previous.gameId
+        && current.gameSessionGeneration === previous.gameSessionGeneration
+        && current.turnCheckpoints === nextTurnCheckpoints) {
+        void saveCheckpoints(current.gameId, nextTurnCheckpoints);
+      }
       return accepted;
     },
 
@@ -694,7 +741,8 @@ export const useGameStore = create<GameStore>()(
       const resumed = await adapter.resumeRestoredGameState?.() ?? null;
       const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
       const savedCheckpoints = await loadCheckpoints(gameId);
-      get().commitEngineSnapshot(snapshot, {
+      const currentCheckpoints = savedCheckpoints.filter((saved) => belongsToActiveGame(saved, snapshot.state));
+      const accepted = get().commitEngineSnapshot(snapshot, {
         extraState: {
           gameId,
           adapter,
@@ -704,11 +752,15 @@ export const useGameStore = create<GameStore>()(
           logHistory: [],
           nextLogSeq: 0,
           stateHistory: [],
-          turnCheckpoints: savedCheckpoints,
+          turnCheckpoints: currentCheckpoints,
           rewindTargets: [],
           restoredStackAutomation: resumed?.presentation ?? null,
         },
       });
+      if (accepted && currentCheckpoints.length !== savedCheckpoints.length
+        && get().turnCheckpoints === currentCheckpoints) {
+        await saveCheckpoints(gameId, currentCheckpoints);
+      }
       await saveAuthoritativeGame(gameId, adapter, snapshot.state);
     },
 

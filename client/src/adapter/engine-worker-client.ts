@@ -14,6 +14,7 @@ import type {
   GameAction,
   GameEvent,
   GameState,
+  GameRestoreSource,
   LegalActionsResult,
   LlmClockReading,
   LlmDecisionRequestResult,
@@ -651,7 +652,7 @@ export class EngineWorkerClient {
     return this.request<string>({ type: "exportState" });
   }
 
-  async restoreState(stateJson: string, source?: "external"): Promise<void> {
+  async restoreState(stateJson: string, source?: GameRestoreSource): Promise<void> {
     await this.request<null>({ type: "restoreState", stateJson, source });
   }
 

@@ -20,6 +20,7 @@ import type {
   GameAction,
   GameEvent,
   GameState,
+  GameRestoreSource,
   LegalActionsResult,
   LlmClockReading,
   LlmDecisionRequestResult,
@@ -1150,13 +1151,13 @@ export class WasmAdapter
     }
   }
 
-  async restoreState(state: PersistedGameState, source?: "external"): Promise<void> {
+  async restoreState(state: PersistedGameState, source?: GameRestoreSource): Promise<void> {
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
     try {
       const backend = this.engine ?? this.fallback!;
-      if (source === "external") await backend.restoreState(json, source);
+      if (source !== undefined) await backend.restoreState(json, source);
       else await backend.restoreState(json);
     } catch (error) {
       // The restore ingress has a legacy string refusal, unlike init's typed
@@ -1165,6 +1166,9 @@ export class WasmAdapter
       const message = error instanceof Error ? error.message : String(error);
       if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
         throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+      }
+      if (source === "checkpoint" && message === "restore_game_checkpoint refused: checkpoint is outside the active game") {
+        throw new AdapterError(AdapterErrorCode.STALE_ACTION, message, false);
       }
       throw error;
     }
@@ -1833,7 +1837,7 @@ interface MainThreadFallback {
   ): Promise<AiLlmProposalResult | null>;
   llmProviderCatalog(): Promise<unknown>;
   exportState(): Promise<string>;
-  restoreState(stateJson: string, source?: "external"): Promise<void>;
+  restoreState(stateJson: string, source?: GameRestoreSource): Promise<void>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -2121,10 +2125,14 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
-    restoreState: (stateJson: string, source?: "external") =>
-      enqueue(() => source === "external"
-        ? wasm.import_game_state(stateJson)
-        : wasm.restore_game_state(stateJson)),
+    restoreState: (stateJson: string, source?: GameRestoreSource) =>
+      enqueue(() => {
+        switch (source) {
+          case "external": return wasm.import_game_state(stateJson);
+          case "checkpoint": return wasm.restore_game_checkpoint(stateJson);
+          case undefined: return wasm.restore_game_state(stateJson);
+        }
+      }),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({

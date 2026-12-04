@@ -4,7 +4,7 @@ import type {
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "../adapter/generated/interaction";
-import { actionRejectionError, AdapterError, AdapterErrorCode } from "../adapter/types";
+import { actionRejectionError, AdapterError, AdapterErrorCode, persistedGameStateView } from "../adapter/types";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
@@ -12,7 +12,7 @@ import { director } from "../animation/director";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { audioManager } from "../audio/AudioManager";
-import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
+import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
 import { flashCompletedScry, flashInGameRolls } from "./diceContest";
 import { flashUnActionEvents } from "./unActions";
@@ -20,6 +20,7 @@ import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import {
+  belongsToActiveGame,
   canUndo,
   captureTrustedCheckpoint,
   isAuthorityRemote,
@@ -27,6 +28,7 @@ import {
   useGameStore,
   saveAuthoritativeGame,
   saveCheckpoints,
+  saveGame,
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
@@ -616,18 +618,11 @@ async function processAction(
   // like undo checkpoints do. Post-action: the TurnStarted event fired during
   // this action, so "saved at turn start" is the state where the new turn
   // began. Best-effort: a failed capture skips this boundary.
-  const turnEvent = events.find((e) => e.type === "TurnStarted");
-  if (turnEvent) {
-    const turnCheckpoint = await captureTrustedCheckpoint(adapter).catch(() => null);
-    // Re-check after the await: a session boundary mid-capture must not let
-    // a stale checkpoint land in (or persist under) the replacement game.
-    if (turnCheckpoint && isDispatchContextCurrent(generation, session)) {
-      const prev = useGameStore.getState();
-      const updated = [...prev.turnCheckpoints, turnCheckpoint].slice(-MAX_UNDO_HISTORY);
-      useGameStore.setState({ turnCheckpoints: updated });
-      if (prev.gameId) saveCheckpoints(prev.gameId, updated);
-    }
-  }
+  const turnsStarted = events.filter((e) => e.type === "TurnStarted");
+  const turnEvent = turnsStarted[turnsStarted.length - 1];
+  const turnCheckpoint = turnEvent
+    ? await captureTrustedCheckpoint(adapter).catch(() => null)
+    : null;
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
   if (turnEvent && "data" in turnEvent) {
@@ -694,6 +689,9 @@ async function processAction(
     events,
     logEntries: result.log_entries ?? [],
     undoCheckpoint: checkpoint ?? undefined,
+    turnCheckpoint: turnEvent && turnCheckpoint
+      ? { state: turnCheckpoint, turnNumber: turnEvent.data.turn_number }
+      : undefined,
     extraState: { restoredStackAutomation: null },
   });
 
@@ -1192,30 +1190,42 @@ export async function restoreGameState(
   state: PersistedGameState,
   options: { preserveCheckpoints?: boolean; source?: "external" } = {},
 ): Promise<string | null> {
-  const { adapter, gameId } = useGameStore.getState();
+  const store = useGameStore.getState();
+  const { adapter, gameId, gameState } = store;
   if (!adapter) return "No adapter available";
+  const checkpoint = options.preserveCheckpoints && options.source !== "external";
+  if (checkpoint && !belongsToActiveGame(state, gameState)) {
+    return "This checkpoint is outside the active game";
+  }
+  const session = { adapter, generation: store.gameSessionGeneration };
 
   abandonPendingDispatches();
   useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
-    if (options.source === "external") await adapter.restoreState(state, options.source);
+    if (checkpoint) await adapter.restoreState(state, "checkpoint");
+    else if (options.source === "external") await adapter.restoreState(state, options.source);
     else await adapter.restoreState(state);
   } catch (err) {
+    if (checkpoint && isStaleAction(err)) {
+      await recoverStaleCheckpoint(session, gameId, gameState);
+      return actionErrorMessage(err);
+    }
     if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
 
   // Post-restore fetch — newest-by-construction, so it always passes the gate.
   const snapshot = await adapter.getSnapshot();
-  const preservedCheckpoints = options.preserveCheckpoints
-    ? useGameStore.getState().turnCheckpoints
+  if (!isBoundGameSessionCurrent(session)) return null;
+  const preservedCheckpoints = checkpoint
+    ? useGameStore.getState().turnCheckpoints.filter((saved) => belongsToActiveGame(saved, snapshot.state))
     : [];
   useGameStore.getState().commitEngineSnapshot(snapshot, {
     extraState: {
       // A restore that keeps this game's checkpoints rewinds the same game; any
       // other restore (an import) replaces it, so it starts a new game session
       // and session-bound work (e.g. the Show AI Hand request) re-binds to it.
-      ...(options.preserveCheckpoints
+      ...(checkpoint
         ? {}
         : { gameSessionGeneration: nextGameSessionGeneration() }),
       events: [],
@@ -1301,8 +1311,12 @@ export async function undoLastAction(): Promise<void> {
   useGameStore.setState((s) => ({ pendingUndoId: undoId, rewindCount: s.rewindCount + 1 }));
   try {
     try {
-      await adapter.restoreState(previous.state);
+      await adapter.restoreState(previous.state, "checkpoint");
     } catch (err) {
+      if (isStaleAction(err)) {
+        await recoverStaleCheckpoint(session, store.gameId, store.gameState);
+        return;
+      }
       // The engine presumably holds what it held, abandoned work included.
       await recoverFromFailedUndo(err, session, (snapshot) => {
         useGameStore.getState().commitEngineSnapshot(snapshot);
@@ -1330,6 +1344,59 @@ export async function undoLastAction(): Promise<void> {
     // handled, and only by this undo: a newer game's undo may hold the field.
     if (useGameStore.getState().pendingUndoId === undoId) {
       useGameStore.setState({ pendingUndoId: null });
+    }
+  }
+}
+
+function sameMatchPosition(left: GameState, right: GameState): boolean {
+  return (left.game_number ?? 1) === (right.game_number ?? 1)
+    && (left.match_phase ?? "InGame") === (right.match_phase ?? "InGame")
+    && left.waiting_for.type === right.waiting_for.type;
+}
+
+/**
+ * A finishing action can reach the engine before its dispatch saves or
+ * renders. When that dispatch is abandoned for a refused rewind, publish the
+ * forward position and save its trusted state while it still owns the session.
+ */
+async function recoverStaleCheckpoint(
+  session: BoundGameSession,
+  gameId: string | null,
+  before: GameState | null,
+): Promise<void> {
+  try {
+    if (!isBoundGameSessionCurrent(session)) return;
+    const readback = await session.adapter.getSnapshot();
+    if (!isBoundGameSessionCurrent(session)) return;
+    useGameStore.getState().commitEngineSnapshot(readback);
+    if (!gameId || !before || belongsToActiveGame(before, readback.state)
+      || (readback.state.game_number ?? 1) < (before.game_number ?? 1)) return;
+
+    const revision = readback.state.derived?.state_revision;
+    const isCurrentPosition = () => {
+      const current = useGameStore.getState();
+      if (!isBoundGameSessionCurrent(session) || current.gameId !== gameId
+        || !current.gameState || !sameMatchPosition(current.gameState, readback.state)) return false;
+      const currentRevision = current.gameState.derived?.state_revision;
+      return revision !== undefined && currentRevision !== undefined
+        ? currentRevision === revision
+        : current.lastCommittedSeq === readback.seq;
+    };
+
+    if (!isCurrentPosition()) return;
+    const saved = await captureTrustedCheckpoint(session.adapter).catch(() => null);
+    if (!saved || !sameMatchPosition(persistedGameStateView(saved), readback.state)) return;
+    if (revision !== undefined) {
+      // The opaque trusted envelope has no revision. Bracket its export with
+      // live reads so a real rules advance cannot save an older projection.
+      const verified = await session.adapter.getSnapshot();
+      if (verified.state.derived?.state_revision !== revision
+        || !sameMatchPosition(verified.state, readback.state)) return;
+    }
+    if (isCurrentPosition()) await saveGame(gameId, saved);
+  } catch (err) {
+    if (isBoundGameSessionCurrent(session) && !(await recoverFromEngineFailure(err, "undo-resync"))) {
+      notifyEngineLost("undo-resync");
     }
   }
 }

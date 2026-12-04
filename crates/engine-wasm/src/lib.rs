@@ -4841,6 +4841,42 @@ pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
     restore_game_state_inner(json_str).map_err(|error| JsValue::from_str(&error))
 }
 
+/// Restore a local checkpoint while its game is still the active playable game.
+#[wasm_bindgen]
+pub fn restore_game_checkpoint(json_str: &str) -> Result<(), JsValue> {
+    restore_game_checkpoint_inner(json_str).map_err(|error| JsValue::from_str(&error))
+}
+
+const STALE_GAME_CHECKPOINT: &str =
+    "restore_game_checkpoint refused: checkpoint is outside the active game";
+
+fn restore_game_checkpoint_inner(json_str: &str) -> Result<(), String> {
+    use engine::types::match_config::MatchPhase;
+
+    fn is_playable(state: &GameState) -> bool {
+        state.match_phase == MatchPhase::InGame
+            && !matches!(
+                state.waiting_for,
+                WaitingFor::GameOver { .. }
+                    | WaitingFor::BetweenGamesSideboard { .. }
+                    | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            )
+    }
+
+    restore_local_game_state(json_str, |checkpoint| {
+        let eligible = with_installed_state(|installed| {
+            installed.game_number == checkpoint.game_number
+                && is_playable(installed)
+                && is_playable(checkpoint)
+        });
+        if eligible == Ok(true) {
+            Ok(())
+        } else {
+            Err(STALE_GAME_CHECKPOINT.into())
+        }
+    })
+}
+
 /// Restore user-provided saved state after checking retained printing finishes.
 #[wasm_bindgen]
 pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
@@ -6296,6 +6332,82 @@ mod restored_card_db_requirements_tests {
             ),
             "game 1 is over and P0 chooses next: {waiting_for:?}"
         );
+    }
+
+    fn trusted_checkpoint_json() -> String {
+        with_installed_state(|state| {
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone())).unwrap()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn checkpoint_restore_requires_the_active_playable_game() {
+        let mut log = start_a_best_of_three(Some(0));
+        let game_one = trusted_checkpoint_json();
+        restore_game_checkpoint_inner(&game_one).expect("a game-one checkpoint is still live");
+
+        submit_logged(
+            &mut log,
+            PlayerId(0),
+            GameAction::Concede {
+                player_id: PlayerId(0),
+            },
+        );
+        let between = trusted_checkpoint_json();
+        assert_eq!(with_installed_state(|state| state.game_number).unwrap(), 2);
+        for checkpoint in [&game_one, &between] {
+            assert_eq!(
+                restore_game_checkpoint_inner(checkpoint),
+                Err(STALE_GAME_CHECKPOINT.into())
+            );
+            assert_eq!(trusted_checkpoint_json(), between);
+        }
+
+        keep_both_decks(&mut log);
+        submit_logged(
+            &mut log,
+            PlayerId(0),
+            GameAction::ChoosePlayDraw { play_first: true },
+        );
+        let game_two = trusted_checkpoint_json();
+        assert_eq!(
+            restore_game_checkpoint_inner(&game_one),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        assert_eq!(trusted_checkpoint_json(), game_two);
+
+        // A legacy raw checkpoint with no match-phase field defaults to
+        // InGame. The saved sideboard prompt still bars its restoration.
+        let mut legacy =
+            serde_json::from_str::<serde_json::Value>(&between).unwrap()["state"].clone();
+        legacy.as_object_mut().unwrap().remove("match_phase");
+        assert_eq!(
+            restore_game_checkpoint_inner(&legacy.to_string()),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        let mut terminal = legacy;
+        terminal["waiting_for"] = serde_json::json!({
+            "type": "GameOver",
+            "data": { "winner": 1 },
+        });
+        assert_eq!(
+            restore_game_checkpoint_inner(&terminal.to_string()),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        restore_game_checkpoint_inner(&game_two).expect("a game-two checkpoint is still live");
+        assert_eq!(
+            with_installed_state(|state| state.match_score.p1_wins).unwrap(),
+            1
+        );
+
+        clear_game_state();
+        assert_eq!(
+            restore_game_checkpoint_inner(&game_two),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        restore_game_state_inner(&game_one).expect("the explicit saved-game restore still loads");
+        assert_eq!(with_installed_state(|state| state.game_number).unwrap(), 1);
     }
 
     /// Whether any of `entries` carries `text`.

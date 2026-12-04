@@ -36,6 +36,7 @@ import init, {
   get_viewer_snapshot_js,
   get_viewer_transition_snapshot_js,
   import_game_state,
+  restore_game_checkpoint,
   restore_game_state,
   resume_restored_game_state,
   resume_multiplayer_host_state,
@@ -80,6 +81,7 @@ import {
   type AiActionProposal,
   type GameAction,
   type GameEvent,
+  type GameRestoreSource,
   type LlmClockReading,
 } from "./types";
 import type {
@@ -174,7 +176,7 @@ type EngineRequest =
       clock: LlmClockReading;
     }
   | { type: "llmProviderCatalog"; id: number }
-  | { type: "restoreState"; id: number; stateJson: string; source?: "external" }
+  | { type: "restoreState"; id: number; stateJson: string; source?: GameRestoreSource }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -844,8 +846,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        if (msg.source === "external") import_game_state(msg.stateJson);
-        else restore_game_state(msg.stateJson);
+        switch (msg.source) {
+          case "external": import_game_state(msg.stateJson); break;
+          case "checkpoint": restore_game_checkpoint(msg.stateJson); break;
+          case undefined: restore_game_state(msg.stateJson); break;
+        }
         result(msg.id, null);
         break;
       }
