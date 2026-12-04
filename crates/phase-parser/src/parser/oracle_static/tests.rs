@@ -46735,7 +46735,7 @@ fn attached_to_host_subject_filter_fails_closed_off_the_printed_shape() {
     }
 }
 
-/// Synthetic: no printed card grants a mana ability this way. The nearest is
+/// Synthetic inputs. The printed card behind this grammar is
 /// Supper for Spiders ("They are Food artifacts with "{2}, {T}, Sacrifice this
 /// artifact: You gain 3 life.""); `{G}` shows that the quoted text keeps its case.
 #[test]
