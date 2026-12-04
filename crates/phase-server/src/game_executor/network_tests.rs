@@ -7916,21 +7916,13 @@ mod oversized_publication {
         fn native_host_reads_and_lapses_a_spoken_payment() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
+                // The deadline stays far ahead until the test itself moves it
+                // behind the clock, so a slow runner reaching the early lapse
+                // late cannot make it a real one.
                 let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 150));
+                let (state, payment_id) = toy_boat_state(Some(now + 60_000));
                 install(&table, state, &[]).await;
-                let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
-                    .await
-                    .unwrap();
-                let (lease, ()) = table
-                    .app
-                    .context
-                    .game_executor
-                    .with_session(session, |session| {
-                        session.set_hosting(server_core::session::HostingMode::SingleUser);
-                    })
-                    .await;
-                drop(lease);
+                single_user_sidecar(&table).await;
                 let mut host = table.connect(P0).await;
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let read = request_say_phrase_expiry(&mut host, 1, None).await;
@@ -7944,7 +7936,15 @@ mod oversized_publication {
                         "a lapse before the deadline leaves the payment live: {early}"
                     );
 
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let passed = crate::epoch_ms_at_ingress(std::time::Instant::now()) - 1;
+                    session_read(&table, move |s| {
+                        s.state
+                            .say_payment
+                            .as_mut()
+                            .expect("payment still live")
+                            .deadline_ms = Some(passed);
+                    })
+                    .await;
                     let lapsed = request_say_phrase_expiry(&mut host, 3, Some(payment_id)).await;
                     assert_eq!(lapsed["type"], "SayPhraseExpiry", "{lapsed}");
                     assert!(lapsed["data"]["target"].is_null(), "{lapsed}");
