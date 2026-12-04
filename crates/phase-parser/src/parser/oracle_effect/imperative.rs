@@ -7887,6 +7887,70 @@ pub(super) fn parse_subject_exile_object_list<'a>(
     .parse(input)
 }
 
+/// A printed chooser-local instruction. The caller must also establish what
+/// the next sentence does with those choices before publishing the producer.
+pub(super) fn local_choice_subject(input: &str) -> OracleResult<'_, PerPlayerScope> {
+    preceded(
+        tag("each "),
+        terminated(
+            alt((
+                value(PerPlayerScope::AllPlayers, tag("player")),
+                value(PerPlayerScope::Opponents, tag("opponent")),
+            )),
+            tag(" chooses "),
+        ),
+    )
+    .parse(input)
+}
+
+pub(super) fn parse_local_choice(input: &str, ctx: &ParseContext) -> Option<Effect> {
+    let (body, (scope, _)) = (local_choice_subject, alt((tag("a "), tag("an "))))
+        .parse(input)
+        .ok()?;
+    let (zone, filter) = if all_consuming(terminated(
+        (
+            verify(nom_primitives::parse_core_type, |ty| {
+                *ty == CoreType::Creature
+            }),
+            tag(" card in their graveyard"),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(body)
+    .is_ok()
+    {
+        (
+            Zone::Graveyard,
+            TargetFilter::Typed(TypedFilter::creature()),
+        )
+    } else {
+        let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
+            controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
+        })?;
+        if !terminal_punctuation_only(end) {
+            return None;
+        }
+        (
+            Zone::Battlefield,
+            super::parse_choose_object_selection_filter(nominal, &mut ctx.clone())?,
+        )
+    };
+    Some(Effect::ChooseFromZone {
+        count: 1,
+        zone,
+        additional_zones: Vec::new(),
+        zone_owner: ZoneOwner::Each(scope),
+        filter: Some(filter),
+        chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    })
+}
+
 /// CR 102.2 + CR 102.3 + CR 608.2c + CR 608.2d: "For each opponent, choose [up
 /// to one] [other] `<type-phrase>` that player controls" — Ultimate Magic:
 /// Meteor. The spell's controller chooses, for every opponent, one permanent

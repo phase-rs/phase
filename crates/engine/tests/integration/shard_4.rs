@@ -440,6 +440,7 @@ mod multi_slot_list_back_reference;
 mod multi_source_each_power_damage;
 mod multi_upkeep_triggers_suspend;
 mod multiface_composite_name_resolution;
+mod multiplayer_object_choices;
 mod multiply_pt_trailing_clause;
 mod must_attack_player_attribution;
 mod must_be_blocked_blocker_prompt;
