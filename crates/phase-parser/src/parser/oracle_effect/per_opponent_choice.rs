@@ -246,6 +246,7 @@ fn choice_filter_implies(filter: &TargetFilter, noun: ChosenSetNoun) -> bool {
 /// A selected-set action with its printed reference. Parse the destination
 /// before claiming a put instruction: complement returns have other readers.
 enum LocalAction {
+    Exile,
     Destroy,
     Return,
 }
@@ -256,6 +257,9 @@ fn local_reader(
     use nom::combinator::map;
     use nom::sequence::{delimited, preceded};
     alt((
+        map(preceded(tag("exile "), chosen_set_reference), |r| {
+            (LocalAction::Exile, r)
+        }),
         map(preceded(tag("destroy "), chosen_set_reference), |r| {
             (LocalAction::Destroy, r)
         }),
@@ -297,7 +301,7 @@ pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<L
             return None;
         };
         let end = match action {
-            LocalAction::Destroy => remaining,
+            LocalAction::Destroy | LocalAction::Exile => remaining,
             LocalAction::Return => {
                 tag::<_, _, E>(" under your control")
                     .parse(remaining)
@@ -320,13 +324,21 @@ pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<L
                     cant_regenerate: false,
                 }
             }
-            (LocalAction::Return, Zone::Graveyard) if noun == ChosenSetNoun::Card => {
+            (LocalAction::Return, Zone::Graveyard) | (LocalAction::Exile, Zone::Battlefield)
+                if (*zone == Zone::Graveyard && noun == ChosenSetNoun::Card)
+                    || (*zone == Zone::Battlefield && choice_filter_implies(filter, noun)) =>
+            {
+                let returning = *zone == Zone::Graveyard;
                 Effect::ChangeZoneAll {
                     actor: crate::types::ability::LibraryInstructionActor::Controller,
-                    origin: Some(Zone::Graveyard),
-                    destination: Zone::Battlefield,
+                    origin: Some(*zone),
+                    destination: if returning {
+                        Zone::Battlefield
+                    } else {
+                        Zone::Exile
+                    },
                     target,
-                    enters_under: Some(crate::types::ability::ControllerRef::You),
+                    enters_under: returning.then_some(crate::types::ability::ControllerRef::You),
                     enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     enters_attacking: false,
                     enter_with_counters: vec![],
@@ -345,6 +357,25 @@ pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<L
         Some(effects) => LocalChoicePair::Bound(Box::new(effects)),
         None => LocalChoicePair::Unbound,
     })
+}
+
+pub(super) fn admits_choice_anchor(
+    effect: &Effect,
+    anchor: Option<&crate::types::ability::ControllerRef>,
+) -> bool {
+    anchor.is_none()
+        || (matches!(anchor, Some(crate::types::ability::ControllerRef::You))
+            && matches!(
+                effect,
+                Effect::ChooseFromZone {
+                    chooser: crate::types::ability::ZoneChoiceChooser::Each(
+                        PerPlayerScope::AllPlayers
+                    ),
+                    zone_owner: ZoneOwner::AllOwners,
+                    zone: Zone::Battlefield,
+                    ..
+                }
+            ))
 }
 
 pub(super) const LOCAL_PAIR_GAP: &str = "unbound_local_choice";
@@ -366,8 +397,9 @@ pub(super) fn enforce_local_pairs(ir: &mut EffectChainIr) {
         let tail = &mut ir.clauses[i..];
         let valid = matches!(&*tail, [head, reader] if
             head.boundary == Some(crate::parser::oracle_ir::ast::ClauseBoundary::Sentence)
+            && admits_choice_anchor(&head.parsed.effect, head.starting_with.as_ref()) && reader.starting_with.is_none()
             && [head, reader].into_iter().all(|c|
-                super::is_plain_effect_clause(c) && c.starting_with.is_none() && c.placement == ClausePlacement::Sibling &&
+                super::is_plain_effect_clause(c) && c.placement == ClausePlacement::Sibling &&
                 matches!(c.disposition, ClauseDisposition::Emit {followup: None, intrinsic: None}))
             && matches!(reader.parsed.effect, Effect::DestroyAll {..} | Effect::ChangeZoneAll {..}));
         if !valid {
@@ -739,6 +771,11 @@ mod tests {
     #[test]
     fn malformed_chooser_local_pairs_leave_only_the_dependent_instructions_as_gaps() {
         for text in [
+            "Starting with you, each player chooses a creature. Destroy that creature.",
+            "Starting with you, each player chooses a creature. Destroy those cards.",
+            "Starting with you, each player chooses a target creature. Destroy those creatures.",
+            "Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents your opponents controlled. Exile those permanents.",
+            "Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents you control. Exile those permanents.",
             "Each opponent chooses a target creature card in their graveyard. Put those cards onto the battlefield under your control.",
             "Each opponent chooses a creature card in their graveyard. Put those cards onto the battlefield under your control tapped.",
             "Each opponent chooses a creature card in their graveyard. Put those cards onto the battlefield under their owners' control.",
@@ -758,6 +795,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_selection_preserves_printed_threshold_and_refuses_unconditional_reader_after_guard() {
+        let bound=chain("Starting with you, each player chooses up to one permanent with mana value 5 or less from among permanents your opponents control. Exile those permanents.");
+        let Effect::ChooseFromZone {
+            filter: Some(TargetFilter::Typed(filter)),
+            ..
+        } = &bound.clauses[0].parsed.effect
+        else {
+            panic!("threshold choice")
+        };
+        assert_eq!(
+            serde_json::json!(filter.properties),
+            serde_json::json!([{"type":"Cmc","comparator":"LE","value":{"type":"Fixed","value":5}}])
+        );
+        let invalid=chain("Mill three cards. If you control a creature, each player chooses a creature. Destroy those creatures.");
+        assert_eq!(invalid.clauses.len(), 3);
+        assert!(matches!(
+            invalid.clauses[0].parsed.effect,
+            Effect::Mill { .. }
+        ));
+        assert!(invalid.clauses[1..].iter().all(
+            |c| matches!(&c.parsed.effect,Effect::Unimplemented{name,..} if name==LOCAL_PAIR_GAP)
+        ));
     }
 
     fn chain(text: &str) -> EffectChainIr {

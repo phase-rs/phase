@@ -7903,27 +7903,81 @@ pub(super) fn local_choice_subject(input: &str) -> OracleResult<'_, PerPlayerSco
     .parse(input)
 }
 
-pub(super) fn parse_local_choice(input: &str, ctx: &ParseContext) -> Option<Effect> {
-    let (body, (scope, _)) = (local_choice_subject, alt((tag("a "), tag("an "))))
-        .parse(input)
-        .ok()?;
-    let (zone, filter) = if all_consuming(terminated(
-        (
-            verify(nom_primitives::parse_core_type, |ty| {
-                *ty == CoreType::Creature
-            }),
-            tag(" card in their graveyard"),
-        ),
+/// CR 608.2d: all choosers see the same permanent population. The printed
+/// controller restriction is relative to the ability's controller.
+fn shared_battlefield_choice_filter(body: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    if all_consuming(terminated(
+        verify(nom_primitives::parse_core_type, |ty| {
+            *ty == CoreType::Creature
+        }),
         opt(tag(".")),
     ))
     .parse(body)
     .is_ok()
     {
+        return Some(TargetFilter::Typed(TypedFilter::creature()));
+    }
+    let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
+        .parse(body)
+        .ok()?;
+    let (property, consumed) =
+        crate::parser::oracle_target::parse_mana_value_suffix(suffix, &mut ctx.clone())?;
+    all_consuming((
+        tag(" from among "),
+        tag("permanents "),
+        verify(
+            nom_target::parse_controller_phrase,
+            |phrase: &ControllerPhrase| {
+                phrase.subject == ControllerSubject::Direct(ControllerRef::Opponent)
+                    && phrase.form == ControllerForm::Plural
+                    && phrase.tense == ControllerTense::Present
+            },
+        ),
+        opt(tag(".")),
+    ))
+    .parse(&suffix[consumed..])
+    .ok()?;
+    Some(TargetFilter::Typed(
+        TypedFilter::permanent()
+            .properties(vec![property])
+            .controller(ControllerRef::Opponent),
+    ))
+}
+
+pub(super) fn parse_local_choice(input: &str, ctx: &ParseContext) -> Option<Effect> {
+    let (body, (scope, up_to)) = (
+        local_choice_subject,
+        alt((
+            value(true, tag("up to one ")),
+            value(false, alt((tag("a "), tag("an ")))),
+        )),
+    )
+        .parse(input)
+        .ok()?;
+    let (zone_owner, zone, filter) = if !up_to
+        && all_consuming(terminated(
+            (
+                verify(nom_primitives::parse_core_type, |ty| {
+                    *ty == CoreType::Creature
+                }),
+                tag(" card in their graveyard"),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(body)
+        .is_ok()
+    {
         (
+            ZoneOwner::Each(scope),
             Zone::Graveyard,
             TargetFilter::Typed(TypedFilter::creature()),
         )
-    } else {
+    } else if let Some(filter) = (scope == PerPlayerScope::AllPlayers)
+        .then(|| shared_battlefield_choice_filter(body, ctx))
+        .flatten()
+    {
+        (ZoneOwner::AllOwners, Zone::Battlefield, filter)
+    } else if !up_to {
         let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
             controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
         })?;
@@ -7931,21 +7985,24 @@ pub(super) fn parse_local_choice(input: &str, ctx: &ParseContext) -> Option<Effe
             return None;
         }
         (
+            ZoneOwner::Each(scope),
             Zone::Battlefield,
             super::parse_choose_object_selection_filter(nominal, &mut ctx.clone())?,
         )
+    } else {
+        return None;
     };
     Some(Effect::ChooseFromZone {
         count: 1,
         zone,
         additional_zones: Vec::new(),
-        zone_owner: ZoneOwner::Each(scope),
+        zone_owner,
         filter: Some(filter),
         chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
         candidate_source: ZoneChoiceCandidateSource::Direct,
         reciprocal_role: None,
         gather_role: None,
-        up_to: false,
+        up_to,
         selection: CardSelectionMode::Chosen,
         constraint: None,
     })

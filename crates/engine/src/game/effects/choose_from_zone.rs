@@ -22,14 +22,14 @@ use crate::types::resolution::{PublicZoneChoice, PublicZoneChoices, PublicZoneOb
 use crate::types::zones::Zone;
 
 /// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
-/// to one) from their own specified public zone. Reject an unsupported actor
+/// to one) from a specified public pool. Reject an unsupported actor
 /// and pool combination before the resolver can bind an empty or random pick.
 pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectError> {
     match effect {
         Effect::ChooseFromZone {
             chooser: ZoneChoiceChooser::Each(actor_scope),
-            zone_owner: ZoneOwner::Each(pool_scope),
-            zone: Zone::Battlefield | Zone::Graveyard,
+            zone_owner,
+            zone: zone @ (Zone::Battlefield | Zone::Graveyard),
             additional_zones,
             candidate_source: ZoneChoiceCandidateSource::Direct,
             selection: CardSelectionMode::Chosen,
@@ -38,12 +38,20 @@ pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectE
             gather_role: None,
             constraint: None,
             ..
-        } if actor_scope == pool_scope
-            && matches!(
-                actor_scope,
-                PerPlayerScope::AllPlayers | PerPlayerScope::Opponents
-            )
-            && additional_zones.is_empty() =>
+        } if additional_zones.is_empty()
+            && match zone_owner {
+                ZoneOwner::Each(pool_scope) => {
+                    actor_scope == pool_scope
+                        && matches!(
+                            actor_scope,
+                            PerPlayerScope::AllPlayers | PerPlayerScope::Opponents
+                        )
+                }
+                ZoneOwner::AllOwners => {
+                    *actor_scope == PerPlayerScope::AllPlayers && *zone == Zone::Battlefield
+                }
+                _ => false,
+            } =>
         {
             Ok(())
         }
@@ -128,7 +136,11 @@ pub fn resolve(
     // candidate scan. Building block for Breach the Multiverse.
     // CR 102.3: `Each(OtherPlayers)` is the same iteration with the controller
     // excluded ("for each OTHER player" — Kaya, Spirits' Justice).
-    if let ZoneOwner::Each(scope) = zone_owner {
+    let iteration_scope = match (chooser, zone_owner) {
+        (ZoneChoiceChooser::Each(scope), _) | (_, ZoneOwner::Each(scope)) => Some(scope),
+        _ => None,
+    };
+    if let Some(scope) = iteration_scope {
         // CR 608.2c + CR 608.2d: each pick rebinds the chain's tracked set, so
         // a `Tracked` pool ("For each opponent, choose a land card that player
         // owns exiled this way" — Ensign Pavel Chekov) is pinned to the set the
@@ -956,6 +968,7 @@ pub(crate) fn resolve_random_in_chain(
 
 /// The per-iteration prompt parameters of a per-player `ChooseFromZone`.
 struct PerPlayerSpec {
+    zone_owner: ZoneOwner,
     count: usize,
     zone: Zone,
     additional_zones: Vec<Zone>,
@@ -971,6 +984,7 @@ impl PerPlayerSpec {
         validate_distributed_choice(&ability.effect)?;
         match &ability.effect {
             Effect::ChooseFromZone {
+                zone_owner,
                 count,
                 zone,
                 additional_zones,
@@ -989,6 +1003,7 @@ impl PerPlayerSpec {
                     ));
                 }
                 Ok(Self {
+                    zone_owner: *zone_owner,
                     count: *count as usize,
                     zone: *zone,
                     additional_zones: additional_zones.clone(),
@@ -1015,6 +1030,14 @@ impl PerPlayerSpec {
     ) -> Vec<ObjectId> {
         if self.count == 0 {
             return Vec::new();
+        }
+        if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
+            return retain_matching_candidates(
+                state,
+                ability,
+                crate::game::targeting::zone_object_ids(state, Zone::Battlefield),
+                self.filter.as_ref(),
+            );
         }
         let cards = collect_player_zone_cards(
             state,
@@ -6727,6 +6750,172 @@ mod tests {
             source,
             controller,
         )
+    }
+
+    fn shared_choice(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Battlefield,
+                additional_zones: vec![],
+                zone_owner: ZoneOwner::AllOwners,
+                filter: None,
+                chooser: ZoneChoiceChooser::Each(PerPlayerScope::AllPlayers),
+                candidate_source: ZoneChoiceCandidateSource::Direct,
+                reciprocal_role: None,
+                gather_role: None,
+                up_to: true,
+                constraint: None,
+                selection: CardSelectionMode::Chosen,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    #[test]
+    fn shared_choice_rejects_foreign_shapes_on_entry_and_restore() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Permanent".into(),
+            Zone::Battlefield,
+        );
+        let valid = shared_choice(source);
+        install_test_carrier(&mut state, source, PlayerId(0));
+        let mut parked = state.clone();
+        super::super::resolve_ability_chain(&mut parked, &valid, &mut vec![], 0).unwrap();
+        migrate_legacy_per_player_frame_on_restore(&mut parked).unwrap();
+        assert!(parked
+            .active_per_player_zone_choice()
+            .unwrap()
+            .current
+            .is_some());
+        let mut missing = parked.clone();
+        let mut frame = missing
+            .take_active_per_player_zone_choice()
+            .unwrap()
+            .unwrap();
+        frame.current = None;
+        missing.push_per_player_zone_choice(frame);
+        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        for mutation in 0..10 {
+            let mut invalid = valid.clone();
+            let Effect::ChooseFromZone {
+                chooser,
+                zone,
+                count,
+                additional_zones,
+                selection,
+                candidate_source,
+                reciprocal_role,
+                gather_role,
+                constraint,
+                ..
+            } = &mut invalid.effect
+            else {
+                unreachable!()
+            };
+            match mutation {
+                0 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::OtherPlayers),
+                1 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::Opponents),
+                2 => *zone = Zone::Graveyard,
+                3 => *count = 2,
+                4 => additional_zones.push(Zone::Exile),
+                5 => *selection = CardSelectionMode::Random,
+                6 => *candidate_source = ZoneChoiceCandidateSource::Tracked,
+                7 => *reciprocal_role = Some(ReciprocalZoneChoiceRole::Produce),
+                8 => *gather_role = Some(ZoneChoiceGatherRole::Opens),
+                _ => {
+                    *constraint = Some(ChooseFromZoneConstraint::DistinctCardTypes {
+                        categories: vec![CoreType::Creature],
+                    })
+                }
+            }
+            let mut attempt = state.clone();
+            let before = (
+                rng_position(&attempt),
+                tracked_sets_snapshot(&attempt),
+                attempt.waiting_for.clone(),
+            );
+            let mut events = vec![];
+            assert!(
+                super::super::resolve_ability_chain(&mut attempt, &invalid, &mut events, 0)
+                    .is_err()
+            );
+            assert!(events.is_empty());
+            assert_eq!(
+                (
+                    rng_position(&attempt),
+                    tracked_sets_snapshot(&attempt),
+                    attempt.waiting_for.clone()
+                ),
+                before
+            );
+            let mut attempt = parked.clone();
+            let mut frame = attempt
+                .take_active_per_player_zone_choice()
+                .unwrap()
+                .unwrap();
+            frame.ability.effect = invalid.effect;
+            attempt.push_per_player_zone_choice(frame);
+            assert!(migrate_legacy_per_player_frame_on_restore(&mut attempt).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_direct_pool_ignores_earlier_targets_and_publishes_a_fresh_union() {
+        for (available, pick) in [(false, false), (true, false), (true, true)] {
+            let mut state = GameState::new_two_player(42);
+            let old = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Previous".into(),
+                Zone::Graveyard,
+            );
+            let candidate = available.then(|| {
+                create_object(
+                    &mut state,
+                    CardId(2),
+                    PlayerId(1),
+                    "Live permanent".into(),
+                    Zone::Battlefield,
+                )
+            });
+            let prior = TrackedSetId(15);
+            let fresh = TrackedSetId(16);
+            state.chain_tracked_set_id = Some(prior);
+            state.tracked_object_sets.insert(prior, vec![old]);
+            state.next_tracked_set_id = fresh.0;
+            let mut ability = shared_choice(old);
+            ability.targets = vec![TargetRef::Object(old)];
+            install_test_carrier(&mut state, old, PlayerId(0));
+            resolve(&mut state, &ability, &mut vec![]).unwrap();
+            if let Some(candidate) = candidate {
+                for seat in [PlayerId(0), PlayerId(1)] {
+                    assert!(
+                        matches!(&state.waiting_for,WaitingFor::ChooseFromZoneChoice{player,cards,..} if *player==seat && cards==&[candidate])
+                    );
+                    crate::game::engine::apply(
+                        &mut state,
+                        seat,
+                        crate::types::actions::GameAction::SelectCards {
+                            cards: pick.then_some(candidate).into_iter().collect(),
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(state.tracked_object_sets[&prior], [old]);
+            assert_eq!(
+                state.tracked_object_sets[&fresh],
+                candidate.filter(|_| pick).into_iter().collect::<Vec<_>>()
+            );
+        }
     }
 
     fn noop_continuation(

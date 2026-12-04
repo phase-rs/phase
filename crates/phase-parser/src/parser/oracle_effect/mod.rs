@@ -53877,10 +53877,14 @@ fn parse_effect_chain_ir_body(
                     per_opponent_choice::LocalChoicePair::Bound(effects)
                         if chunk.boundary_after == Some(ClauseBoundary::Sentence)
                             && chunk_idx + 2 == chunks.len()
-                            && starting_with.is_none()
+                            && per_opponent_choice::admits_choice_anchor(
+                                &effects[0],
+                                starting_with.as_ref(),
+                            )
                             && chunk.leading_duration.is_none()
                             && next.leading_duration.is_none() =>
                     {
+                        let mut anchor = starting_with;
                         for (part, effect) in [chunk, next].into_iter().zip(*effects) {
                             builder
                                 .clause(
@@ -53892,6 +53896,7 @@ fn parse_effect_chain_ir_body(
                                         intrinsic: None,
                                     },
                                 )
+                                .starting_with(anchor.take())
                                 .push();
                         }
                     }
