@@ -1601,6 +1601,27 @@ fn apply_action_boundary_core(
             follow_up_failure: None,
         });
     }
+    // CR 117.5 + CR 603.3b: constructing and ordering triggers comes before
+    // priority. Only an actual priority decision or explicit consent to pass
+    // acknowledges the opposing object (CR 117.3d); required choices do not
+    // answer it, and an actor-scoped preference write leaves the window
+    // interrupted.
+    if (matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !action.is_submitter_scoped()
+        && !matches!(action, GameAction::RevokeResolveAllConsent { .. }))
+        || matches!(
+            action,
+            GameAction::SetAutoPass { .. }
+                | GameAction::RespondResolveAllConsent {
+                    decision: ResolveAllConsentDecision::Grant,
+                    ..
+                }
+        )
+    {
+        state
+            .priority_passing_interrupted
+            .remove(&authenticated_actor);
+    }
     // A player-resource change this action resolves must be representable: open
     // the ingress window after transient cleanup (which clears any prior window)
     // and close it before returning a `RawActionApplication`. Every ordinary
@@ -10454,8 +10475,13 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
             AutoPassDecision::Break
         };
     }
+    // Explicit consent clears the interruption at action ingress. An older
+    // bounded session cannot acknowledge an object added since that consent.
+    if state.auto_pass.contains_key(&player) && priority::auto_pass_interrupted(state, player) {
+        return AutoPassDecision::Break;
+    }
     let Some(mode) = state.auto_pass.get(&player) else {
-        return AutoPassDecision::Exit;
+        return standing_auto_pass_decision(state, player);
     };
     match mode {
         AutoPassMode::UntilStackEmpty {
@@ -10494,6 +10520,23 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
                 AutoPassDecision::Pass
             }
         }
+    }
+}
+
+/// The standing `PriorityPassingMode::AutoPass` answer for a window with no
+/// auto-pass session of the player's own. Reached only after Full Control and
+/// any live stack-resolution session have been consulted, so it neither
+/// outranks them nor reads another seat's consent.
+///
+/// CR 117.3d: the pass is an ordinary priority pass, decided by
+/// `priority::auto_pass_standing`, the authority the engine's recommendation
+/// shares. Any mode other than `AutoPass` falls through to `Exit`, the
+/// no-session answer.
+fn standing_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassDecision {
+    match priority::auto_pass_standing(state, player) {
+        None => AutoPassDecision::Exit,
+        Some(priority::StandingAutoPass::Passes) => AutoPassDecision::Pass,
+        Some(priority::StandingAutoPass::Holds) => AutoPassDecision::Break,
     }
 }
 
@@ -10774,7 +10817,7 @@ fn active_until_stack_empty_requester(state: &GameState) -> Option<PlayerId> {
 
 fn priority_player_has_meaningful_action(state: &GameState) -> bool {
     let mut probe_state = state.clone();
-    probe_state.auto_pass.clear();
+    priority::clear_pass_automation_for_probe(&mut probe_state);
     super::layers::flush_layers(&mut probe_state);
     let player = match probe_state.waiting_for {
         WaitingFor::Priority { player } => player,
@@ -10804,7 +10847,7 @@ pub(crate) fn no_living_player_has_meaningful_priority_action(state: &GameState)
     });
     state.players.iter().filter(|p| !p.is_eliminated).all(|p| {
         let mut probe_state = state.clone();
-        probe_state.auto_pass.clear();
+        priority::clear_pass_automation_for_probe(&mut probe_state);
         probe_state.priority_player = p.id;
         probe_state.waiting_for = WaitingFor::Priority { player: p.id };
         super::layers::flush_layers(&mut probe_state);
@@ -10974,10 +11017,24 @@ fn stack_resolution_session_priority_decision(
     holder: PlayerId,
     pass_kind: StackResolutionSessionPassKind,
 ) -> StackResolutionSessionPriorityDecision {
+    inspect_stack_resolution_session(state, holder, pass_kind).unwrap_or_else(|| {
+        take_and_restore_stack_resolution_session(state);
+        StackResolutionSessionPriorityDecision::Pause
+    })
+}
+
+/// The decision of [`stack_resolution_session_priority_decision`] without its
+/// teardown. `None` is an expired fence; only the executing caller may tear it
+/// down, so a recommendation or a candidate scan can ask without side effects.
+fn inspect_stack_resolution_session(
+    state: &GameState,
+    holder: PlayerId,
+    pass_kind: StackResolutionSessionPassKind,
+) -> Option<StackResolutionSessionPriorityDecision> {
     let canonical_holder = super::topology::priority_pass_representative(state, holder);
     let decision = {
         let Some(session) = state.stack_resolution_session.as_ref() else {
-            return StackResolutionSessionPriorityDecision::NotActive;
+            return Some(StackResolutionSessionPriorityDecision::NotActive);
         };
         // CR 117.1: a Full Control holder is never auto-passed by a session —
         // theirs or anyone else's. Scoped to `Automatic`: an EXPLICIT
@@ -10986,10 +11043,14 @@ fn stack_resolution_session_priority_decision(
         // `stack_resolution_session_participant_authorizes_pass` gives the same
         // answer for every window a multi-entry boundary skips. (The no-session
         // case is handled one layer out, by `priority_auto_pass_decision`.)
+        // Fresh explicit consent clears the latch at ingress. Neither a
+        // representative's older consent nor another seat's session covers a
+        // new opposing object (CR 117.3d).
         if matches!(pass_kind, StackResolutionSessionPassKind::Automatic)
-            && priority::holds_full_control(state, holder)
+            && (priority::holds_full_control(state, holder)
+                || priority::auto_pass_interrupted(state, holder))
         {
-            return StackResolutionSessionPriorityDecision::Pause;
+            return Some(StackResolutionSessionPriorityDecision::Pause);
         }
 
         let limit = stack_resolution_session_authorized_limit(state);
@@ -11004,7 +11065,7 @@ fn stack_resolution_session_priority_decision(
                             window_top,
                         )
                     }) {
-                        return StackResolutionSessionPriorityDecision::PauseRetained;
+                        return Some(StackResolutionSessionPriorityDecision::PauseRetained);
                     }
                 }
                 StackResolutionPolicy::Committed => {
@@ -11012,7 +11073,7 @@ fn stack_resolution_session_priority_decision(
                         && (priority_player_has_meaningful_action(state)
                             || window_held_for_mana(state, canonical_holder))
                     {
-                        return StackResolutionSessionPriorityDecision::Pause;
+                        return Some(StackResolutionSessionPriorityDecision::Pause);
                     }
                 }
             }
@@ -11020,13 +11081,47 @@ fn stack_resolution_session_priority_decision(
         limit
     };
 
-    match decision {
-        Some(limit) => StackResolutionSessionPriorityDecision::Resolve { limit },
-        None => {
-            take_and_restore_stack_resolution_session(state);
+    decision.map(|limit| StackResolutionSessionPriorityDecision::Resolve { limit })
+}
+
+/// A fence, a bounded session or a standing mode can decide a window before the
+/// ordinary client recommendation ladder is consulted. A paused, waiting,
+/// expired or finished bounded request alone does not veto that ladder:
+/// Standard can still recommend an ordinary pass when there is nothing
+/// meaningful to do. `None` leaves the window to that ladder.
+pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -> Option<bool> {
+    if priority::pass_priority_legality(state, owner).is_err()
+        || state.priority_passes.contains(&owner)
+    {
+        return Some(false);
+    }
+    match inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
+    {
+        Some(StackResolutionSessionPriorityDecision::Resolve { .. }) => Some(true),
+        None
+        | Some(
             StackResolutionSessionPriorityDecision::Pause
+            | StackResolutionSessionPriorityDecision::PauseRetained,
+        ) => stopped_request_authorization(state, owner),
+        Some(StackResolutionSessionPriorityDecision::NotActive) => {
+            match priority_auto_pass_decision(state, owner) {
+                AutoPassDecision::Pass => Some(true),
+                AutoPassDecision::Finish | AutoPassDecision::Break => {
+                    stopped_request_authorization(state, owner)
+                }
+                AutoPassDecision::Exit => None,
+            }
         }
     }
+}
+
+/// CR 117.1 + CR 117.3d: what a bounded request that is not passing this window
+/// leaves to decide it. Full Control and an interrupted or paused AutoPass keep
+/// the window for the player's answer. Other modes still use their ordinary
+/// recommendation; stopping a bounded runner is not a refusal of that pass.
+fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<bool> {
+    (priority::holds_full_control(state, owner) || priority::holds_auto_pass(state, owner))
+        .then_some(false)
 }
 
 /// CR 117.1d + CR 605.3a + CR 117.3d: whether `player`'s own window over the
@@ -11065,7 +11160,10 @@ fn stack_resolution_session_participant_authorizes_pass(
         // entry, is never skipped, so the standing-pass ladder isn't read.)
         StackResolutionPolicy::Committed => super::topology::team_members(state, participant)
             .into_iter()
-            .all(|member| !priority::holds_full_control(state, member)),
+            .all(|member| {
+                !priority::holds_full_control(state, member)
+                    && !priority::auto_pass_interrupted(state, member)
+            }),
         // A verified AI pass authorizes later windows in this exact fenced
         // cohort; CR 117.3d + CR 732.2b: a representative's standing pass over
         // this window's top authorizes this window. CR 805.5b: passing for a
@@ -11079,6 +11177,11 @@ fn stack_resolution_session_participant_authorizes_pass(
                 && super::topology::team_members(state, participant)
                     .into_iter()
                     .all(|member| {
+                        // CR 117.3d: an interrupted member's older consent does not
+                        // cover the new opposing object.
+                        if priority::auto_pass_interrupted(state, member) {
+                            return false;
+                        }
                         match priority::standing_priority_pass(state, member, Some(window_top)) {
                             // CR 117.1: Full Control is a standing refusal to give up any
                             // window — the session's own verified pass included.
@@ -13065,6 +13168,11 @@ fn apply_action(
     // be changed in any state and does not itself pass priority, advance the
     // game, emit events, clear yields, or disturb takeback/loop state.
     if let GameAction::SetPriorityPassingMode { mode } = &action {
+        // Selecting a different mode ends any interrupted AutoPass window; only
+        // an unchanged re-send (preference sync, reconnect) preserves it.
+        if state.priority_passing_mode(actor) != *mode {
+            state.priority_passing_interrupted.remove(&actor);
+        }
         if *mode == crate::types::game_state::PriorityPassingMode::Standard {
             state.priority_passing_modes.remove(&actor);
         } else {

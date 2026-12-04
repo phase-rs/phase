@@ -24,6 +24,7 @@ let storeState: {
 let waitingForSubscriber: (() => void) | null = null;
 
 vi.mock("../../../stores/gameStore", () => ({
+  isAuthorityRemote: () => false,
   useGameStore: {
     getState: () => storeState,
     setState: vi.fn(),

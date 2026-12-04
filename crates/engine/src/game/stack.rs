@@ -425,6 +425,9 @@ fn journal_stack_push(
         trigger_firing,
         origin,
         resulting_position,
+        // CR 117.3d: the latch is computed once, here, and journaled so replay
+        // never recomputes it from later preferences or turn control.
+        interrupted_actors: super::priority::latch_auto_pass_interruptions(state, entry.controller),
         spell_announcement,
         cause,
     };
@@ -485,6 +488,9 @@ pub fn apply_resolved_stack_push(
         ));
     }
 
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     state.stack.push_back(command.entry.as_ref().clone());
     if let Some(firing) = command.trigger_firing {
         state.stack_trigger_firings.insert(command.entry.id, firing);

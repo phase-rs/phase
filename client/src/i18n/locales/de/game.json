@@ -2773,7 +2773,8 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toPhase": "Zu {{phase}}"
+    "toPhase": "Zu {{phase}}",
+    "toNextTurn": "Zum nächsten Zug"
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",

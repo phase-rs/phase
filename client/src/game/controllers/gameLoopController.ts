@@ -4,6 +4,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
+import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
 import { shouldAutoPass } from "../autoPass";
 import { dispatchAction } from "../dispatch";
 import { createAIController, type AISeatBinding } from "./aiController";
@@ -51,6 +52,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   // always the newest state this client holds, so the check is uniform).
   const staleStateWatchdog = createStaleStateWatchdog();
   let unsubscribe: (() => void) | null = null;
+  // The engine's current pass offer this controller has scheduled or tried.
+  // A new offer (new prompt, new top of stack) starts a fresh attempt; the same
+  // offer is never submitted twice.
+  let offered: string | null = null;
+  let attempted: string | null = null;
+  let submitting = false;
   let autoPassTimeout: ReturnType<typeof setTimeout> | null = null;
 
   function clearAutoPassTimeout(): void {
@@ -60,21 +67,48 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     }
   }
 
+  /**
+   * Identity of the engine's current pass offer, or null while none is
+   * automatable. CR 117.4: the offer is the engine's own pass submission when
+   * the connection binds passes; the client never derives where a pass leads.
+   */
+  function currentOfferKey(): string | null {
+    const store = useGameStore.getState();
+    const { waitingFor, gameState } = store;
+    if (
+      !active ||
+      store.gameMode === "spectate" ||
+      store.pendingUndoId != null ||
+      !waitingFor ||
+      waitingFor.type !== "Priority" ||
+      !gameState ||
+      gameState.derived?.pass_destination === null
+    ) {
+      return null;
+    }
+    const { fullControl } = useUiStore.getState();
+    if (!shouldAutoPass(gameState, waitingFor, fullControl, store.autoPassRecommended)) {
+      return null;
+    }
+    const actor = getPlayerId();
+    if (!needsBoundPass(store)) {
+      return JSON.stringify([store.gameSessionGeneration, actor, store.lastCommittedSeq]);
+    }
+    const pass = currentPass(store, actor);
+    return pass?.response.type === "choose"
+      ? JSON.stringify([store.gameSessionGeneration, actor, pass.interactionId, pass.response.data.choiceId])
+      : null;
+  }
+
   function onWaitingForChanged(): void {
     if (!active) return;
-    clearAutoPassTimeout();
-
-    const { waitingFor, gameState } = useGameStore.getState();
-    if (!waitingFor || waitingFor.type === "GameOver") return;
-    if (waitingFor.type !== "Priority") return;
-    if (!("data" in waitingFor)) return;
-    if (!gameState) return;
-
-    if (gameState.priority_player !== getPlayerId()) return;
-
-    const { fullControl } = useUiStore.getState();
-    const { autoPassRecommended } = useGameStore.getState();
-    if (shouldAutoPass(gameState, waitingFor, fullControl, autoPassRecommended)) {
+    const next = currentOfferKey();
+    if (next !== offered) {
+      clearAutoPassTimeout();
+      offered = next;
+      attempted = null;
+    }
+    if (next !== null && next !== attempted && !submitting && autoPassTimeout === null) {
       scheduleAutoPass();
     }
   }
@@ -98,22 +132,26 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     autoPassTimeout = setTimeout(() => {
       autoPassTimeout = null;
       if (!active) return;
-      const { waitingFor, gameState, autoPassRecommended } = useGameStore.getState();
-      const { fullControl } = useUiStore.getState();
-      if (
-        !waitingFor ||
-        !gameState ||
-        !shouldAutoPass(gameState, waitingFor, fullControl, autoPassRecommended)
-      ) {
+      const key = currentOfferKey();
+      if (key === null || key !== offered) {
+        onWaitingForChanged();
         return;
       }
+      attempted = key;
+      submitting = true;
       // The auto-pass beat has no caller to propagate to, and `dispatchAction`
       // already surfaces the failure itself through `reportActionError`. Every
       // rejecting submission path therefore has to be absorbed here or it
       // escapes as an unhandled rejection: a P2P guest sitting in auto-pass now
       // rejects on `action_rejected` / `action_failed` / host disconnect AND on
       // the guest adapter's submission timeout (`SUBMISSION_TIMEOUT_MS`).
-      void dispatchAction({ type: "PassPriority" }, getPlayerId(), { automated: true }).catch(() => undefined);
+      void dispatchAction({ type: "PassPriority" }, getPlayerId(), { automated: true })
+        .catch(() => undefined)
+        .finally(() => {
+          submitting = false;
+          // Re-read the live engine offer, never resubmit the captured action.
+          onWaitingForChanged();
+        });
     }, beat);
   }
 
@@ -142,7 +180,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     }
 
     unsubscribe = useGameStore.subscribe(
-      (s) => s.waitingFor,
+      (s) => s,
       () => onWaitingForChanged(),
     );
 
@@ -157,6 +195,8 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
     staleStateWatchdog.stop();
     clearAutoPassTimeout();
+    offered = null;
+    attempted = null;
 
     if (opponentController) {
       opponentController.stop();

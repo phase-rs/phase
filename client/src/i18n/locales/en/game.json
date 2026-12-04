@@ -2814,7 +2814,8 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toPhase": "To {{phase}}"
+    "toPhase": "To {{phase}}",
+    "toNextTurn": "To next turn"
   },
   "outsideGame": {
     "fromExile": "From exile",

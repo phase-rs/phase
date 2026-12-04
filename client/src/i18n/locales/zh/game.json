@@ -37,7 +37,8 @@
   "advance": {
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toPhase": "前往{{phase}}"
+    "toPhase": "前往{{phase}}",
+    "toNextTurn": "前往下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",

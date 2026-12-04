@@ -611,6 +611,11 @@ fn restart_between_games_with_starting_player(
     if let Some(db) = next_state.card_db.clone() {
         hydrate_loaded_game_from_card_db(&mut next_state, &db);
     }
+    // Standing preferences belong to the match's actors; interruption latches
+    // and pending pass cycles belong only to the replaced game. Phase stops are
+    // actor-keyed and carry over with the mode.
+    next_state.priority_passing_modes = std::mem::take(&mut state.priority_passing_modes);
+    next_state.phase_stops = std::mem::take(&mut state.phase_stops);
     let start = super::engine::start_game_with_starting_player(&mut next_state, starting_player);
     events.extend(start.events);
 
@@ -1687,6 +1692,43 @@ mod tests {
             redrew |= second.0.iter().any(|name| !first.0.contains(name));
         }
         assert!(redrew && memberships.len() > 1);
+    }
+
+    /// The match's actors keep their standing preferences into the next game
+    /// (CR 723.5: a preference belongs to the actor). The interruption latch
+    /// belongs to the replaced game and is not carried.
+    #[test]
+    fn between_games_rebuild_keeps_modes_and_stops_but_not_the_latch() {
+        use crate::types::game_state::PriorityPassingMode;
+        use crate::types::phase::{Phase, PhaseStop, PhaseStopScope};
+
+        let mut state = supplementary_match();
+        let stops = vec![PhaseStop {
+            phase: Phase::End,
+            scope: PhaseStopScope::OpponentsTurns,
+        }];
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+        state
+            .priority_passing_modes
+            .insert(PlayerId(1), PriorityPassingMode::FullControl);
+        state.phase_stops.insert(PlayerId(1), stops.clone());
+        state.priority_passing_interrupted.insert(PlayerId(0));
+
+        submit_supplementary_match_sideboards(&mut state, 2, 40);
+
+        assert_eq!(state.game_number, 2);
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::AutoPass
+        );
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(1)),
+            PriorityPassingMode::FullControl
+        );
+        assert_eq!(state.phase_stops.get(&PlayerId(1)), Some(&stops));
+        assert!(state.priority_passing_interrupted.is_empty());
     }
 
     #[test]

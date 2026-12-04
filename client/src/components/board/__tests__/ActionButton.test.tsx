@@ -557,6 +557,17 @@ describe("ActionButton", () => {
         useGameStore.setState((state) => ({
           gameState: { ...state.gameState!, stack: [spellStackEntry()] },
         }));
+      } else {
+        // The engine names where an empty-stack pass leads; the button only renders it.
+        useGameStore.setState((state) => ({
+          gameState: {
+            ...state.gameState!,
+            derived: {
+              ...state.gameState!.derived,
+              pass_destination: { type: "Step", data: "BeginCombat" },
+            },
+          },
+        }));
       }
       render(<ActionButton />);
       const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "To Begin Combat" });

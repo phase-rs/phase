@@ -4156,3 +4156,52 @@ fn revealed_self_replacement_source_does_not_disclose_a_cleanup_pick() {
         WaitingFor::Priority { player: P0 }
     );
 }
+
+#[test]
+fn end_step_destination_predicts_mandatory_discard_not_uneventful_cleanup() {
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    for tower in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        let hand: Vec<_> = (0..9)
+            .map(|_| sc.add_real_card(P0, "Island", Zone::Hand, db))
+            .collect();
+        if tower {
+            sc.add_land_from_oracle(P0, "Reliquary Tower", TOWER);
+        }
+        let mut runner = full_control(sc.build());
+        let destination = derive_views(runner.state(), Some(P0)).pass_destination;
+        // CR 514.1 + CR 514.3a: a mandatory discard makes cleanup a visible step; with no
+        // maximum hand size nothing happens there and the pass leads to the next turn.
+        assert_eq!(
+            destination,
+            Some(if tower {
+                PassDestination::NextTurn
+            } else {
+                PassDestination::Step(Phase::Cleanup)
+            })
+        );
+        for seat in [P0, P1] {
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        if !tower {
+            check_discard(runner.state(), P0, &hand, 2);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: hand[7..].to_vec(),
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            if tower { 9 } else { 7 }
+        );
+        assert_eq!(runner.state().active_player, P1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+    }
+}
