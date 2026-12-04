@@ -295,14 +295,17 @@ describe("mass pump cost (F1)", () => {
   });
 
   // Giant Growth on Wall of Roots, then its "Put a -0/-1 counter on this creature: Add {G}" while the first number shows.
-  it("puts a later step's number on its own row while an earlier one is still showing", () => {
+  it.each([
+    [true, "232px"],
+    [false, "200px"],
+  ])("gives a later step its own row only when numbers stand still (reduced motion %s)", (reduceMotion, secondTop) => {
     seed(bear(6001));
     mount(6001, 0);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 200, 80, 110));
-    show(event(6001, 0, [3, 3]), { stepEffects: [], reduceMotion: true });
-    show(event(6001, 0, [0, -1]), { stepEffects: [], reduceMotion: true });
+    show(event(6001, 0, [3, 3]), { stepEffects: [], reduceMotion });
+    show(event(6001, 0, [0, -1]), { stepEffects: [], reduceMotion });
     const labels = [...document.querySelectorAll<HTMLElement>("[data-pt-float]")];
-    expect(labels.map(l => [l.textContent, l.style.top])).toEqual([["+3/+3", "200px"], ["+0/−1", "232px"]]);
+    expect(labels.map(l => [l.textContent, l.style.top])).toEqual([["+3/+3", "200px"], ["+0/−1", secondTop]]);
   });
 
   it("keeps two identical pumps on one token separate and layers the numbers above the board", () => {

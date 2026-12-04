@@ -142,10 +142,12 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   const rect = stepIndex?.step === context.stepEffects
     ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
     : card.getBoundingClientRect();
-  // A card already showing a number, from this step or an earlier one: take the first free row below it.
+  const still = context.reduceMotion === true || context.vfxQuality === "minimal";
+  // A card already showing a number in this step: take the first free row below it. A moving number has risen clear
+  // by the next step; a still one has not, so it also keeps its row from later steps.
   const taken = new Set<number>();
   for (const sibling of glows) {
-    if (sibling.card === card) taken.add(sibling.slot);
+    if (sibling.card === card && (still || sibling.step === context.stepEffects)) taken.add(sibling.slot);
   }
   let slot = 0;
   while (taken.has(slot)) slot++;
@@ -159,7 +161,6 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
     color: decreases ? "#fb7185" : "#4ade80", textShadow: "0 0 4px #000, 0 2px 6px rgba(0,0,0,.9)",
     pointerEvents: "none", whiteSpace: "nowrap", zIndex: "60",
   });
-  const still = context.reduceMotion === true || context.vfxQuality === "minimal";
   const duration = context.owningStepMs > 0
     ? Math.max(120, PT_GLOW_MS * context.pace * effect.duration / PT_GLOW_STEP_MS)
     : 120;
