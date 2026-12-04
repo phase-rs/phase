@@ -2190,6 +2190,7 @@ fn handle_replacement_choice_inner(
     });
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
+    let mut adopted_damage_prompt = None;
     let (result, viewed_choice) = if impossible_parked_draw {
         let proposed = state
             .pending_replacement
@@ -2212,6 +2213,17 @@ fn handle_replacement_choice_inner(
             // board's re-scan can hold riders.
             None => (
                 effects::resume_damage_delivery(state, parked_damage_owner, |state| {
+                    if effects::deal_damage::adopt_legacy_damage_batch(state) {
+                        let pending = state
+                            .pending_replacement
+                            .as_ref()
+                            .expect("adopting a damage batch retains its pending question");
+                        adopted_damage_prompt = Some((
+                            pending.proposed.clone(),
+                            pending.candidates.clone(),
+                            super::replacement::pending_replacement_chooser(state, pending),
+                        ));
+                    }
                     effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
                         operation(state, events)
                     })
@@ -3362,7 +3374,23 @@ fn handle_replacement_choice_inner(
                     }
                 }
             }
-            if super::effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
+            // CR 616.1f: refreshing the original question after adopting a saved
+            // instruction applied no replacement. Offer that question again
+            // before consulting any untouched siblings of the adopted batch.
+            let refreshed_adopted_choice =
+                adopted_damage_prompt
+                    .as_ref()
+                    .is_some_and(|(proposal, candidates, chooser)| {
+                        *chooser == player
+                            && state.pending_replacement.as_ref().is_some_and(|pending| {
+                                pending.damage_delivery_owner == parked_damage_owner
+                                    && &pending.proposed == proposal
+                                    && &pending.candidates != candidates
+                            })
+                    });
+            if !refreshed_adopted_choice
+                && super::effects::deal_damage::defer_choice_behind_earlier_players(state, player)
+            {
                 state.waiting_for = WaitingFor::Priority {
                     player: state.active_player,
                 };
@@ -3967,19 +3995,33 @@ fn handle_replacement_choice_inner(
     }
 }
 
-/// CR 120.4b + CR 603.2: is the active continuation the rest of a damage
-/// effect (the kinds `effects/deal_damage.rs` marks with
-/// `mark_pending_continuation_parent`)? Read BEFORE a drain, which takes the
-/// frame. Fight is deliberately not included (its re-pausing continuations
-/// keep their pre-existing collection).
-fn damage_parent_continuation_pending(state: &GameState) -> bool {
+enum DamagePauseObservers {
+    None,
+    Ordinary,
+    All,
+}
+
+/// CR 120.4b + CR 603.2: read the active damage continuation before the drain
+/// takes it. A flagged batch can finish dealing before a printed follow-up
+/// opens another choice, so the batch's own pause collector cannot see it.
+fn damage_parent_continuation_pending(state: &GameState) -> DamagePauseObservers {
     let Some(frame) = state.active_ability_continuation_frame() else {
-        return false;
+        return DamagePauseObservers::None;
     };
-    // The re-parked remainder of a damage chain (a later recipient's `DealDamage` node that
-    // paused again) no longer carries its parent kind: the drain that resumed it already
-    // re-emitted the parent event. It is still the rest of the same damage effect.
-    matches!(
+    let chain = &frame.pending.chain;
+    if matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+        && chain.context.damage_delivery_owner.is_some()
+        && chain
+            .context
+            .parked_damage_batch
+            .as_deref()
+            .is_some_and(|batch| batch.schedule.collect_delivery_observers_on_pause)
+    {
+        return DamagePauseObservers::All;
+    }
+    // A later old `DealDamage` leg can re-park after the drain that emitted
+    // its original parent kind. Retain the old ordinary collection for it.
+    if matches!(
         frame.pending.parent_kind,
         Some(
             EffectKind::DamageAll
@@ -3987,7 +4029,12 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
                 | EffectKind::EachDealsDamageEqualToPower
                 | EffectKind::EachSourceDealsDamage
         )
-    ) || matches!(frame.pending.chain.effect, Effect::DealDamage { .. })
+    ) || matches!(chain.effect, Effect::DealDamage { .. })
+    {
+        DamagePauseObservers::Ordinary
+    } else {
+        DamagePauseObservers::None
+    }
 }
 
 /// CR 120.4b + CR 603.2 + CR 603.3b: a damage effect's continuation drained in
@@ -4000,16 +4047,22 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
 /// [`damage_parent_continuation_pending`]).
 fn defer_damage_chain_observers_at_pause(
     state: &mut GameState,
-    damage_chain: bool,
+    damage_chain: DamagePauseObservers,
     events: &mut Vec<GameEvent>,
     action_event_start: usize,
 ) {
-    if damage_chain {
-        super::triggers::defer_observer_triggers_for_paused_choice(
-            state,
-            events,
-            action_event_start,
-        );
+    match damage_chain {
+        DamagePauseObservers::None => {}
+        DamagePauseObservers::Ordinary => {
+            super::triggers::defer_observer_triggers_for_paused_choice(
+                state,
+                events,
+                action_event_start,
+            )
+        }
+        DamagePauseObservers::All => {
+            super::triggers::park_observer_triggers_if_paused(state, events, action_event_start)
+        }
     }
 }
 

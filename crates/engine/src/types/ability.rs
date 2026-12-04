@@ -2072,6 +2072,10 @@ pub enum DamageBatchSplit {
 pub struct DamageBatchSchedule {
     pub origin: DamageBatchOrigin,
     pub split: DamageBatchSplit,
+    /// CR 120.4b + CR 603.2: collect this instruction's delivered damage observers if
+    /// the delivery or a later printed instruction opens another choice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collect_delivery_observers_on_pause: bool,
 }
 
 impl DamageBatchSchedule {

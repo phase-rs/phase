@@ -18,12 +18,12 @@ use crate::game::quantity::{
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    names_resolution_chosen_recipient, quantity_expr_uses_recipient, CommittedDamageRecipient,
-    DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit, DamageContextSnapshot,
-    DamageInstructionResult, DamageKindFilter, DamagePortionGate, DamageSource,
-    DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind, EventOutcomes,
-    ExcessRecipient, NamedDamageSource, ParkedDamageBatch, PlayerFilter, QuantityExpr,
-    RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
+    names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
+    CommittedDamageRecipient, DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit,
+    DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePortionGate,
+    DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind,
+    EventOutcomes, ExcessRecipient, NamedDamageSource, ParkedDamageBatch, PlayerFilter,
+    QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
     SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
     TargetFilter, TargetRef,
 };
@@ -33,13 +33,15 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, EventLosses,
     GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter, PendingLifelinkGain,
-    PreventedDamageEntry, ResidentDrainPolicy, RiderTiming, TriggerSourceRead, WaitingFor,
+    PreventedDamageEntry, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
+    WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
 use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
+use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
 /// Read from the source object before the mutable damage phase to avoid borrow conflicts.
@@ -2575,6 +2577,7 @@ fn run_damage_batch_phases(
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
         ledger.held_riders = Some(held);
         ledger.split_portions = Some(Vec::new());
+        ledger.suppress_unpreventable_riders = legacy_damage_portion(ability);
     }
     let order = crate::game::players::apnap_order(state);
     let mut portions: std::collections::VecDeque<BatchPortion> =
@@ -2753,6 +2756,8 @@ fn run_damage_batch_phases(
     }
     // CR 616.1: every original choice is made; what the batch held runs after its damage.
     let held = take_held_riders(state);
+    schedule.collect_delivery_observers_on_pause |=
+        held.iter().any(|rider| rider.host_incarnation.is_some());
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
         ledger.split_portions = None;
     }
@@ -2767,6 +2772,33 @@ fn run_damage_batch_phases(
     // Phase C: delivery (CR 120.4c). A delivery that waits on a choice (a lifelink gain's
     // replacements) parks the survivors after it; the parked batch still owns the completion.
     let dealing_from = damage_delivery_mark();
+    let delivery_events_start = events.len();
+    let park_delivery = |state: &mut GameState,
+                         remainder: &[(DamageContext, ProposedEvent)],
+                         parked: ParkedDamageBatch,
+                         events: &mut Vec<GameEvent>| {
+        let collect = parked.schedule.collect_delivery_observers_on_pause;
+        let result = park_damage_batch(
+            state,
+            ability,
+            kind,
+            remainder,
+            Vec::new(),
+            None,
+            parked,
+            boundary,
+            &damage_deliveries_since(dealing_from),
+        )?;
+        // CR 120.4b + CR 603.2: the next choice runs with a new action event buffer.
+        if collect {
+            crate::game::triggers::park_observer_triggers_if_paused(
+                state,
+                events,
+                delivery_events_start,
+            );
+        }
+        Ok(result)
+    };
     let legacy_credit = match &mut schedule.origin {
         DamageBatchOrigin::InternalDamage { lifelink_credit } => lifelink_credit.take(),
         DamageBatchOrigin::BatchInstruction | DamageBatchOrigin::IndividualDamageInstruction => {
@@ -2786,13 +2818,9 @@ fn run_damage_batch_phases(
                 }
                 let outcomes = take_event_outcomes(state);
                 let prevention_tally = take_batch_prevention_tally(state);
-                return park_damage_batch(
+                return park_delivery(
                     state,
-                    ability,
-                    kind,
                     remaining,
-                    Vec::new(),
-                    None,
                     ParkedDamageBatch {
                         held,
                         outcomes,
@@ -2801,8 +2829,7 @@ fn run_damage_batch_phases(
                         lifelink,
                         ..ParkedDamageBatch::default()
                     },
-                    boundary,
-                    &damage_deliveries_since(dealing_from),
+                    events,
                 );
             }
             apply_committed_split_damage(state, ctx, event, events)
@@ -2821,13 +2848,9 @@ fn run_damage_batch_phases(
         if matches!(delivered, DamageResult::NeedsChoice) {
             let outcomes = take_event_outcomes(state);
             let prevention_tally = take_batch_prevention_tally(state);
-            return park_damage_batch(
+            return park_delivery(
                 state,
-                ability,
-                kind,
                 &replaced[index + 1..],
-                Vec::new(),
-                None,
                 ParkedDamageBatch {
                     held,
                     outcomes,
@@ -2836,8 +2859,7 @@ fn run_damage_batch_phases(
                     lifelink,
                     ..ParkedDamageBatch::default()
                 },
-                boundary,
-                &damage_deliveries_since(dealing_from),
+                events,
             );
         }
     }
@@ -2848,13 +2870,9 @@ fn run_damage_batch_phases(
             }
             let outcomes = take_event_outcomes(state);
             let prevention_tally = take_batch_prevention_tally(state);
-            return park_damage_batch(
+            return park_delivery(
                 state,
-                ability,
-                kind,
                 &[],
-                Vec::new(),
-                None,
                 ParkedDamageBatch {
                     held,
                     outcomes,
@@ -2863,8 +2881,7 @@ fn run_damage_batch_phases(
                     lifelink,
                     ..ParkedDamageBatch::default()
                 },
-                boundary,
-                &damage_deliveries_since(dealing_from),
+                events,
             );
         }
         // A later result choice may have outlived the player who was to gain.
@@ -2904,25 +2921,29 @@ fn run_damage_batch_phases(
                 return Ok(DamageTail::Caller);
             }
         }
-        state.install_post_replacement_drain(rider.drain, ResidentDrainPolicy::KeepResident);
-        replacement::drain_damage_rider(state, events);
+        let rider_paused = if rider.host_incarnation.is_some() {
+            matches!(
+                replacement::drain_held_unpreventable_damage_rider(state, rider, events),
+                replacement::DamageRiderDrain::Paused { .. }
+            )
+        } else {
+            state.install_post_replacement_drain(rider.drain, ResidentDrainPolicy::KeepResident);
+            replacement::drain_damage_rider(state, events);
+            !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        };
         // CR 104.1: a rider that ended the game ends the batch.
         if state.game_end.is_some() {
             return Ok(DamageTail::Caller);
         }
         // CR 608.2c: the rider left its prompt standing; the rest of the batch waits beneath it.
-        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        if rider_paused {
             let outcomes = take_event_outcomes(state);
             let prevention_tally = prevention
                 .take()
                 .unwrap_or_else(|| take_batch_prevention_tally(state));
-            return park_damage_batch(
+            return park_delivery(
                 state,
-                ability,
-                kind,
                 &[],
-                Vec::new(),
-                None,
                 ParkedDamageBatch {
                     held: held.into(),
                     outcomes,
@@ -2930,8 +2951,7 @@ fn run_damage_batch_phases(
                     schedule,
                     ..ParkedDamageBatch::default()
                 },
-                boundary,
-                &damage_deliveries_since(dealing_from),
+                events,
             );
         }
     }
@@ -2959,20 +2979,15 @@ fn run_damage_batch_phases(
         {
             let mut remainder = prevention;
             remainder.drain(..published_entries.min(remainder.len()));
-            return park_damage_batch(
+            return park_delivery(
                 state,
-                ability,
-                kind,
                 &[],
-                Vec::new(),
-                None,
                 ParkedDamageBatch {
                     prevention_tally: remainder,
                     schedule,
                     ..ParkedDamageBatch::default()
                 },
-                boundary,
-                &damage_deliveries_since(dealing_from),
+                events,
             );
         }
     }
@@ -3591,17 +3606,43 @@ fn partition_original_damage(
     DamageBatchSplit::Split
 }
 
+/// CR 615.12: a freshly started damage instruction needs one owner for any additional
+/// actions selected during replacement. A remaining leg of an old standalone instruction
+/// must finish under that instruction's prior behavior.
+fn damage_instruction_schedule(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    ctx: &DamageContext,
+) -> Option<DamageBatchSchedule> {
+    let collect_delivery_observers_on_pause = !legacy_damage_portion(ability)
+        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id);
+    (collect_delivery_observers_on_pause || replacement::damage_may_split(state)).then_some(
+        DamageBatchSchedule {
+            origin: DamageBatchOrigin::IndividualDamageInstruction,
+            collect_delivery_observers_on_pause,
+            ..DamageBatchSchedule::default()
+        },
+    )
+}
+
+fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
+    matches!(
+        ability.context.direct_damage_result,
+        Some(DamageInstructionResult::ContinuationPortion)
+    )
+}
+
 /// CR 120.4b + CR 120.4c: run `portions` (each source's context, recipient and amount) as one
 /// two-phase damage batch that completes as `kind` (a fight's two directions, CR 701.14a).
 pub(crate) fn run_object_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
     kind: EffectKind,
-    origin: DamageBatchOrigin,
+    mut schedule: DamageBatchSchedule,
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let split = partition_original_damage(state, &mut portions);
+    schedule.split = partition_original_damage(state, &mut portions);
     let portions = portions
         .into_iter()
         .map(|(ctx, target, amount)| BatchPortion::Ungated {
@@ -3617,7 +3658,7 @@ pub(crate) fn run_object_damage_batch(
         Vec::new(),
         portions,
         ParkedDamageBatch {
-            schedule: DamageBatchSchedule { origin, split },
+            schedule,
             ..ParkedDamageBatch::default()
         },
         events,
@@ -3637,9 +3678,37 @@ pub(crate) fn resolve_internal_damage_step(
         apply_damage_to_target(state, &ctx, target, amount, false, events)?;
         return Ok(None);
     }
+    run_owned_hero_damage(state, ctx, vec![(target, amount)], false, events)
+}
+
+/// CR 120.4b + CR 615.12: the contiguous hits of a Hero Event's damage
+/// instruction settle together before its selected additional actions.
+pub(crate) fn resolve_internal_damage_group(
+    state: &mut GameState,
+    ctx: DamageContext,
+    targets: Vec<(TargetRef, u32)>,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
+    run_owned_hero_damage(state, ctx, targets, true, events)
+}
+
+fn run_owned_hero_damage(
+    state: &mut GameState,
+    ctx: DamageContext,
+    targets: Vec<(TargetRef, u32)>,
+    collect_delivery_observers_on_pause: bool,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
     let owner = state.allocate_damage_delivery_owner();
     super::resume_damage_delivery(state, Some(owner), |state| {
-        run_internal_damage_batch(state, ctx, target, amount, events)
+        run_internal_damage_batch(
+            state,
+            ctx,
+            targets,
+            collect_delivery_observers_on_pause,
+            false,
+            events,
+        )
     })?;
     let parked = state
         .resolution_stack
@@ -3651,11 +3720,12 @@ pub(crate) fn resolve_internal_damage_step(
 fn run_internal_damage_batch(
     state: &mut GameState,
     ctx: DamageContext,
-    target: TargetRef,
-    amount: u32,
+    targets: Vec<(TargetRef, u32)>,
+    collect_delivery_observers_on_pause: bool,
+    legacy_excess: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let ability = ResolvedAbility::new(
+    let mut ability = ResolvedAbility::new(
         Effect::ResumeDamageBatch {
             kind: EffectKind::DealDamage,
             replaced: Vec::new(),
@@ -3666,25 +3736,34 @@ fn run_internal_damage_batch(
         ctx.source_id,
         ctx.controller,
     );
+    // CR 120.4a: this old overflow resumed after its primary was dealt.
+    if legacy_excess {
+        ability.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
+    }
     let lifelink_credit =
         (ctx.has_lifelink && ctx.lifelink_bonus > 0).then_some(PendingLifelinkGain {
             controller: ctx.controller,
             amount: ctx.lifelink_bonus,
         });
+    let portions = targets
+        .into_iter()
+        .map(|(target, amount)| BatchPortion::Ungated {
+            ctx: ctx.clone(),
+            target,
+            amount,
+        })
+        .collect();
     replacement::with_damage_batch(state, &ability, |state| {
         run_damage_batch(
             state,
             &ability,
             EffectKind::DealDamage,
             Vec::new(),
-            vec![BatchPortion::Ungated {
-                ctx,
-                target,
-                amount,
-            }],
+            portions,
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
                     origin: DamageBatchOrigin::InternalDamage { lifelink_credit },
+                    collect_delivery_observers_on_pause,
                     ..DamageBatchSchedule::default()
                 },
                 ..ParkedDamageBatch::default()
@@ -3719,13 +3798,21 @@ fn deliver_legacy_excess(
         });
     }
     let before = state.resolution_stack.capture_child_boundary();
+    let run = |state: &mut GameState| {
+        run_internal_damage_batch(
+            state,
+            context,
+            vec![(TargetRef::Player(target), amount)],
+            false,
+            true,
+            events,
+        )
+    };
     if current_damage_delivery_owner().is_some() {
-        run_internal_damage_batch(state, context, TargetRef::Player(target), amount, events)?;
+        run(state)?;
     } else {
         let owner = state.allocate_damage_delivery_owner();
-        super::resume_damage_delivery(state, Some(owner), |state| {
-            run_internal_damage_batch(state, context, TargetRef::Player(target), amount, events)
-        })?;
+        super::resume_damage_delivery(state, Some(owner), run)?;
     }
     Ok(
         if state.resolution_stack.capture_child_boundary() > before
@@ -4032,6 +4119,305 @@ pub(crate) fn park_damage_batch(
     Ok(DamageTail::Stashed)
 }
 
+/// CR 616.1 + CR 615.12: a standalone replacement question saved before the
+/// additional action was supported can move to an owned batch before its
+/// answer. Preserve the presented options; the ordinary stale-candidate
+/// check re-proposes the unchanged event if they now differ.
+pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
+    let identity = state.pending_replacement.as_ref().and_then(|pending| {
+        let ProposedEvent::Damage {
+            source_id,
+            source_incarnation: Some(incarnation),
+            is_combat: false,
+            amount,
+            ..
+        } = &pending.proposed
+        else {
+            return None;
+        };
+        let owner = pending.damage_delivery_owner.filter(|owner| owner.0 != 0)?;
+        (*amount > 0
+            && current_damage_delivery_owner() == Some(owner)
+            && pending.source_incarnation == Some(*incarnation)
+            && pending.excess_recipient.is_none()
+            && pending.lifelink_bonus == 0
+            && !pending.may_cost_paid
+            && pending.may_cost_remaining.is_none())
+        .then_some((*source_id, *incarnation, owner))
+    });
+    let Some((source, incarnation, owner)) = identity else {
+        return false;
+    };
+    if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
+        || !replacement::damage_may_have_unpreventable_rider(state, source)
+    {
+        return false;
+    }
+    let Some((carrier, replace_frame)) =
+        legacy_damage_batch_carrier(state, source, incarnation, owner)
+    else {
+        return false;
+    };
+    if replace_frame {
+        let frame = state
+            .active_ability_continuation_frame_mut()
+            .expect("validated active damage continuation");
+        frame.pending.chain = Box::new(carrier);
+        frame.pending.parent_kind = None;
+    } else {
+        state.park_ability_continuation(PendingContinuation::new(Box::new(carrier), state));
+    }
+    true
+}
+
+fn legacy_damage_batch_carrier(
+    state: &GameState,
+    source: ObjectId,
+    incarnation: u64,
+    owner: DamageDeliveryOwnerId,
+) -> Option<(ResolvedAbility, bool)> {
+    let pending = state.pending_replacement.as_ref()?;
+    let awaiting = damage_portion_raw(&pending.proposed)?;
+    let (parent, kind, origin, mut first, late_amount, replace_frame) =
+        if let Some(frame) = state.active_ability_continuation_frame() {
+            let chain = frame.pending.chain.as_ref();
+            if chain.context.damage_delivery_owner != Some(owner) {
+                return None;
+            }
+            if let Some(kind @ (EffectKind::DamageAll | EffectKind::DamageEachPlayer)) =
+                frame.pending.parent_kind
+            {
+                if !legacy_damage_portion(chain) {
+                    return None;
+                }
+                (
+                    chain,
+                    kind,
+                    DamageBatchOrigin::IndividualDamageInstruction,
+                    Some(chain),
+                    None,
+                    true,
+                )
+            } else {
+                let amount = late_legacy_group_amount(state, &awaiting, incarnation)?;
+                (
+                    chain,
+                    EffectKind::DamageAll,
+                    DamageBatchOrigin::InternalDamage {
+                        lifelink_credit: None,
+                    },
+                    Some(chain),
+                    Some(amount),
+                    true,
+                )
+            }
+        } else {
+            if state.resolution_stack.iter().len() != 0 {
+                return None;
+            }
+            let root = plain_resolving_damage_spell(state, source, incarnation)?;
+            let Effect::DealDamage {
+                damage_source: None,
+                excess: None,
+                ..
+            } = &root.effect
+            else {
+                return None;
+            };
+            if root.targets.len() != 1
+                || root.multi_target.is_some()
+                || state.damage_dealt_this_turn.iter().any(|record| {
+                    record.source_id == source && record.source_incarnation == Some(incarnation)
+                })
+            {
+                return None;
+            }
+            (
+                root,
+                EffectKind::DealDamage,
+                DamageBatchOrigin::IndividualDamageInstruction,
+                None,
+                None,
+                false,
+            )
+        };
+
+    let mut queue = Vec::new();
+    while let Some(node) = first {
+        let late_head = queue.is_empty() && late_amount.is_some();
+        if node.context.damage_delivery_owner != Some(owner)
+            || (!late_head && !legacy_damage_portion(node))
+        {
+            break;
+        }
+        let Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: amount },
+            target: TargetFilter::Any,
+            damage_source,
+            excess: None,
+        } = &node.effect
+        else {
+            return None;
+        };
+        let [target] = node.targets.as_slice() else {
+            return None;
+        };
+        if *amount <= 0
+            || node.condition.is_some()
+            || node.distribution.is_some()
+            || node.else_ability.is_some()
+            || node.coin_branches.is_some()
+            || node.repeat_for.is_some()
+            || node.optional
+            || node.context.parked_damage_batch.is_some()
+            || node.context.settled_damage_guards.as_slice()
+                != pending.settled_damage_guards.as_slice()
+            || (late_head && (late_amount != Some(*amount) || damage_source.is_some()))
+        {
+            return None;
+        }
+        let ctx = single_damage_source(state, node, *damage_source)?;
+        queue.push(SplitDamagePortion {
+            source: ctx.source_id,
+            target: target.clone(),
+            amount: *amount as u32,
+            is_combat: false,
+            applied: Vec::new(),
+            source_name: ctx.source_name.clone(),
+            source_incarnation: ctx.source_incarnation,
+            context: Some(ctx.named_source()),
+            gate: DamagePortionGate::Pending,
+        });
+        first = node.sub_ability.as_deref();
+    }
+    if replace_frame && queue.is_empty() {
+        return None;
+    }
+
+    let fallback_controller = state
+        .objects
+        .get(&source)
+        .map_or(state.active_player, |obj| obj.controller);
+    let mut ctx = damage_context_for_pinned_incarnation(
+        state,
+        source,
+        fallback_controller,
+        Some(incarnation),
+    );
+    if let ProposedEvent::Damage { source_name, .. } = &pending.proposed {
+        ctx.source_name.clone_from(source_name);
+    }
+    let node = ResolvedAbility::new(
+        Effect::ResumeDamageBatch {
+            kind,
+            replaced: Vec::new(),
+            remaining: Vec::new(),
+            awaiting: Some(awaiting),
+        },
+        Vec::new(),
+        parent.source_id,
+        parent.controller,
+    );
+    let mut carrier = keep_chain_identity(state, node, parent);
+    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone().into();
+    carrier.context.damage_delivery_owner = Some(owner);
+    carrier.context.direct_damage_result = None;
+    carrier.context.parked_damage_batch = Some(Box::new(ParkedDamageBatch {
+        split: queue,
+        schedule: DamageBatchSchedule {
+            origin,
+            collect_delivery_observers_on_pause: true,
+            ..DamageBatchSchedule::default()
+        },
+        awaited_context: Some(ctx.named_source()),
+        ..ParkedDamageBatch::default()
+    }));
+    carrier.trigger_source = parent.trigger_source.clone();
+    carrier.sub_ability = first.cloned().map(Box::new);
+    Some((carrier, replace_frame))
+}
+
+/// CR 608.2c: an untagged late re-park can have an empty result-reader marker
+/// on a generated hit. Prove that the resolving root has no printed child
+/// that could read that result, and that this exact instruction dealt an
+/// earlier hit before adopting the marked head.
+fn late_legacy_group_amount(
+    state: &GameState,
+    awaiting: &RawDamagePortion,
+    incarnation: u64,
+) -> Option<i32> {
+    let frame = state.active_ability_continuation_frame()?;
+    let pending = &frame.pending;
+    if state.resolution_stack.iter().len() != 1
+        || pending.parent_kind.is_some()
+        || pending.return_result_occurrence.is_some()
+        || pending.pending_return_result_producer.is_some()
+        || pending.trigger_context.is_some()
+        || pending.trigger_firing.is_some()
+        || frame.choose_zone_trigger_context.is_some()
+        || pending.replacement_action.is_some()
+        || !matches!(
+            pending.chain.context.direct_damage_result,
+            Some(DamageInstructionResult::AwaitingDelivery {
+                amount: 0,
+                excess: None,
+                recipient: AwaitedDamageRecipient::None,
+                fight_fought_creature: None,
+            })
+        )
+        || !state.damage_dealt_this_turn.iter().any(|record| {
+            record.source_id == awaiting.source
+                && record.source_incarnation == Some(incarnation)
+                && record.amount > 0
+                && !record.is_combat
+                && record.target != awaiting.target
+        })
+    {
+        return None;
+    }
+    let root = plain_resolving_damage_spell(state, awaiting.source, incarnation)?;
+    if pending.chain.source_id != root.source_id || pending.chain.controller != root.controller {
+        return None;
+    }
+    match &root.effect {
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value },
+            damage_source: None,
+            ..
+        } if *value > 0 => Some(*value),
+        _ => None,
+    }
+}
+
+fn plain_resolving_damage_spell(
+    state: &GameState,
+    source: ObjectId,
+    incarnation: u64,
+) -> Option<&ResolvedAbility> {
+    let entry = state.resolving_stack_entry.as_ref()?;
+    let StackEntryKind::Spell { card_id, .. } = &entry.kind else {
+        return None;
+    };
+    let object = state.objects.get(&source)?;
+    let root = entry.ability()?;
+    (entry.id == source
+        && entry.source_id == source
+        && object.card_id == *card_id
+        && object.zone == Zone::Stack
+        && object.incarnation == incarnation
+        && root.source_id == source
+        && root.controller == entry.controller
+        && root.condition.is_none()
+        && !root.optional
+        && root.sub_ability.is_none()
+        && root.else_ability.is_none()
+        && root.coin_branches.is_none()
+        && root.repeat_for.is_none()
+        && root.distribution.is_none()
+        && root.trigger_source.is_none())
+    .then_some(root)
+}
+
 /// CR 616.1 + CR 615.5: run `answer` (an order answer resuming the replacement pipeline) holding
 /// riders for the parked two-phase batch awaiting that event's portion: the answer is one of the
 /// batch's original choices, so the chosen replacement's action or rider joins the batch's held
@@ -4062,6 +4448,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
     let Some(batch) = awaiting_batch(state, source, incarnation, owner) else {
         return answer(state);
     };
+    let suppress_unpreventable_riders = legacy_damage_portion(batch);
     let context = batch
         .context
         .parked_damage_batch
@@ -4085,6 +4472,8 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
     state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
         held_riders: Some(Vec::new()),
         split_portions: Some(Vec::new()),
+        unpreventable_combat_riders: None,
+        suppress_unpreventable_riders,
         ..ledger
     }));
     // CR 615.13: the answered portion's prevention is part of its batch's one application, so
@@ -4863,7 +5252,7 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    if replacement::damage_may_split(state) {
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
         let portions = match &ability.distribution {
             Some(distribution) => distribution
                 .iter()
@@ -4878,7 +5267,7 @@ fn resolve_with_splice(
             state,
             ability,
             EffectKind::from(&ability.effect),
-            DamageBatchOrigin::IndividualDamageInstruction,
+            schedule,
             portions,
             events,
         );
@@ -5908,7 +6297,7 @@ fn resolve_all_portions(
         })
         .collect();
 
-    if replacement::damage_may_split(state) {
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
         let portions = recipient_amounts
             .into_iter()
             .map(|(target, amount)| (ctx.clone(), target, amount))
@@ -5917,7 +6306,7 @@ fn resolve_all_portions(
             state,
             ability,
             EffectKind::from(&ability.effect),
-            DamageBatchOrigin::IndividualDamageInstruction,
+            schedule,
             portions,
             events,
         );
@@ -6582,7 +6971,7 @@ fn resolve_each_player_portions(
         .map(|p| p.id)
         .collect();
 
-    if replacement::damage_may_split(state) {
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
         let portions = player_ids
             .into_iter()
             .map(|player| {
@@ -6600,7 +6989,7 @@ fn resolve_each_player_portions(
             state,
             ability,
             EffectKind::from(&ability.effect),
-            DamageBatchOrigin::IndividualDamageInstruction,
+            schedule,
             portions,
             events,
         );
