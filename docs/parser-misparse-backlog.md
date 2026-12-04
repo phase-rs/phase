@@ -780,7 +780,6 @@ per-player target announcement.
 - Wallop
 - Wandermare
 - Warpath
-- Wash Away
 - Waste Not
 - Weathered Runestone
 - Weaver of Harmony

@@ -1307,6 +1307,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -16058,6 +16059,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::ControllerChoseLabel { .. }
                 | FilterProp::ControllerMatches { .. }
                 | FilterProp::WasPlayed
+                | FilterProp::CastFromZone { .. }
                 | FilterProp::CastThisTurn { .. }
                 | FilterProp::Attacking { .. }
                 | FilterProp::Blocking
@@ -37110,6 +37112,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }

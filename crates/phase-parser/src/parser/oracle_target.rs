@@ -4956,6 +4956,14 @@ fn parse_type_phrase_folding_unbound<'a>(
         pos += consumed;
     }
 
+    // CR 601.2a: "spell cast from <zone>" names the spell's cast origin,
+    // not its current stack zone. Consume this before the generic "from
+    // <zone>" suffix so the latter cannot misclassify the origin as InZone.
+    if let Some((prop, consumed)) = parse_cast_from_zone_suffix(&lower[pos..]) {
+        properties.push(prop);
+        pos += consumed;
+    }
+
     // Check zone suffix: "card from a graveyard", "card in your graveyard", "from exile", etc.
     if let Some((zone_props, zone_ctrl, consumed)) =
         parse_zone_suffix_with_ownership(&lower[pos..], noun_phrase_ownership(&properties))
@@ -6598,6 +6606,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11130,6 +11139,24 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     let (after_that, _) = tag::<_, _, OracleError<'_>>("that ").parse(trimmed).ok()?;
     let that_len = leading_ws + "that ".len();
 
+    // CR 601.2a: a spell's cast-origin stamp records the zone from which it
+    // was proposed, independently of its current position on the stack. The
+    // owner's hand is the only origin excluded by Wash Away's base text;
+    // cleave removes this bracketed clause before this parser sees it.
+    if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("wasn't cast from its owner's hand"),
+        tag("wasn’t cast from its owner’s hand"),
+        tag("was not cast from its owner's hand"),
+    ))
+    .parse(after_that)
+    {
+        let prop = FilterProp::Not {
+            prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+        };
+        let consumed = that_len + after_that.len() - rest.len();
+        return Some((vec![prop], consumed));
+    }
+
     // --- CR 115.9c: "that targets only [filter]" ---
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("targets only ").parse(after_that) {
         let targets_verb_len = "targets only ".len();
@@ -11385,6 +11412,66 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     }
 
     None
+}
+
+/// CR 601.2a: Parse the reduced passive target suffix "cast from <zone>".
+/// This is distinct from the ordinary zone suffix: a spell remains in the
+/// shared Stack zone after casting, while this predicate reads its origin
+/// stamp. The zone vocabulary is intentionally composable and shared across
+/// the printed possessive forms.
+fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
+    let trimmed = input.trim_start();
+    let leading_ws = input.len() - trimmed.len();
+    let (rest, _) = tag::<_, _, OracleError<'_>>("cast from ")
+        .parse(trimmed)
+        .ok()?;
+    let (rest, zone) = alt((
+        value(
+            Zone::Hand,
+            alt((
+                tag::<_, _, OracleError<'_>>("a hand"),
+                tag("your hand"),
+                tag("hand"),
+            )),
+        ),
+        value(
+            Zone::Graveyard,
+            alt((
+                tag::<_, _, OracleError<'_>>("a graveyard"),
+                tag("the graveyard"),
+                tag("your graveyard"),
+                tag("graveyard"),
+            )),
+        ),
+        value(Zone::Exile, tag::<_, _, OracleError<'_>>("exile")),
+        value(
+            Zone::Library,
+            alt((
+                tag::<_, _, OracleError<'_>>("a library"),
+                tag("the library"),
+                tag("your library"),
+                tag("library"),
+            )),
+        ),
+        value(
+            Zone::Command,
+            alt((
+                tag::<_, _, OracleError<'_>>("the command zone"),
+                tag("command zone"),
+            )),
+        ),
+    ))
+    .parse(rest)
+    .ok()?;
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let consumed = leading_ws + trimmed.len() - rest.len();
+    Some((FilterProp::CastFromZone { zone }, consumed))
 }
 
 fn parse_color_relative_clause_suffix(
@@ -19723,6 +19810,102 @@ mod tests {
         }
 
         assert!(parse_that_clause_suffix(" that has an adventures", None).is_none());
+    }
+
+    fn filter_has_property(filter: &TargetFilter, expected: &FilterProp) -> bool {
+        match filter {
+            TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| prop == expected),
+            TargetFilter::And { filters } | TargetFilter::Or { filters } => filters
+                .iter()
+                .any(|filter| filter_has_property(filter, expected)),
+            TargetFilter::Not { filter } => filter_has_property(filter, expected),
+            _ => false,
+        }
+    }
+
+    /// CR 601.2a: cast-origin target qualifiers must not be lowered to the
+    /// current-zone InZone property.
+    #[test]
+    fn parse_target_cast_origin_is_distinct_from_current_zone() {
+        let (filter, remainder) = parse_target("target spell cast from a graveyard");
+        assert_eq!(remainder.trim(), "");
+        assert!(filter_has_property(
+            &filter,
+            &FilterProp::CastFromZone {
+                zone: Zone::Graveyard
+            }
+        ));
+        assert!(!filter_has_property(
+            &filter,
+            &FilterProp::InZone {
+                zone: Zone::Graveyard
+            }
+        ));
+    }
+
+    /// CR 601.2a + CR 707.10: Wash Away's base mode excludes hand-cast
+    /// spells but still admits a spell copy, while cleave removes the bracketed
+    /// restriction before the second parse.
+    #[test]
+    fn parse_wash_away_base_and_cleave_target_modes() {
+        for text in [
+            "target spell that wasn't cast from its owner's hand",
+            "target spell that wasn’t cast from its owner’s hand",
+        ] {
+            let (base, base_remainder) = parse_target(text);
+            assert_eq!(base_remainder.trim(), "");
+            assert!(filter_has_property(
+                &base,
+                &FilterProp::Not {
+                    prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+                }
+            ));
+        }
+
+        let (cleave, cleave_remainder) = parse_target("target spell");
+        assert_eq!(cleave_remainder.trim(), "");
+        assert!(!filter_has_property(
+            &cleave,
+            &FilterProp::CastFromZone { zone: Zone::Hand }
+        ));
+    }
+
+    /// CR 601.2a + CR 702.148a-b: the complete printed face keeps Wash Away's
+    /// relative target clause claimed by the parser; it must not degrade to an
+    /// `Effect::Unimplemented` placeholder when parsed through the production
+    /// entry point.
+    #[test]
+    fn parse_wash_away_full_oracle_without_unimplemented_effect() {
+        use crate::types::ability::{AbilityDefinition, Effect};
+
+        fn has_unimplemented(definition: &AbilityDefinition) -> bool {
+            matches!(*definition.effect, Effect::Unimplemented { .. })
+                || definition
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition
+                    .else_ability
+                    .as_deref()
+                    .is_some_and(has_unimplemented)
+                || definition.mode_abilities.iter().any(has_unimplemented)
+        }
+
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Cleave {1}{U}{U} (You may cast this spell for its cleave cost. If you do, remove the words in square brackets.)\nCounter target spell [that wasn't cast from its owner's hand].",
+            "Wash Away",
+            &["Cleave".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed
+                .abilities
+                .iter()
+                .all(|definition| !has_unimplemented(definition)),
+            "Wash Away's full Oracle text must be claimed: {:?}",
+            parsed.abilities
+        );
     }
 
     #[test]

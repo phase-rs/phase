@@ -963,6 +963,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
+            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -10835,6 +10836,14 @@ fn strip_parenthesized_reminder(line: &str) -> String {
     result
 }
 
+/// Remove cleave's structural square-bracket delimiters while retaining the
+/// enclosed Oracle words (CR 702.148a-b). The parser preserves the words in the
+/// printed face's description, so semantic-audit matching must compare the same
+/// normalized text on both sides.
+fn strip_square_bracket_delimiters(line: &str) -> String {
+    line.chars().filter(|ch| !matches!(ch, '[' | ']')).collect()
+}
+
 /// Count parse-tree roots that represent independent Oracle lines.
 ///
 /// Children record semantics nested inside the same printed ability: a trigger
@@ -14448,6 +14457,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
 
         // Normalize self-references for matching
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
+        // CR 702.148a-b: the base face retains cleave's bracketed words as
+        // ordinary Oracle text, while the parser description stores the same
+        // words without the structural delimiters. Keep the structural form
+        // for the other audit detectors, but compare both spellings here.
+        let bracketless_lower = strip_square_bracket_delimiters(&effective_lower);
+        let bracketless_norm = normalize_for_matching(&bracketless_lower, &card_name_lower);
 
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
@@ -14465,6 +14480,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         || norm.contains(desc.as_str())
                         || desc_norm.contains(&norm)
                         || norm.contains(desc_norm.as_str())
+                        || desc.contains(bracketless_lower.as_str())
+                        || bracketless_lower.contains(desc.as_str())
+                        || desc.contains(&bracketless_norm)
+                        || bracketless_norm.contains(desc_norm.as_str())
                 } else {
                     false
                 }

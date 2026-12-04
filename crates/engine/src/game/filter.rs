@@ -314,6 +314,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -939,6 +940,7 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -1171,6 +1173,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -3198,6 +3201,7 @@ fn filter_prop_contains_input(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -3994,6 +3998,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -4592,6 +4597,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10010,6 +10016,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -10544,6 +10551,12 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // SpellCastRecord does not retain the copy/representation bit. Fail
         // closed rather than treating every cast spell as card-represented.
         FilterProp::RepresentedByCard => false,
+        // CR 601.2a + CR 400.11: a spell cast from a zone carries that
+        // origin in its cast-time snapshot; an outside-the-game cast has no
+        // zone and therefore cannot satisfy this predicate.
+        FilterProp::CastFromZone { zone } => {
+            !record.from_outside_game && record.from_zone == *zone
+        }
         FilterProp::CastThisTurn { .. } => false,
         FilterProp::WasPlayed => true,
         // CR 601.2a + CR 400.11: see the live-spell arm; outside the game is no zone.
@@ -11964,6 +11977,13 @@ fn matches_filter_prop(
         ),
         // CR 305.1 + CR 601.2a: "played by" entry replacements (Uphill Battle).
         FilterProp::WasPlayed => obj.played_from_zone.is_some() || obj.cast_from_zone.is_some(),
+        // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
+        // authority so stack ability context, object stamps, outside-game
+        // spells, and uncast copies all share one origin interpretation.
+        FilterProp::CastFromZone { zone } => {
+            crate::game::casting::spell_cast_provenance(state, object_id)
+                .is_some_and(|provenance| provenance.is_from(*zone))
+        }
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
         // journal lookup also rejects coordinates left over from earlier turns.
@@ -13241,6 +13261,9 @@ fn zone_change_record_matches_property(
         FilterProp::WasPlayed => {
             record.played_from_zone.is_some() || record.cast_from_zone.is_some()
         }
+        // CR 601.2a: a zone-change snapshot retains the originating zone for
+        // an object that was cast, even after it leaves the stack.
+        FilterProp::CastFromZone { zone } => record.cast_from_zone == Some(*zone),
 
         // -------- Group 2: source/event relational --------
         // CR 109.1 "another": `record.object_id` is event attribution, not a
