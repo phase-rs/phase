@@ -66,10 +66,7 @@ pub(crate) fn parse_oracle_cost_in(text: &str, channel: CostChannel) -> AbilityC
     let text = text.trim();
     let lower = text.to_lowercase();
 
-    if let Some(cost) = parse_oxford_mana_alternatives_nom(&lower)
-        .or_else(|| split_binary_cost_legs(text, " or ")
-            .and_then(|(left, right)| parse_binary_cost_alternatives_nom(left, right, channel)))
-    {
+    if let Some(cost) = parse_oxford_mana_alternatives_nom(&lower) {
         return cost;
     }
 
@@ -97,12 +94,13 @@ fn parse_binary_cost_alternatives_nom(
     channel: CostChannel,
 ) -> Option<AbilityCost> {
     let (left, right) = validate_binary_cost_legs(left, right)?;
+    // Each leg keeps its original casing: `split_cost_parts` lowercases the
+    // components it emits and `parse_single_cost_in` matches them
+    // case-insensitively, so a spoken leg's phrase is preserved verbatim
+    // (`Say "Red or Blue"` must not become `red or blue`).
     let costs = [left, right]
         .into_iter()
-        .map(|leg| {
-            let lower = leg.to_lowercase();
-            parse_cost_components(&lower, split_cost_parts(&lower).components, channel)
-        })
+        .map(|leg| parse_cost_components(leg, split_cost_parts(leg).components, channel))
         .collect::<Vec<_>>();
     costs
         .iter()
@@ -134,20 +132,6 @@ pub(crate) fn parse_binary_cost_conjunction_nom_in(
         .then_some(AbilityCost::Composite { costs })
 }
 
-/// Splits `text` into exactly two non-empty legs at the first `delimiter`
-/// outside double-quoted speech; a leg ending in ',' belongs to a longer list,
-/// so the split declines.
-///
-/// Un-card (no CR entry): a spoken cost's phrase is verbatim speech, so the
-/// `or` inside `Say "red or blue" quickly or pay {2}` is part of the phrase,
-/// not the cost's alternative separator. Only the outer delimiter splits.
-fn split_binary_cost_legs<'a>(text: &'a str, delimiter: &str) -> Option<(&'a str, &'a str)> {
-    let split = find_unquoted_delimiter(text, delimiter)?;
-    let left = &text[..split];
-    let right = &text[split + delimiter.len()..];
-    validate_binary_cost_legs(left, right)
-}
-
 /// A leg ending in a comma belongs to a longer list.
 fn validate_binary_cost_legs<'a>(left: &'a str, right: &'a str) -> Option<(&'a str, &'a str)> {
     if left.is_empty()
@@ -158,36 +142,6 @@ fn validate_binary_cost_legs<'a>(left: &'a str, right: &'a str) -> Option<(&'a s
         return None;
     }
     Some((left, right))
-}
-
-/// The first occurrence of `delimiter` outside a double-quoted span. Scanning
-/// cursor movement is structural, not phrase recognition: the typed cost
-/// combinators still decide what each leg means. Delimiter recognition aligns
-/// with the shared phrase parser (`parse_quoted_phrase`), which double-quotes
-/// speech, so ordinary English possessives (e.g. "owner's hand") never mask an
-/// outer cost separator.
-fn find_unquoted_delimiter(text: &str, delimiter: &str) -> Option<usize> {
-    let mut in_double_quotes = false;
-    let mut i = 0;
-    while i < text.len() {
-        let ch = text[i..].chars().next().expect("valid UTF-8");
-        match ch {
-            '"' => in_double_quotes = !in_double_quotes,
-            // The cost text keeps the original casing so a spoken phrase is
-            // preserved verbatim; the structural separator is matched without
-            // regard to case.
-            _ if !in_double_quotes
-                && text[i..]
-                    .get(..delimiter.len())
-                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(delimiter)) =>
-            {
-                return Some(i);
-            }
-            _ => {}
-        }
-        i += ch.len_utf8();
-    }
-    None
 }
 
 /// CR 118.12: parse the exact three-mana Oxford/non-Oxford alternative grammar
@@ -469,7 +423,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
                 start = i + " and ".len();
                 i += " and ".len() - 1;
             }
-            ' ' if brace_depth == 0 && alternative.is_none() => {
+            ' ' if brace_depth == 0 && !in_double_quotes && alternative.is_none() => {
                 if let Ok((right, _)) =
                     tag_no_case::<_, _, OracleError<'_>>(" or ").parse(&text[i..])
                 {
@@ -3074,15 +3028,9 @@ mod tests {
     /// casing alone would split inside the phrase.
     #[test]
     fn alternative_splitter_skips_a_delimiter_inside_a_quotation() {
-        let text = "Say \"Red or Blue\" quickly or pay {2}";
-        let outer = "Say \"Red or Blue\" quickly".len();
-        assert_eq!(find_unquoted_delimiter(text, " or "), Some(outer));
-        assert_eq!(
-            split_binary_cost_legs(text, " or "),
-            Some(("Say \"Red or Blue\" quickly", "pay {2}"))
-        );
-
-        let AbilityCost::OneOf { costs } = parse_oracle_cost(text) else {
+        let AbilityCost::OneOf { costs } =
+            parse_oracle_cost("Say \"Red or Blue\" quickly or pay {2}")
+        else {
             panic!("expected two alternative cost legs");
         };
         assert!(
@@ -3094,10 +3042,16 @@ mod tests {
             "the second leg is the mana alternative: {costs:?}"
         );
 
-        // A delimiter that appears only inside a quotation is no separator.
+        // A delimiter that appears only inside a quotation is no separator:
+        // the top-level splitter tracks double quotes, so the alternative is
+        // found only at the outer ` or ` (and a quote-only text has none).
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly");
+        assert_eq!(parts.alternative, None);
+        assert_eq!(parts.components, vec!["Say \"Red or Blue\" quickly"]);
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly or pay {2}");
         assert_eq!(
-            find_unquoted_delimiter("Say \"Red or Blue\" quickly", " or "),
-            None
+            parts.alternative,
+            Some(("Say \"Red or Blue\" quickly", "pay {2}"))
         );
     }
 
@@ -3147,11 +3101,14 @@ mod tests {
         );
     }
 
+    /// Un-card (no CR entry): a spoken cost's double-quoted phrase is VERBATIM
+    /// speech, so an apostrophe in a possessive ("owner's hand") never masks an
+    /// outer cost separator.
     #[test]
     fn cost_separator_is_preserved_around_possessive_apostrophes() {
         let text = "Return a land you control to its owner's hand and pay {2}";
         assert_eq!(
-            split_cost_parts(text),
+            split_cost_parts(text).components,
             vec!["Return a land you control to its owner's hand", "pay {2}"]
         );
         let AbilityCost::Composite { costs } = parse_oracle_cost(text) else {
@@ -3162,6 +3119,7 @@ mod tests {
         assert!(matches!(&costs[1], AbilityCost::Mana { .. }));
     }
 
+    #[test]
     fn sacrifice_type_list_keeps_adjacent_costs() {
         for text in [
             "{1}, Sacrifice an artifact, creature, or land, Discard a card",

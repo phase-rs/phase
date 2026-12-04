@@ -20601,10 +20601,18 @@ fn parse_cumulative_upkeep_say_phrase_quickly() {
 /// inside a spoken phrase. The phrase contains "named CardName" which is
 /// masked as a named literal; the unmasking order (say phrases before named
 /// literals) must restore it correctly rather than leaving the placeholder.
+///
+/// The body also carries a BARE self-reference ("sacrifice Named Literal Test
+/// or …") before its trailing `named Named Literal Test`, whose literal span
+/// runs to the closing quote. That ordering is load-bearing: if named literals
+/// were masked before say phrases, that trailing span would swallow the closing
+/// quote, the say-phrase mask would then find no quotable phrase, and the bare
+/// self-reference would collapse to `~` — so this test fails under a swapped
+/// masking order, not only under a dropped mask.
 #[test]
 fn parse_say_phrase_with_named_literal_inside() {
     let r = parse(
-        "Cumulative upkeep\u{2014}Say \"for each permanent named Named Literal Test\" quickly.",
+        "Cumulative upkeep\u{2014}Say \"sacrifice Named Literal Test or a permanent named Named Literal Test\" quickly.",
         "Named Literal Test",
         &[],
         &["Artifact", "Creature"],
@@ -20627,8 +20635,8 @@ fn parse_say_phrase_with_named_literal_inside() {
             repetitions,
         } => {
             assert_eq!(
-                phrase, "for each permanent named Named Literal Test",
-                "named literal inside speech is restored"
+                phrase, "sacrifice Named Literal Test or a permanent named Named Literal Test",
+                "named literal inside speech is restored and the bare self-reference survives"
             );
             assert_eq!(*pace, PhrasePace::quickly());
             assert_eq!(*repetitions, 1);
@@ -20695,11 +20703,12 @@ fn tree_has_unimplemented(def: &AbilityDefinition) -> bool {
 /// that explicitly says so): preserving the exact speech literal keeps the
 /// quoted sentence as the saying ability's spoken cost.
 /// CR 115.1 + CR 115.9c: the restricted retarget activation ("Change the
-/// target of target spell or ability that targets only you") is explicitly
-/// deferred — it stays an honest Unsupported gap until stack-ability target
-/// restrictions are implemented in the engine.
+/// target of target spell or ability that targets only you") keeps the
+/// restriction on the parsed filter: the mixed "spell or ability" legs each
+/// carry the "targets only you" predicate (CR 115.9c), so the activation is
+/// fully represented rather than deferred.
 #[test]
-fn parse_say_phrase_scope_im_rubber_exposes_spoken_cost_and_defers_retarget() {
+fn parse_say_phrase_scope_im_rubber_exposes_spoken_cost_and_keeps_retarget_restriction() {
     let r = parse(
         "When you speak in non-rhyming sentences, sacrifice this enchantment.\nSay \"I'm rubber, you're glue. Everything bounces off me and sticks to you\": Change the target of target spell or ability that targets only you.",
         "I'm Rubber, You're Glue",
@@ -20718,9 +20727,10 @@ fn parse_say_phrase_scope_im_rubber_exposes_spoken_cost_and_defers_retarget() {
     assert!(
         r.abilities.iter().any(|ability| matches!(
             ability.effect.as_ref(),
-            Effect::Unimplemented { name, .. } if name == "ChangeTargets"
+            Effect::ChangeTargets { target, .. }
+                if serde_json::to_string(target).is_ok_and(|t| t.contains("TargetsOnly"))
         )),
-        "the restricted change-target activation remains an honest unsupported gap: {:?}",
+        "the restricted change-target activation keeps its targets-only filter: {:?}",
         r.abilities
     );
 }

@@ -1012,10 +1012,15 @@ pub fn peek_clause_terminator(input: &str) -> OracleResult<'_, ()> {
 /// });
 /// assert_eq!(found, Some("dies"));
 /// ```
-/// Whether `c` separates words for a word-boundary scan. Whitespace and
-/// punctuation do; a hyphen or apostrophe stays inside its word, so
-/// "non-combat" and "you're" are never split into scan candidates.
+/// Whether `c` separates words for a word-boundary scan. A space, a line
+/// break, or punctuation does; a hyphen or apostrophe stays inside its word,
+/// so "non-combat" and "you're" are never split into scan candidates. A tab
+/// is not a boundary: the scanner's positions are the spaces and line breaks
+/// of Oracle text, so an indented fragment never reads as a new word start.
 fn is_word_break(c: char) -> bool {
+    if c.is_whitespace() {
+        return matches!(c, ' ' | '\n' | '\r');
+    }
     !c.is_alphanumeric() && c != '-' && c != '\'' && c != '\u{2019}'
 }
 
@@ -1049,33 +1054,6 @@ where
     for (offset, candidate) in word_boundary_candidates(text) {
         if let Ok((rest, val)) = combinator(candidate) {
             return Some((offset, val, rest));
-        }
-    }
-    None
-}
-
-/// Like [`scan_at_word_boundaries`] but returns the first successful match's
-/// byte offset and remaining input. Callers that need to split the original
-/// text around the match should use this instead of duplicating the cursor
-/// traversal locally.
-pub fn scan_at_word_boundaries_with_offset<'a, O, F>(
-    text: &'a str,
-    mut combinator: F,
-) -> Option<(usize, O, &'a str)>
-where
-    F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
-{
-    let mut remaining = text;
-    let mut offset = 0;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
-            return Some((offset, val, rest));
-        }
-        if let Some(rel) = remaining.find(' ') {
-            offset += rel + 1;
-            remaining = remaining[rel + 1..].trim_start();
-        } else {
-            break;
         }
     }
     None
