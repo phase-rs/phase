@@ -550,7 +550,7 @@ pub fn detect_loop(
     let win_kind = Some(classify_win_kind(controller, delta, Some(cycle_end)));
     Some(LoopCertificate {
         unbounded,
-        rising: delta.rising_unbounded_axes_for(controller),
+        rising: delta.rising_unbounded_axes_for(controller, cycle_end),
         win_kind,
         win_kind_at: None,
         mandatory,

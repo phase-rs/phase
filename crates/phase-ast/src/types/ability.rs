@@ -148,6 +148,9 @@ pub enum ZoneChoiceChooser {
     /// CR 608.2c + CR 608.2d: the player announced as the target of the chain
     /// clause declaring `group` ("That player chooses …").
     DeclaredPlayer { group: ChosenGroupId },
+    /// CR 101.4: each instructed player makes a resolution-time choice.
+    /// The zone owner independently specifies the pool they may choose from.
+    Each(PerPlayerScope),
 }
 
 impl From<Chooser> for ZoneChoiceChooser {

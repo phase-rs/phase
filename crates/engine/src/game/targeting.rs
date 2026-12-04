@@ -5575,6 +5575,117 @@ pub(crate) fn resolve_tracked_set_sentinel(
 #[cfg(test)]
 mod tests {
 
+    fn counter_threshold_uses_entry_provenance(departure: bool) {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{Effect, ObjectScope, QuantityRef};
+        use crate::types::counter::CounterType;
+        use crate::types::mana::parse_mtgjson_mana_cost;
+
+        let mut scenario = GameScenario::new();
+        let low = scenario.add_creature(P0, "Low count", 2, 2).id();
+        let high = scenario.add_creature(P0, "High count", 2, 2).id();
+        for (id, count) in [(low, 2), (high, 4)] {
+            scenario.with_counter(id, CounterType::Generic("fungus".into()), count);
+        }
+        let source = scenario.add_creature(P0, "Ability source", 2, 2).id();
+        let between = scenario
+            .add_creature_to_graveyard(P0, "Between caps", 2, 2)
+            .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let [low_event, high_event] = [low, high].map(|id| {
+            if departure {
+                let mut events = Vec::new();
+                crate::game::zones::move_to_zone(state, id, Zone::Graveyard, &mut events);
+                events
+                    .into_iter()
+                    .find(|event| matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == id))
+                    .expect("the fixture must emit the death")
+            } else {
+                GameEvent::PermanentTapped {
+                    object_id: id,
+                    caused_by: None,
+                    incarnation: Some(state.objects[&id].incarnation),
+                }
+            }
+        });
+        let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
+            FilterProp::InZone {
+                zone: Zone::Graveyard,
+            },
+            FilterProp::OtherThanTriggerObject,
+            FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn {
+                        scope: ObjectScope::EventSource,
+                        counter_type: None,
+                    },
+                },
+            },
+        ]));
+        for (owned, ambient, own, other, includes_between) in [
+            (&low_event, &high_event, low, high, false),
+            (&high_event, &low_event, high, low, true),
+        ] {
+            let entry = StackEntry {
+                id: ObjectId(500),
+                source_id: source,
+                controller: P0,
+                kind: StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ResolvedAbility::new(
+                        Effect::Draw {
+                            count: QuantityExpr::Fixed { value: 1 },
+                            target: TargetFilter::Controller,
+                        },
+                        vec![],
+                        source,
+                        P0,
+                    )),
+                    condition: None,
+                    trigger_event: Some(owned.clone()),
+                    description: None,
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    die_result: None,
+                    provenance: None,
+                },
+            };
+            let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind else {
+                unreachable!("fixture creates a triggered entry")
+            };
+            state.current_trigger_event = Some(ambient.clone());
+            let legal = find_legal_targets_for_ability_with_controller_and_trigger_context(
+                state,
+                &filter,
+                ability,
+                P0,
+                Some(StackTriggerContext::for_entry(state, &entry)),
+            );
+            assert_eq!(
+                legal.contains(&TargetRef::Object(between)),
+                includes_between,
+                "{legal:?}"
+            );
+            if departure {
+                assert!(!legal.contains(&TargetRef::Object(own)), "{legal:?}");
+                assert!(legal.contains(&TargetRef::Object(other)), "{legal:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn departure_counter_threshold_uses_entry_event_with_another_death_ambient() {
+        counter_threshold_uses_entry_provenance(true);
+    }
+
+    #[test]
+    fn live_counter_threshold_uses_entry_event_with_another_source_ambient() {
+        counter_threshold_uses_entry_provenance(false);
+    }
+
     /// CR 109.4 + CR 110.2a: the player a zone-change event names is the
     /// controller the move installed, not the one the card had when it left.
     #[test]
