@@ -25501,6 +25501,28 @@ mod tests {
     }
 
     #[test]
+    fn destination_first_mass_put_requires_an_explicit_provenance_time() {
+        use crate::types::ability::AbilityKind;
+
+        let clause = "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield";
+        let rejected = super::super::parse_effect_chain(&format!("{clause}."), AbilityKind::Spell);
+        assert!(
+            matches!(rejected.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{rejected:?}"
+        );
+        let accepted =
+            super::super::parse_effect_chain(&format!("{clause} this turn."), AbilityKind::Spell);
+        assert!(
+            matches!(accepted.effect.as_ref(), Effect::ChangeZoneAll { target: TargetFilter::Typed(target), .. }
+            if target.properties.contains(&FilterProp::ZoneChangedThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+            })),
+            "{accepted:?}"
+        );
+    }
+
+    #[test]
     fn graveyard_provenance_keeps_this_turn_inside_the_filter() {
         use crate::types::ability::AbilityKind;
 

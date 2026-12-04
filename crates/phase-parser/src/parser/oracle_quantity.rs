@@ -6253,9 +6253,16 @@ mod tests {
         for phrase in [
             "the greatest number of cards an opponent has drawn this turn among cards in your opponents' graveyards",
             "the greatest number of cards an opponent has drawn this turn among cards in opponents' graveyards",
-            "the number of cards in your opponents' graveyards that were put there from the battlefield this turn",
         ] {
             assert_eq!(parse_cda_quantity(phrase), None, "{phrase}");
+        }
+        for preposition in ["in", "from"] {
+            for apostrophe in ["'", "’"] {
+                let phrase = format!(
+                    "the number of cards {preposition} your opponents{apostrophe} graveyards that were put there from the battlefield this turn"
+                );
+                assert_eq!(parse_cda_quantity(&phrase), None, "{phrase}");
+            }
         }
     }
 

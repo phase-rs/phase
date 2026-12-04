@@ -1762,8 +1762,12 @@ fn parse_target_with_referent<'a>(
         // is recognized as a typed-phrase prefix inside `parse_type_phrase_folding_with_ctx`
         // — it pushes `IsCommander` and composes uniformly with the existing
         // suffix machinery (ownership, control, counters, "with X", etc.).
-        let (filter, rest_after_type_phrase) =
-            parse_type_phrase_folding_with_referent(&text[target_offset..], ctx, referent);
+        let (filter, rest_after_type_phrase) = parse_type_phrase_folding_with_referent(
+            &text[target_offset..],
+            ctx,
+            referent,
+            ProvenanceTime::Optional,
+        );
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
@@ -3589,16 +3593,27 @@ pub fn parse_type_phrase_folding_with_ctx<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
 ) -> (TargetFilter, &'a str) {
-    parse_type_phrase_folding_with_referent(text, ctx, ThresholdReferent::Source)
+    parse_type_phrase_folding_with_referent(
+        text,
+        ctx,
+        ThresholdReferent::Source,
+        ProvenanceTime::Optional,
+    )
 }
 
 fn parse_type_phrase_folding_with_referent<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
     referent: ThresholdReferent,
+    provenance_time: ProvenanceTime,
 ) -> (TargetFilter, &'a str) {
-    let (mut filter, rest) =
-        parse_type_phrase_folding_unbound(text, ctx, AttackDefenderMatch::DefendingSide, referent);
+    let (mut filter, rest) = parse_type_phrase_folding_unbound(
+        text,
+        ctx,
+        AttackDefenderMatch::DefendingSide,
+        referent,
+        provenance_time,
+    );
     exclude_parent_target_from_its_controllers_others(&mut filter);
     (filter, rest)
 }
@@ -3658,6 +3673,7 @@ pub(crate) fn parse_direct_attacker_target(input: &str) -> OracleResult<'_, Targ
         &mut ParseContext::default(),
         AttackDefenderMatch::DirectPlayer,
         ThresholdReferent::Source,
+        ProvenanceTime::Optional,
     );
     if matches!(&filter, TargetFilter::Typed(typed)
     if typed.type_filters == [TypeFilter::Creature]
@@ -3677,6 +3693,7 @@ fn parse_type_phrase_folding_unbound<'a>(
     ctx: &mut ParseContext,
     attack_defender_scope: AttackDefenderMatch,
     referent: ThresholdReferent,
+    provenance_time: ProvenanceTime,
 ) -> (TargetFilter, &'a str) {
     let lower = text.to_lowercase();
     let pair = TextPair {
@@ -4494,7 +4511,12 @@ fn parse_type_phrase_folding_unbound<'a>(
                 .flatten()
             {
                 let sep_text = &text[text.len() - original_rest.len()..];
-                let (other_filter, final_rest) = parse_type_phrase_folding_with_ctx(sep_text, ctx);
+                let (other_filter, final_rest) = parse_type_phrase_folding_with_referent(
+                    sep_text,
+                    ctx,
+                    ThresholdReferent::Source,
+                    provenance_time,
+                );
                 if *separator == "or "
                     && card_type.is_none()
                     && subtype.is_none()
@@ -5000,7 +5022,12 @@ fn parse_type_phrase_folding_unbound<'a>(
         pos += consumed;
     }
 
-    pos += fold_type_phrase_zone(&lower[pos..], &mut properties, &mut controller);
+    pos += fold_type_phrase_zone(
+        &lower[pos..],
+        &mut properties,
+        &mut controller,
+        provenance_time,
+    );
 
     // Check "of the chosen type" / "of that type" suffix (Cavern of Souls,
     // Metallic Mimic; Selfless Safewright). CR 205.3m + CR 608.2c: "of that
@@ -10501,10 +10528,20 @@ pub(crate) fn parse_exile_cost_paid_object<'a>(
     parse_cost_paid_object_noun(rest)
 }
 
+/// Whether a "that were put there from <zone>" history suffix may stand
+/// without its "this turn" time. Mass graveyard populations require the time,
+/// since the zone-change history the filter reads only covers this turn.
+#[derive(Clone, Copy)]
+enum ProvenanceTime {
+    Optional,
+    Required,
+}
+
 fn fold_type_phrase_zone(
     input: &str,
     properties: &mut Vec<FilterProp>,
     controller: &mut Option<ControllerRef>,
+    provenance_time: ProvenanceTime,
 ) -> usize {
     let mut pos = 0;
     // Check zone suffix: "card from a graveyard", "card in your graveyard", "from exile", etc.
@@ -10526,8 +10563,10 @@ fn fold_type_phrase_zone(
     {
         properties.extend(provenance);
         pos += consumed;
-    } else if let Some((prop, consumed)) = parse_zone_changed_this_turn_suffix(&input[pos..], zone)
-    {
+    } else if let Some((prop, consumed)) = match provenance_time {
+        ProvenanceTime::Optional => parse_zone_changed_this_turn_suffix(&input[pos..], zone),
+        ProvenanceTime::Required => None,
+    } {
         properties.push(prop);
         pos += consumed;
     }
@@ -10547,7 +10586,12 @@ pub(crate) fn parse_mass_graveyard_population(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<TargetFilter> {
-    let (filter, rest) = parse_type_phrase_folding_with_ctx(text, ctx);
+    let (filter, rest) = parse_type_phrase_folding_with_referent(
+        text,
+        ctx,
+        ThresholdReferent::Source,
+        ProvenanceTime::Required,
+    );
     all_consuming((
         multispace0,
         opt(tag::<_, _, OracleError<'_>>(".")),
@@ -12879,10 +12923,22 @@ fn parse_zone_position_ref<'a>(text: &'a str, lower: &str) -> Option<(TargetFilt
     None
 }
 
+pub(super) fn parse_zone_in_or_from(input: &str) -> OracleResult<'_, ZonePrep> {
+    alt((
+        value(ZonePrep::From, tag("from ")),
+        value(ZonePrep::In, tag("in ")),
+    ))
+    .parse(input)
+}
+
+pub(super) fn parse_opponents_possessive(input: &str) -> OracleResult<'_, ()> {
+    value((), (tag("opponents"), parse_apostrophe, tag(" "))).parse(input)
+}
+
 /// Preposition introducing a zone phrase. `On` is only legal for `Zone::Battlefield`
 /// (CR 400.1: "on the battlefield"); other zones use `From` / `In`.
 #[derive(Copy, Clone, PartialEq)]
-enum ZonePrep {
+pub(super) enum ZonePrep {
     From,
     In,
     On,
@@ -12890,7 +12946,7 @@ enum ZonePrep {
 
 /// Qualifier preceding the zone word. Distinguishes ownership-bearing qualifiers
 /// ("an opponent's", "your") from plain determiners ("a", "the") and bare forms.
-/// The `Bare` variant is a zero-width match, so `parse_zone_qual` always succeeds.
+/// The bare form is a zero-width match, so `parse_zone_qual` always succeeds.
 #[derive(Clone, PartialEq)]
 enum ZoneQual {
     /// A possessive that binds the zone's owner — produces `Owned{owner}`
@@ -13203,12 +13259,7 @@ fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<Filt
 fn parse_zone_phrase_entry(
     i: &str,
 ) -> super::oracle_nom::error::OracleResult<'_, (ZoneQual, Zone)> {
-    let (i, prep) = alt((
-        value(ZonePrep::From, tag("from ")),
-        value(ZonePrep::In, tag("in ")),
-        value(ZonePrep::On, tag("on ")),
-    ))
-    .parse(i)?;
+    let (i, prep) = alt((parse_zone_in_or_from, value(ZonePrep::On, tag("on ")))).parse(i)?;
     let (i, qual) = parse_zone_qual(i)?;
     let (i, zone) = parse_zone_word(i)?;
     let (i, _) = peek_zone_boundary(i)?;
@@ -13405,7 +13456,7 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
         value(
             ZoneQual::Owner(ControllerRef::Opponent),
             alt((
-                value((), (tag("your opponents"), parse_apostrophe, tag(" "))),
+                preceded(tag("your "), parse_opponents_possessive),
                 value((), tag("an opponent's ")),
                 value((), tag("each opponent's ")),
             )),
