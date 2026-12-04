@@ -632,6 +632,7 @@ mod protection_ring_bearers_object_colors;
 mod protection_start_snapshot_cast_undo;
 mod protection_typed_quality;
 mod psychic_vortex_cumulative_upkeep_draw;
+mod pucas_covenant;
 mod pulse_of_the_forge;
 mod punishing_punch_twice_subject_power;
 mod puppet_crafting_enchant_negation;
