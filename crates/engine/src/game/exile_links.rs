@@ -15,6 +15,7 @@ use crate::types::zones::Zone;
 
 const LINKED_EXILE_CONSUMER_TAGS: &[&str] = &[
     "ExiledBySource",
+    "ExiledWithSource",
     "CardsExiledBySource",
     "OwnersOfCardsExiledBySource",
     "ChoiceAmongExiledColors",

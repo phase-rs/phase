@@ -647,7 +647,25 @@ fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
 
         // CR 405.3 + CR 707.10: choose the older firing first, placing the
         // activated ability above it. Neither the opponent nor this firing is offered.
+        let firing_outcomes = |batch: &[GameEvent]| {
+            batch
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::StackResolved { object_id, outcome }
+                        if *object_id == resolving_firing =>
+                    {
+                        Some(*outcome)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            firing_outcomes(&events).is_empty(),
+            "the ability-copy order is still outstanding"
+        );
         let ability_events = choose_copy(&mut runner, &[own_ability, older_firing], older_firing);
+        let mut outcomes = firing_outcomes(&ability_events);
         assert!(copy_events(&ability_events).is_empty());
         let stack = &runner.state().stack;
         let ability_copies: Vec<_> = stack.iter().skip(expected_prefix.len()).take(2).collect();
@@ -669,12 +687,13 @@ fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
         {
             assert_eq!(triggers.len(), observer_count);
             assert!(triggers.iter().all(|trigger| trigger.source_id == archmage));
-            act(
+            let ordered = act(
                 &mut runner,
                 GameAction::OrderTriggers {
                     order: (0..observer_count).rev().collect(),
                 },
             );
+            outcomes.extend(firing_outcomes(&ordered));
         }
         assert_eq!(
             runner.state().stack.len(),
@@ -696,11 +715,20 @@ fn ulalek_bulk_copy_publishes_spells_then_abilities_with_deferred_observers() {
             observer_count
         );
         assert!(runner.state().deferred_triggers.is_empty());
+        assert_eq!(
+            outcomes,
+            [engine::types::events::StackResolutionOutcome::Resolved]
+        );
         assert!(runner.state().resolving_stack_entry.is_none());
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
+        let next_pass = act(&mut runner, GameAction::PassPriority);
+        assert!(
+            firing_outcomes(&next_pass).is_empty(),
+            "the next priority pass cannot resolve Ulalek a second time"
+        );
     }
 }
 

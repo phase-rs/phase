@@ -68,6 +68,7 @@ const TRIGGER_KEYS: &[&str] = &[
     "valid_subject_player",
     "valid_source",
     "spell_cast_origin",
+    "play_origin_qualifier",
     "description",
     "constraint",
     "condition",

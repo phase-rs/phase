@@ -306,6 +306,32 @@ fn parse_copy_token_trailing_entry_modifiers(
         .map(|(_, flags)| flags)
 }
 
+/// CR 607.3: "a card exiled with" selects one member of the linked pile.
+/// The ordinary target parser supplies the filter, including the card type.
+pub(super) fn chooses_linked_copy_source(input: &str) -> bool {
+    let Ok((donor, _)) = parse_copy_token_entry_modifiers(input) else {
+        return false;
+    };
+    let donor = parse_token_except_boundary(donor).map_or(donor, |(_, head)| head);
+    let Ok((tail, _)) = (
+        alt((tag("a "), tag("an "))),
+        opt(terminated(nom_primitives::parse_core_type, tag(" "))),
+        tag("card exiled with "),
+        verify(
+            crate::parser::oracle_nom::target::parse_self_reference,
+            |f| *f == TargetFilter::SelfRef,
+        ),
+    )
+        .parse(donor.trim())
+    else {
+        return false;
+    };
+    all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+        .parse(tail)
+        .is_ok()
+        || parse_copy_token_trailing_entry_modifiers(tail, false).is_some()
+}
+
 fn parse_exiled_copy_source(input: &str) -> OracleResult<'_, ()> {
     value((), tag("the exiled card")).parse(input)
 }

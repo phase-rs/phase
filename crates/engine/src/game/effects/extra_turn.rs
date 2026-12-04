@@ -134,6 +134,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
             multi_target: None,

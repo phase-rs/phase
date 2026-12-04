@@ -3,11 +3,12 @@ import { resolve } from "node:path";
 import { StrictMode } from "react";
 import { createPortal } from "react-dom";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { motionValue } from "framer-motion";
 import type { CardPrinting } from "../../../../adapter/types.ts";
 import type { OwnerImageFace } from "../../../../hooks/useCardImage.ts";
 import { getCardImageSrcSetProps } from "../../../card/cardImageSrcSet.ts";
+import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { CardFoilClockProvider, CardFoilImage } from "../CardFoilOverlay.tsx";
 
 const stylesheet = readFileSync(resolve(__dirname, "../cardFoil.css"), "utf8");
@@ -49,12 +50,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("keeps a shared base sheen beneath all three foil sweeps", () => {
-  const bases = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?\s*\{([^{}]*)\}/g,
-  )];
-  expect(bases.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
-  const sheen = bases[0][2].match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
+it("keeps the shared base sheen on Standard and Surge", () => {
+  const sheen = rule(".card-foil-overlay").match(/--foil-sheen:\s*linear-gradient\(115deg,([^;]+)\);/);
   expect(sheen).not.toBeNull();
   const alphas = [...sheen![1].matchAll(/#[\da-f]{6}([\da-f]{2})\b/gi)]
     .map(([, alpha]) => Number.parseInt(alpha, 16));
@@ -63,30 +60,18 @@ it("keeps a shared base sheen beneath all three foil sweeps", () => {
     expect(alphas[index]).toBeGreaterThanOrEqual(original * 2.5);
     expect(alphas[index]).toBeLessThanOrEqual(original * 3);
   }
-  for (const declarations of [...bases.map(([, , css]) => css), rule('.card-foil-overlay[data-card-foil="surge"]::before')]) {
-    expect(declarations).toMatch(/background(?:-image)?:[^;]*var\(--foil-sheen\)/);
-  }
+  expect(rule('.card-foil-overlay.foil-standard')).toContain("background-image: var(--foil-sheen)");
+  expect(rule('.card-foil-overlay[data-card-foil="surge"]::before')).toContain("background: var(--foil-sheen)");
 });
 
-it("places the whole sweep beyond the card at both wrap endpoints for Standard and Etched", () => {
-  const sweeps = [...stylesheet.matchAll(
-    /\.card-foil-overlay(?:\[data-card-foil="(etched)"\])?::before\s*\{([^{}]*)\}/g,
-  )];
-  expect(sweeps.map(([, treatment]) => treatment ?? "standard")).toEqual(["standard", "etched"]);
-  expect(sweeps[0][2]).toContain("background-size: 400% 400%");
-  expect(sweeps[0][2]).toContain("background-position: var(--foil-position) var(--foil-position)");
-  for (const [, , declarations] of sweeps) {
-    const gradient = declarations.match(/background(?:-image)?:\s*linear-gradient\((\d+)deg,([^;]+)\);/);
-    expect(gradient).not.toBeNull();
-    const [, angle, stops] = gradient!;
-    // The gradient advances down and right, so simultaneous endpoint
-    // positions only sample its first or last quarter at any aspect ratio.
-    expect(Number(angle)).toBeGreaterThanOrEqual(90);
-    expect(Number(angle)).toBeLessThanOrEqual(180);
-    const [start, end] = [...stops.matchAll(/transparent (\d+)%/g)].map(([, percent]) => Number(percent));
-    expect(start).toBeGreaterThan(25);
-    expect(end).toBeLessThan(75);
-  }
+it("places the Standard sweep beyond the card at both wrap endpoints", () => {
+  const sweep = rule('.card-foil-overlay.foil-standard::before');
+  expect(sweep).toContain("background-size: 400% 400%");
+  expect(sweep).toContain("background-position: var(--foil-position) var(--foil-position)");
+  // Simultaneous endpoint positions sample the first or last quarter.
+  const [start, end] = [...sweep.matchAll(/transparent (\d+)%/g)].map(([, percent]) => Number(percent));
+  expect(start).toBeGreaterThan(25);
+  expect(end).toBeLessThan(75);
 });
 
 function rule(selector: string) {
@@ -179,13 +164,116 @@ it("keeps the Surge strokes and one fixed patch visible under reduced motion", (
   }
 });
 
-it("keeps the Standard and Etched sheen visible under reduced motion", () => {
-  const reduced = stylesheet.match(/^@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)^\}/m)?.[1];
-  expect(reduced).toMatch(/\.card-foil-overlay\[data-foil-motion\]\s*\{[^}]*opacity: \.7;/);
-  expect(reduced).toMatch(
-    /\.card-foil-overlay:not\(\[data-card-foil="surge"\]\)::before,\s*\.card-foil-overlay:not\(\[data-card-foil="surge"\]\) > span\s*\{\s*display: none;/,
-  );
-  expect(reduced).not.toMatch(/background|--foil-sheen/);
+it("scopes the static Standard wash and hides only its moving decorations", () => {
+  expect(rule('.card-foil-overlay[data-foil-motion="static"]')).toContain("--foil-motion-opacity: .7;");
+  expect(rule('.card-foil-overlay[data-foil-motion="static"] > .foil-pointer-glint')).toContain("display: none;");
+  expect(stylesheet).not.toMatch(/\.card-foil-overlay:not\([^\n]+\) > span/);
+});
+
+const fracture = face("4421ab7d-6d9b-4edd-b5a0-53a8ed84da6f", "be305eb6-13b6-4b5d-9ca0-2dd4cafd0ac7",
+  "fra", "413", { foil: "fracture" }, "b/e", "1790137202");
+const galaxy = face("f1750962-a87c-49f6-b731-02ae971ac6ea", "4a3a4070-18e8-4f5e-bf64-a191ddf3210e",
+  "unf", "528", { foil: "galaxy" }, "4/a", "1783920341");
+const etched = face("c749f23c-40c0-4159-b84c-a70cbb062c14", "565b0c50-4754-4867-a38d-e7d6b6475793",
+  "cmm", "460", "etched", "5/6", "1783915574");
+
+it.each([
+  ["fracture", "Emrakul, the Exigent Doom", fracture, [
+    "foil-fracture-lines", "foil-fracture-facets", "foil-fracture-spark", "foil-fracture-bloom",
+  ]],
+  ["galaxy", "Hallowed Fountain", galaxy, [
+    "foil-galaxy-tint", "foil-galaxy-stars-a", "foil-galaxy-stars-b", "foil-galaxy-flare", "foil-galaxy-bloom",
+  ]],
+  ["etched", "Grand Abolisher", etched, [
+    "foil-etched-matte", "foil-etched-frost", "foil-etched-metal", "foil-etched-glitter", "foil-etched-bloom",
+  ]],
+  ["retro", "Sol Ring",
+    face("6ad8011d-3471-4369-9d68-b264cc027487", "5b9fe249-9bda-462b-922c-f01c904c233a",
+      "sld", "1664", { foil: "retro" }, "5/b", "1783910871"),
+    ["foil-retro-wash", "foil-bloom", "foil-mirror"]],
+  ["rainbow", "Bitterblossom",
+    face("fb868840-09fa-49b1-85cb-b08ad065e972", "776b5cdd-a1e3-4b41-aeb4-d68f1dbaf56d",
+      "sld", "1898", { foil: "rainbow" }, "7/7", "1783906684"),
+    ["foil-rainbow-wash", "foil-rainbow-arcs", "foil-rainbow-sheen"]],
+  ["double_rainbow", "Howling Mine",
+    face("d26b27db-a567-4631-b4b6-7294222fbdd1", "f62689d0-5957-41f4-aade-40a0ed4f2468",
+      "brr", "83z", { foil: "double_rainbow" }, "f/6", "1783919759"),
+    ["foil-wash-soft", "foil-vertical-spectrum", "foil-bloom"]],
+  ["halo", "Questing Beast",
+    face("b685757b-521e-4353-a233-97052359723d", "de1c717a-ede7-4f6d-b9a9-da6cf0fd3d5d",
+      "sld", "1263", { foil: "halo" }, "d/e", "1783916628"),
+    ["foil-pale", "foil-halo-bloom"]],
+  ["confetti", "Nature's Will",
+    face("9837287b-d821-4655-8f01-93fc6c7f0ecc", "e1df9328-97ef-46aa-9d2c-897f62de0427",
+      "wot", "102", { foil: "confetti" }, "e/1", "1783914901"),
+    ["foil-confetti-sweep", "foil-bloom"]],
+  ["oil_slick", "Tyrranax Rex",
+    face("6e42da0c-151e-468d-91cb-5a5b117a9298", "a0c9989f-6314-4bae-9404-430582af2bf5",
+      "one", "355", { foil: "oil_slick" }, "a/0", "1783917939"),
+    ["foil-dark", "foil-oil-sweep"]],
+  ["chocobo_track", "Island",
+    face("b2c6aa39-2d2a-459c-a555-fb48ba993373", "95ef40f4-7d88-4fb6-bfdd-8d07c96e4ff8",
+      "fic", "479", { foil: "chocobo_track" }, "9/5", "1783904644"),
+    ["foil-pale", "foil-bloom"]],
+  ["ripple", "Satya, Aetherflux Genius",
+    face("ce8af7dd-49df-4419-9776-4157efc60b0f", "65a9bda0-80eb-4aa9-ad89-9f73e65dbce3",
+      "m3c", "142", { foil: "ripple" }, "6/5", "1783911398"),
+    ["foil-ripple-a", "foil-ripple-b", "foil-ripple-spectrum"]],
+  ["step_and_compleat", "Sheoldred, the Apocalypse",
+    face("34f34409-326d-4994-a0ea-1a69aa278f03", "5ee7c1b3-36c3-4f81-a45d-f34331db5b18",
+      "dmu", "436", { foil: "step_and_compleat" }, "5/e", "1783918186"),
+    ["foil-phyrexian-base", "foil-phyrexian-lit", "foil-step-wash", "foil-step-bloom"]],
+  ["mana", "Koma, World-Eater",
+    face("1ebf2142-f171-40cd-8143-15f50084b707", "a338cc7f-1134-42b4-b384-a93a4f92edc9",
+      "fdn", "408", { foil: "mana" }, "a/3", "1783908998"),
+    ["foil-mana-dots-base", "foil-mana-dots-lit", "foil-mana-sweep", "foil-vertical-spectrum"]],
+  ["textured", "Liliana, the Last Hope",
+    face("64a9a6b4-26b5-4d23-be86-85c54e9c4727", "d5e2a410-fca6-4d3d-9b6b-519a968e5e86",
+      "2x2", "573", { foil: "textured" }, "d/5", "1783921685"),
+    ["foil-guilloche-base", "foil-guilloche-lit", "foil-textured-wash", "foil-pale"]],
+  ["masterpiece", "Mox Opal",
+    face("de2440de-e948-4811-903c-0bbe376ff64d", "522b853d-cfd9-466b-a6ff-08b466be2b6f",
+      "mps", "19", { foil: "masterpiece" }, "5/2", "1783937249"),
+    ["foil-masterpiece-base", "foil-masterpiece-spectrum", "foil-masterpiece-sweep", "foil-bloom"]],
+  ["first_place", "Aatchik, Emerald Radian",
+    face("405c4a7b-dbb3-48a1-9205-7dbe6e2ad363", "71074080-d83d-4b4a-b385-f918186530b4",
+      "dft", "473", { foil: "first_place" }, "7/1", "1783907776"),
+    ["foil-first-place-spectrum", "foil-first-place-edge", "foil-first-place-sweep", "foil-bloom"]],
+] as const)("paints the ordered %s layers only after the exact face decodes", async (recipe, name, ownerFace, layers) => {
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const { src } = ownerFace.source;
+  render(<CardFoilImage src={src} ownerFace={ownerFace} alt={name} />);
+  const image = screen.getByRole("img", { name });
+  imageState(image, witness.source.src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBeNull();
+  expect(decode).not.toHaveBeenCalled();
+
+  imageState(image, src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBe(recipe);
+  expect([...image.nextElementSibling!.children].map((layer) => layer.classList.item(0))).toEqual(layers);
+
+  imageState(image, src, false);
+  Object.defineProperty(image, "complete", { value: true });
+  await act(async () => fireEvent.error(image));
+  expect(finishOf(image)).toBeNull();
+});
+
+it.each(["future-treatment", "constructor"])("uses the Standard recipe for unknown display key %s after exact paint", async (key) => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const ownerFace = {
+    ...witness,
+    printing: { ...witness.printing, resolved_finish: { foil: key } as unknown as CardPrinting["resolved_finish"] },
+  };
+  render(<CardFoilImage src={witness.source.src} ownerFace={ownerFace} alt="Eternal Witness" />);
+  const image = screen.getByRole("img", { name: "Eternal Witness" });
+  expect(finishOf(image)).toBeNull();
+  imageState(image, witness.source.src);
+  await act(async () => fireEvent.load(image));
+  expect(finishOf(image)).toBe(key);
+  expect(image.nextElementSibling?.classList.contains("foil-standard")).toBe(true);
+  expect(image.nextElementSibling?.firstElementChild?.className).toBe("foil-pointer-glint");
 });
 
 it("spreads sequential object IDs across phases and periods and preserves timing across renders", async () => {
@@ -416,4 +504,123 @@ it("checks the complete selected rung and retires pending decode when it changes
   fireEvent.load(image);
   await act(async () => decodes[2]());
   expect(finishOf(image)).toBe("standard");
+});
+
+describe("viewer foil preference", () => {
+  const setFoil = (enabled: boolean) =>
+    act(() => usePreferencesStore.getState().setShowFoilEffects(enabled));
+
+  it("keeps filtering replaced image events and forwards the live failure while foil is off", async () => {
+    const { src } = witness.source;
+    const small = src.replace("/normal/", "/small/");
+    const onError = vi.fn();
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    render(<CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+      alt="Eternal Witness" onError={onError} />);
+    const image = screen.getByRole("img", { name: "Eternal Witness" });
+    await act(async () => {
+      imageState(image, small);
+      fireEvent.load(image);
+    });
+    expect(finishOf(image)).toBe("standard");
+
+    try {
+      setFoil(false);
+      expect(finishOf(image)).toBeNull();
+      imageState(image, src, false);
+      fireEvent.error(image);
+      imageState(image, src);
+      fireEvent.error(image);
+      expect(onError).not.toHaveBeenCalled();
+
+      imageState(image, src, false);
+      Object.defineProperty(image, "complete", { value: true });
+      fireEvent.error(image);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "error" }));
+      expect(finishOf(image)).toBeNull();
+    } finally {
+      setFoil(true);
+    }
+  });
+
+  it("releases foil work and recovers cached paint on the same image without a load", async () => {
+    const { src } = witness.source;
+    const small = src.replace("/normal/", "/small/");
+    const decodes: Array<() => void> = [];
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(
+      () => new Promise<void>((resolve) => decodes.push(resolve)),
+    );
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const requestFrame = vi.fn(() => 1);
+    const cancelFrame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
+    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+    const disconnectResize = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      disconnect = disconnectResize;
+    });
+    const disconnectMutations = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const onLoad = vi.fn();
+    const x = motionValue(0);
+    const y = motionValue(0);
+    const stopTilt = vi.fn();
+    vi.spyOn(x, "on").mockReturnValue(stopTilt);
+    vi.spyOn(y, "on").mockReturnValue(stopTilt);
+    const { rerender } = render(
+      <CardFoilClockProvider>
+        <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+          alt="Eternal Witness" onLoad={onLoad} foilTilt={{ x, y }} />
+        <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness} alt="Second Eternal Witness" />
+      </CardFoilClockProvider>,
+    );
+    const image = screen.getByRole<HTMLImageElement>("img", { name: "Eternal Witness" });
+    const pendingImage = screen.getByRole<HTMLImageElement>("img", { name: "Second Eternal Witness" });
+    imageState(image, src);
+    fireEvent.load(image);
+    await act(async () => decodes[0]());
+    expect(finishOf(image)).toBe("standard");
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+
+    imageState(pendingImage, small);
+    fireEvent.load(pendingImage);
+    expect(decode).toHaveBeenCalledTimes(2);
+
+    try {
+      setFoil(false);
+      expect(finishOf(image)).toBeNull();
+      expect(cancelFrame).toHaveBeenCalledWith(1);
+      expect(stopTilt).toHaveBeenCalledTimes(2);
+      expect(disconnectResize).toHaveBeenCalledTimes(2);
+      expect(disconnectMutations).toHaveBeenCalledTimes(2);
+
+      await act(async () => decodes[1]());
+      expect(finishOf(pendingImage)).toBeNull();
+      onLoad.mockClear();
+      fireEvent.load(image);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+      expect(decode).toHaveBeenCalledTimes(2);
+      expect(image.currentSrc).toBe(src);
+
+      setFoil(true);
+      expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(image);
+      expect(decode).toHaveBeenCalledTimes(4);
+      await act(async () => { decodes[2](); decodes[3](); });
+      expect(finishOf(image)).toBe("standard");
+      expect(finishOf(pendingImage)).toBe("standard");
+      expect(image.currentSrc).toBe(src);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <CardFoilClockProvider>
+          <CardFoilImage src={src} {...getCardImageSrcSetProps(src)} ownerFace={witness}
+            alt="Eternal Witness" foilHidden />
+        </CardFoilClockProvider>,
+      );
+      expect(screen.getByRole("img", { name: "Eternal Witness" })).toBe(image);
+      expect(finishOf(image)).toBeNull();
+    } finally {
+      setFoil(true);
+    }
+  });
 });

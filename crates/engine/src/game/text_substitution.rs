@@ -288,6 +288,7 @@ fn rewrite_resolved_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        accepted_counter_placement: _,
         optional_for: _,
         target_choice_timing: _,
         description: _,

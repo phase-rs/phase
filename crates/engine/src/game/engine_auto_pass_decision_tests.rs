@@ -2267,7 +2267,7 @@ fn two_hg_session_uses_team_representatives_in_the_live_runner() {
         .events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::StackResolved { object_id } => Some(*object_id),
+            GameEvent::StackResolved { object_id, .. } => Some(*object_id),
             _ => None,
         })
         .collect();
@@ -2575,7 +2575,8 @@ fn another_canonical_representative_can_continue_a_rechecking_session() {
     assert!(second_result.events.iter().any(|event| matches!(
         event,
         GameEvent::StackResolved {
-            object_id: ObjectId(30_107)
+            object_id: ObjectId(30_107),
+            ..
         }
     )));
 }
