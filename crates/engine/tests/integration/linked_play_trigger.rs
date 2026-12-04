@@ -306,6 +306,11 @@ fn blink_prowl(board: &mut ProwlBoard) {
 
 #[test]
 fn blinking_prowl_before_the_play_does_not_rebind_its_link() {
+    // Control: the same cast triggers the Prowl that exiled the card.
+    let mut control = prowl_board();
+    cast_first_sailor(&mut control);
+    assert_eq!(payoffs(&control.runner, control.prowl), 1);
+
     let mut board = prowl_board();
     blink_prowl(&mut board);
     cast_first_sailor(&mut board);

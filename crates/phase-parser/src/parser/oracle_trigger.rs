@@ -28501,6 +28501,14 @@ mod two_or_more_card_types_trigger_tests {
 
     #[test]
     fn third_person_play_requires_a_complete_linked_tail() {
+        // Prowl, Stoic Strategist's condition; each subject below varies it.
+        let linked =
+            parse_play_card_trigger_subject("whenever a player plays a card exiled with ~")
+                .expect("the complete linked tail parses");
+        assert_eq!(
+            linked.qualifier,
+            Some(PlayOriginQualifier::ExiledWithSource)
+        );
         for subject in [
             "whenever a player plays a card",
             "whenever a player plays a card from exile",
