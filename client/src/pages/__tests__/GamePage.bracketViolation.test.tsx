@@ -173,6 +173,8 @@ vi.mock("../../stores/gameStore", async () => {
     gameState: storeOverrides.gameState,
     gameMode: storeOverrides.gameMode,
     waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
     legalActions: [],
     endContinuousEffectOffers: [],
     autoPassRecommended: false,
@@ -192,7 +194,12 @@ vi.mock("../../stores/gameStore", async () => {
     useGameStore: Object.assign(
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
-      { getState: snapshot, setState: mockSetGameState },
+      {
+        getState: snapshot,
+        setState: mockSetGameState,
+        // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        subscribe: vi.fn(() => vi.fn()),
+      },
     ),
     clearGame: vi.fn(),
     // The real predicate, and `importActual` is what makes that claim true.
@@ -1521,6 +1528,35 @@ describe("GamePage — takeback is a transport capability", () => {
     // undefined prop can only come from the spectate half.
     expect(capturedGameMenuProps?.isOnlineMode).toBe(true);
     expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+  });
+
+  it("withholds takeback and Concede once the game has ended", () => {
+    // After the game the menu stays reachable (View Board on the results), so
+    // it must not offer what the engine refuses at GameOver: a takeback
+    // (`game/takeback.rs`) or a concession: the game has ended (CR 104.1), so
+    // there is no game left to concede (CR 104.3a).
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+    const gameState = gameStateFactory.withPlayers(0, 1).gameOver(0).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = gameState.waiting_for;
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    // Reach guard: the same transport and mode offer takeback mid-game (the
+    // desktop-solo case above), so the undefined prop can only be the GameOver
+    // half of the gate.
+    expect(capturedGameMenuProps?.isOnlineMode).toBe(false);
+    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    expect(capturedGameMenuProps?.gameOver).toBe(true);
+  });
+
+  it("offers Concede while the game is unfinished", () => {
+    // Paired positive for the case above: `gameOver` is not "always on".
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(capturedGameMenuProps?.gameOver).toBe(false);
   });
 
   it("keeps offering takeback to online play", () => {

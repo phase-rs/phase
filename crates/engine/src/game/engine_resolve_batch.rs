@@ -343,6 +343,7 @@ fn resolve_all_ready_prefix_with_inner(
         events.extend(boundary.events);
         log_entries.extend(boundary.log_entries);
         recorded_actions.append(&mut actions);
+        super::engine::emit_power_toughness_presentation(state, &proof, &mut events);
         *state = proof;
     }
 
@@ -793,7 +794,7 @@ fn materialize_one_consented_resolution(
         actor,
         player,
         GameAction::PassPriority,
-        PublicFinalizeMode::DeferredDisplay,
+        PublicFinalizeMode::RulesOnly,
         Some(1),
     ) {
         Ok(boundary) => boundary,

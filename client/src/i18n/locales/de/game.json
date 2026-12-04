@@ -469,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
+    "sharedTeam": "Gemeinsames Teamleben",
     "libraryLabel": "KARTEN",
     "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
     "creaturesLeft_one": "{{count}} Kreatur übrig",
@@ -1274,7 +1275,11 @@
       "backToDraft": "Zurück zum Draft",
       "continueRun": "Run fortsetzen",
       "backToLobby": "Zurück zur Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Spielfeld ansehen",
+      "showResults": "Ergebnis anzeigen",
+      "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen",
+      "finalBoardUnavailable": "Endgültiges Spielfeld nicht verfügbar"
     },
     "abilityChoice": {
       "subtitleSneak": "Wähle, welcher Angreifer zurückkehrt (Sneak-Kosten)",
