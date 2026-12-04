@@ -5951,6 +5951,32 @@ struct EntrantStaging<'a> {
     enter_as_copy: Option<&'a crate::types::proposed_event::CopyTokenSpec>,
 }
 
+impl<'a> EntrantStaging<'a> {
+    fn from_battlefield_entry(event: &'a ProposedEvent) -> Option<Self> {
+        let ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            controller_override,
+            enter_transformed,
+            face_down_profile,
+            chain_referent,
+            enter_as_copy,
+            enter_with_choices,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Some(Self {
+            controller_override: *controller_override,
+            face: EntryFace::from_enter_transformed(*enter_transformed),
+            face_down_profile: face_down_profile.as_deref(),
+            chain_referent: *chain_referent,
+            enter_with_choices: enter_with_choices.as_deref(),
+            enter_as_copy: enter_as_copy.as_deref(),
+        })
+    }
+}
+
 impl BattlefieldEntrantProjection {
     /// `None` when the entrant can't be projected: it does not resolve through
     /// `GameState::entering_or_live_object`, it is a liminal entry, or the scratch
@@ -5971,7 +5997,7 @@ impl BattlefieldEntrantProjection {
         enter_transformed: bool,
     ) -> Option<Self> {
         let (scratch, origin, _) = Self::place(
-            state,
+            Cow::Borrowed(state),
             entrant,
             &EntrantStaging {
                 controller_override,
@@ -6024,13 +6050,6 @@ impl BattlefieldEntrantProjection {
     pub(crate) fn for_battlefield_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
         let ProposedEvent::ZoneChange {
             object_id,
-            to: Zone::Battlefield,
-            controller_override,
-            enter_transformed,
-            face_down_profile,
-            chain_referent,
-            enter_as_copy,
-            enter_with_choices,
             with_entry_effect,
             co_entrants,
             ..
@@ -6038,23 +6057,14 @@ impl BattlefieldEntrantProjection {
         else {
             return None;
         };
+        let staging = EntrantStaging::from_battlefield_entry(event)?;
         #[cfg(any(test, feature = "test-support"))]
         BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
-        let (scratch, origin, _) = Self::place(
-            &pre_event,
-            *object_id,
-            &EntrantStaging {
-                controller_override: *controller_override,
-                face: EntryFace::from_enter_transformed(*enter_transformed),
-                face_down_profile: face_down_profile.as_deref(),
-                chain_referent: *chain_referent,
-                enter_with_choices: enter_with_choices.as_deref(),
-                enter_as_copy: enter_as_copy.as_deref(),
-            },
-        )?;
+        let (scratch, origin, _) =
+            Self::place(Cow::Borrowed(pre_event.as_ref()), *object_id, &staging)?;
         Some(Self::finish(
             scratch,
             Some((&*pre_event, Some(origin))),
@@ -6146,20 +6156,20 @@ impl BattlefieldEntrantProjection {
         Some(Self::finish(state.clone(), None, entrant, Some(effect)))
     }
 
-    /// Place the entrant onto a scratch copy of `state` the way delivery does: the face-down
+    /// Place the entrant onto a detached board the way delivery does: the face-down
     /// preflight, the move, the characteristics its event installs, the back face, then the
     /// controller. Returns the scratch, the entrant's origin zone and the placement events, or
     /// `None` when it can't be placed.
     fn place(
-        state: &GameState,
+        scratch: Cow<'_, GameState>,
         entrant: ObjectId,
         staging: &EntrantStaging<'_>,
     ) -> Option<(GameState, Zone, Vec<crate::types::events::GameEvent>)> {
-        let origin = state.entering_or_live_object(entrant)?.zone;
-        if state.liminal_entries.contains_key(&entrant) {
+        let origin = scratch.entering_or_live_object(entrant)?.zone;
+        if scratch.liminal_entries.contains_key(&entrant) {
             return None;
         }
-        let mut scratch = state.clone();
+        let mut scratch = scratch.into_owned();
         let mut events = Vec::new();
         // CR 708.3 + CR 400.4a: a face-down entrant is turned face down before the move, by
         // delivery's own preflight, so a face-down instant or sorcery card is placed.
@@ -6216,38 +6226,32 @@ impl BattlefieldEntrantProjection {
     }
 
     /// CR 603.6a + CR 603.10 + CR 611.3c + CR 613.1 + CR 608.3a + CR 110.2b: the board
-    /// immediately after `entrant` enters the battlefield from where it is now under
-    /// `controller` (for a resolving permanent spell, its spell's controller: the move
-    /// primitive resets the controller to the owner, so it is applied explicitly, as
-    /// resolution's `controller_override` does), with every continuous effect that exists
-    /// applied to it as it enters (full layer pass), and the events its placement emitted.
-    /// CR 712.8c + CR 712.13 + CR 712.14a: with `enter_transformed` (a spell cast
-    /// transformed, which the engine keeps front face up on the stack), the entrant is
-    /// turned back face up after placement, as delivery does.
+    /// immediately after a settled entry, with its replacement-modified characteristics
+    /// (CR 614.12 + CR 707.5), controller, and face installed, the full layer pass run,
+    /// and the events its placement emitted.
     /// The move removes the entrant's own stack entry from the scratch stack, so the board
     /// is exactly the post-entry board. Unlike [`Self::new`], no pre-entry population
     /// condition is pinned: trigger collection reads the realized battlefield. A detached
     /// scratch: nothing reaches the live game. `None` when the entrant can't be placed (see
     /// [`Self::new`]).
     pub(crate) fn realized_entry_board(
-        state: &GameState,
-        entrant: ObjectId,
-        controller: PlayerId,
-        enter_transformed: bool,
+        scratch: GameState,
+        event: &ProposedEvent,
     ) -> Option<(GameState, Vec<crate::types::events::GameEvent>)> {
-        let (scratch, _origin, events) = Self::place(
-            state,
-            entrant,
-            &EntrantStaging {
-                controller_override: Some(controller),
-                face: EntryFace::from_enter_transformed(enter_transformed),
-                face_down_profile: None,
-                chain_referent: crate::types::zones::ChainReferentIntent::Silent,
-                enter_with_choices: None,
-                enter_as_copy: None,
-            },
-        )?;
-        Some((Self::finish(scratch, None, entrant, None).scratch, events))
+        let ProposedEvent::ZoneChange {
+            object_id,
+            with_entry_effect,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let staging = EntrantStaging::from_battlefield_entry(event)?;
+        let (scratch, _, events) = Self::place(Cow::Owned(scratch), *object_id, &staging)?;
+        let mut board =
+            Self::finish(scratch, None, *object_id, with_entry_effect.as_deref()).scratch;
+        crate::game::zones::settle_battlefield_entry_observations(&mut board, &events);
+        Some((board, events))
     }
 
     /// CR 614.12 + CR 111.1 + CR 111.2: a not-yet-committed liminal token entrant, placed on
@@ -16933,14 +16937,18 @@ mod tests {
             enter_as_copy: None,
         };
 
-        let (scratch, origin, _) =
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(Some(&profile)))
-                .expect("a face-down instant card is placed");
+        let (scratch, origin, _) = BattlefieldEntrantProjection::place(
+            Cow::Borrowed(&state),
+            bolt,
+            &staging(Some(&profile)),
+        )
+        .expect("a face-down instant card is placed");
         assert_eq!(origin, Zone::Graveyard);
         assert_eq!(scratch.objects[&bolt].zone, Zone::Battlefield);
         assert!(scratch.objects[&bolt].face_down);
         assert!(
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(None)).is_none(),
+            BattlefieldEntrantProjection::place(Cow::Borrowed(&state), bolt, &staging(None))
+                .is_none(),
             "sibling: face up, an instant card can't enter the battlefield (CR 400.4a)"
         );
 

@@ -67,6 +67,7 @@ use super::filter::{
 };
 use super::game_object::GameObject;
 use super::keywords::battlefield_keyword_instance_count;
+use super::replacement::ReplacementResult;
 use super::speed::{
     effective_speed, has_max_speed, mark_speed_trigger_used, speed_key_source,
     speed_trigger_available,
@@ -23254,13 +23255,13 @@ pub fn hypothetical_trigger_fireable(
 
 /// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
 /// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
-/// entered the battlefield now, under its spell's controller (the `controller` of its own
-/// `StackEntryKind::Spell` entry), with the face it enters with (CR 712.8c + CR 712.13: a
+/// entered the battlefield now. The entry starts with its spell's controller (its
+/// `StackEntryKind::Spell` controller) and its entering face (CR 712.8c + CR 712.13: a
 /// spell cast transformed enters back face up; the engine keeps it front face up on the
-/// stack, so the face comes from its paid facts, as resolution reads it). Read-only: the
-/// entry is placed on a detached scratch
-/// ([`super::filter::BattlefieldEntrantProjection::realized_entry_board`]), where an
-/// ability-removing effect that already exists strips the ability as it enters (Dress
+/// stack, so the face comes from its paid facts, as resolution reads it). Read-only:
+/// replacement effects settle the entry on a detached board (CR 614.12 + CR 707.5),
+/// then [`super::filter::BattlefieldEntrantProjection::realized_entry_board`] places it.
+/// An ability-removing effect that already exists strips the ability as it enters (Dress
 /// Down, Humility), and the live trigger collection then runs on the entry's own events,
 /// so every enters-trigger suppression applies with its own source and trigger-source
 /// filters (Torpor Orb; an opponent's Elesh Norn, Mother of Machines, but not its
@@ -23274,9 +23275,10 @@ pub fn hypothetical_trigger_fireable(
 /// Citanul Woodreaders) and a resolution clause the parser hoists into that condition
 /// (Kroxa, Titan of Death's Hunger's "sacrifice it unless it escaped"). The answer can be
 /// "does not trigger" for such an ability, never a wrong "triggers".
-/// Not applied on the scratch: entry replacement effects (CR 614.1c + CR 614.12), so an
-/// entrant that would enter as a copy (Mystic Reflection) is read as itself.
-/// Not applied either, each documented gap of this read: a copy of a permanent spell
+/// An entry that is prevented, redirected, or still needs a replacement choice or
+/// unfinished as-enters work establishes no trigger. Same-entry grants outside the
+/// placement projection also leave the answer unestablished.
+/// Not staged, each a gap of this read: a copy of a permanent spell
 /// becoming a token (CR 707.10f), so a trigger of its own that filters on token status
 /// can be misread; counters it enters with (loyalty, defense, Impending's time counters:
 /// CR 614.1c replacements), so a trigger on counters being put on it (CR 122.6) is not
@@ -23290,7 +23292,7 @@ pub fn hypothetical_trigger_fireable(
 /// a condition inside the effect (for example, Kathril's flying-counter condition) is
 /// checked as the ability resolves and is not
 /// evaluated here. Empty when `entrant` is not a permanent spell on the stack, or can't
-/// be placed.
+/// be placed or the preview does not establish its entry.
 pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<TriggerDefinition> {
     let Some(controller) = state
         .stack
@@ -23306,13 +23308,41 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
         .stack_paid_facts
         .get(&entrant)
         .is_some_and(|facts| facts.cast_transformed);
+    let mut proposed = ProposedEvent::zone_change(entrant, Zone::Stack, Zone::Battlefield, None);
+    if let ProposedEvent::ZoneChange {
+        controller_override,
+        enter_transformed,
+        ..
+    } = &mut proposed
+    {
+        *controller_override = Some(controller);
+        *enter_transformed = cast_transformed;
+    }
+    let mut scratch = state.clone();
+    // CR 614.12 + CR 616.1: run the ordinary consult while the entrant is still on the stack.
+    let entry = match super::replacement::replace_event(&mut scratch, proposed, &mut Vec::new()) {
+        ReplacementResult::Execute(
+            event @ ProposedEvent::ZoneChange {
+                object_id,
+                from: Zone::Stack,
+                to: Zone::Battlefield,
+                enter_with_grants: None,
+                ..
+            },
+        ) if object_id == entrant => event,
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => return Vec::new(),
+    };
+    // CR 614.12a: a new as-enters continuation can still change the entry. Existing
+    // work on the detached board can belong to an unrelated resolving spell.
+    if scratch.active_post_replacement_drains() != state.active_post_replacement_drains()
+        || scratch.waiting_for != state.waiting_for
+    {
+        return Vec::new();
+    }
     let Some((mut board, events)) =
-        super::filter::BattlefieldEntrantProjection::realized_entry_board(
-            state,
-            entrant,
-            controller,
-            cast_transformed,
-        )
+        super::filter::BattlefieldEntrantProjection::realized_entry_board(scratch, &entry)
     else {
         return Vec::new();
     };
