@@ -832,10 +832,313 @@ fn declaration_offerable_with_payment_root(
             payable_held
         },
     );
-    // A search that runs out of budget stays offered when the mana is payable
-    // with nothing held, as the alternative-cost search does; the real payment
-    // decides.
-    Ok(found.unwrap_or_else(payable_unheld))
+    Ok(found.unwrap_or_else(|| {
+        // CR 601.2g + CR 601.2h + CR 702.66a: in the certified domain each
+        // hold removes the same number of generic-only delve payments and
+        // leaves all other funding unchanged. Exhaustion already tested and
+        // rejected complete representatives of that one obligation.
+        payable_unheld()
+            && !(printed_choice.is_some()
+                && life == 0
+                && payment_mode == Some(ConvokeMode::Delve)
+                && split
+                    .payment_mode
+                    .is_none_or(|mode| mode == ConvokeMode::Delve)
+                && interchangeable_delve_holds(
+                    state,
+                    player,
+                    &pending,
+                    &total,
+                    split.residual.as_ref(),
+                    &legs,
+                ))
+    }))
+}
+
+/// CR 702.66a + CR 601.2h: certify that the existing held-payment probe
+/// gives the same result for every assignment of the one graveyard cost.
+fn interchangeable_delve_holds(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    total: &ManaCost,
+    residual: Option<&AbilityCost>,
+    legs: &[super::cost_payability::ReservableLeg],
+) -> bool {
+    use crate::types::mana::ManaColor;
+    let residual = match residual {
+        Some(AbilityCost::Composite { costs }) if costs.len() == 1 => costs.first(),
+        other => other,
+    };
+    let (
+        Some(AbilityCost::Exile {
+            count,
+            zone: Some(Zone::Graveyard),
+            filter: None | Some(TargetFilter::Any),
+        }),
+        [leg],
+        ManaCost::Cost { shards, .. },
+    ) = (residual, legs, total)
+    else {
+        return false;
+    };
+    let color = match shards.as_slice() {
+        [ManaCostShard::White] => ManaColor::White,
+        [ManaCostShard::Blue] => ManaColor::Blue,
+        [ManaCostShard::Black] => ManaColor::Black,
+        [ManaCostShard::Red] => ManaColor::Red,
+        [ManaCostShard::Green] => ManaColor::Green,
+        _ => return false,
+    };
+    if *count == 0
+        || leg.count != *count as usize
+        || leg.reserved_use != super::casting::ReservedUse::Present
+        || leg.candidates.iter().copied().collect::<HashSet<_>>().len() != leg.candidates.len()
+        || !leg
+            .candidates
+            .iter()
+            .all(|&id| state.is_delve_fuel_for(player, pending.object_id, id))
+        || !ordinary_unpaid_delve_cast(pending)
+        || !state.pending_cast.as_ref().is_none_or(|published| {
+            published.object_id == pending.object_id && ordinary_unpaid_delve_cast(published)
+        })
+        || state.payment_transaction.is_some()
+    {
+        return false;
+    }
+    let effective_root = state.layers_dirty.is_dirty().then(|| {
+        let mut effective = state.clone();
+        super::layers::flush_layers(&mut effective);
+        effective
+    });
+    let state = effective_root.as_ref().unwrap_or(state);
+    let spell = pending.object_id;
+    let Some(meta) = super::casting::build_spell_meta(state, player, spell) else {
+        return false;
+    };
+    let spend_permission = super::casting::cast_payment_mana_spend_permission(state, player, spell);
+    let context = PaymentContext::Spell(&meta);
+    let permissions = super::static_abilities::build_cost_permission_context_for_payment(
+        state,
+        player,
+        spend_permission,
+        Some(&context),
+    );
+    permissions.mana_spend_permission.is_none()
+        && permissions.life_colors.is_empty()
+        && assist_offer_params(state, player, spell, total, false).is_none()
+        && !super::casting::effective_spell_keywords_for(state, player, spell, false)
+            .contains(&Keyword::Assist)
+        && super::casting::spell_tap_payment_mode_for(state, player, spell, false)
+            == Some(ConvokeMode::Delve)
+        && state
+            .players
+            .iter()
+            .find(|seat| seat.id == player)
+            .is_some_and(|seat| {
+                seat.mana_pool.units().all(|unit| {
+                    use crate::types::mana::ManaRestriction;
+                    unit.grants.is_empty()
+                        && unit.supertype.is_none()
+                        && unit.expiry.is_none()
+                        && !unit.source_could_produce_two_or_more_colors
+                        && matches!(
+                            unit.restrictions.as_slice(),
+                            [] | [ManaRestriction::OnlyForActivation]
+                        )
+                })
+            })
+        && independent_single_color_funding(state, player, color)
+}
+
+fn ordinary_unpaid_delve_cast(pending: &PendingCast) -> bool {
+    use crate::types::game_state::SpellAlternativeCostElection;
+    pending.origin_zone == Zone::Hand
+        && pending.casting_variant == CastingVariant::Normal
+        && pending.cast_timing_permission.is_none()
+        && pending.casting_permission_index.is_none()
+        && pending.alternative_cost_keyword.is_none()
+        && pending.alt_cost_grant_source.is_none()
+        && matches!(
+            pending.alternative_cost_election,
+            SpellAlternativeCostElection::Undecided | SpellAlternativeCostElection::Declined
+        )
+        && pending.activation_cost.is_none()
+        && pending.activation_ability_index.is_none()
+        && pending.prepaid_finalization.is_none()
+        && pending.prepaid_actual_mana_spent.is_none()
+        && pending.deferred_hand_discard_cost.is_none()
+        && pending.deferred_life_gain_cost.is_none()
+        && pending.deferred_sacrificed_permanents.is_empty()
+        && pending.deferred_tapped_permanents.is_empty()
+        && pending.spell_cost_selection.is_none()
+        && pending.pinned_pool_units.is_empty()
+        && pending.unpaid_replicate_energy == 0
+        && pending.convoked_creatures.is_empty()
+        && pending.delved_cards.is_empty()
+        && pending.assist_state == AssistState::NotOffered
+        && pending.accepted_cost_reductions.is_empty()
+        && pending.cost_reduction_election.is_none()
+        && pending
+            .additional_cost_payment_mode
+            .is_none_or(|mode| mode == ConvokeMode::Delve)
+}
+
+/// CR 601.2g: certify that nothing besides independent taps can change
+/// funding before the cast is paid. Unknown sources retain the search's
+/// optimistic verdict.
+fn independent_single_color_funding(
+    state: &GameState,
+    player: PlayerId,
+    color: crate::types::mana::ManaColor,
+) -> bool {
+    use crate::game::functioning_abilities::{
+        active_replacements, active_trigger_definitions, object_functioning_statics,
+        replacement_functions_in_zone,
+    };
+    use crate::types::ability::BasicLandType;
+    use crate::types::card_type::Supertype;
+    use crate::types::triggers::TriggerMode;
+
+    if !state.transient_continuous_effects.is_empty()
+        || !state.delayed_triggers.is_empty()
+        || state.pending_replacement.is_some()
+        || !state.pending_taps_for_mana_overrides.is_empty()
+        || state.current_triggered_mana_override.is_some()
+        || !state.debug_infinite_mana.is_empty()
+        || !state.unbounded_resources.is_empty()
+        || state.format_config.horde_ruleset.is_some()
+        || state.format_config.custom_rules.is_some()
+    {
+        return false;
+    }
+
+    // The only library activation authority here is the top-card plot special
+    // action, which cannot produce mana. Do not classify unknown identities
+    // in other players' hands or in face-down exile for this public verdict.
+    if state.objects.values().any(|object| {
+        (object.zone == Zone::Hand && object.owner != player)
+            || (object.zone == Zone::Exile && object.face_down)
+    }) {
+        return false;
+    }
+    let relevant_replacement = active_replacements(state).any(|(_, object, definition)| {
+        object.zone != Zone::Library && replacement_functions_in_zone(object, definition)
+    });
+    if relevant_replacement {
+        return false;
+    }
+    state
+        .objects
+        .values()
+        .filter(|object| object.zone != Zone::Library)
+        .all(|object| {
+            if object.is_phased_out() {
+                return true;
+            }
+            let statics_leave_funding_unchanged =
+                object_functioning_statics(object).all(|definition| {
+                    definition.condition.is_none()
+                        && definition.per_player_condition.is_none()
+                        && definition.modifications.is_empty()
+                        && match &definition.mode {
+                            StaticMode::ModifyCost {
+                                mode: CostModifyMode::Raise,
+                                amount: ManaCost::Cost { shards, .. },
+                                dynamic_count: None,
+                                ..
+                            } => shards.is_empty(),
+                            StaticMode::CastWithKeyword {
+                                keyword: Keyword::Delve,
+                            } => true,
+                            _ => false,
+                        }
+                });
+            if !statics_leave_funding_unchanged
+                || active_trigger_definitions(state, object).any(|entry| {
+                    let definition = entry.definition;
+                    (object.is_emblem
+                        || super::triggers::trigger_definition_functions_in_zone(
+                            definition,
+                            object.zone,
+                        ))
+                        && !matches!(
+                            definition.mode,
+                            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
+                        )
+                })
+            {
+                return false;
+            }
+
+            let basic_types: Vec<_> = object
+                .card_types
+                .subtypes
+                .iter()
+                .filter_map(|subtype| subtype.parse::<BasicLandType>().ok())
+                .collect();
+            let own_battlefield = object.zone == Zone::Battlefield && object.controller == player;
+            let single_basic = own_battlefield
+                && object.card_types.core_types.as_slice() == [CoreType::Land]
+                && object.card_types.supertypes.contains(&Supertype::Basic)
+                && matches!(basic_types.as_slice(), [land_type] if land_type.mana_color() == color);
+            // The basic subtype itself can supply mana even when the explicit
+            // intrinsic entry has not yet been materialized on the object.
+            if own_battlefield
+                && object.card_types.core_types.contains(&CoreType::Land)
+                && !basic_types.is_empty()
+                && !single_basic
+            {
+                return false;
+            }
+            super::casting::activated_ability_definitions(state, object.id)
+                .iter()
+                .all(|(_, ability)| {
+                    !mana_abilities::is_mana_ability(ability)
+                || !super::casting::activation_source_and_activator_are_structurally_eligible(
+                    state, player, object.id, ability,
+                )
+                || (single_basic && independent_basic_tap(ability, color))
+                })
+        })
+}
+
+fn independent_basic_tap(
+    ability: &AbilityDefinition,
+    color: crate::types::mana::ManaColor,
+) -> bool {
+    use crate::types::ability::{ManaContribution, ManaProduction};
+    super::layers::is_intrinsic_basic_land_mana_ability(ability, color)
+        && ability.condition.is_none()
+        && ability.activator_filter.is_none()
+        && ability.activation_restrictions.is_empty()
+        && ability.activation_mana_payment_restriction.is_none()
+        && ability
+            .activation_zone
+            .is_none_or(|zone| zone == Zone::Battlefield)
+        && ability.granting_object.is_none()
+        && ability.sub_ability.is_none()
+        && ability.else_ability.is_none()
+        && ability.modal.is_none()
+        && ability.mode_abilities.is_empty()
+        && ability.repeat_for.is_none()
+        && !ability.optional
+        && ability.optional_for.is_none()
+        && ability.optional_player.is_none()
+        && ability.unless_pay.is_none()
+        && matches!(
+            &*ability.effect,
+            Effect::Mana {
+                produced: ManaProduction::Fixed {
+                    contribution: ManaContribution::Base,
+                    ..
+                },
+                restrictions,
+                grants,
+                expiry: None,
+                target: None,
+            } if restrictions.is_empty() && grants.is_empty()
+        )
 }
 
 /// CR 118.3 + CR 601.2g-h: whether some hand or graveyard card `cost`, an

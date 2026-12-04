@@ -5152,6 +5152,7 @@ mod feed_the_cycle {
     const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
     const GILDED_GOOSE: &str = "Flying\nWhen this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\n{1}{G}, {T}: Create a Food token.\n{T}, Sacrifice a Food: Add one mana of any color.";
     const DOOM_BLADE: &str = "Destroy target nonblack creature.";
+    const JACK_O_LANTERN: &str = "{1}, {T}, Sacrifice this artifact: Exile up to one target card from a graveyard. Draw a card.\n{1}, Exile this card from your graveyard: Add one mana of any color.";
     const LEGACY: &str = r#"{"data":[{"costs":[{"count":3,"filter":null,"type":"Exile","zone":"Graveyard"},{"count":1,"target":{"controller":null,"properties":[],"type":"Typed","type_filters":["Permanent",{"Subtype":"Food"}]},"type":"Sacrifice"}],"type":"OneOf"},{"cost":{"generic":0,"shards":["Black"],"type":"Cost"},"type":"Mana"}],"type":"Choice"}"#;
 
     fn redirect_moved_to(destination: Zone, redirected_to: Zone) -> ReplacementDefinition {
@@ -5215,11 +5216,38 @@ mod feed_the_cycle {
         opposing_food: bool,
         opposing_grave: usize,
         redirects: bool,
+        sphere_tax: bool,
+        floating_mana: Option<ManaUnit>,
+        graveyard_lantern: bool,
+        restricted_tender: bool,
+        lattice: bool,
+        additional_life: bool,
     }
     impl Setup {
         fn build(self) -> Board {
             let mut s = GameScenario::new();
             s.at_phase(Phase::PreCombatMain);
+            if self.sphere_tax {
+                for player in [P0, P1] {
+                    for _ in 0..3 {
+                        s.add_artifact_from_oracle(
+                            player,
+                            "Sphere of Resistance",
+                            "Spells cost {1} more to cast.",
+                        );
+                    }
+                }
+            }
+            if let Some(unit) = self.floating_mana {
+                s.with_mana_pool(P0, vec![unit]);
+            }
+            if self.lattice {
+                s.add_artifact_from_oracle(
+                    P1,
+                    "Mycosynth Lattice",
+                    "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.",
+                );
+            }
             let price = cost(if self.morkrut { 4 } else { 1 }, &[ManaCostShard::Black]);
             let spell = if self.morkrut {
                 s.add_creature_to_hand_from_oracle(P0, "Morkrut Behemoth", 7, 6, MORKRUT_BEHEMOTH)
@@ -5241,6 +5269,24 @@ mod feed_the_cycle {
                 card.with_mana_cost(price);
                 if self.legacy {
                     card.with_additional_cost(serde_json::from_str(LEGACY).unwrap());
+                } else if self.additional_life {
+                    // Add an obligation that does not create another
+                    // reservable card leg to this synthetic choice.
+                    card.with_additional_cost(AdditionalCost::Choice(vec![
+                        AbilityCost::Composite {
+                            costs: vec![
+                                AbilityCost::EffectCost {
+                                    effect: Box::new(Effect::Forage),
+                                },
+                                AbilityCost::PayLife {
+                                    amount: QuantityExpr::Fixed { value: 1 },
+                                },
+                            ],
+                        },
+                        AbilityCost::Mana {
+                            cost: cost(0, &[ManaCostShard::Black]),
+                        },
+                    ]));
                 }
                 card.id()
             };
@@ -5264,7 +5310,23 @@ mod feed_the_cycle {
                 s.add_creature_to_graveyard(P1, "Walking Corpse", 2, 2);
             }
             let crypt = self.crypt.then(|| s.add_land_from_oracle(P0, "Crypt of Agadeem", "This land enters tapped.\n{T}: Add {B}.\n{2}, {T}: Add {B} for each black creature card in your graveyard.").id());
-            let tender = self.tender.then(|| s.add_creature_from_oracle(P0, "Molt Tender", 1, 1, "{T}: Mill a card. (Put the top card of your library into your graveyard.)\n{T}, Exile a card from your graveyard: Add one mana of any color.").id());
+            let tender = if self.restricted_tender {
+                // Printed Molt Tender can exile any card for one mana of any
+                // color. The synthetic restriction puts the first legal
+                // assignment beyond the bounded search.
+                Some(
+                    s.add_creature_from_oracle(
+                        P0,
+                        "Restricted Molt Tender test source",
+                        1,
+                        1,
+                        "{T}, Exile a creature card from your graveyard: Add {B}.",
+                    )
+                    .id(),
+                )
+            } else {
+                self.tender.then(|| s.add_creature_from_oracle(P0, "Molt Tender", 1, 1, "{T}: Mill a card. (Put the top card of your library into your graveyard.)\n{T}, Exile a card from your graveyard: Add one mana of any color.").id())
+            };
             let familiar = self.familiar.then(|| {
                 s.add_creature_from_oracle(
                     P0,
@@ -5291,7 +5353,14 @@ mod feed_the_cycle {
             }
             let grave = (0..self.grave)
                 .map(|n| {
-                    if self.crypt && n > 0 {
+                    if self.graveyard_lantern && n == 0 {
+                        s.add_artifact_to_graveyard(P0, "Jack-o'-Lantern")
+                            .from_oracle_text(JACK_O_LANTERN)
+                            .with_mana_cost(cost(1, &[]))
+                            .id()
+                    } else if self.restricted_tender && n > 0 {
+                        s.add_land_to_graveyard(P0, "Swamp").id()
+                    } else if self.crypt && n > 0 {
                         s.add_creature_to_graveyard(P0, "Walking Corpse", 2, 2)
                             .with_color(vec![ManaColor::Black])
                             .id()
@@ -5316,15 +5385,20 @@ mod feed_the_cycle {
                 )
                 .id()
             };
-            let observer = s
-                .add_creature_from_oracle(
+            let observer = if self.sphere_tax {
+                // Keep the payment inventory identical to the bare taxable
+                // board and count the engine's actual Forage event.
+                s.add_creature(P0, "Grizzly Bears", 2, 2).id()
+            } else {
+                s.add_creature_from_oracle(
                     P0,
                     "Corpseberry Cultivator",
                     2,
                     3,
                     CORPSEBERRY_CULTIVATOR,
                 )
-                .id();
+                .id()
+            };
             let goose = self.goose.then(|| {
                 s.add_creature_from_oracle(P0, "Gilded Goose", 0, 2, GILDED_GOOSE)
                     .id()
@@ -6528,6 +6602,7 @@ mod feed_the_cycle {
     }
 
     fn assert_unpayable_target(b: &mut Board) {
+        let initial_pool = pool(&b.runner);
         if b.runner.act(cast_action(&b.runner, b.spell)).is_ok() {
             let target = GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(b.bear)),
@@ -6537,6 +6612,7 @@ mod feed_the_cycle {
         }
         assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
         assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
+        assert_eq!(zone(&b.runner, b.walker), Zone::Battlefield);
         assert!(b.runner.state().stack.is_empty());
         assert!(b
             .swamps
@@ -6546,8 +6622,247 @@ mod feed_the_cycle {
             .grave
             .iter()
             .all(|id| zone(&b.runner, *id) == Zone::Graveyard));
-        assert_eq!(pool(&b.runner), 0);
+        assert_eq!(pool(&b.runner), initial_pool);
         assert_eq!((b.forage_events(), b.counters()), (0, 0));
+    }
+
+    #[test]
+    fn exhausted_forage_with_interchangeable_delve_fuel_requires_enough_cards() {
+        use engine::types::mana::ManaRestriction;
+
+        let restricted = ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![ManaRestriction::OnlyForActivation],
+        );
+        for floating_mana in [None, Some(restricted)] {
+            let mut b = Setup {
+                swamps: 1,
+                grave: 9,
+                teval: true,
+                sphere_tax: true,
+                floating_mana,
+                ..Default::default()
+            }
+            .build();
+            assert_cast_surfaces(&b, false, false);
+            assert_unpayable_target(&mut b);
+        }
+
+        for (doom, grave_count, unrestricted) in [
+            (false, 10, false),
+            (false, 9, true),
+            (true, 9, false),
+            (true, 10, false),
+        ] {
+            let mut b = Setup {
+                swamps: 1,
+                grave: grave_count,
+                teval: true,
+                doom,
+                sphere_tax: true,
+                floating_mana: unrestricted
+                    .then(|| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])),
+                ..Default::default()
+            }
+            .build();
+            let carveout = if doom { 0 } else { 3 };
+            let delve_count = if unrestricted { 6 } else { 7 };
+            assert_cast_surfaces(&b, true, true);
+            if !doom && !unrestricted {
+                b.cast(CastPaymentMode::Manual);
+                b.target(b.bear);
+                b.assert_cost_prompt(SpellCostSource::Forage);
+                b.select(b.grave[..carveout].to_vec());
+                assert_eq!(b.runner.waiting_for_kind(), "ManaPayment");
+                b.act(GameAction::CancelCast);
+                assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
+                assert!(b
+                    .grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+                assert!(b.runner.state().stack.is_empty());
+                assert_eq!(b.forage_events(), 0);
+            }
+            b.cast(CastPaymentMode::Manual);
+            b.target(b.bear);
+            if !doom {
+                b.assert_cost_prompt(SpellCostSource::Forage);
+                b.select(b.grave[..carveout].to_vec());
+            }
+            assert_eq!(b.runner.waiting_for_kind(), "ManaPayment");
+            let spent = carveout + delve_count;
+            for index in carveout..spent {
+                b.act(delve(b.grave[index]));
+            }
+            b.tap(b.swamps[0], None);
+            b.act(GameAction::PassPriority);
+            let mana_spent = b.runner.state().objects[&b.spell].mana_spent_to_cast_amount;
+            assert_eq!(mana_spent, if unrestricted { 2 } else { 1 });
+            b.finish();
+            assert!(b.grave[..spent]
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Exile));
+            assert!(b.grave[spent..]
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            assert_eq!(zone(&b.runner, b.foreign), Zone::Graveyard);
+            assert_eq!(zone(&b.runner, b.spell), Zone::Graveyard);
+            assert_eq!(zone(&b.runner, b.bear), Zone::Graveyard);
+            assert_eq!(zone(&b.runner, b.walker), Zone::Battlefield);
+            assert_eq!(b.forage_events(), usize::from(!doom));
+        }
+    }
+
+    #[test]
+    fn graveyard_mana_source_leaves_bounded_forage_search_conservative() {
+        let mut b = Setup {
+            swamps: 1,
+            grave: 9,
+            teval: true,
+            sphere_tax: true,
+            graveyard_lantern: true,
+            ..Default::default()
+        }
+        .build();
+        let lantern = b.grave[0];
+        let state = b.runner.state();
+        assert!(engine::game::casting::activated_ability_definitions(state, lantern)
+            .iter()
+            .any(|(_, ability)| {
+                engine::game::mana_abilities::is_mana_ability(ability)
+                    && engine::game::casting::activation_source_and_activator_are_structurally_eligible(
+                        state, P0, lantern, ability,
+                    )
+            }));
+        assert_eq!(pool(&b.runner), 0);
+        assert_cast_surfaces(&b, true, true);
+        b.cast(CastPaymentMode::Manual);
+        b.target(b.bear);
+        b.assert_cost_prompt(SpellCostSource::Forage);
+        assert!(
+            b.runner
+                .act(GameAction::SelectCards {
+                    cards: b.grave[..3].to_vec(),
+                })
+                .is_err(),
+            "the exact choice cannot spend its held mana source"
+        );
+        b.act(GameAction::CancelCast);
+        assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
+        assert!(b
+            .grave
+            .iter()
+            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
+        assert_eq!(b.forage_events(), 0);
+    }
+
+    #[test]
+    fn bounded_forage_search_defers_for_global_payment_or_another_obligation() {
+        for (lattice, additional_life) in [(true, false), (false, true)] {
+            let mut b = Setup {
+                swamps: 1,
+                grave: 9,
+                teval: true,
+                sphere_tax: true,
+                lattice,
+                additional_life,
+                ..Default::default()
+            }
+            .build();
+            assert_cast_surfaces(&b, true, true);
+            b.cast(CastPaymentMode::Manual);
+            b.target(b.bear);
+            b.assert_cost_prompt(SpellCostSource::Forage);
+            assert!(b
+                .runner
+                .act(GameAction::SelectCards {
+                    cards: b.grave[..3].to_vec(),
+                })
+                .is_err());
+            b.act(GameAction::CancelCast);
+            assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
+            assert!(b
+                .grave
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            assert_eq!(life(&b.runner), 20);
+            assert_eq!(b.forage_events(), 0);
+        }
+    }
+
+    #[test]
+    fn exhausted_forage_search_keeps_a_late_assignment_with_unique_mana_fodder() {
+        let mut b = Setup {
+            grave: 14,
+            teval: true,
+            restricted_tender: true,
+            floating_mana: Some(ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )),
+            ..Default::default()
+        }
+        .build();
+        let creature = b.grave[0];
+        let tender = b.tender.unwrap();
+        assert!(!b.runner.state().objects[&tender].summoning_sick);
+        assert_eq!(b.runner.state().graveyard_of(P0).front(), Some(&creature));
+        assert_cast_surfaces(&b, true, true);
+        b.cast(CastPaymentMode::Manual);
+        b.target(b.bear);
+        b.assert_cost_prompt(SpellCostSource::Forage);
+        let WaitingFor::PayCost { choices, count, .. } = &b.runner.state().waiting_for else {
+            panic!("the actual named graveyard choice is required");
+        };
+        assert_eq!(*count, 3);
+        assert_eq!(choices.first(), Some(&creature));
+        assert_eq!(choices.len(), 14);
+        // Every triple starting with the first candidate precedes the known
+        // valid triple. Those 13 choose 2 = 78 assignments can't pay black.
+        assert!(b
+            .runner
+            .act(GameAction::SelectCards {
+                cards: b.grave[..3].to_vec(),
+            })
+            .is_err());
+        assert_eq!(b.forage_events(), 0);
+        b.select(b.grave[1..4].to_vec());
+        let ability_index = b.runner.state().objects[&tender]
+            .abilities
+            .iter()
+            .position(engine::game::mana_abilities::is_mana_ability)
+            .unwrap();
+        b.act(GameAction::ActivateAbility {
+            source_id: tender,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        });
+        let WaitingFor::PayCost { choices, .. } = &b.runner.state().waiting_for else {
+            panic!("the actual mana activation owes a creature card");
+        };
+        assert_eq!(choices.as_slice(), &[creature]);
+        b.select(vec![creature]);
+        assert!(b.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ManaAdded { source_id, mana_type: ManaType::Black, .. } if *source_id == tender
+        )));
+        assert_eq!(pool(&b.runner), 2);
+        b.act(GameAction::PassPriority);
+        b.finish();
+        assert!(b.grave[..4]
+            .iter()
+            .all(|&id| zone(&b.runner, id) == Zone::Exile));
+        assert!(b.grave[4..]
+            .iter()
+            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        assert_eq!(zone(&b.runner, b.bear), Zone::Graveyard);
+        assert_eq!(zone(&b.runner, b.walker), Zone::Battlefield);
+        assert_eq!((b.forage_events(), b.counters()), (1, 1));
     }
 
     #[test]
