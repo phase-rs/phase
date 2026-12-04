@@ -9308,12 +9308,12 @@ impl Law {
 }
 
 /// The operand rule, from the template's records to the destination's: a value at or above its
-/// sequence's start level moves by the destination's start level less `s0`'s and by what the
-/// items laid before its place add, its place being where slice 1 first drew it (a mark, or a
-/// value no record draws, at its own record); one the repetition before `s0` carried moves to the
-/// same offset in the destination's predecessor window; an older one stays. A reading of a
-/// subject the parts move moves by what they add before it. `owner` is the template's member or
-/// occurrence (or batch, flagged) and the destination's it moves to (`None`: the remainder);
+/// sequence's start level moves by the destination's start level less the law's and by what the
+/// items laid before its place add, its place being where the law's slice first drew it (a mark, or
+/// a value no record draws, at its own record); one the repetition before the law's start carried
+/// moves to the same offset in the destination's predecessor window; an older one stays. A reading
+/// of a subject the parts move moves by what they add before it. `owner` is the template's member
+/// or occurrence (or batch, flagged) and the destination's it moves to (`None`: the remainder);
 /// `kinds` is each side's occurrence kinds; `cards` renames each library card the records name.
 struct Mover<'a> {
     law: &'a Law,
@@ -10246,7 +10246,7 @@ impl ObjectLaw {
     }
 }
 
-/// An occurrence delta's measurements, and what its repetitions are applied from (D4): the
+/// An occurrence delta's measurements, and what its repetitions are applied from: the
 /// remainder each repetition advances, and the law that lays its occurrences.
 #[derive(Debug, Clone)]
 struct OccurrenceDelta {
@@ -10262,7 +10262,7 @@ struct OccurrenceDelta {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum OccurrenceLaw {
-    /// D3′: each repetition's run is a fixed multiple of the last.
+    /// Each repetition's run is a fixed multiple of the last.
     SelfMultiplying {
         objects: ObjectLaw,
         template: Template,
@@ -15024,7 +15024,7 @@ mod tests {
             incarnation,
             timestamp: 0,
             landing: Zone::Exile,
-            departure: crate::analysis::resource::LibraryDeparture::Other,
+            departure: crate::analysis::resource::LibraryDeparture::Mill,
         };
         let advanced = advance_identities(
             &template,
