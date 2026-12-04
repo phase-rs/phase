@@ -853,10 +853,8 @@ fn detect_replacement_instead(
     if !parsed.replacements.is_empty() {
         return;
     }
-    // CR 700.2a / CR 601.2b: "choose both instead" modal overrides are
-    // represented as casting-time modal choice constraints, not replacement
-    // effects.
-    if parsed_has_conditional_modal_max(parsed) {
+    // CR 700.2a / CR 700.2b / CR 601.2b: conditional modal-header overrides ("choose both instead", "you choose one instead") are represented as modal choice constraints, not replacement effects.
+    if parsed_has_conditional_modal_override(parsed) {
         return;
     }
     // CR 614.1a: AddTargetReplacement riders register a replacement at
@@ -1037,9 +1035,8 @@ fn detect_optional_you_may(
     if any_ability_is_optional(parsed) {
         return;
     }
-    // CR 700.2a / CR 601.2b: "you may choose both instead" grants a modal
-    // choice range, not an optional effect during resolution.
-    if parsed_has_conditional_modal_max(parsed) {
+    // CR 700.2a / CR 700.2b / CR 601.2b: conditional modal-header overrides ("choose both instead", "you choose one instead") are represented as modal choice constraints, not replacement effects.
+    if parsed_has_conditional_modal_override(parsed) {
         return;
     }
     // CR 702.160a: Prototype keyword explanation "(You may cast this spell with
@@ -2480,54 +2477,62 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
         || !parsed.casting_options.is_empty()
 }
 
-fn parsed_has_conditional_modal_max(parsed: &ParsedAbilities) -> bool {
-    parsed.modal.as_ref().is_some_and(modal_has_conditional_max)
+fn parsed_has_conditional_modal_override(parsed: &ParsedAbilities) -> bool {
+    parsed
+        .modal
+        .as_ref()
+        .is_some_and(modal_has_conditional_override)
         || parsed
             .abilities
             .iter()
-            .any(def_tree_has_conditional_modal_max)
+            .any(def_tree_has_conditional_modal_override)
         || parsed.triggers.iter().any(|trigger| {
             trigger
                 .execute
                 .as_ref()
-                .is_some_and(|execute| def_tree_has_conditional_modal_max(execute))
+                .is_some_and(|execute| def_tree_has_conditional_modal_override(execute))
         })
 }
 
-fn def_tree_has_conditional_modal_max(def: &AbilityDefinition) -> bool {
-    if def.modal.as_ref().is_some_and(modal_has_conditional_max) {
+fn def_tree_has_conditional_modal_override(def: &AbilityDefinition) -> bool {
+    if def
+        .modal
+        .as_ref()
+        .is_some_and(modal_has_conditional_override)
+    {
         return true;
     }
     if let Effect::CreateDelayedTrigger { effect, .. } = &*def.effect {
-        if def_tree_has_conditional_modal_max(effect) {
+        if def_tree_has_conditional_modal_override(effect) {
             return true;
         }
     }
     if let Effect::CreateBoon { trigger, .. } = &*def.effect {
         if let Some(inner) = trigger.execute.as_deref() {
-            if def_tree_has_conditional_modal_max(inner) {
+            if def_tree_has_conditional_modal_override(inner) {
                 return true;
             }
         }
     }
     def.sub_ability
         .as_ref()
-        .is_some_and(|sub| def_tree_has_conditional_modal_max(sub))
+        .is_some_and(|sub| def_tree_has_conditional_modal_override(sub))
         || def
             .else_ability
             .as_ref()
-            .is_some_and(|else_ab| def_tree_has_conditional_modal_max(else_ab))
+            .is_some_and(|else_ab| def_tree_has_conditional_modal_override(else_ab))
         || def
             .mode_abilities
             .iter()
-            .any(def_tree_has_conditional_modal_max)
+            .any(def_tree_has_conditional_modal_override)
 }
 
-fn modal_has_conditional_max(modal: &crate::types::ability::ModalChoice) -> bool {
+fn modal_has_conditional_override(modal: &crate::types::ability::ModalChoice) -> bool {
     modal.constraints.iter().any(|constraint| {
         matches!(
             constraint,
             ModalSelectionConstraint::ConditionalMaxChoices { .. }
+                | ModalSelectionConstraint::ConditionalSelection { .. }
         )
     })
 }
@@ -18727,6 +18732,74 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
                 "{why} does not represent a current pairing"
             );
         }
+    }
+
+    /// CR 700.2b + CR 603.3c: a trigger whose modal carries only a
+    /// `ConditionalSelection` override ("choose one at random. If you discarded
+    /// a card this turn, you choose one instead") is a represented conditional
+    /// modal-header override, so the "instead" / "you may" detectors stand down.
+    /// The control is the same trigger without the constraint.
+    #[test]
+    fn conditional_selection_modal_is_a_conditional_modal_override() {
+        use crate::types::ability::{
+            ModalChoice, ModalSelectionConstraint, PlayerScope, TargetSelectionMode,
+            TriggerDefinition,
+        };
+
+        let trigger_with = |constraints: Vec<ModalSelectionConstraint>| {
+            let draw = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            );
+            let execute = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            )
+            .with_modal(
+                ModalChoice {
+                    min_choices: 1,
+                    max_choices: 1,
+                    mode_count: 2,
+                    selection: TargetSelectionMode::Random,
+                    constraints,
+                    ..Default::default()
+                },
+                vec![draw.clone(), draw],
+            );
+            let mut parsed = no_activation_limit_abilities();
+            parsed.triggers = vec![TriggerDefinition::new(TriggerMode::Attacks).execute(execute)];
+            parsed
+        };
+
+        let control = trigger_with(Vec::new());
+        assert!(
+            control.triggers[0]
+                .execute
+                .as_ref()
+                .is_some_and(|execute| execute.modal.is_some()),
+            "reach guard: the trigger's execute carries a modal"
+        );
+        assert!(!super::parsed_has_conditional_modal_override(&control));
+
+        let parsed = trigger_with(vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+            selection: TargetSelectionMode::Chosen,
+        }]);
+        assert!(super::parsed_has_conditional_modal_override(&parsed));
     }
 }
 

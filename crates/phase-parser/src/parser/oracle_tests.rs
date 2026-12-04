@@ -15093,6 +15093,270 @@ fn triggered_conditional_modal_max_supports_dash_delimiter() {
     assert!(r.parse_warnings.is_empty());
 }
 
+/// Verbatim Oracle text of Typhoid Mary, Fractured (MTGJSON 5.3.0+20261124).
+const TYPHOID_MARY_ORACLE: &str = "Whenever Typhoid Mary attacks, choose one at random. If you discarded a card this turn, you choose one instead.\n• Mary — Create a Treasure token.\n• Typhoid Mary — Draw a card.\n• Bloody Mary — Each opponent loses 2 life and you gain 2 life.";
+
+fn cards_discarded_this_turn_ge_one() -> StaticCondition {
+    StaticCondition::QuantityComparison {
+        lhs: crate::types::ability::QuantityExpr::Ref {
+            qty: crate::types::ability::QuantityRef::CardsDiscardedThisTurn {
+                player: crate::types::ability::PlayerScope::Controller,
+            },
+        },
+        comparator: Comparator::GE,
+        rhs: crate::types::ability::QuantityExpr::Fixed { value: 1 },
+    }
+}
+
+fn exactly_thirteen_life() -> StaticCondition {
+    StaticCondition::QuantityComparison {
+        lhs: crate::types::ability::QuantityExpr::Ref {
+            qty: crate::types::ability::QuantityRef::LifeTotal {
+                player: crate::types::ability::PlayerScope::Controller,
+            },
+        },
+        comparator: Comparator::EQ,
+        rhs: crate::types::ability::QuantityExpr::Fixed { value: 13 },
+    }
+}
+
+fn warns_replacement_instead(parsed: &ParsedAbilities) -> bool {
+    parsed.parse_warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Replacement_Instead"
+        )
+    })
+}
+
+/// CR 700.2b + CR 603.3c: "choose one at random. If <cond>, you choose one
+/// instead" keeps the printed random selection and records a conditional
+/// selection override, with no count override; the represented override
+/// discharges every swallow warning.
+#[test]
+fn typhoid_mary_conditional_selection_parses() {
+    let r = parse(
+        TYPHOID_MARY_ORACLE,
+        "Typhoid Mary, Fractured",
+        &[],
+        &["Creature"],
+        &[],
+    );
+    let trigger = r.triggers.first().expect("should have trigger");
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("should have modal execute");
+    let modal = execute.modal.as_ref().expect("should have modal metadata");
+    assert_eq!(
+        modal.selection,
+        crate::types::ability::TargetSelectionMode::Random
+    );
+    assert_eq!(modal.max_choices, 1);
+    assert_eq!(modal.mode_count, 3);
+    assert_eq!(
+        modal.constraints,
+        vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: cards_discarded_this_turn_ge_one(),
+            selection: crate::types::ability::TargetSelectionMode::Chosen,
+        }]
+    );
+    assert!(!modal
+        .constraints
+        .iter()
+        .any(|c| matches!(c, ModalSelectionConstraint::ConditionalMaxChoices { .. })));
+    // Reach guard: all three modes parsed, none unimplemented.
+    assert_eq!(execute.mode_abilities.len(), 3);
+    assert!(execute
+        .mode_abilities
+        .iter()
+        .all(|mode| !matches!(mode.effect.as_ref(), Effect::Unimplemented { .. })));
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
+}
+
+/// CR 700.2a / CR 700.2b: a `you ` lead before a count override is a
+/// grammatical synonym of the bare form — the controller chooses either way.
+/// Synthetic: no printed card exhibits this shape; nearest printed card:
+/// Disciple of Perdition.
+#[test]
+fn conditional_modal_max_accepts_you_lead_before_count_override() {
+    let r = parse(
+        "Choose one. If you have exactly 13 life, you choose both instead.\n• Draw a card.\n• Gain 3 life.",
+        "You Lead Test",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let modal = r.modal.expect("should have modal metadata");
+    assert_eq!(
+        modal.constraints,
+        vec![ModalSelectionConstraint::ConditionalMaxChoices {
+            condition: crate::types::ability::ModalSelectionCondition::Static {
+                condition: exactly_thirteen_life(),
+            },
+            max_choices: 2,
+            otherwise_max_choices: 1,
+        }]
+    );
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
+}
+
+/// CR 700.2 + CR 700.2a + CR 700.2b: every conditional modal-header shape
+/// outside the two printed ones (count override on a chosen base; random→chosen
+/// flip of a "choose one at random" base) stays unrepresented, so the swallow
+/// check keeps the clause red. All rows are synthetic: no printed card exhibits
+/// these shapes. The positive pair is Typhoid Mary's admitted text
+/// (`typhoid_mary_conditional_selection_parses`) and the (h) control below.
+#[test]
+fn conditional_modal_override_rejects_unprinted_shapes() {
+    const TWO_MODES: &str = "\n• Draw a card.\n• Gain 3 life.";
+    const THREE_MODES: &str = "\n• Draw a card.\n• Gain 3 life.\n• Scry 1.";
+    let rows: [(&str, &str, &str, usize, usize); 7] = [
+        // (a) "may" on a pure selection flip is not modelled.
+        // Nearest printed card: Typhoid Mary, Fractured (selection axis).
+        (
+            "a",
+            "Choose one at random. If you discarded a card this turn, you may choose one instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (b) Nothing overridden. Nearest printed card: Disciple of Perdition (count axis).
+        (
+            "b",
+            "Choose one. If you have exactly 13 life, choose one instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (c) A selection flip combined with a count override is unmodelled.
+        // Nearest printed card: Typhoid Mary, Fractured (selection axis) /
+        // Disciple of Perdition (count axis).
+        (
+            "c",
+            "Choose one at random. If you have exactly 13 life, choose two instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (d) An additional-cost condition on a selection flip is not representable.
+        // Nearest printed card: Typhoid Mary, Fractured.
+        (
+            "d",
+            "Choose one at random. If this spell was kicked, you choose one instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (e) Count override on a random base. Nearest printed card: Typhoid Mary,
+        // Fractured (selection axis) / Disciple of Perdition (count axis).
+        (
+            "e",
+            "Choose one at random. If you have exactly 13 life, choose two at random instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (f) Chosen→random flip. Nearest printed card: Typhoid Mary, Fractured.
+        (
+            "f",
+            "Choose one. If you have exactly 13 life, choose one at random instead.",
+            TWO_MODES,
+            2,
+            1,
+        ),
+        // (h) The override "one" on a non-"one" base is a count change, not
+        // "count unchanged". Nearest printed card: Typhoid Mary, Fractured.
+        (
+            "h",
+            "Choose two at random. If you have exactly 13 life, you choose one instead.",
+            THREE_MODES,
+            3,
+            2,
+        ),
+    ];
+    for (row, header, modes, mode_count, max_choices) in rows {
+        let r = parse(
+            &format!("{header}{modes}"),
+            "Override Hostile Test",
+            &[],
+            &["Sorcery"],
+            &[],
+        );
+        // Reach guard: the modal header and its modes parsed.
+        let modal = r
+            .modal
+            .as_ref()
+            .unwrap_or_else(|| panic!("({row}) should have modal metadata"));
+        assert_eq!(modal.mode_count, mode_count, "({row}) mode_count");
+        assert_eq!(modal.max_choices, max_choices, "({row}) max_choices");
+        assert!(
+            modal.constraints.is_empty(),
+            "({row}) must stay unrepresented, got {:?}",
+            modal.constraints
+        );
+        assert!(
+            warns_replacement_instead(&r),
+            "({row}) must keep Replacement_Instead, got {:?}",
+            r.parse_warnings
+        );
+    }
+
+    // (h-control): the same override on a "one" base is the printed flip shape
+    // and is admitted.
+    let control = parse(
+        &format!(
+            "Choose one at random. If you have exactly 13 life, you choose one instead.{THREE_MODES}"
+        ),
+        "Override Hostile Test",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let modal = control
+        .modal
+        .expect("(h-control) should have modal metadata");
+    assert_eq!(modal.mode_count, 3);
+    assert_eq!(modal.max_choices, 1);
+    assert_eq!(
+        modal.constraints,
+        vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: exactly_thirteen_life(),
+            selection: crate::types::ability::TargetSelectionMode::Chosen,
+        }]
+    );
+    assert!(
+        control.parse_warnings.is_empty(),
+        "{:?}",
+        control.parse_warnings
+    );
+
+    // (d-reach): the same "this spell was kicked" condition parses on the count
+    // axis, so (d)'s empty result comes from the derivation table, not a failed
+    // condition parse.
+    let kicked = parse(
+        &format!(
+            "Kicker {{2}}\nChoose one. If this spell was kicked, choose both instead.{TWO_MODES}"
+        ),
+        "Override Hostile Test",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let modal = kicked.modal.expect("(d-reach) should have modal metadata");
+    assert!(matches!(
+        modal.constraints.as_slice(),
+        [ModalSelectionConstraint::ConditionalMaxChoices {
+            condition: crate::types::ability::ModalSelectionCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                ..
+            },
+            max_choices: 2,
+            otherwise_max_choices: 1,
+        }]
+    ));
+}
+
 #[test]
 fn spell_temporal_whenever_line_builds_delayed_trigger() {
     let r = parse(

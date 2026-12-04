@@ -1727,6 +1727,9 @@ fn modal_constraint_is_cast_stable_for_pre_cast(constraint: &ModalSelectionConst
             }
             ModalSelectionCondition::AdditionalCostPaid { .. } => false,
         },
+        ModalSelectionConstraint::ConditionalSelection { condition, .. } => {
+            static_condition_is_cast_stable_for_pre_cast(condition)
+        }
         ModalSelectionConstraint::NoRepeatThisTurn | ModalSelectionConstraint::NoRepeatThisGame => {
             false
         }

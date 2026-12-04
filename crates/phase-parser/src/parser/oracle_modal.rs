@@ -4,7 +4,7 @@ use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{alpha1, multispace0, multispace1, satisfy};
 use nom::combinator::{map, map_opt, not, opt, peek, rest, success, value};
 use nom::multi::{fold_many1, many_till};
-use nom::sequence::{delimited, pair, preceded, terminated};
+use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 use std::ops::Range;
 
@@ -749,7 +749,7 @@ pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
         constraints.push(ModalSelectionConstraint::NoRepeatThisGame);
     }
 
-    constraints.extend(parse_conditional_modal_max_constraints(
+    constraints.extend(parse_conditional_modal_override_constraints(
         &text.to_lowercase(),
         max_choices,
     ));
@@ -803,47 +803,176 @@ pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
     })
 }
 
-fn parse_conditional_modal_max_constraints(
+/// CR 700.2 + CR 700.2a + CR 700.2b: a conditional modal-header override
+/// ("<base sentence>. If <cond>, [you [may]] choose <N> [at random] instead")
+/// adjusts how many modes are chosen or how they are selected when the modes
+/// are chosen. Only the two printed shapes are represented: a count override on
+/// a controller-chosen base, and a random→chosen flip of a "choose one at
+/// random" base with no count change.
+fn parse_conditional_modal_override_constraints(
     input: &str,
     otherwise_max_choices: usize,
 ) -> Vec<ModalSelectionConstraint> {
-    match parse_conditional_modal_max(input.trim()) {
-        Ok(("", (condition, max_choices))) => {
+    let Ok(("", ((base_count, base_selection), condition, override_clause))) =
+        parse_conditional_modal_override(input.trim())
+    else {
+        return Vec::new();
+    };
+    let ModalOverrideClause {
+        optionality,
+        max_choices,
+        selection,
+    } = override_clause;
+    match (
+        base_count,
+        base_selection,
+        selection,
+        max_choices,
+        optionality,
+    ) {
+        // Count override on a controller-chosen base ("choose one. If X, [you may] choose both instead").
+        (_, TargetSelectionMode::Chosen, TargetSelectionMode::Chosen, Some(max_choices), _) => {
             vec![ModalSelectionConstraint::ConditionalMaxChoices {
                 condition,
                 max_choices,
                 otherwise_max_choices,
             }]
         }
-        _ => Vec::new(),
+        // Selection flip ("choose one at random. If X, you choose one instead").
+        (
+            ModalBaseCount::One,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            ModalOptionality::Mandatory,
+        ) => match condition {
+            ModalSelectionCondition::Static { condition } => {
+                vec![ModalSelectionConstraint::ConditionalSelection {
+                    condition,
+                    selection: TargetSelectionMode::Chosen,
+                }]
+            }
+            ModalSelectionCondition::AdditionalCostPaid { .. } => Vec::new(),
+        },
+        // Unprinted shapes stay unrepresented, so the swallow check keeps the clause red.
+        (
+            ModalBaseCount::One,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            ModalOptionality::MayDecline,
+        )
+        | (
+            ModalBaseCount::Other,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            _,
+        )
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Random, None, _)
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Chosen, None, _)
+        | (_, TargetSelectionMode::Random, TargetSelectionMode::Random, None, _)
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Random, Some(_), _)
+        | (_, TargetSelectionMode::Random, _, Some(_), _) => Vec::new(),
     }
 }
 
-fn parse_conditional_modal_max(
-    input: &str,
-) -> nom::IResult<&str, (ModalSelectionCondition, usize), OracleError<'_>> {
-    let (rest, _) = parse_modal_base_sentence(input)?;
-    let (rest, _) = tag(" if ").parse(rest)?;
-    let (rest, condition) = parse_modal_condition(rest)?;
-    let (rest, _) = tag(",").parse(rest)?;
-    let (rest, _) = tag(" ").parse(rest)?;
-    let (rest, _) = opt(tag("you may ")).parse(rest)?;
-    let (rest, max_choices) = parse_modal_override_count(rest)?;
-    let (rest, _) = opt(alt((tag("."), tag("—")))).parse(rest)?;
-    Ok((rest, (condition, max_choices)))
+/// Whether a modal base sentence's count word is "one": the override "one"
+/// means "count unchanged" only on a "one" base.
+#[derive(Clone, Copy)]
+enum ModalBaseCount {
+    One,
+    Other,
 }
 
-fn parse_modal_base_sentence(input: &str) -> nom::IResult<&str, (), OracleError<'_>> {
-    let (rest, _) = alt((
-        tag("choose one."),
-        tag("choose two."),
-        tag("choose three."),
-        tag("choose one or both."),
-        tag("choose one or more."),
-        tag("choose any number of."),
+struct ModalOverrideClause {
+    optionality: ModalOptionality,
+    max_choices: Option<usize>,
+    selection: TargetSelectionMode,
+}
+
+fn parse_conditional_modal_override(
+    input: &str,
+) -> nom::IResult<
+    &str,
+    (
+        (ModalBaseCount, TargetSelectionMode),
+        ModalSelectionCondition,
+        ModalOverrideClause,
+    ),
+    OracleError<'_>,
+> {
+    let (rest, base) = parse_modal_base_sentence(input)?;
+    let (rest, _) = tag(" if ").parse(rest)?;
+    let (rest, condition) = parse_modal_condition(rest)?;
+    let (rest, _) = tag(", ").parse(rest)?;
+    let (rest, optionality) = alt((
+        value(ModalOptionality::MayDecline, tag("you may ")),
+        value(ModalOptionality::Mandatory, tag("you ")),
+        success(ModalOptionality::Mandatory),
     ))
-    .parse(input)?;
-    Ok((rest, ()))
+    .parse(rest)?;
+    let (rest, (max_choices, selection)) = parse_modal_override_choice(rest)?;
+    let (rest, _) = opt(alt((tag("."), tag("—")))).parse(rest)?;
+    Ok((
+        rest,
+        (
+            base,
+            condition,
+            ModalOverrideClause {
+                optionality,
+                max_choices,
+                selection,
+            },
+        ),
+    ))
+}
+
+fn parse_modal_selection_suffix(
+    input: &str,
+) -> nom::IResult<&str, TargetSelectionMode, OracleError<'_>> {
+    alt((
+        value(TargetSelectionMode::Random, tag(" at random")),
+        success(TargetSelectionMode::Chosen),
+    ))
+    .parse(input)
+}
+
+fn parse_modal_base_sentence(
+    input: &str,
+) -> nom::IResult<&str, (ModalBaseCount, TargetSelectionMode), OracleError<'_>> {
+    let (rest, _) = tag("choose ").parse(input)?;
+    let (rest, count) = alt((
+        value(
+            ModalBaseCount::Other,
+            alt((tag("one or both"), tag("one or more"), tag("any number of"))),
+        ),
+        value(ModalBaseCount::One, tag("one")),
+        value(ModalBaseCount::Other, alt((tag("two"), tag("three")))),
+    ))
+    .parse(rest)?;
+    let (rest, selection) = parse_modal_selection_suffix(rest)?;
+    let (rest, _) = tag(".").parse(rest)?;
+    Ok((rest, (count, selection)))
+}
+
+fn parse_modal_override_choice(
+    input: &str,
+) -> nom::IResult<&str, (Option<usize>, TargetSelectionMode), OracleError<'_>> {
+    let (rest, _) = tag("choose ").parse(input)?;
+    let (rest, max_choices) = alt((
+        value(Some(2), alt((tag("both"), tag("two")))),
+        value(Some(3), tag("three")),
+        value(
+            Some(usize::MAX),
+            alt((tag("any number"), tag("one or more"))),
+        ),
+        value(None, tag("one")),
+    ))
+    .parse(rest)?;
+    let (rest, selection) = parse_modal_selection_suffix(rest)?;
+    let (rest, _) = tag(" instead").parse(rest)?;
+    Ok((rest, (max_choices, selection)))
 }
 
 fn parse_modal_condition(
@@ -968,21 +1097,6 @@ fn parse_modal_specific_kicker_cost_condition(
             min_count: 1,
         },
     ))
-}
-
-fn parse_modal_override_count(input: &str) -> nom::IResult<&str, usize, OracleError<'_>> {
-    // "choose <count> instead" — factor the shared prefix/suffix; only the
-    // count word varies (PATTERNS.md §8b).
-    delimited(
-        tag("choose "),
-        alt((
-            value(2, alt((tag("both"), tag("two")))),
-            value(3, tag("three")),
-            value(usize::MAX, alt((tag("any number"), tag("one or more")))),
-        )),
-        tag(" instead"),
-    )
-    .parse(input)
 }
 
 fn split_triggered_modal_header(line: &str) -> Option<(String, String)> {

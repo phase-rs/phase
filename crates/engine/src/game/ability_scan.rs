@@ -628,6 +628,10 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
             }
             ModalSelectionCondition::AdditionalCostPaid { .. } => HistoryReads::NONE,
         },
+        ModalSelectionConstraint::ConditionalSelection {
+            condition,
+            selection: _,
+        } => scan_static_condition(condition, mode).history,
         ModalSelectionConstraint::NoRepeatThisTurn => {
             HistoryReads::of(HistoryMember::ModalModesChosenThisTurn)
         }
