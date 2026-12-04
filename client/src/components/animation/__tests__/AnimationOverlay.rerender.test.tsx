@@ -215,6 +215,8 @@ describe("settled P/T mounted one-shot ownership", () => {
     act(() => enqueue(growth()));
     expect(handles).toHaveLength(6);
     expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+    // Minimal effects keep both numbers still, so the second one starts a row lower.
+    expect([...document.querySelectorAll<HTMLElement>("[data-pt-float]")].map(l => l.style.top)).toEqual(["0px", "32px"]);
   });
 
   it("natural promotion/drain and same-occurrence commits preserve tails; successor commits retire only the old Bear", () => {

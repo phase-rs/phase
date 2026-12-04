@@ -52,7 +52,7 @@ interface Glow {
   readonly label: string;
   readonly parent: AbortSignal | undefined;
   readonly step: unknown;
-  /** Row on the card, so numbers shown together on it never share a position. */
+  /** Row index on the card, counted down from the top. */
   readonly slot: number;
   readonly occurrences: Set<string>;
   retire(): void;
@@ -143,8 +143,7 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
     ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
     : card.getBoundingClientRect();
   const still = context.reduceMotion === true || context.vfxQuality === "minimal";
-  // A card already showing a number in this step: take the first free row below it. A moving number has risen clear
-  // by the next step; a still one has not, so it also keeps its row from later steps.
+  // Take the first free row. Still numbers check every live number on the card; moving ones check only their own step.
   const taken = new Set<number>();
   for (const sibling of glows) {
     if (sibling.card === card && (still || sibling.step === context.stepEffects)) taken.add(sibling.slot);
