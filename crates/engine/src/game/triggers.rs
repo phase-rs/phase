@@ -13560,7 +13560,7 @@ enum DelayedObservers {
 /// action has settled, so the caller must have installed the wait it is about to
 /// return: entries are held only while that wait is not `Priority`, and are
 /// released by the first collector that runs once it is.
-fn collect_action_end_triggers_into_deferred(
+pub(super) fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
     buffer: &[GameEvent],
@@ -13714,6 +13714,16 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         .as_ref()
         .is_some_and(|pending| parked_replacement_modifies_an_entry(state, &pending.proposed))
         || matches!(state.waiting_for, WaitingFor::ReturnAsAuraTarget { .. })
+        // CR 508.4 + CR 603.6a: the destination is chosen during entry.
+        // Keep earlier entrants of this instruction in the same trigger scan.
+        || matches!(
+            state.waiting_for,
+            WaitingFor::EntryAttackTargetChoice {
+                object_id,
+                purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                ..
+            } if battlefield_entrant_unrecorded(state, object_id)
+        )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
         || state.deferred_entry_events.iter().any(|parked| {
@@ -13754,7 +13764,7 @@ fn parked_replacement_modifies_an_entry(state: &GameState, proposed: &ProposedEv
 /// CR 400.7 + CR 603.6a: is this object on the battlefield with its current
 /// entry not yet recorded? Not when it entered on an earlier turn, or when this
 /// turn's zone-change ledger holds the entry of its current incarnation.
-fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
+pub(super) fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
     let Some(object) = state
         .objects
         .get(&object_id)
@@ -32834,6 +32844,13 @@ pub mod tests {
             .get_mut(&senu)
             .unwrap()
             .base_trigger_definitions = std::sync::Arc::new(vec![parsed]);
+        // Senu, Keen-Eyed Protector is a creature; CR 506.3a keeps a
+        // noncreature entrant out of combat.
+        {
+            let obj = state.objects.get_mut(&senu).unwrap();
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.base_card_types = obj.card_types.clone();
+        }
 
         let legendary = make_creature(&mut state, PlayerId(0), "Legend Attacker", 3, 3);
         {
