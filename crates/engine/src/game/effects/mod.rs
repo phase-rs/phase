@@ -11329,6 +11329,7 @@ fn instruction_outlives_declined_gate(
         duration,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         announced_usage_key: _,
@@ -11435,6 +11436,7 @@ fn instruction_outlives_declined_gate(
         && declares_chosen_group
             .is_none_or(crate::types::ability::ChosenGroupId::is_declared_player)
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && else_ability.is_none()
@@ -16328,6 +16330,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
         reads_chosen_group: _, // bound selected targets
+        linked_exile_role: _, // printed operand binding; no per-seat choice
         declares_return_result: _, // publication marker
         reads_return_result: _, // consumes a settled value
         source_id: _,     // object id
@@ -36073,7 +36076,10 @@ pub(crate) fn resolved_unless_cost(
                 (expand_per_counter(base, n), None)
             }
         }
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: None,
+        } => {
             // CR 107.3a: thread ResolvedAbility.chosen_x so the announced
             // X drives the unless-cost. The plain resolve_quantity path
             // passes chosen_x=None, making a bare {X} unless-cost always
@@ -36244,6 +36250,8 @@ pub(crate) fn unless_payment_prompt(
 fn unless_cost_is_unpayable(cost: &AbilityCost) -> bool {
     match cost {
         AbilityCost::Mana { cost } => *cost == ManaCost::NoCost,
+        // A printed X definition requires an activation and its paired supplier.
+        AbilityCost::ManaDynamic { printed, .. } => printed.is_some(),
         AbilityCost::Composite { costs } => costs.iter().any(unless_cost_is_unpayable),
         AbilityCost::OneOf { costs } => {
             !costs.is_empty() && costs.iter().all(unless_cost_is_unpayable)
@@ -36255,7 +36263,6 @@ fn unless_cost_is_unpayable(cost: &AbilityCost) -> bool {
         AbilityCost::PerCounter { base, .. } => unless_cost_is_unpayable(base),
         // Un-card: a spoken phrase is always payable by an opted-in player.
         AbilityCost::SayPhrase { .. }
-        | AbilityCost::ManaDynamic { .. }
         | AbilityCost::Tap
         | AbilityCost::Untap
         | AbilityCost::Loyalty { .. }
@@ -51826,6 +51833,7 @@ mod tests {
         ability.chosen_x = Some(3);
         ability.unless_pay = Some(crate::types::ability::UnlessPayModifier {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),

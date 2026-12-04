@@ -2621,6 +2621,9 @@ pub struct SpellContext {
     /// batch-run context equality is unaffected. Not redacted from viewer states.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ability_provenance: Option<AbilityProvenance>,
+    /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -3840,6 +3843,9 @@ pub struct ResolvedAbility {
     pub reads_chosen_group: Option<ChosenGroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declares_return_result: Option<ReturnResultId>,
+    /// CR 607.2a: the printed role of this particular instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_exile_role: Option<LinkedExileRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
     /// Attribution only. Triggered abilities additionally carry the exact
@@ -4455,6 +4461,7 @@ impl PartialEq for ResolvedAbility {
             targets: a_targets,
             declares_chosen_group: a_declares_chosen_group,
             reads_chosen_group: a_reads_chosen_group,
+            linked_exile_role: a_linked_exile_role,
             declares_return_result: a_declares_return_result,
             reads_return_result: a_reads_return_result,
             source_id: a_source_id,
@@ -4542,6 +4549,7 @@ impl PartialEq for ResolvedAbility {
             coin_branches: b_coin_branches,
             declares_chosen_group: b_declares_chosen_group,
             reads_chosen_group: b_reads_chosen_group,
+            linked_exile_role: b_linked_exile_role,
             declares_return_result: b_declares_return_result,
             reads_return_result: b_reads_return_result,
             source_id: b_source_id,
@@ -4628,6 +4636,7 @@ impl PartialEq for ResolvedAbility {
             && a_targets == b_targets
             && a_declares_chosen_group == b_declares_chosen_group
             && a_reads_chosen_group == b_reads_chosen_group
+            && a_linked_exile_role == b_linked_exile_role
             && a_declares_return_result == b_declares_return_result
             && a_reads_return_result == b_reads_return_result
             && a_source_id == b_source_id
@@ -5225,6 +5234,7 @@ impl ResolvedAbility {
             targets,
             declares_chosen_group: None,
             reads_chosen_group: None,
+            linked_exile_role: None,
             declares_return_result: None,
             reads_return_result: None,
             source_id,
@@ -5845,6 +5855,12 @@ impl ResolvedAbility {
             .chain(self.context.delayed_watch_incarnation.iter_mut())
             .chain(self.force_block_attacker.iter_mut())
             .chain(self.context.granting_object.iter_mut())
+            .chain(
+                self.context
+                    .linked_exile_reader
+                    .iter_mut()
+                    .map(|reader| &mut reader.pair.creator),
+            )
             .chain(self.context.creation_illegal_referents.iter_mut())
             .chain(self.context.boon_trigger_batch_objects.iter_mut())
             .chain(self.context.exile_until_batch.iter_mut())

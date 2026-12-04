@@ -336,6 +336,21 @@ fn parse_exiled_copy_source(input: &str) -> OracleResult<'_, ()> {
     value((), tag("the exiled card")).parse(input)
 }
 
+fn complete_exiled_copy_source(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(terminated(parse_exiled_copy_source, opt(tag(".")))).parse(input)
+}
+
+/// CR 607.3: only the naked singular definite operand requests a printed
+/// supplier. Entry modifiers, exceptions and indefinite operands bind separately.
+pub(crate) fn parse_direct_exiled_card_copy(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = peek(tag("create a token ")).parse(input)?;
+    let (input, _) = verify(parse_copy_token_entry_modifiers, |flags| {
+        *flags == (false, false)
+    })
+    .parse(input)?;
+    preceded(tag(" "), complete_exiled_copy_source).parse(input)
+}
+
 fn parse_copy_token_attack_destination(input: &str) -> OracleResult<'_, TokenAttackDestination> {
     all_consuming(terminated(
         preceded(tag(" attacking"), parse_token_attack_destination),
@@ -345,10 +360,13 @@ fn parse_copy_token_attack_destination(input: &str) -> OracleResult<'_, TokenAtt
 }
 
 fn parse_cost_paid_object_copy_target(lower: &str) -> bool {
-    matches!(
-        lower.trim_end_matches('.'),
-        "the exiled card" | "the card exiled this way"
-    )
+    complete_exiled_copy_source(lower).is_ok()
+        || all_consuming(terminated(
+            tag::<_, _, OracleError<'_>>("the card exiled this way"),
+            opt(tag(".")),
+        ))
+        .parse(lower)
+        .is_ok()
 }
 
 /// CR 707.2 + CR 707.9: Split off a trailing `[, ]except <body>` clause from a
