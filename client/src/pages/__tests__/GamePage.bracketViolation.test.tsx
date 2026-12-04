@@ -173,6 +173,8 @@ vi.mock("../../stores/gameStore", async () => {
     gameState: storeOverrides.gameState,
     gameMode: storeOverrides.gameMode,
     waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
     legalActions: [],
     endContinuousEffectOffers: [],
     autoPassRecommended: false,
@@ -192,7 +194,12 @@ vi.mock("../../stores/gameStore", async () => {
     useGameStore: Object.assign(
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
-      { getState: snapshot, setState: mockSetGameState },
+      {
+        getState: snapshot,
+        setState: mockSetGameState,
+        // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        subscribe: vi.fn(() => vi.fn()),
+      },
     ),
     clearGame: vi.fn(),
     // The real predicate, and `importActual` is what makes that claim true.
