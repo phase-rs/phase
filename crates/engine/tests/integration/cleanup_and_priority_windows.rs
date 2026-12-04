@@ -3732,6 +3732,146 @@ fn simultaneous_entry_keeps_no_maximum_whichever_hand_size_card_the_engine_moves
 }
 
 #[test]
+fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
+    // Tameshi, Reality Architect: "{X}{W}, Return a land you control to its owner's hand:
+    // Return target artifact or enchantment card with mana value X or less from your
+    // graveyard to the battlefield. Activate only as a sorcery." Two activations by one
+    // source are two entries, so Null Profusion ("Your maximum hand size is two"), which
+    // entered later than Spellbook ("You have no maximum hand size"), wins (CR 613.7a +
+    // CR 613.11). Fails on the previous code, which grouped both as one entry by source
+    // and turn and kept "no maximum".
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    let spellbook = sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+    let profusion = sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+    let tameshi = sc.add_real_card(P0, "Tameshi, Reality Architect", Zone::Battlefield, db);
+    for _ in 0..3 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    islands(&mut sc, P0, 9);
+    sc.with_library_top(P0, &["Island"; 4]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P0,
+        (0..8)
+            .map(|_| ManaUnit::new(ManaType::White, tameshi, false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = full_control(sc.build());
+    runner
+        .activate(tameshi, 0)
+        .x(0)
+        .target_object(spellbook)
+        .resolve();
+    runner
+        .activate(tameshi, 0)
+        .x(6)
+        .target_object(profusion)
+        .resolve();
+    let on_battlefield =
+        |runner: &GameRunner, id: ObjectId| runner.state().battlefield.contains(&id);
+    assert!(on_battlefield(&runner, spellbook) && on_battlefield(&runner, profusion));
+    let mut state = runner.state().clone();
+    let count = state.players[0].hand.len();
+    assert!(count > 2);
+    pass_cycle(&mut state, &[P0, P1]);
+    pass_cycle(&mut state, &[P0, P1]);
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::DiscardToHandSize { player: P0, count: owed, .. } if owed == count - 2
+        ),
+        "the later setter's maximum of two applies: {:?}",
+        state.waiting_for
+    );
+}
+
+#[test]
+fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
+    // Yurlok of Scorch Thrash drains both players from 2 to -1 while Angel's Grace
+    // ("You can't lose the game this turn and your opponents can't win the game this
+    // turn.") protects P1. CR 514.1 + CR 514.2 + CR 514.3a: P0 discards first, the
+    // "this turn" effect ends, and only then are the losses checked, so both players
+    // lose together and CR 104.4a makes it a draw. Fails on the previous code, which
+    // removed the choosing P0 at the prompt and let P1 win.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    sc.with_life(P0, 2);
+    sc.with_life(P1, 2);
+    let waylay = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
+    let grace = sc.add_real_card(P1, "Angel's Grace", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let bell = sc.add_real_card(P0, "Temple Bell", Zone::Battlefield, db);
+    islands(&mut sc, P0, 7);
+    sc.with_library_top(P0, &["Island"; 4]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::White, grace, false, Vec::new())],
+    );
+    let mut runner = full_control(sc.build());
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(grace).resolve();
+    assert_eq!(runner.state().priority_player, P0);
+    for _ in 0..3 {
+        tap_plains(&mut runner);
+    }
+    runner.cast(waylay).resolve();
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bell,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    let state = runner.state();
+    assert_eq!((state.players[0].life, state.players[1].life), (-1, -1));
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::DiscardToHandSize {
+                player: P0,
+                count: 1,
+                ..
+            }
+        ),
+        "the discard is offered before any loss: {:?}",
+        state.waiting_for
+    );
+    assert!(!state.players[0].is_eliminated && !state.players[1].is_eliminated);
+    // Conceding still works at the prompt.
+    let mut conceded = state.clone();
+    apply(&mut conceded, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(matches!(conceded.waiting_for, WaitingFor::GameOver { .. }));
+    let mut state = state.clone();
+    let hand_now: Vec<_> = state.players[0].hand.iter().copied().collect();
+    discard(&mut state, P0, &hand_now[..1]);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::GameOver { winner: None }),
+        "both players lose together: {:?}",
+        state.waiting_for
+    );
+}
+
+#[test]
 fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
     // Resolution wire v20 is the report-debt format of the terminal-outcome work and
     // v21 records the first unobserved entry. Both predate the cleanup cohort; v22

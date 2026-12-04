@@ -4706,33 +4706,24 @@ pub(crate) fn validate_legacy_hand_size_order(
     }
 }
 
-/// CR 613.7m: whether two permanents entered the battlefield simultaneously:
-/// the same resolving ability source on the same turn, with no unrelated object
-/// timestamped between them (one batch draws consecutive timestamps).
+/// CR 613.7m + CR 603.6a: whether two permanents entered the battlefield in one
+/// simultaneous move. The authority is the zone-change ledger's `co_entered`
+/// stamp on each object's latest battlefield entry this turn (it lasts through
+/// the turn's cleanup); two separate resolutions of one source stamp nothing.
+/// Entries of an earlier turn are no longer on the ledger and answer `false`.
 fn entered_together(
     state: &GameState,
     first: &crate::game::game_object::GameObject,
     second: &crate::game::game_object::GameObject,
 ) -> bool {
+    let entry_of = |id: ObjectId| {
+        state.zone_changes_this_turn.iter().rfind(|change| {
+            change.object_id == id && change.to_zone == crate::types::zones::Zone::Battlefield
+        })
+    };
     first.id != second.id
-        && first.zone == crate::types::zones::Zone::Battlefield
-        && second.zone == crate::types::zones::Zone::Battlefield
-        && first.entered_via_ability_source.is_some()
-        && first.entered_via_ability_source == second.entered_via_ability_source
-        && first.entered_battlefield_turn.is_some()
-        && first.entered_battlefield_turn == second.entered_battlefield_turn
-        && {
-            let (low, high) = (
-                first.timestamp.min(second.timestamp),
-                first.timestamp.max(second.timestamp),
-            );
-            state.objects.values().all(|other| {
-                other.timestamp <= low
-                    || other.timestamp >= high
-                    || (other.entered_via_ability_source == first.entered_via_ability_source
-                        && other.entered_battlefield_turn == first.entered_battlefield_turn)
-            })
-        }
+        && entry_of(first.id).is_some_and(|row| row.co_entered.contains(&second.id))
+        && entry_of(second.id).is_some_and(|row| row.co_entered.contains(&first.id))
 }
 
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source

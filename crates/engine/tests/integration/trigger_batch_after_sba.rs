@@ -2552,7 +2552,7 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
 }
 
 fn lose_during_cleanup(board: &mut CleanupLossBoard) {
-    let result = apply(
+    let set_life = apply(
         board.runner.state_mut(),
         P0,
         GameAction::Debug(DebugAction::SetLife {
@@ -2561,8 +2561,30 @@ fn lose_during_cleanup(board: &mut CleanupLossBoard) {
         }),
     )
     .expect("authorized debug SetLife of the Aura's owner during cleanup");
+    // CR 514.1 + CR 514.2 + CR 104.3b: the cleanup discard comes before the
+    // state-based actions, so nobody leaves the game at the prompt, the
+    // chooser included; the loss lands right after the discard.
+    assert!(loss_seats(&set_life.events).is_empty());
+    assert!(!eliminated(&board.runner, board.aura_owner));
+    let WaitingFor::DiscardToHandSize { player, cards, .. } =
+        board.runner.state().waiting_for.clone()
+    else {
+        panic!("the chooser still owes the cleanup discard");
+    };
+    let discarded = cards[0];
+    let mut result = apply(
+        board.runner.state_mut(),
+        player,
+        GameAction::SelectCards {
+            cards: vec![discarded],
+        },
+    )
+    .expect("the cleanup discard, after which the loss is checked");
+    let mut events = set_life.events;
+    events.append(&mut result.events);
+    result.events = events;
     assert_eq!(loss_seats(&result.events), [board.aura_owner]);
-    assert_eq!(eliminated(&board.runner, P1), board.aura_owner == P1);
+    assert!(eliminated(&board.runner, board.aura_owner));
     let debug = result
         .events
         .iter()
@@ -2584,14 +2606,23 @@ fn lose_during_cleanup(board: &mut CleanupLossBoard) {
         "the losing owner's Holy Strength leaves"
     );
     assert!(!board.runner.state().battlefield.contains(&board.aura));
-    assert!(!result.events.iter().any(|event| matches!(
-        event,
-        GameEvent::ZoneChanged {
-            from: Some(Zone::Hand),
-            to: Zone::Graveyard,
-            ..
-        }
-    )));
+    // Only the chosen cleanup discard moves a card from a hand to a graveyard;
+    // the departing player's own hand is not discarded.
+    assert_eq!(
+        result
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Hand),
+                    to: Zone::Graveyard,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
     assert!(result.events.iter().any(|event| matches!(event,
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, record }
             if *object_id == board.goblin && record.trigger_source_context.as_ref().is_some_and(|context|
