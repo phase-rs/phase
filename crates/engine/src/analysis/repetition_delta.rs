@@ -512,6 +512,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         action_prompt_node: _,
         active_copy_token_resolution_tokens,
         active_casting_permission_index,
+        active_exile_cast_route,
         active_graveyard_permission_latch,
         active_top_of_library_cast_latch,
         active_paid_resolution_offer_tail,
@@ -934,7 +935,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_resolution_cast_offer_id, next_logical_zone_change_group_id, next_pip_id,
         next_spell_announcement, resolved_rules_journal, ability_onset_record, active_payment_pins,
         active_rules_execution_node, active_copy_token_resolution_tokens,
-        active_casting_permission_index, active_graveyard_permission_latch,
+        active_casting_permission_index, active_exile_cast_route, active_graveyard_permission_latch,
         active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
         active_spend_only_on_x_count, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
@@ -2962,6 +2963,7 @@ impl AdvanceOperands for ResolvedInformationCommand {
 impl AdvanceOperands for SpellCastRecord {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            linked_exile,
             name: _,
             core_types: _,
             supertypes: _,
@@ -2978,6 +2980,7 @@ impl AdvanceOperands for SpellCastRecord {
             spell_object_id,
             prepared_copy_source,
         } = self;
+        linked_exile.operands(f);
         spell_object_id.operands(f);
         prepared_copy_source.operands(f);
     }
@@ -3759,23 +3762,28 @@ impl AdvanceOperands for LinkedExileSnapshot {
         f(Operand::Incarnation(*exiled_id, incarnation));
         exiled_id.operands(f);
         match supplier {
-            Some(ExileSupplier::Paired(LinkedAbilitySource {
-                creator,
-                characteristic_set,
-            })) => {
-                creator.operands(f);
-                match characteristic_set {
-                    CharacteristicSetRef::Own => {}
-                    CharacteristicSetRef::Copied(CopyEffectInstanceRef {
-                        continuous_effect_id,
-                        modification_index: _,
-                    }) => f(Operand::Id(
-                        Allocator::ContinuousEffect,
-                        continuous_effect_id,
-                    )),
-                }
-            }
+            Some(ExileSupplier::Paired(source)) => source.operands(f),
             Some(ExileSupplier::Granted) | None => {}
+        }
+    }
+}
+
+impl AdvanceOperands for LinkedAbilitySource {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            creator,
+            characteristic_set,
+        } = self;
+        creator.operands(f);
+        match characteristic_set {
+            CharacteristicSetRef::Own => {}
+            CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+                continuous_effect_id,
+                modification_index: _,
+            }) => f(Operand::Id(
+                Allocator::ContinuousEffect,
+                continuous_effect_id,
+            )),
         }
     }
 }
@@ -4011,6 +4019,7 @@ impl AdvanceOperands for PendingForwardedZoneResult {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
             producer,
+            producer_effect: _,
             selected,
             group,
         } = self;
@@ -4198,6 +4207,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             sub_link: _,
             target_reads: _,
             entry_onset: _,
+            accepted_counter_placement: _,
             sibling_condition: _,
             modal: _,
             mode_abilities: _,
@@ -5819,6 +5829,7 @@ fn offered_activation_record(
 impl AdvanceOperands for PendingCast {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            linked_exile,
             object_id,
             card_id: _,
             ability,
@@ -5895,6 +5906,7 @@ impl AdvanceOperands for PendingCast {
         pinned_pool_units.operands(f);
         cancel_restore_prepared_source.operands(f);
         alt_cost_grant_source.operands(f);
+        linked_exile.operands(f);
     }
 }
 
@@ -6124,11 +6136,22 @@ impl AdvanceOperands for GameEvent {
                 cast_mana_value: _,
                 cast_mana_spent: _,
                 cast_incarnation,
+                linked_exile,
             } => {
                 if let Some(incarnation) = cast_incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));
                 }
                 object_id.operands(f);
+                linked_exile.operands(f);
+            }
+            Self::LandPlayed {
+                object_id,
+                player_id: _,
+                from_zone: _,
+                linked_exile,
+            } => {
+                object_id.operands(f);
+                linked_exile.operands(f);
             }
             Self::XValueChosen {
                 player: _,
@@ -6146,11 +6169,6 @@ impl AdvanceOperands for GameEvent {
                 indirect: _,
             }
             | Self::PermanentPhasedIn { object_id }
-            | Self::LandPlayed {
-                object_id,
-                player_id: _,
-                from_zone: _,
-            }
             | Self::StackPushed { object_id }
             | Self::StackResolved { object_id }
             | Self::Milled {

@@ -19624,15 +19624,14 @@ fn first_chooser_of_unstarted_combat_leg(
         );
     }
     let order = super::players::apnap_order(state);
-    choosers
-        .into_iter()
-        .min_by_key(|chooser| {
-            order
-                .iter()
-                .position(|seat| seat == chooser)
-                .unwrap_or(usize::MAX)
-        })
-        .or_else(|| super::combat_damage::combat_damage_affected_seat(state, event))
+    #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
+    let earliest = choosers.into_iter().min_by_key(|chooser| {
+        order
+            .iter()
+            .position(|seat| seat == chooser)
+            .unwrap_or(usize::MAX)
+    });
+    earliest.or_else(|| super::combat_damage::combat_damage_affected_seat(state, event))
 }
 
 fn take_combat_split_portions(state: &mut GameState) -> Vec<SplitDamagePortion> {

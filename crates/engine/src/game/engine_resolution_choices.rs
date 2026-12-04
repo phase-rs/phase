@@ -1072,10 +1072,12 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
             chain.accepted_counter_placement = None;
             chain.optional = true;
             chain.set_optional_effect_performed_recursive(false);
-            state.player_actions_this_way.remove(&(
-                chooser,
-                crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
-            ));
+            effects::edit_player_actions_this_way(state, |actions| {
+                actions.remove(&(
+                    chooser,
+                    crate::types::events::PlayerActionKind::AcceptedOptionalEffect,
+                ))
+            });
         }
     }
     resume_instructions_after_departure(state, events)?;
@@ -1494,11 +1496,13 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         (ZoneChoiceDepartureRefresh::BolsterTie, [only]) => Some(vec![*only]),
         _ => None,
     };
-    if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = &mut state.waiting_for {
-        // CR 609.3: the choice asks for no more than remains to choose.
-        *count = (*count).min(live.len());
-        *cards = live;
-    }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::ChooseFromZoneChoice { cards, count, .. } = waiting {
+            // CR 609.3: the choice asks for no more than remains to choose.
+            *count = (*count).min(live.len());
+            *cards = live;
+        }
+    });
     let Some(answer) = answer else {
         return Ok(DepartureSettlement::NotSettled);
     };
@@ -2720,7 +2724,7 @@ fn raise_second_dig_keep_choice(
     } else {
         Some(pending.keep_count.min(remainder.len()))
     };
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         player,
         library_owner: pending.library_owner,
         cards: remainder,
@@ -2739,7 +2743,7 @@ fn raise_second_dig_keep_choice(
         enter_with_counters: pending.enter_with_counters,
         second_keep: None,
         prior_kept: pending.prior_kept,
-    };
+    });
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
 

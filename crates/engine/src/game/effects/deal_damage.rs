@@ -3222,6 +3222,7 @@ fn stage_split_gains_before_result(
         })
     });
     loop {
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let next = results
             .remaining
             .iter()
