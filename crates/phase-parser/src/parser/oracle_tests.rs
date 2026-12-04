@@ -30320,9 +30320,28 @@ fn definite_exile_copy_preserves_independent_operands_and_copy_modifiers() {
     let parsed = parse(text, "Mimic Vat", &[], &["Artifact"], &[]);
     let reader = &parsed.abilities[0];
     assert!(reader.linked_exile_role.is_none());
-    assert!(
-        matches!(reader.effect.as_ref(), Effect::CopyTokenOf { target: TargetFilter::And { filters }, .. } if filters.iter().any(|f| f == &TargetFilter::ExiledBySource))
-    );
+    assert!(matches!(
+        reader.effect.as_ref(),
+        Effect::ChooseFromZone {
+            zone: Zone::Exile,
+            count: 1,
+            up_to: false,
+            filter: Some(TargetFilter::And { filters }),
+            ..
+        } if filters.contains(&TargetFilter::ExiledBySource)
+    ));
+    let copy = reader
+        .sub_ability
+        .as_deref()
+        .expect("copy of the chosen donor");
+    assert!(matches!(
+        copy.effect.as_ref(),
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert!(copy.linked_exile_role.is_none());
 
     let text = "At the beginning of combat on your turn, draw a card. Then you may exile an artifact or creature card from your hand. If you do, create a token that's a copy of the exiled card, except it's a 3/3 Golem artifact creature in addition to its other types.";
     let parsed = parse(text, "Nexus of Becoming", &[], &["Artifact"], &[]);
