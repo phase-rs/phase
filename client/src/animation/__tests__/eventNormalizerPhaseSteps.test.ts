@@ -108,7 +108,8 @@ describe("normalizeEvents: phase changes are quiet", () => {
     expect(shape(withPhases).length).toBeGreaterThan(0);
   });
   it("a draw after the turn boundary joins the turn's step instead of waiting behind empty phase steps", () => {
-    // Engine order: the turn starts, Untap/Upkeep/Draw are entered, then the draw moves the card.
+    // A partial fixture that puts a turn start and a draw move in one batch. In an ordinary turn the
+    // batch stops at upkeep priority and the draw arrives in a later one.
     const draw: GameEvent = {
       type: "ZoneChanged",
       data: { object_id: 7, from: "Library", to: "Hand" },
