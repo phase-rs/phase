@@ -3844,8 +3844,8 @@ fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
     // graveyard to the battlefield. Activate only as a sorcery." Two activations by one
     // source are two entries, so Null Profusion ("Your maximum hand size is two"), which
     // entered later than Spellbook ("You have no maximum hand size"), wins (CR 613.7a +
-    // CR 613.11). Fails on the previous code, which grouped both as one entry by source
-    // and turn and kept "no maximum".
+    // CR 613.11). Guards the pairing: it fails if the two activations are grouped as one entry
+    // by source and turn (the code before 89201c58a2 did, and kept "no maximum").
     let db = crate::support::shared_card_db().unwrap();
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PostCombatMain);

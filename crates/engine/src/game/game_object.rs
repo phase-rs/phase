@@ -1424,7 +1424,7 @@ pub struct GameObject {
     /// CR 613.7m: the simultaneous battlefield entry this permanent took part in, named by the
     /// lowest timestamp among the permanents that entered together. Written only when the
     /// entry's logical zone-change group completes with two or more entrants
-    /// (`triggers::stamp_entry_groups`); `None` for a lone entry. Two permanents with the same
+    /// (`triggers::stamp_entry_groups`); `None` for a permanent that did not enter with others. Two permanents with the same
     /// `Some` value entered at one moment, whose relative timestamp order the engine invented
     /// rather than the controller chose (it does not yet offer that choice). Read by the
     /// hand-size composition (`turns::entered_together`), on any later turn too. Cleared on
