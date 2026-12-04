@@ -13316,16 +13316,28 @@ describe("P2P takeback transport", () => {
           type: "SayPhrase",
           data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
         };
-        const pending = guest.submitAction(saying, 1);
-        const resolved = vi.fn();
-        const rejected = vi.fn();
-        void pending.then(resolved, rejected);
+        const sayingResolved = vi.fn();
+        const sayingRejected = vi.fn();
+        void guest.submitAction(saying, 1).then(sayingResolved, sayingRejected);
+        // The guest's ordinary command is waiting alongside the saying: both
+        // frames are sent, and the host takes them in order on the seat's
+        // serialized ingress.
+        const ordinaryResolved = vi.fn();
+        const ordinaryRejected = vi.fn();
+        void guest.submitAction({ type: "PassPriority" }, 1).then(ordinaryResolved, ordinaryRejected);
+        const requestId = await lastRequestId(conn, "action");
+        const outbound = (await conn.getSentMessages()) as P2PMessage[];
+        const sayingFrame = outbound.find((frame) => frame.type === "action" && frame.action.type === "SayPhrase");
+        const ordinaryFrame = outbound.find((frame) => frame.type === "action" && frame.requestId === requestId);
+        if (!sayingFrame || !ordinaryFrame) throw new Error("Missing the guest's outbound frames");
 
-        const sending = t.p1.simulateData({ type: "action", senderPlayerId: 1, action: saying });
+        const sendingSaying = t.p1.simulateData(sayingFrame);
+        const sendingOrdinary = t.p1.simulateData(ordinaryFrame);
         const submitting = AuditSocket.sockets[1];
-        await vi.waitFor(() => expect(submitting.sent.some((frame) => frame.type === "Action")).toBe(true));
-        const command = submitting.sent.find((frame) => frame.type === "Action");
-        if (typeof command?.command_id !== "number") throw new Error("Missing loopback command id");
+        const commands = () => submitting.sent.filter((frame) => frame.type === "Action");
+        await vi.waitFor(() => expect(commands()).toHaveLength(1));
+        const sayingCommand = commands()[0];
+        if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
 
         // The native server settles a saying through its pendingSayingCommands
         // lane, which records no settled revision — the guest must still hear
@@ -13336,15 +13348,42 @@ describe("P2P takeback transport", () => {
         submitting.frame(completion, completion === "StateUpdate"
           ? { state_revision: 2, state: remoteState("said"), events: [], full_key: t.fullKey }
           : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
-        command.command_id);
-        await sending;
+        sayingCommand.command_id);
+        await sendingSaying;
         await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
           type: "saying_result", payment: 7, seq: 1, accepted: true,
         })));
         expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
         for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
-        await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
-        expect(rejected).not.toHaveBeenCalled();
+        t.p1.sent.length = 0;
+        await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
+        expect(sayingRejected).not.toHaveBeenCalled();
+        // The saying's reply and its revision's fan-out left the ordinary
+        // command waiting for its own reply.
+        await flushPromises(20);
+        expect(ordinaryResolved).not.toHaveBeenCalled();
+        expect(ordinaryRejected).not.toHaveBeenCalled();
+
+        // The host now forwards the ordinary command; its own reply settles it.
+        await vi.waitFor(() => expect(commands()).toHaveLength(2));
+        const ordinaryCommand = commands()[1];
+        if (typeof ordinaryCommand.command_id !== "number") throw new Error("Missing loopback command id");
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+          t.stateUpdate(socket, 3, remoteState("passed"));
+        }
+        submitting.frame(completion, completion === "StateUpdate"
+          ? { state_revision: 3, state: remoteState("passed"), events: [], full_key: t.fullKey }
+          : { state_revision: 3, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+        ordinaryCommand.command_id);
+        await sendingOrdinary;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          revision: 3, requestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+        await vi.waitFor(() => expect(ordinaryResolved).toHaveBeenCalledOnce());
+        expect(ordinaryRejected).not.toHaveBeenCalled();
+        expect(sayingResolved).toHaveBeenCalledOnce();
       } finally {
         guest.dispose();
         t.adapter.dispose();
@@ -13789,4 +13828,177 @@ it("reads but preserves projected finishes received in the guest's admitted setu
   } finally {
     guest.dispose();
   }
+});
+
+describe("P2PHostAdapter — a saying's owed AI turn across a pause (browser host)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const fourSeatFormat: FormatConfig = {
+    format: "FreeForAll",
+    starting_life: 20,
+    min_players: 2,
+    max_players: 4,
+    deck_size: { type: "Minimum", data: 60 },
+    singleton: false,
+    command_zone: false,
+    commander_damage_threshold: null,
+    range_of_influence: null,
+    team_based: false,
+    uses_commander: false,
+    allow_debug_actions: false,
+  } as unknown as FormatConfig;
+
+  /** The host, two joined guests, and an AI in seat 3. */
+  async function fourSeatTable() {
+    const { adapter, emitConnection } = makeHost(4);
+    await adapter.initialize();
+    mocks.applySeatMutation.mockResolvedValueOnce({
+      state: {
+        seats: [
+          { type: "HostHuman" },
+          { type: "WaitingHuman" },
+          { type: "WaitingHuman" },
+          { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+        ],
+        tokens: ["host", "", "", ""],
+        format: fourSeatFormat,
+        gameStarted: false,
+      },
+      delta: {
+        mutatedSeats: [3],
+        invalidatedTokens: [],
+        removedAi: [],
+        newAi: [[3, "Medium", { main_deck: [], sideboard: [], commander: [] }]],
+        renumbering: null,
+        nowStarted: false,
+      },
+    } as never);
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: { seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } },
+    });
+    const payer = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Plains"], sideboard: [] } } });
+    const other = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Island"], sideboard: [] } } });
+    await adapter.initializeGame();
+    return { adapter, payer, other };
+  }
+
+  it("resumes the AI turn a late saying left owed with its marker, after a later preference that waited for its own reply", async () => {
+    const { adapter, payer, other } = await fourSeatTable();
+    const guestConn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      guestConn as unknown as DataConnection,
+    );
+    try {
+      // Seat 2 is a production guest fed exactly the frames the host sends it.
+      await guest.initialize();
+      const stateFrames = async (conn: FakeDataConnection) =>
+        ((await conn.getSentMessages()) as P2PMessage[]).filter((m) =>
+          m.type === "game_setup" || m.type === "state_update" || m.type === "state_withheld");
+      let fed = 0;
+      const feedGuest = async () => {
+        const frames = await stateFrames(other);
+        for (const frame of frames.slice(fed)) await guestConn.simulateData(frame);
+        fed = frames.length;
+      };
+      await feedGuest();
+      await guest.initializeGame();
+
+      // The engine: once the late saying lapses, Toy Boat is sacrificed and
+      // the AI's Blood Artist trigger needs a target; the AI's choice ends it.
+      let aiTargetOwed = false;
+      mocks.getState.mockImplementation(async () => (aiTargetOwed
+        ? {
+          ...remoteState("blood artist trigger"),
+          waiting_for: { type: "TargetSelection", data: { player: 3 } },
+          priority_player: 3,
+        }
+        : remoteState("priority")) as never);
+      mockGetAiActionProposal.mockResolvedValue({
+        token: "blood-artist-target",
+        semanticOwner: 3,
+        actor: 3,
+        action: { type: "SelectTargets", data: { targets: [{ Player: 1 }] } },
+      });
+      mocks.submitAiActionProposal.mockImplementation(async () => {
+        aiTargetOwed = false;
+        return { status: "applied", result: { events: [], log_entries: [] } };
+      });
+      const sayingApplied = deferred<{ events: [] }>();
+      const preferenceApplied = deferred<{ events: [] }>();
+      mockSubmitAction
+        .mockImplementationOnce(async () => {
+          const result = await sayingApplied.promise;
+          aiTargetOwed = true;
+          return result;
+        })
+        .mockImplementationOnce(async () => preferenceApplied.promise);
+
+      // Both commands are admitted while the table runs: the payer's last
+      // saying (late), and the other guest's priority-passing preference.
+      const sendingSaying = payer.simulateData({
+        type: "action",
+        senderPlayerId: 1,
+        action: { type: "SayPhrase", data: { payment: 7, seq: 2, at_ms: 1, report: "Saying" } },
+      });
+      await vi.waitFor(() => expect(mockSubmitAction).toHaveBeenCalledTimes(1));
+      const preference = guest.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 2);
+      let preferenceSettled = false;
+      void preference.then(() => { preferenceSettled = true; }, () => { preferenceSettled = true; });
+      const requestId = await lastRequestId(guestConn, "action");
+      const preferenceFrame = ((await guestConn.getSentMessages()) as P2PMessage[])
+        .find((frame) => frame.type === "action" && frame.requestId === requestId);
+      const sendingPreference = other.simulateData(preferenceFrame);
+      await vi.waitFor(() => expect(mockSubmitAction).toHaveBeenCalledTimes(2));
+
+      // The host pauses while both are in flight.
+      adapter.requestPause();
+
+      // The saying commits first and is published as a spoken transaction.
+      sayingApplied.resolve({ events: [] });
+      await sendingSaying;
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", saying: true }));
+      await feedGuest();
+      await flushPromises(20);
+      expect(preferenceSettled).toBe(false);
+
+      // The preference is published last, on its own reply.
+      preferenceApplied.resolve({ events: [] });
+      await sendingPreference;
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", requestId }));
+      expect((await stateFrames(other)).slice(-1)[0]).not.toHaveProperty("saying");
+      await feedGuest();
+      await vi.waitFor(() => expect(preferenceSettled).toBe(true));
+      // Nothing drove the engine while paused.
+      expect(mocks.submitAiActionProposal).not.toHaveBeenCalled();
+
+      // Resume: the AI's owed choice goes out still marked as following the
+      // saying, even though the preference was the last command published.
+      const before = (await stateFrames(payer)).length;
+      adapter.requestResume();
+      await vi.waitFor(() => expect(mocks.submitAiActionProposal).toHaveBeenCalledTimes(1));
+      await vi.waitFor(async () => expect((await stateFrames(payer)).length).toBe(before + 1));
+      expect((await stateFrames(payer)).slice(-1)[0]).toMatchObject({ type: "state_update", saying: true });
+      await vi.waitFor(async () => expect((await stateFrames(other)).slice(-1)[0])
+        .toMatchObject({ type: "state_update", saying: true }));
+      expect((await stateFrames(other)).slice(-1)[0]).not.toHaveProperty("requestId");
+      await feedGuest();
+      // The AI's marked update settled nothing new: the preference kept the
+      // answer of its own reply.
+      await expect(preference).resolves.toMatchObject({ events: [] });
+    } finally {
+      guest.dispose();
+      adapter.dispose();
+    }
+  });
 });

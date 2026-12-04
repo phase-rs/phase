@@ -2149,5 +2149,45 @@ describe("P2P saying reply lane", () => {
       expect(host.aiFollowUpOwedAfterPublication).toBe(false);
       expect(host.aiFollowUpSaying).toBe(false);
     });
+
+    it("keeps an interaction saying's marker when an ordinary action commits after it during the pause", async () => {
+      const host = makeRefusalHost(new Map());
+      host.wasm = {
+        submitAction: vi.fn(async () => EMPTY),
+        submitInteraction: vi.fn(async () => {
+          host.gameRunState = "paused-manual";
+          return { events: [], log_entries: [], is_saying: true };
+        }),
+      };
+      const sayer = { send: vi.fn(async () => true) } as unknown as PeerSession;
+      const other = { send: vi.fn(async () => true) } as unknown as PeerSession;
+      host.guestSessions = new Map([[1, sayer], [2, other]]);
+      const submission: InteractionSubmission = {
+        interactionId: "say-boat-1" as InteractionId,
+        response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+      };
+      await callHandleGuestMessage(host, sayer, {
+        type: "interaction", senderPlayerId: 1, requestId: 9, submission,
+      } as unknown as P2PMessage);
+      // The other guest's ordinary command was admitted before the pause and
+      // commits after the saying: it owes the same AI turn, unmarked.
+      host.gameRunState = "running";
+      host.wasm.submitAction = vi.fn(async () => {
+        host.gameRunState = "paused-manual";
+        return EMPTY;
+      });
+      await callHandleGuestMessage(host, other, {
+        type: "action", senderPlayerId: 2, requestId: 10, action: { type: "SetPhaseStops", data: { stops: [] } },
+      } as unknown as P2PMessage);
+
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(true);
+      expect(host.aiFollowUpSaying).toBe(true);
+
+      host.gameRunState = "running";
+      await host.settleOwedHostPublication();
+      expect(host.runAiLoop).toHaveBeenCalledExactlyOnceWith(true);
+      expect(host.aiFollowUpSaying).toBe(false);
+    });
   });
 });

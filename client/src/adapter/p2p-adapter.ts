@@ -3636,7 +3636,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // shown: when the host's store is still behind, hold the follow-up for the
     // adapter's retry. Recorded in the same turn as the failure, so that retry cannot
     // see the transition delivered without also seeing the follow-up it owes.
-    if (result.step === "Settled" && !hostPublished) this.aiFollowUpOwedAfterPublication = true;
+    if (result.step === "Settled" && !hostPublished) this.oweAiFollowUp(false);
     await this.broadcastStateUpdate(transition);
     if (result.step === "Settled" && hostPublished) {
       await this.runAiLoop();
@@ -5008,8 +5008,7 @@ export class P2PHostAdapter implements EngineAdapter {
         // expiry). The AI continuation it may have created is owed: resume
         // drives it through the shared owed-publication settlement, with the
         // saying marker so its follow-up broadcasts as a spoken transaction.
-        this.aiFollowUpOwedAfterPublication = true;
-        this.aiFollowUpSaying = true;
+        this.oweAiFollowUp(true);
       }
       void this.persistAuthoritativeState();
     } catch (err) {
@@ -5137,6 +5136,19 @@ export class P2PHostAdapter implements EngineAdapter {
       this.armHostPublicationRetry();
       return false;
     }
+  }
+
+  /**
+   * Owe the AI a turn the loop could not run now (a paused table, or a host
+   * screen still behind). Several commits can pile up before resume settles
+   * it, and the AI's follow-up continues every one of them, so the saying
+   * marker is sticky: once a spoken payment has left the turn owed, a later
+   * ordinary command cannot clear it before `settleOwedHostPublicationInner`
+   * consumes both together.
+   */
+  private oweAiFollowUp(saying: boolean): void {
+    this.aiFollowUpOwedAfterPublication = true;
+    if (saying) this.aiFollowUpSaying = true;
   }
 
   /** Whether the host's store or the AI is still owed something from a failed publication. */
@@ -5904,14 +5916,8 @@ export class P2PHostAdapter implements EngineAdapter {
             // The action committed while the game was paused, so the loop
             // could not run: the AI continuation it may have created is owed.
             // Resume drives it through the shared owed-publication
-            // settlement, carrying this action's own saying marker. Once a
-            // saying has left an AI turn owed, keep its marker until resume
-            // uses it — a later ordinary command must not clear it back to
-            // false (F1).
-            this.aiFollowUpOwedAfterPublication = true;
-            if (isSaying) {
-              this.aiFollowUpSaying = true;
-            }
+            // settlement, carrying this action's own saying marker.
+            this.oweAiFollowUp(isSaying);
           }
           void this.persistAuthoritativeState();
         } catch (err) {
@@ -5981,12 +5987,8 @@ export class P2PHostAdapter implements EngineAdapter {
             // Same owed follow-up as the "action" case: a spoken payment (or
             // any applied interaction) that committed while the game was
             // paused leaves its AI continuation to resume, with the same
-            // saying marker the fan-out carried. Keep the marker once set
-            // (F1).
-            this.aiFollowUpOwedAfterPublication = true;
-            if (isSaying) {
-              this.aiFollowUpSaying = true;
-            }
+            // saying marker the fan-out carried.
+            this.oweAiFollowUp(isSaying);
           }
           void this.persistAuthoritativeState();
         } catch (err) {
