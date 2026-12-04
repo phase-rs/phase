@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Choix précédents",
+    "declined": "A décliné",
+    "object": "Objet n° {{id}}"
+  },
   "playerLatency": {
     "host": "Hôte",
     "waiting": "En attente",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Adv {{seat}}",
+    "seat": "Siège {{seat}}",
     "cardsInHand": "Cartes en main",
     "hand": "Main",
     "creaturesAbbr": "Cré",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vie d'équipe partagée",
     "libraryLabel": "CARTES",
     "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
     "creaturesLeft_one": "{{count}} créature restante",
@@ -2230,7 +2237,7 @@
     "title": "Choisir un adversaire",
     "subtitle": "Choisissez quel adversaire fait le choix.",
     "orderTitle": "Choisir le joueur suivant",
-    "orderSubtitle": "Choisissez pour qui faire la prochaine sélection.",
+    "orderSubtitle": "Choisissez à qui revient la prochaine sélection.",
     "substituteTitle": "Choisir un joueur",
     "substituteSubtitle": "Choisissez qui fait ce choix."
   },

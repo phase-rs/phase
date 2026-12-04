@@ -4032,6 +4032,7 @@ fn open_arranger_election(
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
     state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,
         ability: Box::new(ability),
@@ -12752,6 +12753,7 @@ mod tests {
                 candidates,
                 ability,
                 purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+                ..
             } => (*player, candidates.clone(), ability.source_id),
             other => panic!("expected a substitute-arranger election, got {other:?}"),
         }

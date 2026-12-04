@@ -308,6 +308,9 @@ pub fn planeswalk(state: &mut GameState, player_id: PlayerId, events: &mut Vec<G
     // CR 603.3: collect both endpoints' triggers while the departing card is
     // still in the command zone; they are deferred to the next priority.
     crate::game::triggers::collect_triggers_into_deferred(state, &[planeswalk_event]);
+    // CR 603.2c: the next ordinary scan must skip this already-collected movement.
+    let planeswalked = events.len() - 1;
+    crate::game::triggers::claim_events_for_ordinary_collection(state, events, planeswalked);
 
     // CR 701.31b: now finish moving the departing card to the bottom of the
     // planar deck, removing it from the command zone (face down). In the

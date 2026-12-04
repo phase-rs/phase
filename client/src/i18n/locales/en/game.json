@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Previous choices",
+    "declined": "Declined",
+    "object": "Object #{{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Waiting",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "Opp {{seat}}",
+    "seat": "Seat {{seat}}",
     "cardsInHand": "Cards in hand",
     "hand": "Hand",
     "creaturesAbbr": "Crt",
@@ -499,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "Shared team life",
     "libraryLabel": "CARDS",
     "libraryTooltip": "The Horde has no life total — damage mills its library instead. The Horde loses when its libraries are empty and it controls no creatures (this deck: {{library}} cards, {{creatures}} creatures).",
     "creaturesLeft_one": "{{count}} creature left",
@@ -2271,7 +2278,7 @@
     "title": "Choose Opponent",
     "subtitle": "Choose which opponent makes the choice.",
     "orderTitle": "Choose Next Player",
-    "orderSubtitle": "Choose whose selection to make next.",
+    "orderSubtitle": "Choose whose selection comes next.",
     "substituteTitle": "Choose Player",
     "substituteSubtitle": "Choose who makes this choice."
   },

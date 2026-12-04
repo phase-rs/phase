@@ -437,6 +437,7 @@ pub(super) fn restore_spell_cast_before_cancel(
     state: &mut GameState,
     player: PlayerId,
     pending: &PendingCast,
+    parent: Option<ObjectId>,
 ) -> Result<(), EngineError> {
     if pending.activation_ability_index.is_some() {
         return Ok(());
@@ -469,12 +470,13 @@ pub(super) fn restore_spell_cast_before_cancel(
         ));
     }
     super::play_trace::cast_mana_abilities_reversed(state);
-    restore_sparse_cast_fields(state, &reversal.undo)
+    restore_sparse_cast_fields(state, &reversal.undo, parent)
 }
 
 pub(super) fn restore_sparse_cast_fields(
     state: &mut GameState,
     undo: &[SpellCastUndo],
+    parent: Option<ObjectId>,
 ) -> Result<(), EngineError> {
     // CR 733.1: cancellation applies the restoration list only.
     let mut value = cast_undo_value(state, CastUndoForm::Exact)?;
@@ -517,8 +519,10 @@ pub(super) fn restore_sparse_cast_fields(
             ))
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
-    let mut restored: GameState = serde_json::from_value(value)
-        .map_err(|error| EngineError::InvalidAction(format!("Invalid cast undo state: {error}")))?;
+    let mut restored = crate::types::game_state::GameStateDecode::decode_cast_inverse(
+        value, parent,
+    )
+    .map_err(|error| EngineError::InvalidAction(format!("Invalid cast undo state: {error}")))?;
     for (id, rules) in carried {
         restored
             .objects
@@ -763,9 +767,22 @@ pub(super) fn preserve_independent_cast_action(
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);
+    let parent = before.active_cast_announcement().and_then(|cast| {
+        let index = cast.casting_permission_index?;
+        (cast.object_id == root.object_id
+            && casting::current_resolution_cast_permission_index(
+                before,
+                root.player,
+                cast.object_id,
+                cast.card_id,
+            ) == Some(index))
+        .then(|| before.resolving_stack_entry.as_ref().map(|entry| entry.id))
+        .flatten()
+    });
     let retained = independent_action_on_inverse_base(
         before,
         &root.undo,
+        parent,
         authenticated_actor,
         semantic_owner,
         action,
@@ -801,6 +818,7 @@ pub(super) fn preserve_independent_activation_action(
     let retained = independent_action_on_inverse_base(
         before,
         &root.undo,
+        None,
         authenticated_actor,
         semantic_owner,
         action,
@@ -817,6 +835,7 @@ pub(super) fn preserve_independent_activation_action(
 fn independent_action_on_inverse_base(
     before: &GameState,
     undo: &[SpellCastUndo],
+    parent: Option<ObjectId>,
     authenticated_actor: PlayerId,
     semantic_owner: PlayerId,
     action: crate::types::actions::GameAction,
@@ -824,7 +843,7 @@ fn independent_action_on_inverse_base(
     let mut retained = before.clone();
     retained.spell_cast_reversal = None;
     retained.activation_reversal = None;
-    restore_sparse_cast_fields(&mut retained, undo)?;
+    restore_sparse_cast_fields(&mut retained, undo, parent)?;
     super::engine::apply_admitted_recorded_action(
         &mut retained,
         authenticated_actor,
@@ -1908,7 +1927,10 @@ pub(super) fn cancel_pending_cast(
         )?,
         None => None,
     };
-    restore_spell_cast_before_cancel(state, player, pending_cast)?;
+    let parent = resolution_cleanup
+        .as_ref()
+        .and_then(|_| state.resolving_stack_entry.as_ref().map(|entry| entry.id));
+    restore_spell_cast_before_cancel(state, player, pending_cast, parent)?;
     // CR 733.1: retain the pending owner's shape until inverse edits have
     // restored it, then retire that owner together with the announcement.
     if state.pending_cast.as_ref().is_some_and(|pending| {

@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "これまでの選択",
+    "declined": "選択しなかった",
+    "object": "オブジェクト #{{id}}"
+  },
   "playerLatency": {
     "host": "ホスト",
     "waiting": "待機中",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "対戦相手{{seat}}",
+    "seat": "席 {{seat}}",
     "cardsInHand": "手札",
     "hand": "手札",
     "creaturesAbbr": "クリーチャー",
@@ -499,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共有チームライフ",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
@@ -2271,7 +2278,7 @@
     "title": "対戦相手を選択",
     "subtitle": "選択を行う対戦相手を選択",
     "orderTitle": "次のプレイヤーを選択",
-    "orderSubtitle": "次に選択を行う対象のプレイヤーを選択",
+    "orderSubtitle": "次に誰の選択を処理するか選んでください。",
     "substituteTitle": "プレイヤーを選択",
     "substituteSubtitle": "この選択を行うプレイヤーを選択"
   },

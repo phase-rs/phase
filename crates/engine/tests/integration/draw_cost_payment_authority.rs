@@ -2548,7 +2548,8 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
                 vec![],
                 source,
                 P0,
-            )),
+            ))
+            .into(),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -2594,7 +2595,9 @@ fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
         unreachable!()
     };
     *merged_departure = Some(ObjectIncarnationRef::of(source, 0));
-    pending.delivery_boundary = Some(Box::new(boundary));
+    pending.delivery_boundary = Some(Box::new(
+        engine::types::game_state::ReplacementBoundary::Event(boundary),
+    ));
     let refusal = checked_round_trip(&state);
     assert!(
         matches!(

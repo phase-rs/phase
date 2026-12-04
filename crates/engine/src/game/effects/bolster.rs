@@ -75,6 +75,7 @@ pub fn resolve(
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: controller,
                 cards: tied,
                 count: 1,

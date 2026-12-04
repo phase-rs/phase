@@ -1124,6 +1124,10 @@ pub(crate) fn finish_paid_turn_face_up(
     announced_x: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 116.3 + CR 117.4: payment completes the special action even if
+    // paying moved its source. A replacement during the flip may pause here.
+    super::priority::clear_priority_passes(state);
+    super::triggers::preserve_trigger_construction_priority_recipient(state, player);
     // CR 400.7: A paused payment saved before turn-face-up carried an incarnation
     // deserializes with `LEGACY_INCARNATION`, which names no live object. That pause
     // was keyed by `ObjectId` alone, so bind it to the live object's current

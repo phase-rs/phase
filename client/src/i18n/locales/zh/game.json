@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "先前的选择",
+    "declined": "未选择",
+    "object": "物件 #{{id}}"
+  },
   "abilityBlock": {
     "badge": "已阻止",
     "cantActivateDuring": "现在无法起动",
@@ -1904,6 +1909,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共享团队生命",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
     "creaturesLeft_one": "剩余{{count}}个生物",
@@ -2416,6 +2422,7 @@
     "landsAbbr": "地",
     "manaAvailable": "{{untapped}}/{{total}}块地未横置",
     "opponent": "对手{{seat}}",
+    "seat": "座位 {{seat}}",
     "otherAbbr": "其他",
     "out": "出局",
     "phasedOut": "已跃离",
@@ -2939,7 +2946,7 @@
     "zoneTitle": "{{zone}}（{{count}}）"
   },
   "zoneOpponentChooser": {
-    "orderSubtitle": "选择接下来由谁进行选择。",
+    "orderSubtitle": "请选择接下来处理哪位玩家的选择。",
     "orderTitle": "选择下一位牌手",
     "substituteSubtitle": "选择由谁做出此选择。",
     "substituteTitle": "选择牌手",

@@ -1332,6 +1332,7 @@ fn redact_activation_records(filtered: &mut GameState) {
             | PendingCostMoveResume::UnlessBouncePayment { .. }
             | PendingCostMoveResume::ManaAbilityPayment { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. } => {}
@@ -2008,7 +2009,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // private object identities, trigger source contexts, and resolved ability
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
-    filtered.resolution_stack = Default::default();
+    *filtered.resolution_stack = Default::default();
+    filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
     filtered.next_return_result_occurrence_id = 1;
@@ -2138,6 +2140,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.pending_replacement = None;
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
+        pending.redact_terminal_spell_report();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
@@ -3561,6 +3564,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::ChooseFromZoneChoice {
+        ref prior_choices,
         player,
         ref cards,
         count,
@@ -3572,6 +3576,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         if !can_view_private_for_player(player) {
             filtered.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: prior_choices.clone(),
                 player,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
                 count,
@@ -3756,7 +3761,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 400.2: the candidate hand cards are hidden information; only the
     // choosing player (or an authorized viewer) receives them. Applies to every
     // WardDiscardChoice, ward included.
-    if let WaitingFor::WardDiscardChoice { player, cards, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::WardDiscardChoice {
+        player,
+        cards,
+        trigger_event,
+        ..
+    } = &mut filtered.waiting_for
+    {
+        // Only the rules engine resumes the instruction using its original cause.
+        *trigger_event = None;
         if !can_view_private_for_player(*player) {
             cards.clear();
         }
@@ -5367,6 +5380,7 @@ fn redact_mana_ability_resume_payment(
             trigger_event,
             ..
         } => {
+            pending_effect.terminal_report = None;
             redact_ability_payment(pending_effect, hidden_ids);
             if let Some(event) = trigger_event.as_mut() {
                 redact_hidden_zone_change_event(event, hidden_ids);
@@ -5451,7 +5465,11 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         | WaitingFor::WardSacrificeChoice { pending_effect, .. }
         | WaitingFor::UnlessBounceChoice { pending_effect, .. }
         | WaitingFor::UnlessBlightChoice { pending_effect, .. }
-        | WaitingFor::ExploreChoice { pending_effect, .. }
+        => {
+            pending_effect.terminal_report = None;
+            redact_ability_payment(pending_effect, hidden_ids);
+        }
+        WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
         | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
@@ -5558,12 +5576,14 @@ fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<Obj
         redact_ability_payment(&mut choice.ability, hidden_ids);
     }
     if let Some(pending) = state.pending_player_scope_unless_payment.as_deref_mut() {
+        pending.pending_effect.terminal_report = None;
         redact_ability_payment(&mut pending.pending_effect, hidden_ids);
     }
     if let Some(poll) = state.pending_simultaneous_unless.as_deref_mut() {
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(poll) = state.pending_player_scope_unless_punishment.as_deref_mut() {
+        poll.terminal_report = None;
         redact_ability_payment(&mut poll.ability, hidden_ids);
     }
     if let Some(search) = state.pending_scoped_library_search.as_mut() {
@@ -7968,7 +7988,7 @@ mod tests {
                     cost: AbilityCost::PayLife {
                         amount: QuantityExpr::Fixed { value: 2 },
                     },
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -7981,7 +8001,7 @@ mod tests {
                 WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: pending_effect(),
+                    pending_effect: pending_effect().into(),
                     trigger_event: Some(event.clone()),
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8294,6 +8314,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn discard_picker_projects_choices_and_keeps_its_resume_event_in_the_save() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::PersistedGameState;
+        use crate::types::mana::{ManaType, ManaUnit};
+
+        // Drekavac: “When this creature enters, sacrifice it unless you discard a
+        // noncreature card.” CR 118.12a: the controller can choose to pay the cost.
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let drekavac = scenario.add_real_card(P0, "Drekavac", Zone::Hand, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+        let island = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(drekavac).commit();
+        for _ in 0..4 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::UnlessPayment {
+                player: P0,
+                trigger_event: Some(GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. }),
+                ..
+            } if *object_id == drekavac
+        ));
+        runner.act(GameAction::PayUnlessCost { pay: true }).unwrap();
+        let state = runner.state();
+        let WaitingFor::WardDiscardChoice {
+            cards,
+            trigger_event:
+                Some(GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                }),
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("the discard selection must carry the entry event for its continuation")
+        };
+        assert_eq!(*object_id, drekavac);
+        assert!(cards.contains(&forest) && cards.contains(&island));
+        for (view, sees_hand) in [
+            (filter_state_for_viewer(state, P0), true),
+            (filter_state_for_viewer(state, P1), false),
+            (filter_state_for_unseated_viewer(state), false),
+        ] {
+            let wire = serde_json::to_value(&view.waiting_for).unwrap();
+            assert_eq!(wire["type"], "WardDiscardChoice");
+            assert!(wire["data"].get("trigger_event").is_none());
+            let WaitingFor::WardDiscardChoice {
+                cards: visible,
+                remaining: 1,
+                ..
+            } = view.waiting_for
+            else {
+                panic!("the public prompt must still select one card")
+            };
+            if sees_hand {
+                assert_eq!(&visible, cards);
+            } else {
+                assert!(visible.is_empty());
+            }
+        }
+        let bytes = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
+        let restored = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        assert_eq!(restored.waiting_for, state.waiting_for);
+    }
+
     /// The payment fixture shared by the paused-ability carrier rows: a hidden mana source
     /// (`Secret Island`, in its owner's hand), a visible one (`Public Forest`), and a public
     /// paid permanent whose two-node ability latches both payment entries, and both members
@@ -8546,7 +8647,7 @@ mod tests {
             cost: Box::new(AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             }),
-            pending_effect: Box::new(fixture.ability.clone()),
+            pending_effect: Box::new(fixture.ability.clone().into()),
             trigger_event: Some(fixture.event.clone()),
             effect_description: None,
             remaining: Vec::new(),
@@ -8614,7 +8715,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPayment {
                     player: opponent_id,
                     cost: pay_life(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining: Vec::new(),
@@ -8629,7 +8730,7 @@ mod tests {
                 prompt(WaitingFor::UnlessPaymentChooseCost {
                     player: opponent_id,
                     costs: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     trigger_event: None,
                     effect_description: None,
                     remaining_choices: Vec::new(),
@@ -8644,7 +8745,8 @@ mod tests {
                 prompt(WaitingFor::WardDiscardChoice {
                     player: opponent_id,
                     cards: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
+                    trigger_event: None,
                     remaining: 1,
                     filter: None,
                 }),
@@ -8656,7 +8758,7 @@ mod tests {
                 prompt(WaitingFor::WardSacrificeChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                     min_total_power: None,
                     trigger_event: None,
@@ -8669,7 +8771,7 @@ mod tests {
                 prompt(WaitingFor::UnlessBounceChoice {
                     player: opponent_id,
                     permanents: Vec::new(),
-                    pending_effect: effect(),
+                    pending_effect: effect().into(),
                     remaining: 1,
                 }),
             ),
@@ -8776,6 +8878,7 @@ mod tests {
                 "/waiting_for/".to_string(),
                 2,
                 prompt(WaitingFor::ChooseFromZoneOpponentChooser {
+                    prior_choices: Default::default(),
                     player: owner,
                     candidates: vec![opponent_id],
                     ability: effect(),
@@ -9013,7 +9116,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_payment =
                         Some(Box::new(PendingPlayerScopeUnlessPayment {
-                            pending_effect: effect(),
+                            pending_effect: effect().into(),
                             remaining_players: Vec::new(),
                             declining_players: Vec::new(),
                             current_player: opponent_id,
@@ -9029,6 +9132,7 @@ mod tests {
                 Box::new(|state: &mut GameState| {
                     state.pending_player_scope_unless_punishment =
                         Some(Box::new(PendingPlayerScopeUnlessPunishment {
+                            terminal_report: None,
                             ability: effect(),
                             current_player: opponent_id,
                             remaining_players: Vec::new(),
@@ -9767,7 +9871,7 @@ mod tests {
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 2 },
             },
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -13091,6 +13195,7 @@ mod tests {
         state.active_player = PlayerId(1);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(1),
             cards: vec![card_id],
             count: 1,
@@ -13144,6 +13249,7 @@ mod tests {
         state.active_player = PlayerId(0);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![card_id],
             count: 1,
@@ -14838,6 +14944,7 @@ mod tests {
                 prevention_tally: Vec::new(),
                 sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                 replacement: None,
+                unpreventable_counter_riders: Vec::new(),
                 phase_c_remnant: None,
             }));
 

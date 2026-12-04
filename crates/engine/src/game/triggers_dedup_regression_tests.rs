@@ -4507,7 +4507,7 @@ fn begin_empty_continuation_batch(state: &mut GameState, ordinary: PendingTrigge
         "the ordinary trigger fixture must reach trigger construction"
     );
     state.waiting_for =
-        crate::game::engine::begin_pending_trigger_target_selection(state, &mut Vec::new())
+        crate::game::engine::begin_pending_trigger_target_selection(state, &mut events)
             .expect("a real pending trigger must begin construction")
             .expect("the interactive trigger fixture must surface its public prompt");
     assert!(

@@ -3110,16 +3110,11 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     let multiplies_itself = derived_fodder_classes(&s_n, &s_n1).is_some_and(|classes| {
         (classes.iter()).any(|(class, _)| admitted_only_as_self_multiplying(class))
     });
-    let resolutions = |events: &[GameEvent]| {
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-            .count()
-    };
     // CR 732.2a: a period whose second repetition resolves more than its first, as one whose
     // self-copying tokens each trigger again, grows past the last repetition every time.
     let grows_each_time = second == CycleEnd::CameRound
-        && resolutions(&events[second_from..]) > resolutions(&events[first_from..second_from]);
+        && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
+            > super::engine_resolve_batch::stack_resolved_count(&events[first_from..second_from]);
     // A pair a crossing explains is the loss arm's to count.
     if multiplies_itself
         && grows_each_time

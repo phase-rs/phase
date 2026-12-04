@@ -106,6 +106,7 @@ fn restored_stack_automation_presentation_bounds_transport_but_retains_full_engi
     let mut events: Vec<_> = (0..event_count - 1)
         .map(|id| GameEvent::StackResolved {
             object_id: ObjectId(id),
+            outcome: crate::types::events::StackResolutionOutcome::Resolved,
         })
         .collect();
     events.push(GameEvent::GameOver { winner: Some(P0) });
@@ -185,6 +186,7 @@ fn restored_stack_automation_presentation_distinguishes_noop_progress_and_repair
                 GameEvent::PriorityPassed { player_id: P0 },
                 GameEvent::StackResolved {
                     object_id: ObjectId(1),
+                    outcome: crate::types::events::StackResolutionOutcome::Resolved,
                 },
             ],
             vec![restored_automation_log_entry(1)],
@@ -378,7 +380,8 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
     state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
     let stack_len_before = state.stack.len();
 
-    let result = begin_pending_trigger_target_selection(&mut state, &mut Vec::new());
+    let mut selection_events = Vec::new();
+    let result = begin_pending_trigger_target_selection(&mut state, &mut selection_events);
 
     assert!(
         matches!(result, Ok(None)),
@@ -14231,6 +14234,150 @@ fn stale_list_slot_sibling_from_an_earlier_action_is_not_continued() {
         plant(EffectKind::PutCounter, InstructionWatch::Unwatched),
         Vec::<(usize, usize)>::new()
     );
+}
+
+#[test]
+fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
+    use crate::game::scenario::P1;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::{PendingDiscardBatchCompletion, StackReportDebt};
+    let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, &db);
+    let crawler = s.add_real_card(P0, "Psychosis Crawler", Zone::Battlefield, &db);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+    let discard = s.add_real_card(P0, "Plains", Zone::Hand, &db);
+    s.add_real_card(P0, "Forest", Zone::Hand, &db);
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, &db);
+    s.add_real_card(P0, "Forest", Zone::Library, &db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+    );
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    let WaitingFor::DiscardChoice {
+        source_id,
+        discard_frame,
+        ..
+    } = prompt.waiting_for
+    else {
+        panic!("Looter must draw then ask to discard");
+    };
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    assert_eq!(
+        r.state().resolving_stack_outcome,
+        Some(StackReportDebt::Instructions { entry })
+    );
+    assert!(r
+        .state()
+        .deferred_triggers
+        .iter()
+        .any(|ctx| ctx.pending.source_id == crawler));
+    let selected =
+        crate::types::identifiers::ObjectIncarnationRef::from_object(&r.state().objects[&discard]);
+    let mut events = Vec::new();
+    assert!(matches!(
+        crate::game::effects::discard::discard_caused_by_effect_with_source_and_frame(
+            r.state_mut(),
+            discard,
+            P0,
+            Some(source_id),
+            discard_frame,
+            &mut events,
+        ),
+        crate::game::effects::discard::DiscardOutcome::Complete
+    ));
+    crate::game::effects::finalize_discard_choice_completion(
+        r.state_mut(),
+        &PendingDiscardBatchCompletion::DiscardChoice {
+            chosen: vec![selected],
+        },
+        discard_frame,
+        &events,
+    );
+    r.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    r.state_mut().priority_player = P0;
+    assert!(resolution_instructions_are_done(r.state()));
+    assert!(r.state().resolving_spell_final_part.is_none());
+    assert!(crate::game::stack::resolving_spell_owes_completion(
+        r.state()
+    ));
+    r.state_mut().priority_passes.insert(P1);
+    let _ = completion_pipeline_probe::take();
+    pass_priority_once_with_pipeline_for(r.state_mut(), P0, &mut events, None).unwrap();
+    assert!(
+        completion_pipeline_probe::take(),
+        "instruction-only completion must select the completion pipeline"
+    );
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert_eq!(r.state().stack.front().unwrap().id, lower);
+    assert_eq!(r.state().stack.back().unwrap().source_id, crawler);
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == lower)
+    ));
+}
+
+#[test]
+fn completion_pipeline_keeps_final_part_and_ordinary_pass_controls() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::OwedSpellFinalPart;
+    let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+    for final_part_boundary in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let spell = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+        let drawn = s.add_real_card(P0, "Island", Zone::Library, &db);
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        let mut r = s.build();
+        r.cast(spell).commit();
+        if final_part_boundary {
+            // Supplemental completed-instruction boundary, not a prompt producer.
+            let entry = r.state_mut().stack.pop_back().unwrap();
+            let pin = crate::types::identifiers::ObjectIncarnationRef::from_object(
+                &r.state().objects[&spell],
+            );
+            r.state_mut().resolving_stack_entry = Some(entry);
+            r.state_mut().resolving_stack_object = Some(pin);
+            r.state_mut().resolving_spell_final_part = Some(OwedSpellFinalPart { spell });
+            assert!(resolution_instructions_are_done(r.state()));
+        } else {
+            assert!(!crate::game::stack::resolving_spell_owes_completion(
+                r.state()
+            ));
+        }
+        r.state_mut()
+            .priority_passes
+            .insert(crate::game::scenario::P1);
+        let _ = completion_pipeline_probe::take();
+        let mut events = Vec::new();
+        pass_priority_once_with_pipeline_for(r.state_mut(), P0, &mut events, None).unwrap();
+        assert_eq!(completion_pipeline_probe::take(), final_part_boundary);
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == spell)).count(), 1);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+        assert!(r.state().resolving_stack_entry.is_none());
+        if !final_part_boundary {
+            assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+        }
+    }
 }
 
 /// CR 117.3c + CR 608.2g: the pre-action wait is classified from a borrow into

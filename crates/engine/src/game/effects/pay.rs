@@ -1039,6 +1039,7 @@ mod tests {
         }
         let ability = make_ability(Effect::PayCost {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 2 },
             },
             scale: None,
