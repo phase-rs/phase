@@ -3762,7 +3762,12 @@ describe("draft store workspace authority", () => {
     await useDraftStore.getState().submitDeck();
     expect(wasm.submit_deck).toHaveBeenCalledOnce();
     vi.spyOn(Math, "random").mockReturnValue(0);
-    wasm.get_bot_deck.mockImplementation((seat) => ({ main_deck: [`Bot ${seat}`], lands: {} }));
+    const opponentDeck = ["Walking Corpse"];
+    const rowsFor = (seat: number) => [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126", ...(seat === 1 ? { finish: { foil: "standard" } } : {}) },
+    }];
+    wasm.get_bot_deck.mockImplementation((seat) => ({ main_deck: opponentDeck, lands: {}, main_printings: rowsFor(seat) }));
     let durable: DraftRunState | null = null;
     persistence.loadDraftRun.mockImplementation(async () => durable);
     persistence.publishInitialDraftMatch.mockImplementationOnce(async (input) => {
@@ -3784,7 +3789,7 @@ describe("draft store workspace authority", () => {
     const navigate = vi.fn();
     await expect(useDraftStore.getState().launchMatch(navigate)).rejects.toThrow("metadata failed");
     expect(durable).toMatchObject({ lastOpponentSeat: 1, draft_set_codes: codes,
-      activeMatch: { botSeat: 1, opponentDeck: ["Bot 1"] } });
+      opponentMainPrintings: rowsFor(1), activeMatch: { botSeat: 1, opponentDeck, opponentMainPrintings: rowsFor(1) } });
     // Durable publication wins over both the display label and a newer view.
     useDraftStore.setState((state) => ({ view: { ...state.view!, draft_set_codes: ["OTHER"] } }));
     await useDraftStore.getState().launchMatch(navigate);
@@ -3792,13 +3797,13 @@ describe("draft store workspace authority", () => {
     await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
     await useDraftStore.getState().launchNextMatch(navigate);
     expect(useDraftStore.getState().runState).toMatchObject({ usedBotSeats: [1, 4],
-      lastOpponentSeat: 4, opponentDeck: ["Bot 4"], activeMatch: { botSeat: 4 } });
+      lastOpponentSeat: 4, opponentDeck, opponentMainPrintings: rowsFor(4), activeMatch: { botSeat: 4, opponentMainPrintings: rowsFor(4) } });
     if (finalSeat === 1) {
       await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
       await useDraftStore.getState().launchNextMatch(navigate);
     }
     expect(useDraftStore.getState().runState).toMatchObject({ usedBotSeats: [1, 4],
-      lastOpponentSeat: finalSeat, opponentDeck: [`Bot ${finalSeat}`], draft_set_codes: codes });
+      lastOpponentSeat: finalSeat, opponentDeck, opponentMainPrintings: rowsFor(finalSeat), draft_set_codes: codes });
     await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
     persistence.loadQuickDraftSession.mockResolvedValue(null);
     expect(await useDraftStore.getState().resumeDraft()).toEqual({ status: "resumed", draftId });
@@ -3811,8 +3816,14 @@ describe("draft store workspace authority", () => {
     expect(formatGate.evaluate).toHaveBeenCalledTimes(1 + 2 * (rounds + 2));
     for (const [request] of formatGate.evaluate.mock.calls) expect(request).toMatchObject({ draft_set_codes: codes });
     expect(useDraftStore.getState().runState).toMatchObject({ lastOpponentSeat: finalSeat,
-      draft_set_codes: codes, opponentDeck: [`Bot ${finalSeat}`],
-      activeMatch: { botSeat: finalSeat, opponentDeck: [`Bot ${finalSeat}`] } });
+      draft_set_codes: codes, opponentDeck, opponentMainPrintings: rowsFor(finalSeat),
+      activeMatch: { botSeat: finalSeat, opponentDeck, opponentMainPrintings: rowsFor(finalSeat) } });
+    const coherent = structuredClone(useDraftStore.getState().runState!);
+    persistence.loadDraftRun.mockResolvedValue({
+      ...coherent, activeMatch: { ...coherent.activeMatch!, opponentMainPrintings: rowsFor(finalSeat === 1 ? 4 : 1) },
+    });
+    await expect(useDraftStore.getState().launchNextMatch(navigate)).rejects.toThrow(i18n.t("draft:run.resumeUnavailable"));
+    expect(navigate).toHaveBeenCalledTimes(rounds + 1);
   });
 
   it.each([undefined, [] as string[], ["Stored+Token"]])("latches only absent run codes from a restored view (%j)", async (stored) => {

@@ -272,9 +272,14 @@ describe("Set draft to real bot match", () => {
     expect(view.pool).toHaveLength(12);
   }, 300_000);
 
-  it.each([{ foil: true, sealed: false }, { foil: false, sealed: true }])(
-    "binds an ISD 126 twin through workspace submission (foil=$foil, sealed=$sealed)",
-    async ({ foil, sealed }) => {
+  it.each([
+    { foil: true, sealed: false, proveBot: false },
+    { foil: false, sealed: true, proveBot: false },
+    { foil: true, sealed: false, proveBot: true },
+    { foil: false, sealed: false, proveBot: true },
+  ])(
+    "binds ISD 126 through workspace submission and bot selection (foil=$foil, sealed=$sealed, bot=$proveBot)",
+    async ({ foil, sealed, proveBot }) => {
       const code = "ISD";
       const corpse = {
         name: "Walking Corpse", set_code: code, collector_number: "126", rarity: "common",
@@ -295,9 +300,11 @@ describe("Set draft to real bot match", () => {
           code, name: "Innistrad", release_date: null, prints: [], basic_lands: [],
           sheets, pack_variants_total_weight: 1,
           pack_variants: [{
-            weight: 1, contents: Object.keys(sheets).map((sheet) => ({
-              slot: sheet, count: 1, choices: [{ sheet, weight: 1 }],
-            })),
+            weight: 1, contents: Object.keys(sheets)
+              .filter((sheet) => !proveBot || sheet === "land" || sheet === (foil ? "foil" : "ordinary"))
+              .map((sheet) => ({
+                slot: sheet, count: 1, choices: [{ sheet, weight: 1 }],
+              })),
           }],
         }],
       };
@@ -349,11 +356,30 @@ describe("Set draft to real bot match", () => {
       expect(await withDraftEngineOperation((lease) => started ? lease.localFifoView(started.owner) : lease.getView()))
         .toMatchObject({ status: submittedStatus, submitted_main_printings: rows });
 
+      let opponent = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      const bot = proveBot
+        ? await withDraftEngineOperation((lease) => lease.quickSession(runtime).botDeck(1))
+        : undefined;
+      if (bot) {
+        expect(view.seats[1]).toMatchObject({ seat_index: 1, is_bot: true });
+        expect(bot.main_deck.length).toBeGreaterThan(0);
+        expect(bot.main_printings).toEqual([{
+          section: "main_deck", name: corpse.name, count: bot.main_deck.length,
+          printing: { set_code: code, collector_number: "126", ...(foil ? { finish: { foil: "standard" } } : {}) },
+        }]);
+        opponent = {
+          ...opponent,
+          main_deck: [...bot.main_deck, ...Object.entries(bot.lands).flatMap(([name, count]) =>
+            Array<string>(count).fill(name))],
+        };
+        expect(opponent.main_deck).toHaveLength(40);
+      }
+
       const fallback = { section: "main_deck", name: "Forest", count: 39,
         printing: { set_code: "isd", collector_number: "262" } };
       const game = initialize_game({
         player: { main_deck: mainDeck, sideboard: [], commander: [], printings: [...rows, fallback] },
-        opponent: { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] },
+        opponent: { ...opponent, printings: bot?.main_printings },
         ai_decks: [],
       }, 117, formatMetadata("Limited")!.default_config, { match_type: "Bo1" }, 2, 0) as { error?: boolean };
       expect(game.error).not.toBe(true);
@@ -365,6 +391,15 @@ describe("Set draft to real bot match", () => {
           printing?: { set_code: string; collector_number: string; finish?: unknown };
         }> };
       };
+      if (bot) {
+        expect(installedDecks()[1]).toHaveLength(40);
+        const botCopies = Object.values(state.objects).filter(({ owner, name }) => owner === 1 && name === corpse.name);
+        expect(botCopies).toHaveLength(bot.main_deck.length);
+        for (const copy of botCopies) {
+          expect(copy.printing).toMatchObject({ set_code: code, collector_number: "126" });
+          expect(copy.printing?.finish).toEqual(foil ? { foil: "standard" } : undefined);
+        }
+      }
       const objects = Object.values(state.objects).filter(({ owner }) => owner === 0);
       const object = objects.find(({ name }) => name === corpse.name);
       expect(object?.printing).toMatchObject({ set_code: code, collector_number: "126" });

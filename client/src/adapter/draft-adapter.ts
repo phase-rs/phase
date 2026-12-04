@@ -1299,6 +1299,7 @@ export function setPackSequence(
 
 export interface SuggestedDeck {
   main_deck: string[];
+  main_printings?: DeckPrinting[];
   lands: Record<string, number>;
   /**
    * CR 903.3 + CR 903.5a: the designated commander(s). Every name here is also

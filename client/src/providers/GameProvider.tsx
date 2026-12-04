@@ -446,7 +446,7 @@ async function submitLocalHandoff<T extends {
 }>(
   payload: T,
   presentation: Pick<SubmissionDeck, "sleeve">,
-  playerMainPrintings?: DraftRunState["playerMainPrintings"],
+  run: DraftRunState | null,
 ) {
   const snapshot = captureSubmissionArtPreferences();
   const human = { ...payload.player, sleeve: presentation.sleeve };
@@ -455,13 +455,12 @@ async function submitLocalHandoff<T extends {
   );
   // The loader consumes canonical copies first and clamps the following art
   // rows to the remaining section/name budget.
+  const bindMainPrintings = (deck: typeof player, rows: DraftRunState["playerMainPrintings"]) =>
+    rows === undefined ? deck : { ...deck, printings: [...rows, ...(deck.printings ?? [])] };
   return {
     ...payload,
-    player: playerMainPrintings === undefined ? player : {
-      ...player,
-      printings: [...playerMainPrintings, ...(player.printings ?? [])],
-    },
-    opponent,
+    player: bindMainPrintings(player, run?.playerMainPrintings),
+    opponent: bindMainPrintings(opponent, run?.opponentMainPrintings),
     ai_decks,
   };
 }
@@ -1907,7 +1906,7 @@ export function GameProvider({
             if (cancelled) return;
             if (!matchesPublishedDraftPayload(deckList, run)) throw unavailableDraftStage();
           }
-          const submission = await submitLocalHandoff(deckList, presentation, run?.playerMainPrintings);
+          const submission = await submitLocalHandoff(deckList, presentation, run);
           if (cancelled) return;
           await initGame(
             gameId,
@@ -1946,7 +1945,7 @@ export function GameProvider({
         try {
           const run = await loadExactDraftRun();
           if (cancelled) return;
-          const submission = await submitLocalHandoff(matchPayload(run), presentation, run.playerMainPrintings);
+          const submission = await submitLocalHandoff(matchPayload(run), presentation, run);
           if (cancelled) return;
           await initGame(
             gameId, adapter, submission, draftMatchFormatConfig(run), playerCount, matchConfig, firstPlayer, "strict",

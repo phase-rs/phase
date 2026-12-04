@@ -155,8 +155,17 @@ type DraftRun = {
   playerDeck: string[];
   playerMainPrintings?: PrintingRow[];
   opponentDeck: string[];
+  opponentMainPrintings?: PrintingRow[];
+  lastOpponentSeat?: number;
   booster_pack_pool?: string[] | null;
-  activeMatch?: { botSeat: number };
+  activeMatch?: {
+    draftId: string;
+    gameId: string;
+    resultCountAtLaunch: number;
+    botSeat: number;
+    opponentDeck: string[];
+    opponentMainPrintings?: PrintingRow[];
+  };
   results: Array<{ gameId: string; result: string }>;
 };
 type SavedDraftGame = {
@@ -183,7 +192,7 @@ async function draftRecord<T>(page: Page, db: string, key: string, mutation?: { 
   }), { db, key, mutation });
 }
 
-/** Deterministic sheets with real ISD 126 twins and an OTJ 276 slot. */
+/** Deterministic sheets with foil ISD 126 and OTJ 276. */
 async function serveFoilDraftData(page: Page): Promise<void> {
   const corpse = {
     name: "Walking Corpse", set_code: "ISD", collector_number: "126", rarity: "common",
@@ -195,7 +204,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
   };
   const sheet = (card: typeof corpse, foil: boolean) =>
     ({ cards: [card], total_weight: 1, foil, balance_colors: false });
-  const sheets = { ordinary: sheet(corpse, false), foil: sheet(corpse, true), forest: sheet(forest, true) };
+  const sheets = { first: sheet(corpse, true), foil: sheet(corpse, true), forest: sheet(forest, true) };
   await page.route((url) => url.pathname === "/draft-pools.json", (route) => route.fulfill({ json: {
     isd: {
       code: "ISD", name: "Innistrad", release_date: null, prints: [], basic_lands: [], sheets,
@@ -256,14 +265,14 @@ async function serveFoilDraftData(page: Page): Promise<void> {
   });
 }
 
-async function savedOpening(page: Page, gameId: string) {
+async function savedOpening(page: Page, gameId: string, seat = 0) {
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   const saved = await draftRecord<SavedDraftGame>(page, GAME_DB, `phase-game:${gameId}`);
   expect(saved).toBeDefined();
-  const { hand, library } = saved!.state.players[0];
+  const { hand, library } = saved!.state.players[seat];
   return {
     cards: [...hand, ...library].map((id) => saved!.state.objects[String(id)]),
-    registered: saved!.state.deck_pools.find(({ player }) => player === 0)?.printings?.rows,
+    registered: saved!.state.deck_pools.find(({ player }) => player === seat)?.printings?.rows,
   };
 }
 
@@ -330,9 +339,25 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
     expect(uncovered.every(({ printing }) => printing?.finish === undefined)).toBe(true);
   };
 
+  expect(run.activeMatch).toMatchObject({ draftId, gameId, resultCountAtLaunch: 0, botSeat: run.lastOpponentSeat });
+  expect(run.opponentDeck).toHaveLength(40);
+  expect(run.opponentMainPrintings).toEqual(expect.arrayContaining([row("Walking Corpse", "ISD", "126")]));
+  expect(run.activeMatch?.opponentMainPrintings).toEqual(run.opponentMainPrintings);
+  const assertBotCorpseFinish = async (id: string) => {
+    const { cards, registered } = await savedOpening(page, id, 1);
+    expect(registered).toEqual(expect.arrayContaining([row("Walking Corpse", "ISD", "126")]));
+    expect(cards.map(({ name }) => name).sort()).toEqual([...run.opponentDeck].sort());
+    const corpses = cards.filter(({ name }) => name === "Walking Corpse");
+    expect(corpses.length).toBeGreaterThan(0);
+    expect(corpses.every(({ printing }) => printing?.set_code === "ISD"
+      && printing.collector_number === "126" && JSON.stringify(printing.finish) === JSON.stringify(FOIL))).toBe(true);
+  };
+
   await assertOpenedAndFallback(gameId);
+  await assertBotCorpseFinish(gameId);
   await page.reload();
   await assertOpenedAndFallback(gameId);
+  await assertBotCorpseFinish(gameId);
 
   // Force the fresh loader through an injected handoff, then the valid
   // name-only publication and finally the run-only rebuild.
@@ -359,17 +384,18 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   await page.evaluate(({ key, payload }) => sessionStorage.setItem(key, JSON.stringify(payload)), { key: handoffKey, payload });
   await page.goto(gameUrl.href);
   await assertOpenedAndFallback(gameId);
+  await assertBotCorpseFinish(gameId);
   await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), handoffKey)).toBeNull();
 
   await page.goto("/");
   await draftRecord(page, GAME_DB, gameKey, "delete");
-  await draftRecord(page, DRAFT_DB, `phase-quick-draft:${draftId}`, "delete");
   // Use the same explicit starting-player option as Game Setup so the
   // rebuild and concede assertions are independent of the opening roll.
   const rebuildUrl = new URL(gameUrl.href);
   rebuildUrl.searchParams.set("first", "play");
   await page.goto(rebuildUrl.href);
   await assertOpenedAndFallback(gameId);
+  await assertBotCorpseFinish(gameId);
 
   // Conceding through the game menu records the result on the durable run.
   const keep = page.getByRole("button", { name: "Keep Hand", exact: true });
@@ -377,31 +403,105 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   await expect(keep).toBeHidden();
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Concede", exact: true }).click();
+  await expect(page).toHaveURL(/\/draft\/quick\?resume=1/);
+  await expect.poll(async () => (await draftRecord<DraftRun>(page, DRAFT_DB, runKey))?.results)
+    .toEqual([{ gameId, result: "loss" }]);
+  await draftRecord(page, DRAFT_DB, `phase-quick-draft:${draftId}`, "delete");
+  await page.goto("/draft/quick?resume=1");
   await page.getByRole("button", { name: "Next Match", exact: true }).click();
   await expect(page).toHaveURL(/\/game\/[^?]+\?.*source=draft/);
   const nextId = new URL(page.url()).pathname.split("/").at(-1)!;
   expect(nextId).not.toBe(gameId);
   await assertOpenedAndFallback(nextId);
+  await assertBotCorpseFinish(nextId);
   const nextRun = await draftRecord<DraftRun>(page, DRAFT_DB, runKey);
-  expect(nextRun?.activeMatch?.botSeat).toBe(run.activeMatch?.botSeat);
+  expect(nextRun?.activeMatch).toMatchObject({
+    draftId, gameId: nextId, resultCountAtLaunch: 1, botSeat: run.activeMatch?.botSeat,
+  });
   expect(nextRun?.results).toEqual([{ gameId, result: "loss" }]);
+  expect(nextRun?.opponentMainPrintings).toEqual(run.opponentMainPrintings);
+  expect(nextRun?.activeMatch?.opponentMainPrintings).toEqual(run.opponentMainPrintings);
+  await expect.poll(() => page.evaluate((id) =>
+    sessionStorage.getItem(`phase:draft-deck:${id}`), nextId)).toBeNull();
+  await page.reload();
+  await assertBotCorpseFinish(nextId);
 
-  // Rebuild old-shaped and explicit-empty runs through the same exact-stage
-  // entry point. The accepted sidecar's presence survives in IndexedDB.
-  for (const explicitEmpty of [true, false]) {
+  const nextGameUrl = rebuildUrl.href.replace(gameId, nextId);
+  const nextGameKey = `phase-game:${nextId}`;
+  await page.goto("/");
+  await draftRecord(page, GAME_DB, nextGameKey, "delete");
+  await page.goto(nextGameUrl);
+  await assertBotCorpseFinish(nextId);
+
+  await page.goto("/");
+  await draftRecord(page, GAME_DB, nextGameKey, "delete");
+  await draftRecord<DraftRun>(page, DRAFT_DB, runKey, {
+    put: {
+      ...nextRun!,
+      activeMatch: {
+        ...nextRun!.activeMatch!,
+        opponentMainPrintings: nextRun!.opponentMainPrintings!.map((entry) => ({
+          ...entry, printing: { ...entry.printing, finish: undefined },
+        })),
+      },
+    },
+  });
+  await page.goto(nextGameUrl);
+  await expect(page.getByText("This draft run is unavailable. End Run to draft again.", { exact: true })).toBeVisible();
+  expect(await draftRecord(page, GAME_DB, nextGameKey)).toBeUndefined();
+
+  // Inject a compatible saved deck with a physical Forest and a virtual twin.
+  // The current bot land policy selects virtual basics, so set up this input
+  // at the durable boundary while exercising the production load and clamp.
+  const forestRow: PrintingRow = {
+    section: "main_deck", name: "Forest", count: 1,
+    printing: { set_code: "OTJ", collector_number: "276", finish: FOIL },
+  };
+  const opponentDeck = [...nextRun!.opponentDeck];
+  const virtualLands = opponentDeck.flatMap((name, index) => name === "Walking Corpse" ? [] : [index]);
+  expect(virtualLands.length).toBeGreaterThanOrEqual(2);
+  for (const index of virtualLands.slice(0, 2)) opponentDeck[index] = "Forest";
+  const revisedRun = {
+    ...nextRun!, opponentDeck,
+    activeMatch: { ...nextRun!.activeMatch!, opponentDeck },
+  };
+
+  for (const mode of ["physical", "empty", "historical"] as const) {
     await page.goto("/");
-    await draftRecord(page, GAME_DB, `phase-game:${nextId}`, "delete");
-    const { playerMainPrintings: _rows, ...older } = nextRun!;
+    await draftRecord(page, GAME_DB, nextGameKey, "delete");
+    const { playerMainPrintings: _player, opponentMainPrintings: _opponent, activeMatch: stage, ...older } = revisedRun;
+    const { opponentMainPrintings: _staged, ...olderStage } = stage;
+    const rows = mode === "physical" ? [...nextRun!.opponentMainPrintings!, forestRow]
+      : mode === "empty" ? [] : undefined;
     await draftRecord<DraftRun>(page, DRAFT_DB, runKey, {
-      put: explicitEmpty ? { ...older, playerMainPrintings: [] } : older,
+      put: {
+        ...older,
+        ...(mode === "empty" ? { playerMainPrintings: [] } : {}),
+        ...(rows === undefined ? {} : { opponentMainPrintings: rows }),
+        activeMatch: { ...olderStage, ...(rows === undefined ? {} : { opponentMainPrintings: rows }) },
+      },
     });
-    await page.goto(gameUrl.href.replace(gameId, nextId));
-    const { cards } = await savedOpening(page, nextId);
+    await page.goto(nextGameUrl);
+    const { cards, registered } = await savedOpening(page, nextId, 1);
+    expect(cards.map(({ name }) => name).sort()).toEqual([...opponentDeck].sort());
     const forests = cards.filter(({ name }) => name === "Forest");
-    expect(forests.length).toBeGreaterThan(40);
-    expect(forests).toEqual(forests.map(() => expect.objectContaining({
-      printing: expect.objectContaining({ set_code: "isd", collector_number: "262" }),
-    })));
-    expect(forests.every(({ printing }) => printing?.finish === undefined)).toBe(true);
+    expect(forests).toHaveLength(opponentDeck.filter((name) => name === "Forest").length);
+    const physical = forests.filter(({ printing }) => printing?.finish !== undefined);
+    expect(physical).toEqual(mode === "physical" ? [
+      expect.objectContaining({ printing: expect.objectContaining(forestRow.printing) }),
+    ] : []);
+    const uncovered = forests.filter(({ printing }) => printing?.finish === undefined);
+    expect(uncovered).toHaveLength(forests.length - (mode === "physical" ? 1 : 0));
+    for (const { printing } of uncovered) {
+      expect(printing).toMatchObject({ set_code: "isd", collector_number: "262" });
+    }
+    if (mode === "physical") expect(registered).toEqual(expect.arrayContaining([forestRow]));
+
+    const playerForests = (await savedOpening(page, nextId)).cards.filter(({ name }) => name === "Forest");
+    expect(playerForests.length).toBeGreaterThan(40);
+    for (const { printing } of playerForests) {
+      expect(printing).toMatchObject({ set_code: "isd", collector_number: "262" });
+      expect(printing?.finish).toBeUndefined();
+    }
   }
 });
