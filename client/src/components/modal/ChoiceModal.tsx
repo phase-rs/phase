@@ -143,8 +143,9 @@ export function ChoiceModal({
   trapFocus = false,
 }: ChoiceModalProps) {
   const { t } = useTranslation("game");
-  // Guard state for the confirm step. `mountedAt` is per mount, so the caller
-  // keying the modal on the pending object resets the window for a new prompt.
+  // Guard state for the confirm step. `mountedAt` is per mount, so a caller that
+  // keys the modal on the prompt's own identity (the ability chooser uses the
+  // prompt sequence) resets the window for each new prompt.
   const mountedAt = useRef(performance.now());
   // Set to the `key` of an auto-repeating Enter/Space keydown that is still
   // held. Only a keyup of that same key or blur clears it. Fed by the focus
@@ -243,6 +244,9 @@ export function ChoiceModal({
         if (index === firstEnabledOptionIndex) firstOptionRef.current = element;
       }}
       onPointerDown={(event) => {
+        // Only a primary press produces a click on release; a middle or right
+        // press sends auxclick/contextmenu, so it must not leave the flag set.
+        if (event.button !== 0) return;
         pointerActivation.current = true;
         releasePointerWatch.current?.();
         const row = event.currentTarget;

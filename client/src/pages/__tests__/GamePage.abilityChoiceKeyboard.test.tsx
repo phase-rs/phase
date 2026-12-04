@@ -231,7 +231,12 @@ function seedChooser() {
     .withObjects(engine)
     .priority(0)
     .build();
-  setGameStoreForTest({ gameState, dispatch: dispatchMock });
+  // The engine publishes the object's action; the chooser stays open only while it does.
+  setGameStoreForTest({
+    gameState,
+    legalActionsByObject: { [String(ENGINE_ID)]: [ACTIVATION_ACTION] },
+    dispatch: dispatchMock,
+  });
   act(() => {
     useUiStore.setState({
       pendingAbilityChoice: { objectId: ENGINE_ID, actions: [ACTIVATION_ACTION] },
@@ -614,6 +619,20 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     expect(dispatchActionMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: "SetAutoPass" }),
     );
+  });
+
+  it("closes a chooser whose source is still in the game but no longer offers the action", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    // Destroyed into the graveyard: the object keeps its id, but the engine
+    // publishes nothing for it any more.
+    act(() => useGameStore.setState({ legalActionsByObject: {} }));
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 
   it("returns focus to the game page's fallback when nothing opened the chooser", async () => {

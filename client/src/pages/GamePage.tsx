@@ -216,6 +216,7 @@ import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
+import { collectObjectActions } from "../viewmodel/cardActionChoice.ts";
 import {
   abilityChoiceLabel,
   abilityLabel,
@@ -3620,10 +3621,17 @@ function AbilityChoiceModal() {
   const activationBlockReasons = useGameStore((s) => s.activationBlockReasons) ?? {};
 
   // The prompt names an object the board no longer has (an undo or restore
-  // replaced the game underneath it). Drop it: an open prompt makes the
-  // keyboard shortcuts leave Enter/Space alone, so a stale one would leave
-  // them dead with no chooser on screen.
-  const sourceGone = pending != null && obj == null && hasGameState;
+  // replaced the game underneath it), or one the engine no longer publishes any
+  // action for (destroyed into the graveyard, left the hand). Drop it: an open
+  // prompt makes the keyboard shortcuts leave Enter/Space alone, so a stale one
+  // would leave them dead, or offer an ability the engine would refuse. Every
+  // chooser opener (board, hand, command zone, library, zone viewer) builds its
+  // actions from this same published map.
+  const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
+  const sourceGone =
+    pending != null
+    && hasGameState
+    && (obj == null || collectObjectActions(legalActionsByObject, pending.objectId).length === 0);
   useEffect(() => {
     if (sourceGone) setPending(null);
   }, [sourceGone, setPending]);

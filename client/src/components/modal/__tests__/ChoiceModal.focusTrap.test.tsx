@@ -223,6 +223,49 @@ describe("ChoiceModal return focus through peek and a vanished opener", () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it.each(["opener", "fallback"] as const)(
+    "closing with Escape on the Restore button returns focus to the %s",
+    async (target) => {
+      useGameStore.setState({
+        waitingFor: { type: "ModeChoice", data: { player: 0 } } as never,
+      });
+      const onClose = vi.fn();
+      const harness = (stage: "closed" | "open" | "gone") => (
+        <div data-focus-fallback="" tabIndex={-1}>
+          {/* The opener stays for the first case and leaves as the chooser opens for the second. */}
+          {target === "opener" || stage === "closed" ? (
+            <button type="button">{BACKGROUND_LABEL}</button>
+          ) : null}
+          <DialogHost>{stage === "open" ? chooser(onClose) : null}</DialogHost>
+        </div>
+      );
+      const view = render(harness("closed"));
+      const fallback = view.container.querySelector<HTMLElement>("[data-focus-fallback]")!;
+      const opener = screen.getByRole("button", { name: BACKGROUND_LABEL });
+      opener.focus();
+      view.rerender(harness("open"));
+      await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: PEEK_LABEL }));
+      const restore = screen.getByRole("button", { name: "Restore dialog" });
+      restore.focus();
+      expect(restore).toHaveFocus();
+
+      // Escape straight from Restore: the scope is off while peeked, so nothing
+      // but the shell itself can hand focus back before the button is removed.
+      fireEvent.keyDown(restore, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      // Closing the prompt removes the chooser and resets the host's peek in one
+      // commit, so no restored scope is left to hand focus back.
+      act(() => {
+        useGameStore.setState({ waitingFor: null });
+        view.rerender(harness("gone"));
+      });
+
+      await waitFor(() => expect(target === "opener" ? opener : fallback).toHaveFocus());
+    },
+  );
+
   it("falls back to the page's focus fallback when the opener left as the chooser opened", async () => {
     const harness = (stage: "closed" | "open") => (
       <div data-focus-fallback="" tabIndex={-1}>

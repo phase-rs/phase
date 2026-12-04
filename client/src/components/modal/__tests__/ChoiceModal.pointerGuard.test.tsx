@@ -305,7 +305,9 @@ describe("ChoiceModal pointer guard for the confirm step", () => {
     fireEvent.keyDown(option, { key: "Enter", repeat: true });
     fireEvent.blur(option);
     nowMs = GUARD_MS + 1;
-    fireEvent.pointerDown(option);
+    // A fresh keyboard press of the same key, with no pointer involved: only the
+    // blur reset keeps the earlier repeat from vetoing this click.
+    fireEvent.keyDown(option, { key: "Enter" });
     fireEvent.click(option);
 
     expect(onChoose).toHaveBeenCalledTimes(1);
@@ -394,6 +396,24 @@ describe("ChoiceModal leftover press state never rejects a deliberate confirmati
     expect(onChoose).toHaveBeenCalledTimes(1);
     expect(onChoose).toHaveBeenCalledWith("0");
   });
+
+  it.each([1, 2])(
+    "accepts an assistive-technology click after a non-primary (button %i) press on the row",
+    (button) => {
+      const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });
+      option.getBoundingClientRect = () =>
+        ({ left: 10, right: 20, top: 10, bottom: 20, width: 10, height: 10 }) as DOMRect;
+
+      // A middle or right press released on the row sends auxclick or
+      // contextmenu, never click, so it leaves no pointer evidence behind.
+      fireEvent.pointerDown(option, { button, clientX: 15, clientY: 15 });
+      window.dispatchEvent(new MouseEvent("pointerup", { button, clientX: 15, clientY: 15 }));
+      fireEvent.click(option, { detail: 0 });
+
+      expect(onChoose).toHaveBeenCalledTimes(1);
+      expect(onChoose).toHaveBeenCalledWith("0");
+    },
+  );
 
   it("still treats a press released on the row as a pointer click inside the window", () => {
     const { onChoose, option } = renderModal({ pointerGuardMs: GUARD_MS });

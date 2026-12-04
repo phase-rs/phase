@@ -146,11 +146,22 @@ export function DialogShell({
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      // While peeked the focus scope is off, so nothing returns focus when the
+      // dialog closes. If the focused control (the Restore tab) is about to be
+      // removed with it, hand focus to the stored return target first.
+      if (
+        trapFocus
+        && peek?.peeked === true
+        && document.activeElement?.closest("[data-peek-restore]")
+      ) {
+        returnFocusRef?.current?.focus();
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, trapFocus, peek?.peeked, returnFocusRef]);
 
   // Wrapper class controls dialog width AND provides the positioning
   // context for the peek tab, which sits at the wrapper's right edge so
