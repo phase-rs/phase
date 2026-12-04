@@ -4162,7 +4162,7 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
         let frame = state
             .active_ability_continuation_frame_mut()
             .expect("validated active damage continuation");
-        frame.pending.chain = Box::new(carrier);
+        *frame.pending.chain = carrier;
         frame.pending.parent_kind = None;
     } else {
         state.park_ability_continuation(PendingContinuation::new(Box::new(carrier), state));
