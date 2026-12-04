@@ -1900,4 +1900,254 @@ describe("P2P saying reply lane", () => {
       guest.dispose();
     });
   });
+
+  /** A host whose refusal routing is production code; everything downstream is stubbed. */
+  function makeRefusalHost(sessions: Map<number, PeerSession>) {
+    const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+      disposed: boolean;
+      ownsAuthority: () => boolean;
+      concedingSeats: Set<number>;
+      eliminatedSeats: Set<number>;
+      gameRunState: string;
+      guestSessions: Map<number, unknown>;
+      settlementIngress: Map<number, unknown>;
+      settlementEchoes: Map<number, unknown>;
+      terminalResult: null;
+      terminalResultReceipts: Set<number>;
+      authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
+      handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
+      applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
+      publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
+      persistAuthoritativeState: () => void;
+      send: (s: unknown, m: unknown) => Promise<boolean>;
+      wasm: {
+        submitAction: (action: GameAction, player: number) => Promise<SubmitResult>;
+        submitInteraction?: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
+      };
+      broadcastStateUpdate: (transition: unknown, terminalReason?: string, saying?: boolean) => Promise<void>;
+      runAiLoop: (saying?: boolean) => Promise<void>;
+      aiFollowUpOwedAfterPublication: boolean;
+      aiFollowUpSaying: boolean;
+      settleOwedHostPublication: () => Promise<boolean>;
+      authoritativeRevision: number;
+      unpublishedHostTransitions: unknown[];
+      hostPublicationTimer: ReturnType<typeof setInterval> | null;
+      listeners: Set<unknown>;
+    };
+    host.disposed = false;
+    host.ownsAuthority = () => true;
+    host.concedingSeats = new Set();
+    host.eliminatedSeats = new Set();
+    host.gameRunState = "running";
+    host.guestSessions = sessions as Map<number, unknown>;
+    host.settlementIngress = new Map();
+    host.settlementEchoes = new Map();
+    host.terminalResult = null;
+    host.terminalResultReceipts = new Set();
+    host.broadcastStateUpdate = vi.fn(async () => {});
+    host.runAiLoop = vi.fn(async () => {});
+    host.aiFollowUpOwedAfterPublication = false;
+    host.aiFollowUpSaying = false;
+    host.authoritativeRevision = 1;
+    host.unpublishedHostTransitions = [];
+    host.hostPublicationTimer = null;
+    host.listeners = new Set();
+    host.authenticatedGuestPlayerId = (_s, m: unknown) =>
+      (m as { senderPlayerId?: number }).senderPlayerId ?? null;
+    host.handlePendingTerminalReconnectFrame = () => false;
+    host.applyBrowserMutation = async (fn) => ({ result: await fn() });
+    host.publishHostSnapshot = vi.fn(async () => true);
+    host.persistAuthoritativeState = vi.fn();
+    host.send = vi.fn(async (s: unknown, m: unknown) => {
+      const sess = s as { send: (msg: unknown) => Promise<boolean> };
+      return sess.send(m);
+    });
+    return host;
+  }
+
+  describe("ordinary guest refusals carry the command's request id", () => {
+
+    it("rejects a paused host's refusal of an ordinary action on the command's own request id", async () => {
+      const conn = new FakeDataConnection();
+      const guest = await authenticatedGuest(conn, 1);
+      try {
+        const session = {
+          send: vi.fn(async (msg: unknown) => {
+            await conn.simulateData(msg as P2PMessage);
+            return true;
+          }),
+        } as unknown as PeerSession;
+        const host = makeRefusalHost(new Map([[1, session]]));
+        host.gameRunState = "paused-manual";
+
+        const pending = guest.submitAction({ type: "PassPriority" }, 1);
+        const requestId = await vi.waitFor(async () => {
+          const sent = (await conn.getSentMessages()).find((m) => (m as { type?: string }).type === "action");
+          expect(sent).toBeDefined();
+          return (sent as { requestId?: number }).requestId;
+        });
+        expect(requestId).toEqual(expect.any(Number));
+
+        await P2PHostAdapter.prototype["handleGuestMessage"].call(
+          host,
+          session,
+          { type: "action", senderPlayerId: 1, requestId, action: { type: "PassPriority" } } as unknown as P2PMessage,
+          1_730_000_000_100,
+        );
+        await expect(pending).rejects.toMatchObject({ code: "P2P_ERROR", message: "Game paused-manual" });
+        expect(host.send).toHaveBeenCalledWith(session, { type: "action_failed", message: "Game paused-manual", requestId });
+      } finally {
+        guest.dispose();
+      }
+    });
+
+    it("rejects an engine refusal of an ordinary action on the command's own request id", async () => {
+      const conn = new FakeDataConnection();
+      const guest = await authenticatedGuest(conn, 1);
+      try {
+        const session = {
+          send: vi.fn(async (msg: unknown) => {
+            await conn.simulateData(msg as P2PMessage);
+            return true;
+          }),
+        } as unknown as PeerSession;
+        const host = makeRefusalHost(new Map([[1, session]]));
+        host.wasm = {
+          submitAction: vi.fn(async () => {
+            throw new AdapterError("P2P_ERROR", "The engine refused this action", true);
+          }),
+        };
+
+        const pending = guest.submitAction({ type: "PassPriority" }, 1);
+        const requestId = await vi.waitFor(async () => {
+          const sent = (await conn.getSentMessages()).find((m) => (m as { type?: string }).type === "action");
+          expect(sent).toBeDefined();
+          return (sent as { requestId?: number }).requestId;
+        });
+
+        await P2PHostAdapter.prototype["handleGuestMessage"].call(
+          host,
+          session,
+          { type: "action", senderPlayerId: 1, requestId, action: { type: "PassPriority" } } as unknown as P2PMessage,
+          1_730_000_000_100,
+        );
+        await expect(pending).rejects.toMatchObject({ message: "The engine refused this action" });
+        expect(host.send).toHaveBeenCalledWith(session, { type: "action_failed", message: "The engine refused this action", requestId });
+      } finally {
+        guest.dispose();
+      }
+    });
+  });
+
+  describe("a guest's commit during a pause owes its AI follow-up to resume", () => {
+    function callHandleGuestMessage(
+      host: unknown,
+      session: PeerSession,
+      msg: P2PMessage,
+    ): Promise<void> {
+      return P2PHostAdapter.prototype["handleGuestMessage"].call(host, session, msg, 1_730_000_000_100);
+    }
+
+    it("keeps a paused guest action's AI follow-up owed with the action's saying marker", async () => {
+      const host = makeRefusalHost(new Map());
+      // The pause starts while the apply is in flight: the guard saw a running
+      // table, the delivery does not.
+      host.wasm = {
+        submitAction: vi.fn(async () => {
+          host.gameRunState = "paused-manual";
+          return EMPTY;
+        }),
+      };
+
+      const session = { send: vi.fn(async () => true) } as unknown as PeerSession;
+      host.guestSessions = new Map([[1, session]]);
+      await callHandleGuestMessage(host, session, {
+        type: "action", senderPlayerId: 1, requestId: 5, action: { type: "PassPriority" },
+      } as unknown as P2PMessage);
+
+      // The action committed and was published; only the AI continuation is
+      // deferred, marked ordinary.
+      expect(host.wasm.submitAction).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(true);
+      expect(host.aiFollowUpSaying).toBe(false);
+      expect(host.persistAuthoritativeState).toHaveBeenCalled();
+
+      host.gameRunState = "running";
+      await host.settleOwedHostPublication();
+      expect(host.runAiLoop).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).toHaveBeenCalledWith(false);
+      expect(host.aiFollowUpOwedAfterPublication).toBe(false);
+      expect(host.aiFollowUpSaying).toBe(false);
+    });
+
+    it("keeps a paused guest saying's AI follow-up owed with the saying marker", async () => {
+      const host = makeRefusalHost(new Map());
+      host.wasm = {
+        submitAction: vi.fn(async () => {
+          host.gameRunState = "paused-manual";
+          return EMPTY;
+        }),
+        submitInteraction: vi.fn(async () => EMPTY),
+      };
+
+      const session = { send: vi.fn(async () => true) } as unknown as PeerSession;
+      host.guestSessions = new Map([[1, session]]);
+      await callHandleGuestMessage(host, session, {
+        type: "action",
+        senderPlayerId: 1,
+        requestId: 6,
+        action: { type: "SayPhrase", data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" } },
+      } as unknown as P2PMessage);
+
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(true);
+      expect(host.aiFollowUpSaying).toBe(true);
+      // The saying still settles on its own lane even though the loop is owed.
+      expect(session.send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "saying_result", payment: 7, seq: 1, accepted: true }),
+      );
+
+      host.gameRunState = "running";
+      await host.settleOwedHostPublication();
+      expect(host.runAiLoop).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).toHaveBeenCalledWith(true);
+      expect(host.aiFollowUpOwedAfterPublication).toBe(false);
+      expect(host.aiFollowUpSaying).toBe(false);
+    });
+
+    it("keeps a paused guest interaction's AI follow-up owed with the bridge's saying marker", async () => {
+      const host = makeRefusalHost(new Map());
+      host.wasm = {
+        submitAction: vi.fn(async () => EMPTY),
+        submitInteraction: vi.fn(async () => {
+          host.gameRunState = "paused-manual";
+          return { events: [], log_entries: [], is_saying: true };
+        }),
+      };
+
+      const session = { send: vi.fn(async () => true) } as unknown as PeerSession;
+      host.guestSessions = new Map([[1, session]]);
+      const submission: InteractionSubmission = {
+        interactionId: "say-boat-1" as InteractionId,
+        response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+      };
+      await callHandleGuestMessage(host, session, {
+        type: "interaction", senderPlayerId: 1, requestId: 9, submission,
+      } as unknown as P2PMessage);
+
+      expect(host.wasm.submitInteraction).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).not.toHaveBeenCalled();
+      expect(host.aiFollowUpOwedAfterPublication).toBe(true);
+      expect(host.aiFollowUpSaying).toBe(true);
+      expect(session.send).toHaveBeenCalledWith(expect.objectContaining({ type: "action_noop", requestId: 9 }));
+
+      host.gameRunState = "running";
+      await host.settleOwedHostPublication();
+      expect(host.runAiLoop).toHaveBeenCalledTimes(1);
+      expect(host.runAiLoop).toHaveBeenCalledWith(true);
+      expect(host.aiFollowUpOwedAfterPublication).toBe(false);
+      expect(host.aiFollowUpSaying).toBe(false);
+    });
+  });
 });

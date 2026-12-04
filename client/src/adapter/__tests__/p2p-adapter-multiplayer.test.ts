@@ -9483,8 +9483,15 @@ describe("P2PHostAdapter — native withheld delivery", () => {
       await real.feed(await gameFrames(conn));
       await real.guest.initializeGame();
 
-      // An unrelated ordinary submission is parked behind the guest's saying.
+      // Park the guest's ordinary submission at the host as well as on the
+      // guest, so the saying's withheld reply has a real command to leave
+      // waiting and the command's own reply is what settles it.
+      const submitted = deferred<{ events: [] }>();
+      nativeWebSocketMocks.submitAction.mockImplementationOnce(async () => submitted.promise);
       const parked = track(real.guest.submitAction({ type: "PassPriority" }, 1));
+      const requestId = await lastRequestId(real.conn, "action");
+      const sending = conn.simulateData({ type: "action", senderPlayerId: 1, requestId, action: { type: "PassPriority" } });
+      await flushPromises(30);
 
       // Only the submitting seat's client matched the saying's command, so only
       // its withheld notice is marked; the host seat's view of the same
@@ -9500,7 +9507,10 @@ describe("P2PHostAdapter — native withheld delivery", () => {
       expect(parked.settled).toBe(false);
 
       // The parked submission's own (unmarked) reply still settles it.
+      nativeWebSocketMocks.settledRevisions.set(1, 3);
       for (const seat of seats) seat(withheldReport(3));
+      submitted.resolve({ events: [] });
+      await sending;
       await vi.waitFor(async () => expect((await gameFrames(conn)).slice(-1)[0])
         .toMatchObject({ type: "state_withheld", revision: 3 }));
       const ownFrame = (await gameFrames(conn)).slice(-1)[0];
@@ -13281,6 +13291,66 @@ describe("P2P takeback transport", () => {
       t.adapter.dispose();
     }
   });
+
+  it.each(["StateUpdate", "StateWithheld"] as const)(
+    "answers a guest's raw saying applied through the native bridge with saying_result (%s)",
+    async (completion) => {
+      const t = await nativeTable(true);
+      const conn = new FakeDataConnection();
+      const guest = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn as unknown as DataConnection,
+      );
+      try {
+        await guest.initialize();
+        const setup = (await t.p1.getSentMessages()).find((frame) => (frame as P2PMessage).type === "game_setup");
+        expect(setup).toBeDefined();
+        await conn.simulateData(setup);
+        await guest.initializeGame();
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+        };
+        const pending = guest.submitAction(saying, 1);
+        const resolved = vi.fn();
+        const rejected = vi.fn();
+        void pending.then(resolved, rejected);
+
+        const sending = t.p1.simulateData({ type: "action", senderPlayerId: 1, action: saying });
+        const submitting = AuditSocket.sockets[1];
+        await vi.waitFor(() => expect(submitting.sent.some((frame) => frame.type === "Action")).toBe(true));
+        const command = submitting.sent.find((frame) => frame.type === "Action");
+        if (typeof command?.command_id !== "number") throw new Error("Missing loopback command id");
+
+        // The native server settles a saying through its pendingSayingCommands
+        // lane, which records no settled revision — the guest must still hear
+        // an accepted saying_result, not the ordinary action_noop stop.
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+          t.stateUpdate(socket, 2, remoteState("said"));
+        }
+        submitting.frame(completion, completion === "StateUpdate"
+          ? { state_revision: 2, state: remoteState("said"), events: [], full_key: t.fullKey }
+          : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+        command.command_id);
+        await sending;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "saying_result", payment: 7, seq: 1, accepted: true,
+        })));
+        expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+        await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
+        expect(rejected).not.toHaveBeenCalled();
+      } finally {
+        guest.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
 
   it("N1: every takeback control reaches the seat's own loopback socket with no target", async () => {
     const t = await nativeTable();

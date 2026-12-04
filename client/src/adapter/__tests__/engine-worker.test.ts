@@ -133,6 +133,44 @@ describe("engine worker — requests", () => {
       expect(responseTo(952)).toMatchObject({ type: "error", id: 952, message: "The engine rejected that action." });
     });
 
+    it("answers an applied saying action with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", phrase: "Toy Boat" }];
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: true,
+      });
+
+      await send({ type: "submitAction", id: 953, actor: 1, action: { type: "SayPhrase", data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" } } });
+
+      expect(responseTo(953)).toEqual({
+        type: "result",
+        id: 953,
+        data: { events, log_entries: [], is_saying: true },
+      });
+    });
+
+    it("answers a saying interaction with its is_saying marker", async () => {
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events: [], log_entries: [] },
+        is_saying: true,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 954,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "say" } },
+      });
+
+      expect(responseTo(954)).toEqual({
+        type: "result",
+        id: 954,
+        data: { events: [], log_entries: [], is_saying: true },
+      });
+    });
+
     it("routes each takeback request to its export", async () => {
       wasm.request_takeback_js.mockReturnValue({ status: "requested", requester: 1, voters: [0, 2] });
       wasm.respond_takeback_js.mockReturnValue({ status: "recorded" });

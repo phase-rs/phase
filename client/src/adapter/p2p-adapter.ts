@@ -5724,6 +5724,7 @@ export class P2PHostAdapter implements EngineAdapter {
     session: PeerSession,
     action: GameAction,
     error: unknown,
+    requestId?: number,
   ): void {
     if (action.type === "SayPhrase") {
       // Mirror the ordinary lane's split: a structured engine rejection is
@@ -5744,11 +5745,14 @@ export class P2PHostAdapter implements EngineAdapter {
       });
       return;
     }
+    // An ordinary refusal must carry the command's own request id: the guest's
+    // parked submission only accepts a reply addressed to it, so an id-less
+    // refusal strands the command until its timeout.
     void this.send(
       session,
       typeof error === "string"
-        ? { type: "action_failed", message: error }
-        : actionFailureFrame(error),
+        ? { type: "action_failed", message: error, requestId }
+        : actionFailureFrame(error, requestId),
     );
   }
 
@@ -5778,7 +5782,7 @@ export class P2PHostAdapter implements EngineAdapter {
     const requestId = msg.type === "action" || msg.type === "interaction" ? msg.requestId : undefined;
     if (this.concedingSeats.has(pid) && (msg.type === "action" || msg.type === "interaction")) {
       if (msg.type === "action") {
-        this.sendSayingFailure(sourceSession, msg.action, "Player departure is in progress");
+        this.sendSayingFailure(sourceSession, msg.action, "Player departure is in progress", requestId);
       } else {
         void this.send(sourceSession, {
           type: "action_failed",
@@ -5798,6 +5802,7 @@ export class P2PHostAdapter implements EngineAdapter {
               session,
               msg.action,
               `senderPlayerId mismatch (declared ${msg.senderPlayerId}, session owns ${pid})`,
+              requestId,
             );
           }
           console.warn(
@@ -5815,6 +5820,7 @@ export class P2PHostAdapter implements EngineAdapter {
               session,
               msg.action,
               "Player has conceded and can no longer act",
+              requestId,
             );
           }
           return;
@@ -5822,7 +5828,7 @@ export class P2PHostAdapter implements EngineAdapter {
         if (this.gameRunState !== "running") {
           const session = this.guestSessions.get(pid);
           if (session) {
-            this.sendSayingFailure(session, msg.action, `Game ${this.gameRunState}`);
+            this.sendSayingFailure(session, msg.action, `Game ${this.gameRunState}`, requestId);
           }
           return;
         }
@@ -5845,7 +5851,7 @@ export class P2PHostAdapter implements EngineAdapter {
           // submitting session even if the seat has reconnected: a deferred
           // refusal must never be routed to a replacement session reusing the
           // id (a closed session drops it, which is the point).
-          this.sendSayingFailure(session, msg.action, err);
+          this.sendSayingFailure(session, msg.action, err, requestId);
           this.abandonSettlementEcho(ingress);
           break;
         }
@@ -5853,6 +5859,22 @@ export class P2PHostAdapter implements EngineAdapter {
           const revision = this.nativeBridge.takeSettledCommandRevision(pid);
           if (revision !== undefined) {
             this.claimSettlementEcho(ingress, revision);
+          } else if (msg.action.type === "SayPhrase") {
+            // The native server settles a saying through its own
+            // pendingSayingCommands lane, which records no settled revision,
+            // so there is nothing to claim and the ordinary action_noop stop
+            // would leave the guest waiting on saying_result forever. The
+            // saying applied (a refusal threw above), so answer the guest's
+            // parked saying now; its state still fans out through the
+            // bridge's revision reports.
+            await this.send(session, {
+              type: "saying_result",
+              payment: msg.action.data.payment,
+              seq: msg.action.data.seq,
+              accepted: true,
+            });
+            this.abandonSettlementEcho(ingress);
+            break;
           } else {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
@@ -5876,7 +5898,16 @@ export class P2PHostAdapter implements EngineAdapter {
           // Wake the AI loop. After a guest's action lands, priority may have
           // shifted to an AI seat — without this, the AI never gets a turn
           // and the game stalls (same pattern as concedePlayer/host submit).
-          await this.runAiLoop(isSaying);
+          if (this.gameRunState === "running") {
+            await this.runAiLoop(isSaying);
+          } else {
+            // The action committed while the game was paused, so the loop
+            // could not run: the AI continuation it may have created is owed.
+            // Resume drives it through the shared owed-publication
+            // settlement, carrying this action's own saying marker.
+            this.aiFollowUpOwedAfterPublication = true;
+            this.aiFollowUpSaying = isSaying;
+          }
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest action failed:", err);
@@ -5939,7 +5970,16 @@ export class P2PHostAdapter implements EngineAdapter {
         try {
           await this.publishHostSnapshot(transition.result);
           await this.broadcastStateUpdate(transition, undefined, isSaying, ingress);
-          await this.runAiLoop(isSaying);
+          if (this.gameRunState === "running") {
+            await this.runAiLoop(isSaying);
+          } else {
+            // Same owed follow-up as the "action" case: a spoken payment (or
+            // any applied interaction) that committed while the game was
+            // paused leaves its AI continuation to resume, with the same
+            // saying marker the fan-out carried.
+            this.aiFollowUpOwedAfterPublication = true;
+            this.aiFollowUpSaying = isSaying;
+          }
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest interaction failed:", err);

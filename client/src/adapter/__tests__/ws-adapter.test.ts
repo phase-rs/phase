@@ -3513,11 +3513,14 @@ describe("WebSocketAdapter", () => {
 
     const WITHHELD_REASON = "The game state after this action is too large to send.";
 
-    function deliverWithheld(revision: number, commandId?: unknown, fullKey = REPLY_OWNERSHIP_FULL_KEY): void {
+    function deliverWithheld(revision: number, commandId?: unknown, fullKey = REPLY_OWNERSHIP_FULL_KEY, saying = false): void {
       socket.dispatchSynthetic("message", JSON.stringify({
         type: "StateWithheld",
         command_id: commandId,
-        data: { full_key: fullKey, state_revision: revision, withheld: { type: "StateUpdate" }, reason: WITHHELD_REASON },
+        data: {
+          full_key: fullKey, state_revision: revision, withheld: { type: "StateUpdate" }, reason: WITHHELD_REASON,
+          ...(saying ? { saying: true } : {}),
+        },
       }));
     }
 
@@ -3915,6 +3918,78 @@ describe("WebSocketAdapter", () => {
       expect(events).toHaveBeenLastCalledWith({
         type: "stateDelivery",
         withheld: { revision: 6, reason: WITHHELD_REASON },
+      });
+    });
+
+    it("marks an interaction-submitted saying from the delivered StateUpdate's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("spoken-reply"), 0));
+      // The server marks the frame itself: an interaction-submitted spoken
+      // payment never registers in the direct-say pending map, so the frame's
+      // `saying` field is the only classification source.
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: lastSubmissionCommandId(socket),
+        data: {
+          state_revision: 6,
+          state: { ...createMockState(), turn_number: 6 },
+          events: [{ marker: "spoken-reply" }],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+          saying: true,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "spoken-reply" }], log_entries: [], is_saying: true },
+      });
+    });
+
+    it("marks an interaction-submitted saying from a stale StateUpdate's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "newer-peer-update", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("stale-spoken-reply"), 0));
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: lastSubmissionCommandId(socket),
+        data: {
+          state_revision: 4,
+          state: { ...createMockState(), turn_number: 4 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+          saying: true,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+      // The stale snapshot itself is never applied.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("marks an interaction-submitted saying from a withheld notice's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("withheld-spoken-reply"), 0));
+      deliverWithheld(6, lastSubmissionCommandId(socket), REPLY_OWNERSHIP_FULL_KEY, true);
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+      expect(events).toHaveBeenLastCalledWith({
+        type: "stateDelivery",
+        withheld: { revision: 6, reason: WITHHELD_REASON },
+        saying: true,
+      });
+    });
+
+    it("keeps an interaction settlement free of the is_saying marker when the frame is unmarked", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("ordinary-reply"), 0));
+      deliverOwnershipStateUpdate(socket, "ordinary-reply", 6, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "ordinary-reply" }], log_entries: [] },
       });
     });
 

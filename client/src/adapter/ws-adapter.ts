@@ -4596,7 +4596,15 @@ export class WebSocketAdapter implements EngineAdapter {
             const stalePending = this.submission.take(msg.command_id);
             if (stalePending) {
               this.settledCommandRevision = data.state_revision;
-              stalePending.resolve({ events: data.events, log_entries: data.log_entries });
+              // The server marks its reply when the settled command was a
+              // spoken payment (the game's own prompt can submit one as an
+              // interaction). An unmarked stale reply stays an ordinary
+              // settlement.
+              stalePending.resolve({
+                events: data.events,
+                log_entries: data.log_entries,
+                ...((data as { saying?: boolean }).saying ? { is_saying: true } : {}),
+              });
               this.emit({ type: "actionPendingChanged", pending: false });
             }
           }
@@ -4643,7 +4651,14 @@ export class WebSocketAdapter implements EngineAdapter {
         const resolvedAction = pending !== null || sayingPendingResolved;
         if (pending) {
           this.settledCommandRevision = data.state_revision;
-          pending.resolve({ events: data.events, log_entries: data.log_entries });
+          // An interaction-submitted spoken payment is marked by the server on
+          // the frame itself (`saying`), not by this command's registration:
+          // the ordinary slot never enters pendingSayingCommands.
+          pending.resolve({
+            events: data.events,
+            log_entries: data.log_entries,
+            ...(isSaying ? { is_saying: true } : {}),
+          });
           this.emit({ type: "actionPendingChanged", pending: false });
         }
         if (!resolvedAction || this.options.nativePregame) {
@@ -4764,7 +4779,13 @@ export class WebSocketAdapter implements EngineAdapter {
           const pending = withheldSaying && msg.command_id === undefined ? null : this.submission.take(msg.command_id);
           if (pending) {
             this.settledCommandRevision = data.state_revision;
-            pending.resolve({ events: [], log_entries: [] });
+            // Same marker rule as the delivered update: the server marks the
+            // frame when the settled command was a spoken payment.
+            pending.resolve({
+              events: [],
+              log_entries: [],
+              ...(withheldSaying ? { is_saying: true } : {}),
+            });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
         }
