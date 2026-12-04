@@ -988,7 +988,7 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
-/// CR 508.4 + CR 508.4a + CR 608.2d + CR 800.4a: recompute the entering
+/// CR 508.4 + CR 608.2d + CR 609.3 + CR 800.4a: recompute the entering
 /// attacker's destinations after a departure removes defenders or changes
 /// control of their permanents. A sole destination is forced, several need
 /// a fresh choice, and an entrant with no legal destination stays out of combat.
