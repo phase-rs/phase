@@ -150,10 +150,12 @@ describe("engine worker — requests", () => {
       });
     });
 
-    it("answers a saying interaction with its is_saying marker", async () => {
+    it("answers a saying interaction with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } }];
+      const log_entries = [{ seq: 4, text: "Player 2 says \"Toy Boat\"" }];
       wasm.submit_interaction_js.mockReturnValue({
         status: "applied",
-        result: { events: [], log_entries: [] },
+        result: { events, log_entries },
         is_saying: true,
       });
 
@@ -167,7 +169,32 @@ describe("engine worker — requests", () => {
       expect(responseTo(954)).toEqual({
         type: "result",
         id: 954,
-        data: { events: [], log_entries: [], is_saying: true },
+        data: { events, log_entries, is_saying: true },
+      });
+    });
+
+    it("answers an ordinary event-bearing choice with its events and the engine's false marker", async () => {
+      const events = [
+        { type: "ZoneChanged", data: { object_id: 9, from: "Battlefield", to: "Graveyard" } },
+        { type: "PermanentSacrificed", data: { object_id: 9, player_id: 1 } },
+      ];
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: false,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 955,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "decline" } },
+      });
+
+      expect(responseTo(955)).toEqual({
+        type: "result",
+        id: 955,
+        data: { events, log_entries: [], is_saying: false },
       });
     });
 

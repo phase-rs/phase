@@ -1326,6 +1326,20 @@ describe("WasmAdapter", () => {
         is_saying: true,
       });
       expect(fallbackSubmitInteraction).toHaveBeenCalledWith(PLAYER_ID, submission, 1234);
+
+      // An ordinary event-bearing choice keeps its events and the engine's
+      // false marker, exactly as the worker route answers it.
+      const declined = [{ type: "ZoneChanged", data: { object_id: 9 } } as unknown as GameEvent];
+      fallbackSubmitInteraction.mockReturnValue({
+        status: "applied",
+        result: { events: declined, log_entries: [] },
+        is_saying: false,
+      });
+      await expect(fallback.submitInteraction(submission, PLAYER_ID, 1300)).resolves.toEqual({
+        events: declined,
+        log_entries: [],
+        is_saying: false,
+      });
     });
 
     it("previewManaPayment returns the engine's source list", async () => {
