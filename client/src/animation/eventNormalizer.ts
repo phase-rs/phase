@@ -34,7 +34,6 @@ const NON_VISUAL_EVENTS = new Set([
   "ExtraTurnCreated",
   "ManaAdded",
   "DamageCleared",
-  "PowerToughnessChanged",
   "CardsDrawn",
   "CardDrawn",
   "PermanentTapped",
@@ -77,6 +76,11 @@ const NON_VISUAL_EVENTS = new Set([
  *  so tapping a land plays no ability-activation step or sound. The `kind`
  *  field is supplied by the engine. */
 function isNonVisualEvent(event: GameEvent): boolean {
+  if (event.type === "PowerToughnessChanged") {
+    return event.data.kind !== "BoundaryPresentation"
+      || !Number.isSafeInteger(event.data.incarnation)
+      || (event.data.incarnation ?? -1) < 0;
+  }
   return NON_VISUAL_EVENTS.has(event.type)
     || (event.type === "AbilityActivated" && event.data.kind === "Mana")
     || (event.type === "PlayerPerformedAction" && event.data.action === "FaceDilemma");
@@ -130,6 +134,11 @@ function sameTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boolean 
     ({ event }) => event.type === effect.event.type || leavesBattlefield(event)
       || ((effect.event.type === "CreatureDestroyed" || effect.event.type === "PermanentSacrificed") && libraryShuffle(event)),
   );
+}
+
+/** Only consecutive P/T effects share a step; departures are independent. */
+function sameEventTypeGrouping(effect: StepEffect, lastStep: AnimationStep): boolean {
+  return lastStep.effects.every(({ event }) => event.type === effect.event.type);
 }
 
 type DestructionType = "CreatureDestroyed" | "PermanentSacrificed";
@@ -195,6 +204,7 @@ function findCombatPairMatch(
  * To add a new grouping behavior, register it here.
  */
 const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
+  ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
 ]);
@@ -976,7 +986,10 @@ export function normalizeEvents(
       continue;
     }
 
-    if (MERGE_TYPES.has(event.type) && steps.length > 0) {
+    if (MERGE_TYPES.has(event.type) && steps.length > 0
+        && !(leavesBattlefield(event) && steps[steps.length - 1].effects.every(
+          ({ event: previous }) => previous.type === "PowerToughnessChanged",
+        ))) {
       const lastStep = steps[steps.length - 1];
       lastStep.effects.push(effect);
       lastStep.duration = stepDuration(lastStep.effects);
