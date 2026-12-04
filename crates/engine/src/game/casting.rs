@@ -5889,22 +5889,29 @@ pub(super) fn player_mana_spend_permission_for_optional_spell(
     if let Some(latch) = in_flight_top_of_library_cast_latch(state, spell_id) {
         return with_static(latch.mana_spend_permission);
     }
-    let casting_variant = pending.map(|pending| pending.casting_variant).or_else(|| {
-        state.stack.iter().rev().find_map(|entry| {
-            (entry.source_id == spell_id)
-                .then_some(&entry.kind)
-                .and_then(|kind| {
-                    if let StackEntryKind::Spell {
-                        casting_variant, ..
-                    } = kind
-                    {
-                        Some(*casting_variant)
-                    } else {
-                        None
-                    }
-                })
+    let casting_variant = pending
+        .map(|pending| pending.casting_variant)
+        .or_else(|| {
+            state
+                .active_exile_cast_route
+                .and_then(|(id, variant)| (id == spell_id).then_some(variant))
         })
-    });
+        .or_else(|| {
+            state.stack.iter().rev().find_map(|entry| {
+                (entry.source_id == spell_id)
+                    .then_some(&entry.kind)
+                    .and_then(|kind| {
+                        if let StackEntryKind::Spell {
+                            casting_variant, ..
+                        } = kind
+                        {
+                            Some(*casting_variant)
+                        } else {
+                            None
+                        }
+                    })
+            })
+        });
 
     // CR 601.2a + CR 609.4b: a cast announced under a graveyard permission pays
     // under that grant's concession (Whispersteel Dagger), latched as the cast
@@ -5949,9 +5956,8 @@ pub(super) fn player_mana_spend_permission_for_optional_spell(
     // Static-only pre-announcement affordability: bind to the same source the
     // prepared cast will elect instead of scanning every functioning source.
     with_static(
-        exile_cast_permission_source(state, player, spell_id).and_then(|(source, _, _)| {
-            exile_static_mana_spend_permission(state, player, spell_id, source)
-        }),
+        elected_exile_permission_source(state, player, spell_id, casting_variant, None)
+            .and_then(|source| exile_static_mana_spend_permission(state, player, spell_id, source)),
     )
 }
 
@@ -6295,6 +6301,7 @@ fn grant_digest(definition: &StaticDefinition) -> Option<crate::types::game_stat
 #[derive(Clone)]
 struct ExilePermissionSource<'a> {
     source_id: ObjectId,
+    supplier: Option<crate::game::game_object::ExileSupplier>,
     filter: &'a TargetFilter,
     frequency: CastFrequency,
     /// CR 118.9a: How the spell's mana cost is paid when cast via this
@@ -6395,22 +6402,48 @@ fn exile_permission_pools_cannot_offer(state: &GameState, candidate: ObjectId) -
             .is_none_or(|obj| obj.counters.is_empty())
 }
 
+/// CR 607.2a: The turn ledger tracks when an exile happened. The live links
+/// also record the supplier, so a characteristic reader can compare the
+/// exiling object's incarnation and copiable ability set.
+fn permission_this_turn_pile<'a>(
+    state: &'a GameState,
+    source: &ExilePermissionSource<'_>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let source_id = source.source_id;
+    let supplier = source.supplier;
+    let current_incarnation = state.objects.get(&source_id).map(|obj| obj.incarnation);
+    let matching_links = supplier.map(|reader| {
+        super::exile_links::links_for_reader(state, source_id, current_incarnation)
+            .filter(|link| super::players::pair_compatible(link.supplier, Some(reader)))
+            .map(|link| link.exiled_id)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    state
+        .cards_exiled_with_source_this_turn
+        .get(&source_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(move |id| {
+            matching_links
+                .as_ref()
+                .is_none_or(|links| links.contains(id))
+        })
+}
+
 /// CR 113.6b + CR 406.6: The set of exiled object ids this source's permission
 /// may currently draw from, per its pool scope. `ThisTurn` reads the per-turn
 /// rolling list; `Persistent` reads the lifetime `exile_links` set (the same
 /// source-keyed set that backs `TargetFilter::ExiledBySource`); `CounterLinked`
 /// scans live `state.exile` for cards the matcher counts (no link record).
 fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) -> Vec<ObjectId> {
-    let mut pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .cloned()
-            .unwrap_or_default(),
+    let mut pool: Vec<ObjectId> = match &source.pool {
+        ExileCardPool::ThisTurn => permission_this_turn_pile(state, source).collect(),
         // CR 406.6: lifetime per-source linked-exile pool.
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
+                .filter(|entry| super::players::pair_compatible(entry.supplier, source.supplier))
                 .map(|entry| entry.exiled_id)
                 .collect()
         }
@@ -6450,8 +6483,8 @@ fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) 
 /// without building it. Each arm transcribes its enumeration arm's filter to a
 /// point predicate, so this agrees with
 /// `exile_permission_pool(state, source).contains(&candidate)` on every
-/// consistent state: `ThisTurn` is the per-turn map lookup for `source_id`;
-/// `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
+/// consistent state: `ThisTurn` checks the per-turn map and, for a paired
+/// reader, confirms the live link supplier. `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
 /// instead of collect-then-`contains` (LKI/trigger fallbacks identical by
 /// construction); `CounterLinked` is the same `count_in > 0` filter with the
 /// `obj.zone == Zone::Exile` conjunct from the exile-membership authority
@@ -6465,14 +6498,31 @@ fn exile_permission_pool_contains(
     candidate: ObjectId,
 ) -> bool {
     let in_pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .is_some_and(|pile| pile.contains(&candidate)),
+        ExileCardPool::ThisTurn => {
+            state
+                .cards_exiled_with_source_this_turn
+                .get(&source.source_id)
+                .is_some_and(|pile| pile.contains(&candidate))
+                && source.supplier.is_none_or(|reader| {
+                    let incarnation = state
+                        .objects
+                        .get(&source.source_id)
+                        .map(|obj| obj.incarnation);
+                    super::exile_links::links_for_reader(state, source.source_id, incarnation).any(
+                        |link| {
+                            link.exiled_id == candidate
+                                && super::players::pair_compatible(link.supplier, Some(reader))
+                        },
+                    )
+                })
+        }
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
-                .any(|entry| entry.exiled_id == candidate)
+                .any(|entry| {
+                    entry.exiled_id == candidate
+                        && super::players::pair_compatible(entry.supplier, source.supplier)
+                })
         }
         ExileCardPool::CounterLinked { matcher } => state
             .objects
@@ -6493,9 +6543,8 @@ fn exile_permission_pool_contains(
     }
 }
 
-/// CR 117.1c: Whether a source's timing gate is currently satisfied.
-/// `YourTurnOnly` requires the active player to be the source controller;
-/// `AnyTime` is always satisfied.
+/// CR 805.4: A source's `YourTurnOnly` timing gate holds for each member
+/// of the active team during a shared team turn.
 fn exile_permission_timing_active(
     state: &GameState,
     source: &ExilePermissionSource<'_>,
@@ -6503,7 +6552,7 @@ fn exile_permission_timing_active(
 ) -> bool {
     match source.timing {
         ExileCastTiming::AnyTime => true,
-        ExileCastTiming::YourTurnOnly => state.active_player == player,
+        ExileCastTiming::YourTurnOnly => super::players::is_turn_player(state, player),
     }
 }
 
@@ -6577,6 +6626,12 @@ fn exile_permission_sources(state: &GameState, player: PlayerId) -> Vec<ExilePer
                         .as_ref()
                         .map(|filter| ExilePermissionSource {
                             source_id,
+                            supplier: match pool {
+                                ExileCardPool::Persistent | ExileCardPool::ThisTurn => {
+                                    super::exile_links::characteristic_exile_permission_reader(obj)
+                                }
+                                ExileCardPool::CounterLinked { .. } => None,
+                            },
                             filter,
                             frequency,
                             cost,
@@ -6939,7 +6994,9 @@ pub(crate) fn exile_static_permission_extra_cost(
 ///    grant instead (impulse `PlayFromExile`, `ExileWithAltCost`, …), so no
 ///    static is its authority and none of their riders apply. A battlefield
 ///    static that happens to authorize the same card is not the route taken;
-/// 3. otherwise the same first-match scan that stamps the offered candidate
+/// 3. the card's own exile permission authorizes its normal cast, so it
+///    takes no battlefield permission or rider;
+/// 4. otherwise the same first-match scan that stamps the offered candidate
 ///    (`build_cast_offers` / candidate generation), so legality checks running
 ///    before variant election (`can_cast_prepared_now`, `effective_spell_cost`)
 ///    bind to the permission the cast will commit to.
@@ -6948,7 +7005,8 @@ pub(crate) fn exile_static_permission_extra_cost(
 /// an overlapping object grant and battlefield static, the scan below returns
 /// the static and `exile_static_permission_extra_cost` then imposes an
 /// `Additional` rider the cast never accepted. Casts serialized before
-/// `CastingPermissionIndex` existed pass `None` here and keep the old scan.
+/// `CastingPermissionIndex` existed pass `None` here and keep the old scan
+/// unless the normal cast specifically uses the card's own permission.
 pub(crate) fn elected_exile_permission_source(
     state: &GameState,
     player: PlayerId,
@@ -6959,7 +7017,13 @@ pub(crate) fn elected_exile_permission_source(
     if let Some(source) = variant.and_then(CastingVariant::exile_permission_source) {
         return Some(source);
     }
-    if elected_object_permission.is_some() {
+    if elected_object_permission.is_some()
+        || (variant == Some(CastingVariant::Normal)
+            && state
+                .objects
+                .get(&exiled_id)
+                .is_some_and(|obj| own_exile_cast_permission(state, obj, player)))
+    {
         return None;
     }
     // CR 118.9a + CR 601.2a: an alternative-cost-rider cast (face down, Evoke,
@@ -9831,6 +9895,24 @@ fn casting_variant_choice_option(
         candidate.prepared.alternative_cost_keyword.as_ref(),
     )
     .ok()?;
+    // CR 601.2f: an exile permission's own rider (Dawnhand Dissident's three
+    // counters) is part of that route's cost, read from the same lookup its
+    // payment charges.
+    let residual = residual.or_else(|| {
+        candidate
+            .prepared
+            .casting_variant
+            .exile_permission_source()
+            .and_then(|source| {
+                exile_static_permission_extra_cost(
+                    &candidate.transformed_state,
+                    player,
+                    candidate.prepared.object_id,
+                    source,
+                )
+                .map(|extra| extra.cost)
+            })
+    });
     Some(CastingVariantChoiceOption {
         variant: candidate.prepared.casting_variant,
         face,
@@ -10358,6 +10440,11 @@ fn casting_candidates(
             .any(|p| matches!(p, CastingPermission::Foretold { .. }))
         {
             candidates.push(CastingVariant::Foretell);
+        }
+        // CR 601.2a: The card's own permission offers a normal cast even
+        // when a battlefield permission also offers the card.
+        if own_exile_cast_permission(state, obj, player) {
+            candidates.push(CastingVariant::Normal);
         }
         // CR 601.2a + CR 113.6b + CR 118.9a: Cast-from-exile via a
         // `StaticMode::ExileCastPermission` source (Maralen, Fae Ascendant).
@@ -11000,7 +11087,10 @@ fn prepare_spell_cast_announced_inner(
                     state,
                     player,
                     object_id,
-                    variant_override,
+                    variant_override.or_else(|| {
+                        own_exile_cast_permission(state, obj, player)
+                            .then_some(CastingVariant::Normal)
+                    }),
                     casting_permission_index,
                 )?;
                 exile_static_permission_extra_cost(state, player, object_id, elected_source)
@@ -19575,7 +19665,7 @@ fn payment_mode_for_elected_variant(
     match payment_mode {
         CastPaymentMode::Auto => {
             let options_state = &candidate.transformed_state;
-            let terms = prepared_payment_terms_state(options_state, &candidate.prepared);
+            let terms = prepared_payment_terms_state(options_state, player, &candidate.prepared);
             payment_mode_for_prepared_spell_cost(
                 terms.as_ref().unwrap_or(options_state),
                 player,
@@ -22658,6 +22748,7 @@ fn continue_with_prepared(
             player,
             splice_eligible,
             prepared.alternative_cost_keyword.clone(),
+            prepared.linked_exile,
         ));
     }
 
@@ -23938,8 +24029,12 @@ fn castable_alternative_spell_face_verdict(
         {
             if can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None) {
                 return Some(CastableSpellVerdict {
-                    payment_state: prepared_payment_terms_state(&transformed_state, &prepared)
-                        .or(Some(transformed_state)),
+                    payment_state: prepared_payment_terms_state(
+                        &transformed_state,
+                        player,
+                        &prepared,
+                    )
+                    .or(Some(transformed_state)),
                     prepared_cost: Some(prepared.mana_cost),
                 });
             }
@@ -24021,25 +24116,31 @@ fn castable_spell_verdict(
             .and_then(|option| prepare_keyed_option(state, player, object_id, option).ok())
         {
             return Some(CastableSpellVerdict {
-                payment_state: prepared_payment_terms_state(state, &prepared),
+                payment_state: prepared_payment_terms_state(state, player, &prepared),
                 prepared_cost: Some(prepared.mana_cost),
             });
+        }
+        if let Some(verdict) = sole_exile_permission_verdict(state, player, object_id, &choices) {
+            return Some(verdict);
         }
         return (!choices.options.is_empty()).then_some(CastableSpellVerdict {
             payment_state: None,
             prepared_cost: None,
         });
     };
-    if can_cast_prepared_now_with_probe(state, player, &prepared, probe)
-        || !casting_variant_choice_set(state, player, object_id, probe)
-            .options
-            .is_empty()
-    {
-        // CR 601.2a + CR 609.4b: the payment mode is chosen under the
-        // terms the cast will pay with, so an off-color sacrificial source
-        // that only the concession makes a payer keeps its choice.
+    if can_cast_prepared_now_with_probe(state, player, &prepared, probe) {
         return Some(CastableSpellVerdict {
-            payment_state: prepared_payment_terms_state(state, &prepared),
+            payment_state: prepared_payment_terms_state(state, player, &prepared),
+            prepared_cost: Some(prepared.mana_cost),
+        });
+    }
+    let choices = casting_variant_choice_set(state, player, object_id, probe);
+    if let Some(verdict) = sole_exile_permission_verdict(state, player, object_id, &choices) {
+        return Some(verdict);
+    }
+    if !choices.options.is_empty() {
+        return Some(CastableSpellVerdict {
+            payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
     }
@@ -24065,6 +24166,39 @@ fn castable_spell_verdict(
         obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
     })?;
     castable_alternative_spell_face_verdict(state, player, object_id)
+}
+
+/// CR 601.2g-h: A sole payable exile-permission candidate is elected
+/// automatically. Classify its payment mode under the terms that admitted it.
+fn sole_exile_permission_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    choices: &CastingVariantChoiceSet,
+) -> Option<CastableSpellVerdict> {
+    let [option] = choices.options.as_slice() else {
+        return None;
+    };
+    option.variant.exile_permission_source()?;
+    let candidate = prepare_casting_variant_on_face(
+        state,
+        player,
+        object_id,
+        option.variant,
+        option.face,
+        CastingMode::Actual,
+        None,
+        InstanceElection::Announced(None),
+    )
+    .ok()?;
+    Some(CastableSpellVerdict {
+        payment_state: prepared_payment_terms_state(
+            &candidate.transformed_state,
+            player,
+            &candidate.prepared,
+        ),
+        prepared_cost: Some(candidate.prepared.mana_cost),
+    })
 }
 
 /// CR 702.180a (issue #1550): Harmonize may tap up to one untapped creature
@@ -24219,9 +24353,10 @@ pub(super) fn latch_payment_terms_state(
 }
 
 /// CR 601.2a + CR 609.4b + CR 611.2f: `state` priced under the terms of the
-/// library or graveyard grant elected by `prepared`, when projection is needed.
+/// permission elected by `prepared`, when projection is needed.
 fn prepared_payment_terms_state(
     state: &GameState,
+    player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> Option<GameState> {
     if let Some(priced) =
@@ -24229,10 +24364,30 @@ fn prepared_payment_terms_state(
     {
         return Some(priced);
     }
-    prepared
-        .graveyard_authority
-        .as_ref()
-        .and_then(|resolution| resolution.authority().payment_terms_state(state))
+    if let Some(resolution) = &prepared.graveyard_authority {
+        return resolution.authority().payment_terms_state(state);
+    }
+    let route =
+        exile_cast_route_for_payment(state, player, prepared.object_id, prepared.casting_variant)?;
+    (state.active_exile_cast_route != Some(route)).then(|| {
+        let mut priced = state.clone();
+        priced.active_exile_cast_route = Some(route);
+        priced
+    })
+}
+
+pub(super) fn exile_cast_route_for_payment(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    variant: CastingVariant,
+) -> Option<(ObjectId, CastingVariant)> {
+    let obj = state.objects.get(&object_id)?;
+    (obj.zone == Zone::Exile
+        && (variant.exile_permission_source().is_some()
+            || (variant == CastingVariant::Normal
+                && own_exile_cast_permission(state, obj, player))))
+    .then_some((object_id, variant))
 }
 
 /// CR 609.4b: Price an announced spell with the terms carried in its latch,
@@ -24296,7 +24451,7 @@ fn can_cast_prepared_now_with_probe(
     // grant is priced under that grant's payment terms (Whispersteel Dagger's
     // concession, The Tomb of Aclazotz's Vampire rider), as its payment will
     // be: every cost check below, the additional-cost branches included.
-    let terms_state = prepared_payment_terms_state(state, prepared);
+    let terms_state = prepared_payment_terms_state(state, player, prepared);
     let state = terms_state.as_ref().unwrap_or(state);
     let Some(obj) = state.objects.get(&prepared.object_id) else {
         return false;
@@ -24493,8 +24648,8 @@ fn can_cast_prepared_now_with_probe(
         // commits to — the recorded `ExilePermission` source if elected, else the
         // first-match scan that stamps the offered candidate (this legality check
         // runs on a `prepare_spell_cast` whose exile variant resolves to `Normal`
-        // until the player elects it). An impulse `PlayFromExile` or other
-        // on-object exile permission yields no static source and so no rider.
+        // until the player elects it). An object-attached grant or the card's
+        // own normal cast yields no static source and so no rider.
         let static_extra = match state.objects.get(&prepared.object_id).map(|o| o.zone) {
             Some(Zone::Exile) => elected_exile_permission_source(
                 state,

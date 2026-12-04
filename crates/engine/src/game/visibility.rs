@@ -4181,6 +4181,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
     filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &mut entry.kind
+        {
+            redact_cast(event);
+        }
+    }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {

@@ -22846,6 +22846,12 @@ fn finalize_mana_payment_with_resume(
     // a later spend.)
     state.active_payment_pins = pending.pinned_pool_units.clone();
     state.active_casting_permission_index = pending.casting_permission_index;
+    state.active_exile_cast_route = super::casting::exile_cast_route_for_payment(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+    );
     state.active_top_of_library_cast_latch =
         pending.ability.context.top_of_library_cast_latch.clone();
     state.active_graveyard_permission_latch = pending
@@ -23240,6 +23246,7 @@ fn finalize_mana_payment_with_resume(
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.
     state.active_payment_pins.clear();
     state.active_casting_permission_index = None;
+    state.active_exile_cast_route = None;
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;
@@ -23344,6 +23351,12 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     // empty outside an in-progress finalize spend".
     state.active_payment_pins = pending.pinned_pool_units.clone();
     state.active_casting_permission_index = pending.casting_permission_index;
+    state.active_exile_cast_route = super::casting::exile_cast_route_for_payment(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+    );
     state.active_top_of_library_cast_latch =
         pending.ability.context.top_of_library_cast_latch.clone();
     state.active_graveyard_permission_latch = pending
@@ -23697,6 +23710,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.
     state.active_payment_pins.clear();
     state.active_casting_permission_index = None;
+    state.active_exile_cast_route = None;
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;

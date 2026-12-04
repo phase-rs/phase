@@ -9791,6 +9791,28 @@ fn resume_pending_continuation_pass(
                 effects::counters::resume_copy_target_entry_completions(state, events)?;
             }
         }
+        // CR 117.2e + CR 608.2c: a Hero Event's redirected damage can pause
+        // for an ordinary effect choice (Dralnu's sacrifice). The typed
+        // drains finish that choice's work above the damage batch. Only
+        // the Hero Event resumes the now-exposed batch and its later steps.
+        if matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && state
+                .active_ability_continuation()
+                .is_some_and(|frame| super::boss::hero_event_owns_damage_batch(state, frame))
+        {
+            match super::boss::drain_pending_hero_event(state, events) {
+                super::boss::HeroEventDrainOutcome::Idle
+                | super::boss::HeroEventDrainOutcome::PausedForReplacement => {}
+                super::boss::HeroEventDrainOutcome::Completed => {
+                    effects::drain_pending_continuation(state, events);
+                }
+                super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
+                    return Err(EngineError::InvalidAction(
+                        "invalid Hero Event damage continuation".into(),
+                    ));
+                }
+            }
+        }
         // CR 614.12a + CR 111.1: An entry replacement's required choices are made
         // BEFORE the permanent enters, so a liminal entry whose "as enters" chain
         // paused on a prompt is owed its commit the moment — and only the moment —

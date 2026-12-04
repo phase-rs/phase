@@ -1,6 +1,6 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
-use engine::game::game_object::{ExileSupplier, LinkedAbilitySource};
+use engine::game::game_object::{CastOrigin, ExileSupplier, LinkedAbilitySource};
 use engine::game::ledger::apply_resolved_ledger_edit;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -13,7 +13,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization,
-    WaitingFor,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -258,6 +258,138 @@ fn raphael_exiles_top_card(
     (runner, top_card, pair)
 }
 
+fn tap_land(runner: &mut GameRunner, land: ObjectId) {
+    let (_, _, actions) = engine::ai_support::legal_actions_full(runner.state());
+    let action = actions[&land]
+        .iter()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .expect("basic land can provide mana")
+        .clone();
+    runner.act(action).expect("tap basic land");
+}
+
+fn assert_ledger_pair(state: &GameState, spell: ObjectId, expected: &[LinkedAbilitySource]) {
+    for ledger in [
+        &state.spells_cast_this_turn_by_player,
+        &state.spells_cast_this_game_by_player,
+    ] {
+        let record = ledger[&P0]
+            .iter()
+            .find(|record| record.spell_object_id == Some(spell))
+            .expect("the spell has a cast ledger record");
+        assert_eq!(record.linked_exile, expected);
+    }
+}
+
+#[test]
+fn raphael_splice_offer_keeps_pair_on_accept_and_decline() {
+    let db = shared_card_db().expect("integration fixture");
+    for accept in [false, true] {
+        let mut scenario = GameScenario::new();
+        let mountains: [_; 3] =
+            std::array::from_fn(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+        let ray = scenario.add_real_card(P0, "Glacial Ray", Zone::Hand, db);
+        let (mut runner, spike, pair) = raphael_exiles_top_card(scenario, "Lava Spike");
+        for mountain in mountains {
+            tap_land(&mut runner, mountain);
+        }
+        let mut events = cast(&mut runner, spike, CastPaymentMode::Auto);
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::SpliceOffer { player, pending_cast, eligible }
+                if *player == P0 && pending_cast.object_id == spike && eligible == &[ray]
+        ));
+        events.extend(
+            runner
+                .act(GameAction::RespondToSpliceOffer {
+                    card: accept.then_some(ray),
+                })
+                .expect("answer Glacial Ray's splice offer")
+                .events,
+        );
+        for target in [TargetRef::Player(P1), TargetRef::Player(P0)]
+            .into_iter()
+            .take(if accept { 2 } else { 1 })
+        {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player, .. } if player == P0
+            ));
+            events.extend(
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("choose a target for Lava Spike's announced text")
+                    .events,
+            );
+        }
+        assert_eq!(runner.state().objects[&spike].zone, Zone::Stack);
+        assert_eq!(runner.state().objects[&ray].zone, Zone::Hand);
+        assert_cast_pair(cast_event(&events, spike), &[pair]);
+        assert_ledger_pair(runner.state(), spike, &[pair]);
+    }
+}
+
+#[test]
+fn departed_prowess_cast_cause_redacts_linked_pair() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    let mountain = scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let swiftspear = scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db);
+    let island = scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+    let stifle = scenario.add_real_card(P1, "Stifle", Zone::Hand, db);
+    let (mut runner, spike, pair) = raphael_exiles_top_card(scenario, "Lava Spike");
+    tap_land(&mut runner, mountain);
+    runner.cast(spike).target_player(P1).commit();
+    let prowess = runner
+        .state()
+        .stack
+        .back()
+        .expect("prowess is on the stack");
+    assert_eq!(prowess.source_id, swiftspear);
+    assert!(matches!(
+        prowess.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    let prowess = prowess.id;
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1");
+    }
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1));
+    tap_land(&mut runner, island);
+    runner.cast(stifle).target_object(prowess).commit();
+    for _ in 0..2 {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to resolve Stifle");
+    }
+    let state = runner.state();
+    assert_eq!(state.objects[&stifle].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spike].zone, Zone::Stack);
+    for (view, expected) in [
+        (state.clone(), vec![pair]),
+        (filter_state_for_viewer(state, P1), vec![]),
+        (filter_state_for_unseated_viewer(state), vec![]),
+    ] {
+        let departed = view
+            .departed_triggered_abilities
+            .get(&prowess)
+            .expect("the countered prowess trigger is retained");
+        let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &departed.kind
+        else {
+            panic!("the departed trigger must carry the cast cause");
+        };
+        assert!(matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == spike));
+        assert_cast_pair(event, &expected);
+    }
+}
+
 fn land_plays(events: &[GameEvent], land: ObjectId) -> impl Iterator<Item = &GameEvent> {
     events.iter().filter(
         move |event| matches!(event, GameEvent::LandPlayed { object_id, .. } if *object_id == land),
@@ -277,13 +409,7 @@ fn raphael_modal_cast_keeps_pair_in_event_and_replayed_ledger() {
     let target = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
     let (mut runner, spell, pair) = raphael_exiles_top_card(scenario, "Abrade");
     for mountain in mountains {
-        let (_, _, actions) = engine::ai_support::legal_actions_full(runner.state());
-        let action = actions[&mountain]
-            .iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
-            .expect("Mountain can provide red mana")
-            .clone();
-        runner.act(action).expect("tap Mountain");
+        tap_land(&mut runner, mountain);
     }
     let mut replay = runner.state().clone();
     let journal_start = replay.resolved_rules_journal.entries().len();
@@ -562,52 +688,81 @@ fn terminal_ripple_cast_has_no_linked_supplier() {
     assert_eq!(state.objects[&hit].zone, Zone::Stack);
 }
 
-/// CR 707.12: Mizzix casts a new copy of the exiled card.
+/// CR 707.12: Isochron Scepter casts a new copy of the imprinted card.
 #[test]
 fn cast_of_copy_of_exiled_card_has_no_linked_supplier() {
     let db = shared_card_db().expect("integration fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_mana_pool(P0, mana(ManaType::Red, 4));
-    let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
-    let original = scenario.add_real_card(P0, "Unsummon", Zone::Graveyard, db);
-    let target = scenario.add_real_card(P0, "Colossal Dreadmaw", Zone::Battlefield, db);
+    scenario.with_mana_pool(P0, mana(ManaType::Colorless, 4));
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let original = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    let target = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
     let mut runner = scenario.build();
-    let mut committed = runner.cast(mastery).target_object(original).commit();
-    committed
-        .act(GameAction::PassPriority)
-        .expect("caster passes");
-    committed
-        .act(GameAction::PassPriority)
-        .expect("opponent passes");
-    assert!(
-        matches!(&committed.state().waiting_for, WaitingFor::ChooseFromZoneChoice { cards, .. } if cards.contains(&original))
-    );
-    let result = committed
-        .act(GameAction::SelectCards {
-            cards: vec![original],
-        })
-        .expect("cast copy");
-    let mut events = result.events;
+    cast(&mut runner, scepter, CastPaymentMode::Auto);
+    runner.advance_until_stack_empty();
     assert!(matches!(
-        committed.state().waiting_for,
-        WaitingFor::CopyRetarget { .. }
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept Scepter's imprint");
+    let pair = paired_link(runner.state(), scepter, original);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: scepter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Scepter");
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+    ));
+    let mut events = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("copy the imprinted Unsummon")
+        .events;
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player, .. } if player == P0
     ));
     events.extend(
-        committed
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("cast the copy")
+            .events,
+    );
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected to choose the copy's target");
+    };
+    events.extend(
+        runner
             .act(GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(target)),
             })
             .expect("target with cast copy")
             .events,
     );
-    let copy = committed
-        .state()
-        .objects
-        .values()
-        .find(|obj| obj.is_copy && obj.zone == Zone::Stack)
-        .expect("cast copy on the stack");
+
+    let state = runner.state();
+    let copy = &state.objects[&copy_id];
     assert_ne!(copy.id, original);
-    assert_eq!(committed.state().objects[&original].zone, Zone::Exile);
+    assert_eq!(copy.card_id, state.objects[&original].card_id);
+    assert_eq!(
+        copy.copied_from_zone,
+        Some(CastOrigin::of(&state.objects[&original]))
+    );
+    assert_eq!(copy.zone, Zone::Stack);
+    assert_eq!(paired_link(state, scepter, original), pair);
     assert_cast_pair(cast_event(&events, copy.id), &[]);
+    assert_ledger_pair(state, copy.id, &[]);
 }

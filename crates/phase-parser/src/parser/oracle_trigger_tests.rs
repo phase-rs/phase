@@ -6532,13 +6532,11 @@ fn renowned_creature_damage_subject_keeps_designation_filter() {
     ));
 }
 
-/// MSH Wave 2 (Molten Lavamancer): the batched "one or more of your opponents"
-/// recipient must parse as a noncombat damage trigger whose recipient is an
-/// opponent. Without the new `parse_opponent_player_recipient` arm, the
-/// recipient is unmatched, `try_parse_source_deals_damage_trigger` bails on the
-/// `valid_target.is_none()` guard, and `mode != DamageDone`.
+/// Molten Lavamancer: the batched "one or more of your opponents" recipient,
+/// the "during your turn" event window (CR 603.2) and the once-each-turn limit
+/// must all survive the source-led damage head.
 #[test]
-fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
+fn molten_lavamancer_keeps_damage_window_recipient_and_limit() {
     let def = parse_trigger_line(
         "Whenever a source you control deals noncombat damage to one or more of your \
              opponents during your turn, you create a 1/1 red Elemental creature token. \
@@ -6553,6 +6551,18 @@ fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         )),
         "recipient must be an opponent-controlled player filter"
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
     );
 }
 
@@ -47122,6 +47132,133 @@ fn peel_trailing_event_window_splits_only_a_trailing_window() {
             })
         )
     );
+}
+
+#[test]
+fn aetherspark_granted_damage_trigger_keeps_attached_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.",
+        "The Aetherspark",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+#[test]
+fn quilled_greatwurm_keeps_controlled_creature_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever a creature you control deals combat damage during your turn, put that many +1/+1 counters on it. (It must survive to get the counters.)",
+        "Quilled Greatwurm",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(
+        def.valid_source,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+/// Synthetic heads: no printed card has an untyped window on a damage trigger
+/// head, or any window on a "this creature deals damage" head. The nearest
+/// printed cards are Quilled Greatwurm ("Whenever a creature you control deals
+/// combat damage during your turn") for the source-led route and Kashi-Tribe
+/// Elite ("Whenever this creature deals combat damage to a creature") for the
+/// subject-led route. The test pins that both routes decline a window they
+/// can't type instead of firing ungated.
+#[test]
+fn damage_event_heads_reject_untyped_windows_in_both_routes() {
+    for subject in ["a creature you control", "this creature"] {
+        let supported =
+            format!("Whenever {subject} deals damage to a player during your turn, draw a card.");
+        let def = parse_trigger_line(&supported, "Damage Window Test");
+        assert_eq!(def.mode, TriggerMode::DamageDone, "{supported}");
+        assert_eq!(def.valid_target, Some(TargetFilter::Player), "{supported}");
+        assert_eq!(
+            def.condition,
+            Some(event_time(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            })),
+            "{supported}"
+        );
+
+        let unsupported =
+            format!("Whenever {subject} deals damage to a player during your upkeep, draw a card.");
+        let def = parse_trigger_line(&unsupported, "Damage Window Test");
+        assert!(matches!(def.mode, TriggerMode::Unknown(_)), "{def:?}");
+    }
+}
+
+#[test]
+fn o_kagachi_retains_unsupported_intervening_if_on_damage_trigger() {
+    let def = parse_trigger_line(
+        "Whenever O-Kagachi deals combat damage to a player, if that player attacked you during their last turn, exile target nonland permanent that player controls.",
+        "O-Kagachi, Vengeful Kami",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, Some(TargetFilter::Player));
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("O-Kagachi trigger body");
+    assert!(
+        matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+        "{body:?}"
+    );
+}
+
+#[test]
+fn kashi_tribe_elite_keeps_untap_duration_in_damage_trigger_body() {
+    let def = parse_trigger_line(
+        "Whenever this creature deals combat damage to a creature, tap that creature and it doesn't untap during its controller's next untap step.",
+        "Kashi-Tribe Elite",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.valid_target,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("Kashi-Tribe Elite trigger body");
+    assert!(matches!(
+        body.effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::EventTarget,
+            state: TapStateChange::Tap,
+            ..
+        }
+    ));
+    let freeze = body
+        .sub_ability
+        .expect("Kashi-Tribe Elite untap restriction");
+    assert_eq!(
+        freeze.duration,
+        Some(Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::Controller,
+        })
+    );
+    assert!(matches!(
+        freeze.effect.as_ref(),
+        Effect::GenericEffect { static_abilities, .. }
+            if matches!(static_abilities.as_slice(), [restriction] if restriction.mode == StaticMode::CantUntap)
+    ));
 }
 
 /// CR 603.2 + CR 603.4 (#9179 A): verbatim dies/enters heads carry the window
