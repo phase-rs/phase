@@ -2610,11 +2610,12 @@ mod tests {
     }
 
     #[test]
-    fn tournament_submission_canonicalizes_only_fresh_printing_rows() {
+    fn lobby_ingress_canonicalizes_only_fresh_printing_rows() {
         use serde_json::json;
 
-        let deck = json!({
+        let mut deck = json!({
             "main_deck":["Eternal Witness", "Pearl Medallion"],
+            "sideboard":["Pearl Medallion"],
             "printings":[
                 {"section":"main_deck","name":"Eternal Witness","count":1,
                  "printing":{"set_code":"cmm","collector_number":"286","finish":{"foil":"future-treatment"}}},
@@ -2624,6 +2625,34 @@ mod tests {
                  "printing":{"set_code":"cmm","collector_number":"612","finish":"etched"}},
             ],
         });
+        for (name, set, collector, treatment) in [
+            ("Emrakul, the Exigent Doom", "fra", "413", "fracture"),
+            ("Hallowed Fountain", "unf", "528", "galaxy"),
+            ("Sol Ring", "sld", "1664", "retro"),
+            ("Satya, Aetherflux Genius", "m3c", "142", "ripple"),
+            ("Bitterblossom", "sld", "1898", "rainbow"),
+            ("Howling Mine", "brr", "83z", "double_rainbow"),
+            ("Questing Beast", "sld", "1263", "halo"),
+            ("Nature's Will", "wot", "102", "confetti"),
+            ("Tyrranax Rex", "one", "355", "oil_slick"),
+            (
+                "Sheoldred, the Apocalypse",
+                "dmu",
+                "436",
+                "step_and_compleat",
+            ),
+            ("Koma, World-Eater", "fdn", "408", "mana"),
+            ("Liliana, the Last Hope", "2x2", "573", "textured"),
+            ("Mox Opal", "mps", "19", "masterpiece"),
+            ("Aatchik, Emerald Radian", "dft", "473", "first_place"),
+            ("Island", "fic", "479", "chocobo_track"),
+        ] {
+            deck["main_deck"].as_array_mut().unwrap().push(json!(name));
+            deck["printings"].as_array_mut().unwrap().push(json!({
+                "section":"main_deck","name":name,"count":1,
+                "printing":{"set_code":set,"collector_number":collector,"finish":{"foil":treatment}}
+            }));
+        }
         let retained: DeckData = serde_json::from_value(deck.clone()).unwrap();
         let mut tournament = meta_fixture();
         tournament.players[0].deck = Some(retained);
@@ -2633,23 +2662,49 @@ mod tests {
             serde_json::to_value(restored.players[0].deck.as_ref().unwrap()).unwrap()["printings"],
             deck["printings"]
         );
-        let wire = json!({
-            "type":"SubmitTournamentDeck",
-            "data":{"code":"TOUR01","player_token":"tok","deck":deck},
-        });
-        let ParsedFrame::Message(message) = parse_lobby_client_message(&wire.to_string()) else {
-            panic!("expected admitted tournament submission");
-        };
-        let LobbyClientMessage::SubmitTournamentDeck { deck, .. } = *message else {
-            panic!("expected tournament deck");
-        };
-        let mut expected = wire["data"]["deck"]["printings"].clone();
+        let mut expected = deck["printings"].clone();
         expected[0]["printing"]["finish"] = json!({"foil":"standard"});
         expected[1]["printing"]
             .as_object_mut()
             .unwrap()
             .remove("finish");
-        assert_eq!(serde_json::to_value(deck.printings).unwrap(), expected);
+        for (tag, mut data) in [
+            (
+                "CreateGameWithSettings",
+                json!({"display_name":"Host","public":true}),
+            ),
+            (
+                "JoinGameWithPassword",
+                json!({"game_code":"ROOM01","display_name":"Guest"}),
+            ),
+            (
+                "SubmitTournamentDeck",
+                json!({"code":"TOUR01","player_token":"tok"}),
+            ),
+        ] {
+            data["deck"] = deck.clone();
+            let wire = json!({"type":tag,"data":data});
+            let ParsedFrame::Message(message) = parse_lobby_client_message(&wire.to_string())
+            else {
+                panic!("expected admitted {tag} frame");
+            };
+            let admitted = match (tag, *message) {
+                (
+                    "CreateGameWithSettings",
+                    LobbyClientMessage::CreateGameWithSettings { deck, .. },
+                )
+                | ("JoinGameWithPassword", LobbyClientMessage::JoinGameWithPassword { deck, .. })
+                | ("SubmitTournamentDeck", LobbyClientMessage::SubmitTournamentDeck { deck, .. }) => {
+                    deck
+                }
+                (_, other) => panic!("expected {tag}, got {other:?}"),
+            };
+            assert_eq!(
+                serde_json::to_value(admitted.printings).unwrap(),
+                expected,
+                "{tag}"
+            );
+        }
     }
 
     #[test]

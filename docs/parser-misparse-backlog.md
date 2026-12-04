@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4393
-- **Total card appearances across root causes:** 4425 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4392
+- **Total card appearances across root causes:** 4424 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 7 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2341/4425 ≈ 52.9% of all misparse appearances; the top 10 cover 3303/4425 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2341/4424 ≈ 52.9% of all misparse appearances; the top 10 cover 3303/4424 ≈ 74.7%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -3348,7 +3348,7 @@ per-player target announcement.
 
 </details>
 
-### 10. Trigger event/mode unrecognized → Unknown  (161 cards)
+### 10. Trigger event/mode unrecognized → Unknown  (160 cards)
 
 **Signature.** TriggerMode parses as Unknown(text); the event/subject combinator (state-trigger, taps-for-mana, becomes-blocked, keyword-action, loyalty-activated, die-roll) doesn't recognize the phrasing so the trigger never fires.
 
@@ -3508,7 +3508,6 @@ per-player target announcement.
 - Virtual Assistant
 - Vizier of the Anointed
 - Volo, Guide to Monsters
-- Voltaic Visionary
 - War Historian
 - Warden of the Beyond
 - White Scarab

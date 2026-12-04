@@ -995,6 +995,13 @@ fn snow_mana_echo_multiple_occurrences_keep_selected_aura_and_ordinary_observer(
         .expect("the live row retains each independent selected producer")
         .clone();
     let actual = r.act(selected).unwrap();
+    assert!(
+        !actual.events.iter().any(|event| matches!(
+            event,
+            engine::types::events::GameEvent::StackResolved { .. }
+        )),
+        "tapping the land and resolving its triggered mana abilities creates no stack receipt"
+    );
     // CR 106.3 + CR 608.2d: two echoes choose different actual base types;
     // the Aura independently chooses R, which the base did not produce.
     for (source, color) in [
