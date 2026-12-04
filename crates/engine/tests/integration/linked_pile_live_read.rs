@@ -31,9 +31,10 @@ use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ExileLinkKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ExileLinkKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+use engine::types::keywords::Keyword;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -447,4 +448,392 @@ fn bishop_of_binding_old_attack_trigger_does_not_read_the_successors_exiled_card
          exiled, so X is 0; a 5/5 means it read the successor's exiled card"
     );
     assert_eq!(runner.state().objects[&card_b].zone, Zone::Exile);
+}
+
+fn vat_scenario() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.with_library_top(P1, &["Forest"]);
+    // Pay the printed helper spell costs in this main phase.
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::White,
+        ]
+        .into_iter()
+        .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
+        .collect(),
+    );
+    scenario
+}
+
+fn add_vat(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(P0, "Mimic Vat", MIMIC_VAT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
+        .id()
+}
+
+fn murder(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+        .id()
+}
+
+fn sprout(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Sprout",
+            true,
+            "Create a 1/1 green Saproling creature token.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+        .id()
+}
+
+fn assert_priority_at_depth(runner: &GameRunner, depth: usize) {
+    assert_eq!(runner.state().stack.len(), depth);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Stop above any activation already on the stack. Each Vat independently
+/// offers the imprint; accept only the specified source's trigger.
+fn kill_and_imprint(runner: &mut GameRunner, spell: ObjectId, victim: ObjectId, vat: ObjectId) {
+    let depth = runner.state().stack.len();
+    runner.cast(spell).target_object(victim).commit();
+    let mut accepted = 0;
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.len() == depth => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::OptionalEffectChoice {
+                player, source_id, ..
+            } => {
+                assert_eq!(*player, P0);
+                let accept = *source_id == vat;
+                accepted += usize::from(accept);
+                GameAction::DecideOptionalEffect { accept }
+            }
+            other => panic!("unexpected Murder or imprint prompt: {other:?}"),
+        };
+        runner.act(action).unwrap();
+    }
+    assert_priority_at_depth(runner, depth);
+    assert_eq!(accepted, 1);
+    assert_eq!(runner.state().objects[&victim].zone, Zone::Exile);
+    assert!(runner
+        .state()
+        .exile_links
+        .iter()
+        .any(|link| link.source_id == vat && link.exiled_id == victim && link.supplier.is_some()));
+}
+
+fn activate_vat(runner: &mut GameRunner, vat: ObjectId) {
+    let depth = runner.state().stack.len();
+    for _ in 0..3 {
+        runner.state_mut().add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        );
+    }
+    let available = runner.state().players[0].mana_pool.total();
+    assert!(!runner.state().objects[&vat].tapped);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: vat,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert_priority_at_depth(runner, depth + 1);
+    let entry = runner.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, vat);
+    assert!(entry.ability().unwrap().targets.is_empty());
+    assert!(runner.state().objects[&vat].tapped);
+    assert_eq!(runner.state().players[0].mana_pool.total(), available - 3);
+}
+
+fn choose_imprint(
+    runner: &mut GameRunner,
+    vat: ObjectId,
+    expected: &[ObjectId],
+    selected: ObjectId,
+) {
+    let depth = runner.state().stack.len() - 1;
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        source_id,
+        cards,
+        count,
+        up_to,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Vat's resolution choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *source_id, *count, *up_to), (P0, vat, 1, false));
+    assert_eq!(cards.len(), expected.len());
+    assert!(expected.iter().all(|id| cards.contains(id)), "{cards:?}");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![selected],
+        })
+        .unwrap();
+    assert_priority_at_depth(runner, depth);
+}
+
+fn battlefield_tokens(runner: &GameRunner) -> Vec<ObjectId> {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].is_token)
+        .collect()
+}
+
+fn ordinary_token(runner: &mut GameRunner, spell: ObjectId) -> ObjectId {
+    runner.cast(spell).resolve();
+    assert_priority_at_depth(runner, 0);
+    let tokens = battlefield_tokens(runner);
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(runner.state().last_created_token_ids.as_slice(), &tokens);
+    assert_ordinary_survives(runner, tokens[0]);
+    tokens[0]
+}
+
+fn assert_ordinary_survives(runner: &GameRunner, token: ObjectId) {
+    let object = &runner.state().objects[&token];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(!object.keywords.contains(&Keyword::Haste));
+}
+
+fn assert_new_copy(runner: &GameRunner, donor_id: ObjectId) -> ObjectId {
+    let &[id] = runner.state().last_created_token_ids.as_slice() else {
+        panic!("expected exactly one fresh copy");
+    };
+    let donor = &runner.state().objects[&donor_id];
+    let copy = &runner.state().objects[&id];
+    assert_eq!(donor.zone, Zone::Exile);
+    assert!(copy.is_token);
+    assert_eq!((copy.zone, copy.controller), (Zone::Battlefield, P0));
+    assert_eq!(copy.name, donor.name);
+    assert_eq!(copy.mana_cost, donor.mana_cost);
+    assert_eq!(copy.card_types, donor.card_types);
+    assert_eq!((copy.power, copy.toughness), (donor.power, donor.toughness));
+    assert!(copy.keywords.contains(&Keyword::Haste));
+    id
+}
+
+#[test]
+fn mimic_vats_read_live_imprints_and_exile_each_copy_at_its_own_next_end_step() {
+    let mut scenario = vat_scenario();
+    let first = add_vat(&mut scenario);
+    let second = add_vat(&mut scenario);
+    let bear = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+        .id();
+    let elf = scenario
+        .add_creature_from_oracle(P1, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+        .id();
+    let drake = scenario
+        .add_creature(P1, "Wind Drake", 2, 2)
+        .with_keyword(Keyword::Flying)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}"))
+        .id();
+    let kills = [
+        murder(&mut scenario),
+        murder(&mut scenario),
+        murder(&mut scenario),
+    ];
+    let saproling_spell = sprout(&mut scenario);
+    let disenchant = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Disenchant",
+            true,
+            "Destroy target artifact or enchantment.",
+        )
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+        .id();
+    let mut runner = scenario.build();
+    let ordinary = ordinary_token(&mut runner, saproling_spell);
+    kill_and_imprint(&mut runner, kills[0], bear, first);
+    kill_and_imprint(&mut runner, kills[1], elf, second);
+    activate_vat(&mut runner, first);
+    kill_and_imprint(&mut runner, kills[2], drake, first);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+    choose_imprint(&mut runner, first, &[drake], drake);
+    let first_copy = assert_new_copy(&runner, drake);
+    assert!(runner.state().objects[&first_copy]
+        .keywords
+        .contains(&Keyword::Flying));
+    assert_eq!(battlefield_tokens(&runner).len(), 2);
+    runner.cast(disenchant).target_object(first).resolve();
+    assert_eq!(runner.state().objects[&first].zone, Zone::Graveyard);
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_priority_at_depth(&runner, 1);
+    activate_vat(&mut runner, second);
+    choose_imprint(&mut runner, second, &[elf], elf);
+    let second_copy = assert_new_copy(&runner, elf);
+    assert!(!runner.state().objects[&elf].abilities.is_empty());
+    assert_eq!(
+        runner.state().objects[&second_copy].abilities,
+        runner.state().objects[&elf].abilities
+    );
+    assert_eq!(battlefield_tokens(&runner).len(), 3);
+    runner.resolve_top();
+    assert_priority_at_depth(&runner, 0);
+    assert!(!runner.state().battlefield.contains(&first_copy));
+    assert!(runner.state().battlefield.contains(&second_copy));
+    assert_ordinary_survives(&runner, ordinary);
+    runner.advance_to_upkeep();
+    runner.advance_to_end_step();
+    assert_eq!(
+        (runner.state().phase, runner.state().active_player),
+        (Phase::End, P1)
+    );
+    assert_priority_at_depth(&runner, 1);
+    runner.resolve_top();
+    assert_priority_at_depth(&runner, 0);
+    assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
+    assert_ordinary_survives(&runner, ordinary);
+}
+
+#[test]
+fn mimic_vat_chooses_one_of_two_linked_components_and_excludes_the_other_vats_card() {
+    let mut scenario = vat_scenario();
+    let vat = add_vat(&mut scenario);
+    let other = add_vat(&mut scenario);
+    let a = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let b = scenario
+        .add_creature_to_exile(P1, "Runeclaw Bear", 2, 2)
+        .id();
+    let foreign = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let kills = [murder(&mut scenario), murder(&mut scenario)];
+    let mut runner = scenario.build();
+    kill_and_imprint(&mut runner, kills[0], a, vat);
+    kill_and_imprint(&mut runner, kills[1], foreign, other);
+    // Consumer fixture for a melded death: both components were exiled by
+    // exactly the same ability. Ordinary, separate deaths replace an imprint.
+    let mut second_link = runner
+        .state()
+        .exile_links
+        .iter()
+        .find(|link| link.exiled_id == a)
+        .unwrap()
+        .clone();
+    second_link.exiled_id = b;
+    runner.state_mut().exile_links.push(second_link);
+    activate_vat(&mut runner, vat);
+    choose_imprint(&mut runner, vat, &[a, b], b);
+    let copy = assert_new_copy(&runner, b);
+    assert_eq!(battlefield_tokens(&runner), vec![copy]);
+    for id in [a, b, foreign] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+}
+
+#[test]
+fn empty_mimic_vat_leaves_the_prior_nonhasty_token_alone() {
+    let mut scenario = vat_scenario();
+    let vat = add_vat(&mut scenario);
+    let spell = sprout(&mut scenario);
+    let mut runner = scenario.build();
+    let ordinary = ordinary_token(&mut runner, spell);
+    activate_vat(&mut runner, vat);
+    runner.resolve_top();
+    assert_priority_at_depth(&runner, 0);
+    assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
+    assert_ordinary_survives(&runner, ordinary);
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    drive_accepting_optionals(&mut runner);
+    assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
+    assert_ordinary_survives(&runner, ordinary);
+}
+
+#[test]
+fn mimic_vat_can_choose_a_manifested_instant_but_only_copies_the_permanent_card() {
+    for manifest_instant in [true, false] {
+        let mut scenario = vat_scenario();
+        let vat = add_vat(&mut scenario);
+        let donor = if manifest_instant {
+            scenario
+                .add_spell_to_library_top(P0, "Lightning Bolt", true)
+                .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                .id()
+        } else {
+            scenario.add_land_to_library_top(P0, "Forest").id()
+        };
+        let manifest = scenario.add_spell_to_hand_from_oracle(P0, "Soul Summons", false, "Manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)").with_mana_cost(parse_mtgjson_mana_cost("{1}{W}")).id();
+        let kill = murder(&mut scenario);
+        let saproling = sprout(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(manifest).resolve();
+        assert!(runner.state().objects[&donor].face_down);
+        assert_eq!(runner.state().objects[&donor].zone, Zone::Battlefield);
+        kill_and_imprint(&mut runner, kill, donor, vat);
+        let ordinary = ordinary_token(&mut runner, saproling);
+        activate_vat(&mut runner, vat);
+        choose_imprint(&mut runner, vat, &[donor], donor);
+        if manifest_instant {
+            assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
+        } else {
+            let copy = assert_new_copy(&runner, donor);
+            assert!(runner.state().battlefield.contains(&copy));
+            assert_eq!(battlefield_tokens(&runner).len(), 2);
+        }
+        assert_ordinary_survives(&runner, ordinary);
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        drive_accepting_optionals(&mut runner);
+        assert_eq!(battlefield_tokens(&runner), vec![ordinary]);
+        assert_ordinary_survives(&runner, ordinary);
+    }
+}
+
+#[test]
+fn departed_mimic_vat_activation_chooses_its_own_still_exiled_imprint_after_blink() {
+    let mut scenario = vat_scenario();
+    let vat = add_vat(&mut scenario);
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let original = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let successor = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let kills = [murder(&mut scenario), murder(&mut scenario)];
+    let blink = scenario.add_spell_to_hand_from_oracle(P0, "Ghostly Flicker", true, "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.").with_mana_cost(parse_mtgjson_mana_cost("{2}{U}")).id();
+    let mut runner = scenario.build();
+    kill_and_imprint(&mut runner, kills[0], original, vat);
+    let old_incarnation = runner.state().objects[&vat].incarnation;
+    activate_vat(&mut runner, vat);
+    runner.cast(blink).target_objects(&[vat, island]).commit();
+    runner.resolve_top();
+    assert_priority_at_depth(&runner, 1);
+    assert_eq!(runner.state().objects[&vat].zone, Zone::Battlefield);
+    assert_ne!(runner.state().objects[&vat].incarnation, old_incarnation);
+    kill_and_imprint(&mut runner, kills[1], successor, vat);
+    assert_eq!(runner.state().objects[&original].zone, Zone::Exile);
+    choose_imprint(&mut runner, vat, &[original], original);
+    let copy = assert_new_copy(&runner, original);
+    assert_eq!(battlefield_tokens(&runner), vec![copy]);
+    assert_eq!(runner.state().objects[&successor].zone, Zone::Exile);
 }
