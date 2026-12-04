@@ -3,11 +3,13 @@
 //! 702.148a), so the same production target-selection path must distinguish
 //! the printed and text-changed faces.
 
+use engine::game::filter::{matches_target_filter_on_zone_change_record, FilterContext};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::EngineError;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{FilterProp, TargetFilter, TargetRef, TypedFilter};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastingVariant, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -141,11 +143,56 @@ fn wash_away_base_rejects_hand_cast_but_accepts_other_origins() {
         "the base face should leave the graveyard-cast stack spell legal: {graveyard:?}"
     );
 
-    let copy = wash_away_targets(None, true, AlternativeCastDecision::Normal);
+    let copy = wash_away_targets(Some(Zone::Exile), true, AlternativeCastDecision::Normal);
     assert_eq!(
         copy.len(),
         1,
-        "an uncast outside-game copy satisfies the negated origin restriction: {copy:?}"
+        "an outside-game copy staged in exile satisfies the negated origin restriction: {copy:?}"
+    );
+}
+
+#[test]
+fn outside_game_copy_never_matches_cast_from_zone_in_zone_change_history() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut runner = scenario.build();
+    let target = put_spell_on_stack(&mut runner, Some(Zone::Exile));
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&target)
+        .expect("stack spell exists")
+        .created_outside_game = true;
+
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), target, Zone::Graveyard, &mut events);
+    let record = events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == target => Some(record.as_ref()),
+            _ => None,
+        })
+        .expect("the production zone-change path must emit a record");
+    assert!(
+        record
+            .trigger_source_context()
+            .is_some_and(|context| context.created_outside_game),
+        "reach guard: the zone-change record must retain outside-game provenance"
+    );
+
+    let cast_from_exile = TargetFilter::Typed(
+        TypedFilter::card().properties(vec![FilterProp::CastFromZone { zone: Zone::Exile }]),
+    );
+    assert!(
+        !matches_target_filter_on_zone_change_record(
+            runner.state(),
+            record,
+            &cast_from_exile,
+            &FilterContext::neutral(),
+        ),
+        "CR 400.11: a staging zone is not the cast origin of an outside-game copy"
     );
 }
 

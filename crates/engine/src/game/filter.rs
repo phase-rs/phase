@@ -47,7 +47,7 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CoEntrants, EtbTapState, ProposedEvent, TokenSpec};
 use crate::types::resolution::CapturedDeclarationPayload;
 use crate::types::statics::StaticMode;
-use crate::types::zones::Zone;
+use crate::types::zones::{CastProvenance, Zone};
 
 /// CR 613.1: The set of layer-writable characteristic kinds that a filter,
 /// quantity expression or static condition READS — one bit per CR 613 sublayer
@@ -13261,9 +13261,18 @@ fn zone_change_record_matches_property(
         FilterProp::WasPlayed => {
             record.played_from_zone.is_some() || record.cast_from_zone.is_some()
         }
-        // CR 601.2a: a zone-change snapshot retains the originating zone for
-        // an object that was cast, even after it leaves the stack.
-        FilterProp::CastFromZone { zone } => record.cast_from_zone == Some(*zone),
+        // CR 601.2a + CR 400.11: a zone-change snapshot retains the originating
+        // zone for an object that was cast, even after it leaves the stack. An
+        // outside-game copy may carry its staging zone in `cast_from_zone`, but
+        // CR 400.11 says outside the game is not a zone, so the typed
+        // provenance must be `OutsideGame` and cannot satisfy `is_from`.
+        FilterProp::CastFromZone { zone } => {
+            let provenance = match record.trigger_source_context() {
+                Some(context) if context.created_outside_game => Some(CastProvenance::OutsideGame),
+                _ => record.cast_from_zone.map(CastProvenance::Zone),
+            };
+            provenance.is_some_and(|provenance| provenance.is_from(*zone))
+        }
 
         // -------- Group 2: source/event relational --------
         // CR 109.1 "another": `record.object_id` is event attribution, not a
