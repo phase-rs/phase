@@ -238,9 +238,11 @@ fn kaima_goads_and_counts_only_opponents_creatures_enchanted_by_our_aura() {
     let kaima = scenario.add_real_card(P0, "Kaima, the Fractured Calm", Zone::Battlefield, db);
     let [our_aura_host, their_aura_host] =
         std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
-    let aura = scenario.add_real_card(P0, "Curiosity", Zone::Hand, db);
+    let our_creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let [aura, own_creature_aura] =
+        std::array::from_fn(|_| scenario.add_real_card(P0, "Curiosity", Zone::Hand, db));
     let pacifism = scenario.add_real_card(P1, "Pacifism", Zone::Hand, db);
-    fund(&mut scenario, P0, &[ManaType::Blue], 0);
+    fund(&mut scenario, P0, &[ManaType::Blue; 2], 0);
     fund(&mut scenario, P1, &[ManaType::White], 1);
     let mut runner = scenario.build();
 
@@ -250,6 +252,9 @@ fn kaima_goads_and_counts_only_opponents_creatures_enchanted_by_our_aura() {
     set_main_phase_player(&mut runner, P0);
     let outcome = cast_aura(&mut runner, aura, our_aura_host);
     assert_eq!(outcome.controller(aura), P0);
+    let outcome = cast_aura(&mut runner, own_creature_aura, our_creature);
+    assert_eq!(outcome.controller(own_creature_aura), P0);
+    assert_eq!(outcome.controller(our_creature), P0);
     outcome.assert_counters(kaima, CounterType::Plus1Plus1, 0);
 
     // CR 603.2b: enter the end step and let the printed trigger reach the stack.
@@ -261,13 +266,17 @@ fn kaima_goads_and_counts_only_opponents_creatures_enchanted_by_our_aura() {
     runner.resolve_top();
     assert_settled(&runner);
 
-    // CR 701.15a + CR 122.1a: only the creature with our Aura is goaded,
+    // CR 701.15a + CR 122.1a: only the opponent's creature with our Aura is goaded,
     // and that one result supplies the counter.
     let objects = &runner.state().objects;
     assert!(objects[&our_aura_host].goaded_by.contains(&P0));
     assert!(
         objects[&their_aura_host].goaded_by.is_empty(),
         "opponent's creature wearing their own Aura must not be goaded"
+    );
+    assert!(
+        objects[&our_creature].goaded_by.is_empty(),
+        "our creature wearing our Aura must not be goaded"
     );
     assert_eq!(
         objects[&kaima].counters.get(&CounterType::Plus1Plus1),

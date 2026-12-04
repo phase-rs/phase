@@ -41518,3 +41518,78 @@ fn attachment_relative_clause_qualified_body_preserves_predicate_remainder() {
     }
     assert!(parse_suffix(" that are enchanted by legendary auras", None).is_none());
 }
+
+#[test]
+fn attachment_relative_clause_kaima_preserves_both_controllers() {
+    use crate::types::ability::{AttachmentKind, SourceExclusion, TriggerConstraint, TypeFilter};
+
+    // SHAPE: parse the full Oracle text, including the goad reminder text.
+    let parsed = parse(
+        "At the beginning of your end step, goad each creature your opponents control that's enchanted by an Aura you control. Put a +1/+1 counter on Kaima for each creature goaded this way. (Until your next turn, the goaded creatures attack each combat if able and attack a player other than you if able.)",
+        "Kaima, the Fractured Calm",
+        &[],
+        &["Creature"],
+        &["Spirit"],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:#?}");
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one Kaima trigger, got {:?}", parsed.triggers);
+    };
+    // CR 603.2b: Kaima's ability triggers at the start of its controller's end step.
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+
+    let goad = trigger
+        .execute
+        .as_deref()
+        .expect("Kaima's triggered ability");
+    let Effect::GoadAll {
+        target: TargetFilter::Typed(filter),
+    } = goad.effect.as_ref()
+    else {
+        panic!(
+            "expected GoadAll with a typed filter, got {:?}",
+            goad.effect
+        );
+    };
+    // CR 303.4e: the enchanted creature and its Aura have independent controllers.
+    assert_eq!(filter.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(
+        filter.controller,
+        Some(ControllerRef::Opponent),
+        "creature controller"
+    );
+    assert_eq!(
+        filter.properties,
+        vec![FilterProp::HasAttachment {
+            kind: AttachmentKind::Aura,
+            controller: Some(ControllerRef::You),
+            exclude_source: SourceExclusion::Include,
+        }],
+        "Aura predicate"
+    );
+
+    let counters = goad
+        .sub_ability
+        .as_deref()
+        .expect("Kaima's counter instruction");
+    assert!(
+        matches!(
+            counters.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                target: TargetFilter::SelfRef,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { .. },
+                },
+                ..
+            }
+        ),
+        "expected counters on Kaima based on the goaded set, got {:?}",
+        counters.effect
+    );
+}
