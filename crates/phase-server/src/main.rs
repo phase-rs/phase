@@ -16357,7 +16357,7 @@ mod state_transport_derived_tests {
             build_spectator_state_update_message(
                 &key,
                 &session.state,
-                source.events,
+                &source.events,
                 &[],
                 session.state_revision,
             )
