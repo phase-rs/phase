@@ -18,12 +18,13 @@ use crate::types::resolution::CapturedDeclarationPayload;
 use crate::types::zones::Zone;
 use std::collections::HashSet;
 
-/// CR 603.2 + CR 400.7: the event provenance owned by one stack entry while
-/// its targets are re-evaluated. This is deliberately borrowed and call-scoped:
+/// CR 115.5 + CR 603.2 + CR 400.7: the stack object and its event provenance
+/// while its targets are re-evaluated. This is deliberately borrowed and call-scoped:
 /// retargeting must read the selected entry's event rather than temporarily
 /// replacing `GameState::current_trigger_event` with ambient state.
 #[derive(Debug, Clone, Copy)]
 pub struct StackTriggerContext<'a> {
+    entry_id: ObjectId,
     pub(crate) event: Option<&'a GameEvent>,
     pub(crate) events: &'a [GameEvent],
 }
@@ -39,6 +40,7 @@ impl<'a> StackTriggerContext<'a> {
             .filter(|events| !events.is_empty())
         {
             return Self {
+                entry_id: entry.id,
                 event: events.first(),
                 events,
             };
@@ -48,6 +50,7 @@ impl<'a> StackTriggerContext<'a> {
                 trigger_event: Some(event),
                 ..
             } => Self {
+                entry_id: entry.id,
                 event: Some(event),
                 events: std::slice::from_ref(event),
             },
@@ -56,6 +59,7 @@ impl<'a> StackTriggerContext<'a> {
             | StackEntryKind::TriggeredAbility { .. }
             | StackEntryKind::KeywordAction { .. }
             | StackEntryKind::CombatDamage { .. } => Self {
+                entry_id: entry.id,
                 event: None,
                 events: &[],
             },
@@ -487,7 +491,14 @@ fn find_legal_targets_with_context(
 
     // StackAbility: only match non-mana activated/triggered abilities on the stack.
     if filter_targets_stack_abilities(filter) {
-        add_stack_abilities(state, filter, source_controller, source_id, &mut targets);
+        add_stack_abilities(
+            state,
+            filter,
+            source_controller,
+            source_id,
+            target_ctx,
+            &mut targets,
+        );
         return targets;
     }
 
@@ -724,7 +735,7 @@ fn find_legal_targets_with_context(
                     }
                 }
                 Zone::Stack => {
-                    for entry in targetable_stack_spell_entries(state) {
+                    for entry in stack_spell_target_candidates(state, source_id, target_ctx) {
                         let obj_id = entry.id;
                         if stack_entry_matches_filter_with_context(
                             state,
@@ -4451,11 +4462,13 @@ fn add_stack_abilities(
     filter: &TargetFilter,
     source_controller: PlayerId,
     source_id: ObjectId,
+    target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
+    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
     for entry in &state.stack {
-        if entry.id == source_id {
-            continue; // Don't target yourself
+        if Some(entry.id) == targeting_entry {
+            continue;
         }
         if stack_ability_matches_filter(state, entry, filter, source_controller, source_id) {
             targets.push(TargetRef::Object(entry.id));
@@ -4728,14 +4741,7 @@ fn add_stack_spells(
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
-    for entry in targetable_stack_spell_entries(state) {
-        // CR 601.2c: A spell choosing stack targets during its own cast cannot
-        // select itself — targeting the counterspell removes only the counter
-        // from the stack and leaves the intended opponent spell to resolve
-        // (issue #3300).
-        if entry.id == source_id {
-            continue;
-        }
+    for entry in stack_spell_target_candidates(state, source_id, target_ctx) {
         if !stack_spell_entry_matches_filter(state, entry, filter, target_ctx) {
             continue;
         }
@@ -4747,6 +4753,35 @@ fn add_stack_spells(
         if can_target_off_battlefield(obj, source_controller, state) {
             targets.push(TargetRef::Object(entry.id));
         }
+    }
+}
+
+fn stack_spell_target_candidates<'a>(
+    state: &'a GameState,
+    source_id: ObjectId,
+    target_ctx: &super::filter::FilterContext,
+) -> impl Iterator<Item = &'a StackEntry> {
+    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
+    targetable_stack_spell_entries(state).filter(move |entry| Some(entry.id) != targeting_entry)
+}
+
+/// CR 115.5 + CR 115.7d: Exclude the stack object whose targets are being chosen.
+/// CR 400.7: An ability's source may have moved and become a different object.
+fn targeting_stack_entry_id(
+    state: &GameState,
+    source_id: ObjectId,
+    target_ctx: &super::filter::FilterContext,
+) -> Option<ObjectId> {
+    match target_ctx.stack_trigger_context {
+        Some(context) => Some(context.entry_id),
+        None if target_ctx.trigger_source.is_none()
+            && target_ctx
+                .ability
+                .is_none_or(|ability| ability.source_is_current(state)) =>
+        {
+            Some(source_id)
+        }
+        None => None,
     }
 }
 
@@ -4907,6 +4942,12 @@ fn stack_spell_matches_filter(
         TargetFilter::Not { filter } => !stack_spell_matches_filter(state, object_id, filter, ctx),
         other => super::filter::matches_target_filter(state, object_id, other, ctx),
     }
+}
+
+pub(super) fn target_filter_reads_cast_transition(filter: &TargetFilter, origin: Zone) -> bool {
+    super::layers::target_filter_reads_zone(filter, origin)
+        || super::layers::target_filter_reads_zone(filter, Zone::Stack)
+        || filter_targets_stack_spells(filter)
 }
 
 fn filter_targets_stack_spells(filter: &TargetFilter) -> bool {

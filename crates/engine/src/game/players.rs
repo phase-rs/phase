@@ -592,6 +592,52 @@ fn de_duplicated(entries: impl Iterator<Item = LinkedExileSnapshot>) -> Vec<Link
         .collect()
 }
 
+/// CR 607.2a + CR 607.3 + CR 608.2h: read this exact producer's current
+/// exiled cards, or its departure record once the source has left.
+pub fn linked_exile_cards_for_supplier(
+    state: &GameState,
+    reader: crate::game::game_object::PairedExileSupplier,
+) -> Vec<LinkedExileSnapshot> {
+    if reader.slot.is_none() {
+        return Vec::new();
+    }
+    let bound = reader.pair.creator;
+    let admits = |entry: &LinkedExileSnapshot| {
+        entry.supplier == Some(ExileSupplier::Paired(reader))
+            && entry.is_still_exiled(state)
+            && state
+                .objects
+                .get(&entry.exiled_id)
+                .is_some_and(|obj| obj.is_represented_by_a_card())
+    };
+    if state
+        .objects
+        .get(&bound.object_id)
+        .is_some_and(|obj| obj.incarnation == bound.incarnation && obj.zone == Zone::Battlefield)
+    {
+        de_duplicated(
+            crate::game::zones::live_linked_exile_snapshots(
+                state,
+                bound.object_id,
+                Zone::Battlefield,
+            )
+            .filter(admits),
+        )
+    } else {
+        de_duplicated(
+            state
+                .linked_exile_lki
+                .get(&bound.object_id)
+                .into_iter()
+                .flatten()
+                .filter(|lki| lki.departed == bound.incarnation)
+                .flat_map(|lki| &lki.snapshot)
+                .filter(|entry| admits(entry))
+                .cloned(),
+        )
+    }
+}
+
 /// CR 607.2a + CR 400.7 + CR 607.5: The cards linked to a trigger bound to
 /// `source` (see [`pile_entries`]), once per card incarnation.
 pub fn linked_exile_pile(
@@ -2230,14 +2276,20 @@ mod tests {
         use ExileSupplier::{Granted, Paired};
 
         let creator = ObjectIncarnationRef::of(ObjectId(1), 1);
-        let own = Paired(LinkedAbilitySource {
-            creator,
-            characteristic_set: Own,
-        });
-        let other = Paired(LinkedAbilitySource {
-            creator,
-            characteristic_set: copied_set(7),
-        });
+        let own = Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set: Own,
+            }
+            .into(),
+        );
+        let other = Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set: copied_set(7),
+            }
+            .into(),
+        );
         let readers = [None, Some(Granted), Some(own)];
         for (supplier, expected) in [
             (None, [true, true, true]),
@@ -2252,6 +2304,93 @@ mod tests {
                     "supplier {supplier:?}, reader {reader:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn definite_exile_reader_requires_the_exact_slot_before_deduplication() {
+        use crate::game::game_object::{
+            CharacteristicTriggerSlot, LinkedAbilitySource, PairedExileSupplier,
+        };
+        use crate::types::ability::{CharacteristicSetRef, TriggerBaseSetInstanceRef};
+        use crate::types::game_state::{ExileLink, ExileLinkKind};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let (mut state, source, donor, decoy) = live_source_with_exiles();
+        let creator = ObjectIncarnationRef::of(source, state.objects[&source].incarnation);
+        let printed = |base, index| CharacteristicTriggerSlot::Printed {
+            base_set: TriggerBaseSetInstanceRef(base),
+            printed_index: index,
+        };
+        for (set, slot, sibling) in [
+            (CharacteristicSetRef::Own, printed(2, 1), printed(2, 0)),
+            (
+                copied_set(9),
+                CharacteristicTriggerSlot::CopiedValue { copied_slot: 2 },
+                CharacteristicTriggerSlot::CopiedValue { copied_slot: 0 },
+            ),
+        ] {
+            let pair = LinkedAbilitySource {
+                creator,
+                characteristic_set: set,
+            };
+            let reader = PairedExileSupplier {
+                pair,
+                slot: Some(slot),
+            };
+            let link = |exiled_id, supplier| ExileLink {
+                source_id: source,
+                exiled_id,
+                supplier,
+                kind: ExileLinkKind::TrackedBySource,
+            };
+            state.exile_links.clear();
+            // One card has multiple records. A foreign writer listed first cannot
+            // hide the correct writer; duplicate exact records still give one token.
+            state.exile_links.push(link(donor, None));
+            for supplier in [
+                None,
+                Some(ExileSupplier::Granted),
+                Some(ExileSupplier::Paired(pair.into())),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    slot: Some(sibling),
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    slot: Some(printed(8, 1)),
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    pair: LinkedAbilitySource {
+                        characteristic_set: copied_set(11),
+                        ..pair
+                    },
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    pair: LinkedAbilitySource {
+                        creator: ObjectIncarnationRef::of(decoy, creator.incarnation),
+                        ..pair
+                    },
+                    ..reader
+                })),
+            ] {
+                state.exile_links.push(link(decoy, supplier));
+            }
+            for _ in 0..2 {
+                state
+                    .exile_links
+                    .push(link(donor, Some(ExileSupplier::Paired(reader))));
+            }
+            resolving_characteristic(&mut state, decoy, copied_set(99));
+            assert_eq!(
+                linked_exile_cards_for_supplier(&state, reader)
+                    .iter()
+                    .map(|entry| entry.exiled_id)
+                    .collect::<Vec<_>>(),
+                vec![donor]
+            );
+            assert!(linked_exile_cards_for_supplier(&state, pair.into()).is_empty());
         }
     }
 
@@ -2280,10 +2419,13 @@ mod tests {
         );
         let incarnation = state.objects[&source].incarnation;
         let pair = |set| {
-            Some(ExileSupplier::Paired(LinkedAbilitySource {
-                creator: ObjectIncarnationRef::of(source, incarnation),
-                characteristic_set: set,
-            }))
+            Some(ExileSupplier::Paired(
+                LinkedAbilitySource {
+                    creator: ObjectIncarnationRef::of(source, incarnation),
+                    characteristic_set: set,
+                }
+                .into(),
+            ))
         };
         let snap = |id, supplier| LinkedExileSnapshot {
             exiled_id: id,
@@ -2566,10 +2708,13 @@ mod tests {
             // A link of this kind, recorded by an ability of the STALE
             // incarnation's own pair, on the card the stale reader could read.
             let pair = |incarnation| {
-                Some(ExileSupplier::Paired(LinkedAbilitySource {
-                    creator: ObjectIncarnationRef::of(source, incarnation),
-                    characteristic_set: Own,
-                }))
+                Some(ExileSupplier::Paired(
+                    LinkedAbilitySource {
+                        creator: ObjectIncarnationRef::of(source, incarnation),
+                        characteristic_set: Own,
+                    }
+                    .into(),
+                ))
             };
             state.exile_links.push(ExileLink {
                 exiled_id: stale_card,

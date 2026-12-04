@@ -4822,16 +4822,22 @@ fn try_parse_disjunctive_top_of_library_cast_permission(
 pub(crate) fn try_parse_cast_free_permission(text: &str, lower: &str) -> Option<StaticDefinition> {
     // CR 601.2b: Prefix determines frequency. `OncePerTurn` (Zaffai) is the
     // explicit-choice path; `Unlimited` (Omniscience, Dracogenesis) runs silently.
-    let (rest, frequency) = if let Some(r) = nom_tag_lower(
+    let (rest, frequency, condition) = if let Some(r) = nom_tag_lower(
         lower,
         lower,
         "once during each of your turns, you may cast ",
     ) {
-        (r, CastFrequency::OncePerTurn)
+        // CR 109.5: "Your turns" refers to the static ability source's controller.
+        (
+            r,
+            CastFrequency::OncePerTurn,
+            Some(StaticCondition::DuringYourTurn),
+        )
     } else {
         (
             nom_tag_lower(lower, lower, "you may cast ")?,
             CastFrequency::Unlimited,
+            None,
         )
     };
 
@@ -4861,13 +4867,15 @@ pub(crate) fn try_parse_cast_free_permission(text: &str, lower: &str) -> Option<
         (before, CastFreeOrigin::DefaultCastPermission)
     };
 
+    let mut def = StaticDefinition::new(StaticMode::CastFromHandFree { frequency, origin })
+        .description(text.to_string());
+    if let Some(condition) = condition {
+        def = def.condition(condition);
+    }
+
     // Intentional: "spells" with no qualifier → Any filter (Omniscience) — no warning needed.
     if filter_text == "spells" {
-        return Some(
-            StaticDefinition::new(StaticMode::CastFromHandFree { frequency, origin })
-                .affected(TargetFilter::Any)
-                .description(text.to_string()),
-        );
+        return Some(def.affected(TargetFilter::Any));
     }
 
     // Strip "a "/"an " article and " spell"/" spells" suffix for type parsing
@@ -4892,11 +4900,7 @@ pub(crate) fn try_parse_cast_free_permission(text: &str, lower: &str) -> Option<
         return None;
     }
 
-    Some(
-        StaticDefinition::new(StaticMode::CastFromHandFree { frequency, origin })
-            .affected(filter)
-            .description(text.to_string()),
-    )
+    Some(def.affected(filter))
 }
 
 #[cfg(test)]

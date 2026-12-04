@@ -730,9 +730,13 @@ fn copies_an_x_activated_ability_but_not_a_non_x_ability_of_the_same_source() {
 /// U-9/U-10: Pernicious Deed's "{X}, Sacrifice this enchantment" moves its source
 /// as a cost; the activation's own cost still answers, so Unbound copies it
 /// (ruling: X = 0 still counts).
-fn deed_activation_is_copied(x: u32) {
+fn deed_activation_is_copied(x: u32, expected_ring_zone: Zone) {
     let mut scenario = unbound_scenario();
     let unbound = unbound(&mut scenario);
+    let ring = scenario
+        .add_artifact_from_oracle(P1, "Sol Ring", "{T}: Add {C}{C}.")
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
     let deed = scenario
         .add_enchantment_from_oracle(P0, "Pernicious Deed", PERNICIOUS_DEED)
         .with_mana_cost(mana(&[ManaCostShard::Black, ManaCostShard::Green], 1))
@@ -751,23 +755,33 @@ fn deed_activation_is_copied(x: u32) {
         stack_entries(runner.state()),
         vec![Entry::Activated(deed, Some(x)), Entry::Triggered(unbound)]
     );
+    let original = runner.state().stack.front().unwrap().id;
     pass_both(&mut runner);
     assert_eq!(
         activated_entries_of(&runner, deed),
         2,
         "CR 707.10: Unbound copied Deed's ability"
     );
+    assert_eq!(runner.state().objects[&ring].zone, Zone::Battlefield);
+    pass_both(&mut runner);
+    assert_eq!(
+        stack_entries(runner.state()),
+        vec![Entry::Activated(deed, Some(x))]
+    );
+    assert_eq!(runner.state().stack.front().unwrap().id, original);
+    assert_eq!(runner.state().objects[&ring].zone, expected_ring_zone);
     drain_stack(&mut runner);
+    assert_eq!(runner.state().objects[&ring].zone, expected_ring_zone);
 }
 
 #[test]
 fn copies_an_x_sacrifice_ability_after_its_cost_moved_the_source() {
-    deed_activation_is_copied(1);
+    deed_activation_is_copied(1, Zone::Graveyard);
 }
 
 #[test]
 fn copies_an_x_sacrifice_ability_announced_as_zero() {
-    deed_activation_is_copied(0);
+    deed_activation_is_copied(0, Zone::Battlefield);
 }
 
 /// U-11: Katara's "Waterbend {X}" means "Pay {X}" (CR 701.67a), so the

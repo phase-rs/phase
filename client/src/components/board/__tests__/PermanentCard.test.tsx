@@ -3298,4 +3298,73 @@ describe("PermanentCard", () => {
       expect(permanentNode()!.style.visibility).toBe("hidden");
     });
   });
+
+  describe("optional activation confirmation", () => {
+    beforeEach(() => usePreferencesStore.setState({ confirmActivations: false }));
+
+    afterEach(() => {
+      usePreferencesStore.setState({ confirmActivations: false });
+      act(() => useUiStore.setState({ pendingAbilityChoice: null }));
+    });
+
+    function seedPrintedActivation(mana = false): GameAction {
+      const gameState = makeState();
+      gameState.objects[1] = buildGameObject(mana ? {
+        id: 1, zone: "Battlefield", name: "Sol Ring",
+        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: [], generic: 1 },
+        abilities: [{
+          kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+          description: "{T}: Add {C}{C}.",
+          effect: { type: "Mana", produced: { type: "Fixed", colors: ["Colorless", "Colorless"] } },
+        }],
+      } : {
+        id: 1, zone: "Battlefield", name: "Prodigal Pyromancer",
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 2 },
+        color: ["Red"], base_color: ["Red"],
+        power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+        entered_battlefield_turn: null,
+        abilities: [{
+          kind: "Activated", cost: { type: "Tap" },
+          description: "{T}: This creature deals 1 damage to any target.",
+          effect: { type: "DealDamage", amount: { type: "Fixed", value: 1 }, target: { type: "Any" } },
+        }],
+      });
+      gameState.battlefield = [1];
+      const action: GameAction = {
+        type: "ActivateAbility", data: { source_id: 1, ability_index: 0 },
+      };
+      useGameStore.setState({
+        gameState, waitingFor: gameState.waiting_for,
+        legalActions: [action], legalActionsByObject: { "1": [action] }, spellCosts: {},
+      });
+      return action;
+    }
+
+    it.each([false, true])("routes a lone printed activation with confirmation %s", (confirmActivations) => {
+      const action = seedPrintedActivation();
+      usePreferencesStore.setState({ confirmActivations });
+      renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+      fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+
+      if (confirmActivations) {
+        expect(dispatchAction).not.toHaveBeenCalled();
+        expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: 1, actions: [action] });
+      } else {
+        expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+        expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      }
+    });
+
+    it("keeps Sol Ring's mana activation immediate with confirmation enabled", () => {
+      const action = seedPrintedActivation(true);
+      usePreferencesStore.setState({ confirmActivations: true });
+      renderPermanent(new Set(), new Set(), new Set(), new Set(), new Set(), new Set([1]));
+      fireEvent.click(screen.getByLabelText("Sol Ring"));
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    });
+
+  });
 });

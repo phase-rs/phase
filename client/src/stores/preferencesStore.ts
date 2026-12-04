@@ -317,6 +317,7 @@ function buildDefaultPreferences(): PreferencesState {
     priorityAlertSound: true,
     priorityAlertTitle: true,
     unCardActionsEnabled: false,
+    confirmActivations: false,
     experimentalTournamentsEnabled: false,
     masterVolume: 100,
     sfxVolume: 70,
@@ -414,6 +415,12 @@ interface PreferencesState {
    *  Gotcha! button and the Un-actions menu. Mirrored to the engine, which
    *  never prompts or offers anything to a player who has not opted in. */
   unCardActionsEnabled: boolean;
+  /** Ask before firing a lone non-mana activated ability: the ability chooser
+   *  opens so a second tap commits, and Esc/close pays nothing. Mana abilities
+   *  get no extra step (a land that must ask which mana to make still asks).
+   *  Off by default — with it off the lone-action
+   *  click auto-dispatches exactly as before. */
+  confirmActivations: boolean;
   /** Whether the in-progress tournament UI appears in app navigation. */
   experimentalTournamentsEnabled: boolean;
   masterVolume: number;
@@ -555,6 +562,7 @@ interface PreferencesActions {
   setPriorityAlertSound: (enabled: boolean) => void;
   setPriorityAlertTitle: (enabled: boolean) => void;
   setUnCardActionsEnabled: (enabled: boolean) => void;
+  setConfirmActivations: (enabled: boolean) => void;
   setExperimentalTournamentsEnabled: (enabled: boolean) => void;
   setMasterVolume: (vol: number) => void;
   setSfxVolume: (vol: number) => void;
@@ -724,6 +732,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setPriorityAlertSound: (enabled) => set({ priorityAlertSound: enabled }),
       setPriorityAlertTitle: (enabled) => set({ priorityAlertTitle: enabled }),
       setUnCardActionsEnabled: (enabled) => set({ unCardActionsEnabled: enabled }),
+      setConfirmActivations: (enabled) => set({ confirmActivations: enabled }),
       setExperimentalTournamentsEnabled: (enabled) => set({ experimentalTournamentsEnabled: enabled }),
       setMasterVolume: (vol) => set({ masterVolume: vol }),
       setSfxVolume: (vol) => set({ sfxVolume: vol }),
