@@ -35,6 +35,7 @@ use super::oracle_ir::context::{
     ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
+use super::oracle_nom::condition::parse_apostrophe;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::oracle_nom::filter as nom_filter;
 use super::oracle_nom::primitives as nom_primitives;
@@ -10508,6 +10509,88 @@ pub(crate) fn parse_exile_cost_paid_object<'a>(
     parse_cost_paid_object_noun(rest)
 }
 
+/// CR 404.1: a mass move out of graveyards applies to a noun phrase qualified
+/// by graveyard ownership and, optionally, the provenance of its occupants.
+pub(crate) fn parse_mass_graveyard_population(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetFilter> {
+    let lower = text.to_lowercase();
+    let (offset, (mut properties, controller, _), after_zone) =
+        nom_primitives::scan_at_word_boundaries_with_offset(&lower, |input| {
+            alt((parse_opponents_graveyard_pool, |i| {
+                parse_zone_suffix_nom(i, NounPhraseOwnership::Unestablished)
+            }))
+            .parse(input)
+        })?;
+    if !properties.contains(&FilterProp::InZone {
+        zone: Zone::Graveyard,
+    }) {
+        return None;
+    }
+    let after_provenance = if let Some((provenance, consumed)) =
+        parse_graveyard_pool_provenance_suffix(after_zone, Some(Zone::Graveyard))
+    {
+        properties.extend(provenance);
+        &after_zone[consumed..]
+    } else {
+        after_zone
+    };
+    all_consuming((
+        multispace0,
+        opt(tag::<_, _, OracleError<'_>>(".")),
+        multispace0,
+    ))
+    .parse(after_provenance)
+    .ok()?;
+    let (noun, remainder) = parse_type_phrase_folding_with_ctx(text[..offset].trim_end(), ctx);
+    if !remainder.trim().is_empty() || matches!(noun, TargetFilter::Any | TargetFilter::None) {
+        return None;
+    }
+    Some(
+        TargetFilter::And {
+            filters: vec![
+                noun,
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![],
+                    controller,
+                    properties,
+                }),
+            ],
+        }
+        .normalized(),
+    )
+}
+
+fn parse_opponents_graveyard_pool(
+    input: &str,
+) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>, ZoneQual)> {
+    let (input, _) = (
+        alt((tag("from "), tag("in "))),
+        tag("your opponents"),
+        parse_apostrophe,
+        tag(" "),
+    )
+        .parse(input)?;
+    let (input, _) = verify(parse_zone_word, |zone| *zone == Zone::Graveyard).parse(input)?;
+    let (input, _) = peek_zone_boundary(input)?;
+    Ok((
+        input,
+        (
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                },
+                FilterProp::InZone {
+                    zone: Zone::Graveyard,
+                },
+            ],
+            None,
+            ZoneQual::Owner(ControllerRef::Opponent),
+        ),
+    ))
+}
+
 /// CR 400.7: The origin zone named by a "put there from <zone>" provenance
 /// clause. Factored out of [`parse_zone_changed_this_turn_suffix`] so the
 /// affirmative form and the "anywhere other than" negated form below read the
@@ -10622,21 +10705,24 @@ fn parse_zone_change_provenance(
         alt((tag("were "), tag("was "))),
         alt((tag("put "), tag("placed "), tag("moved "))),
         tag("there from "),
-        parse_zone_change_origin_zone,
+        alt((
+            map(parse_zone_change_origin_zone, Some),
+            value(None, tag("anywhere")),
+        )),
     )
         .map(|(_, _, _, _, from)| from)
         .parse(trimmed)
         .ok()?;
+    if from.is_none() && !require_this_turn {
+        return None;
+    }
     let rest = match tag::<_, _, OracleError<'_>>(" this turn").parse(rest) {
         Ok((after, _)) => after,
         Err(_) if require_this_turn => return None,
         Err(_) => rest,
     };
     Some((
-        FilterProp::ZoneChangedThisTurn {
-            from: Some(from),
-            to,
-        },
+        FilterProp::ZoneChangedThisTurn { from, to },
         offset + trimmed.len() - rest.len(),
     ))
 }

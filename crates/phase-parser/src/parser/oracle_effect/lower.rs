@@ -8764,6 +8764,7 @@ pub(crate) fn strip_trailing_duration(text: &str) -> (&str, Option<Duration>) {
     let duration_text = text.trim_end_matches('.').trim();
     let lower = duration_text.to_lowercase();
     if target_relative_clause_owns_suffix(lower.as_str())
+        || zone_provenance_owns_suffix(lower.as_str())
         || bare_dealt_damage_relative_clause_owns_suffix(lower.as_str())
         || player_lookback_relative_clause_owns_suffix(lower.as_str())
         || whose_controller_lookback_relative_clause_owns_suffix(lower.as_str())
@@ -9152,6 +9153,26 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
             ),
         )
         .parse(i)
+    })
+    .is_some()
+}
+
+/// CR 400.7: a provenance clause's "this turn" limits which zone changes qualify.
+fn zone_provenance_owns_suffix(input: &str) -> bool {
+    let Ok((population, _)) = preceded(
+        alt((tag("put "), tag("return "))),
+        parse_leading_mass_battlefield_destination,
+    )
+    .parse(input) else {
+        return false;
+    };
+    nom_primitives::scan_at_word_boundaries(population, |suffix| {
+        let Some((_, consumed)) =
+            crate::parser::oracle_target::parse_graveyard_pool_provenance_suffix(suffix, None)
+        else {
+            return Err(crate::parser::oracle_nom::error::oracle_err(suffix));
+        };
+        eof.parse(&suffix[consumed..])
     })
     .is_some()
 }
@@ -11165,6 +11186,16 @@ fn parse_leading_return_destination(input: &str) -> OracleResult<'_, ReturnDesti
         parse_leading_graveyard_return_destination,
         parse_leading_command_return_destination,
     ))
+    .parse(input)
+}
+
+pub(super) fn parse_leading_mass_battlefield_destination(
+    input: &str,
+) -> OracleResult<'_, ReturnDestination> {
+    terminated(
+        parse_leading_battlefield_return_destination,
+        alt((tag("all "), tag("each "))),
+    )
     .parse(input)
 }
 

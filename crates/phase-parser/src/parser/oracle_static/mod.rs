@@ -211,6 +211,7 @@ pub(crate) use static_helpers::peel_compound_all_quantified_conjuncts;
 pub use static_helpers::unenforceable_gate_marker;
 pub(crate) use type_change::parse_additive_type_clause_modifications;
 pub(crate) use type_change::parse_inverted_base_pt_type_grant;
+pub(crate) use type_change::parse_replacement_type_with_quoted_ability;
 
 /// Parse a static/continuous ability line into a `StaticDefinition`.
 #[tracing::instrument(level = "debug")]
