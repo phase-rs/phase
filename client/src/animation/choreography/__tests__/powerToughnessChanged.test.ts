@@ -237,6 +237,63 @@ describe("mass pump cost (F1)", () => {
     expect(records).toHaveLength(4);
   });
 
+  // Secure the Wastes (X=5) makes five equal Warrior tokens drawn as one stack; Incremental Growth puts
+  // one, two and three +1/+1 counters on three of them, so the engine reads +1/+1, +2/+2 and +3/+3.
+  describe("distinct readings on one collapsed stack", () => {
+    const warriors = [4001, 4002, 4003, 4004, 4005];
+    function setup(reduceMotion: boolean) {
+      seed(...warriors.map(i => bear(i)));
+      mount(warriors[0], 0, warriors.map(i => `${i}:0`).join(" "));
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 200, 80, 110));
+      const step = [] as ChoreographyContext["stepEffects"];
+      show(event(4001, 0, [1, 1]), { stepEffects: step, reduceMotion });
+      show(event(4002, 0, [2, 2]), { stepEffects: step, reduceMotion });
+      show(event(4003, 0, [3, 3]), { stepEffects: step, reduceMotion });
+      return [...document.querySelectorAll<HTMLElement>("[data-pt-float]")].map(label => {
+        const rise = records.find(r => r.element === label)!;
+        return { text: label.textContent, top: label.style.top, left: label.style.left, delay: rise.timing.delay ?? 0 };
+      });
+    }
+    const places = (labels: ReturnType<typeof setup>) => labels.map(l => `${l.left}|${l.top}|${l.delay}`);
+
+    it("never starts two numbers at the same place and time", () => {
+      const labels = setup(false);
+      expect(labels.map(l => l.text)).toEqual(["+1/+1", "+2/+2", "+3/+3"]);
+      expect(new Set(places(labels)).size).toBe(3);
+      expect(labels.map(l => l.top)).toEqual(["200px", "232px", "264px"]);
+    });
+
+    it("stacks the numbers without moving them under reduced motion", () => {
+      const labels = setup(true);
+      expect(new Set(places(labels)).size).toBe(3);
+      for (const label of document.querySelectorAll<HTMLElement>("[data-pt-float]")) {
+        const rise = records.find(r => r.element === label)!;
+        expect(rise.frames.every(f => f.translate === "0 0" || f.translate === "0 0px")).toBe(true);
+      }
+    });
+
+    it("still shares one number among equal readings", () => {
+      seed(...warriors.map(i => bear(i)));
+      mount(warriors[0], 0, warriors.map(i => `${i}:0`).join(" "));
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 200, 80, 110));
+      const step = [] as ChoreographyContext["stepEffects"];
+      for (const i of warriors) show(event(i, 0, [1, 1]), { stepEffects: step });
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+      show(event(4001, 0, [2, 2]), { stepEffects: step });
+      expect(document.querySelectorAll<HTMLElement>("[data-pt-float]")[1].style.top).toBe("232px");
+    });
+  });
+
+  it("gives a token read three times in one step three different rows", () => {
+    seed(bear(5001), bear(5002));
+    mount(5001, 0, "5001:0 5002:0");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 200, 80, 110));
+    const step = [] as ChoreographyContext["stepEffects"];
+    for (let i = 0; i < 3; i++) show(event(5001, 0, [1, 1]), { stepEffects: step });
+    const tops = [...document.querySelectorAll<HTMLElement>("[data-pt-float]")].map(l => l.style.top);
+    expect(tops).toEqual(["200px", "232px", "264px"]);
+  });
+
   it("keeps two identical pumps on one token separate and layers the numbers above the board", () => {
     seed(bear(3001), bear(3002));
     mount(3001, 0, "3001:0 3002:0");

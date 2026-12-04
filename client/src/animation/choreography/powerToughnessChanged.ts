@@ -6,6 +6,8 @@ const WARM = "0 0 0 3px rgba(251,191,36,.95), 0 0 24px 10px rgba(251,191,36,.8)"
 const COLD = "0 0 0 3px rgba(100,116,139,.95), 0 0 24px 10px rgba(71,85,105,.8)";
 const CLEAR = "0 0 0 0 rgba(0,0,0,0)";
 const signed = (value: number): string => value < 0 ? `−${-value}` : `+${value}`;
+/** One row is a little taller than the 28px number. */
+const PT_LABEL_ROW_PX = 32;
 const OBSERVED_ATTRIBUTES = ["data-permanent-card", "data-object-id", "data-object-incarnation", "data-grouped-occurrences"];
 
 function occurrenceIsLive(id: number, incarnation: number): boolean {
@@ -50,6 +52,8 @@ interface Glow {
   readonly label: string;
   readonly parent: AbortSignal | undefined;
   readonly step: unknown;
+  /** Row on the card, so different readings of one step (a collapsed stack) never share a position. */
+  readonly slot: number;
   readonly occurrences: Set<string>;
   retire(): void;
 }
@@ -138,12 +142,19 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   const rect = stepIndex?.step === context.stepEffects
     ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
     : card.getBoundingClientRect();
+  // A card already showing a different number in this step: take the first free row below it.
+  const taken = new Set<number>();
+  for (const sibling of glows) {
+    if (sibling.card === card && sibling.step === context.stepEffects) taken.add(sibling.slot);
+  }
+  let slot = 0;
+  while (taken.has(slot)) slot++;
   const decreases = power_delta + toughness_delta < 0;
   label.textContent = text;
   label.setAttribute("data-pt-float", "");
   label.setAttribute("aria-hidden", "true");
   Object.assign(label.style, {
-    position: "fixed", left: `${rect.left + rect.width / 2}px`, top: `${rect.top}px`,
+    position: "fixed", left: `${rect.left + rect.width / 2}px`, top: `${rect.top + slot * PT_LABEL_ROW_PX}px`,
     transform: "translate(-50%, -50%)", font: "700 28px system-ui, sans-serif",
     color: decreases ? "#fb7185" : "#4ade80", textShadow: "0 0 4px #000, 0 2px 6px rgba(0,0,0,.9)",
     pointerEvents: "none", whiteSpace: "nowrap", zIndex: "60",
@@ -156,7 +167,7 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   // One local owner for both handles; finishing the halo does not release the float's fences.
   const handles = new Set<Animation>();
   let retired = false;
-  const glow: Glow = { card, label: text, parent, step: context.stepEffects, occurrences: new Set([occurrence]), retire: () => retire() };
+  const glow: Glow = { card, label: text, parent, step: context.stepEffects, slot, occurrences: new Set([occurrence]), retire: () => retire() };
   const detach = () => {
     glows.delete(glow);
     const sameCard = byCard.get(card);

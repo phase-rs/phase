@@ -1014,7 +1014,8 @@ export function normalizeEvents(
     if (grouping && steps.length > 0 && grouping(effect, steps[steps.length - 1])) {
       const lastStep = steps[steps.length - 1];
       lastStep.effects.push(effect);
-      lastStep.duration = stepDuration(lastStep.effects);
+      // The step was already the longest of its effects, so one more only needs comparing with it.
+      lastStep.duration = Math.max(lastStep.duration, effect.duration);
       continue;
     }
 
