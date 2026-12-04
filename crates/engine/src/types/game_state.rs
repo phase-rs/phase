@@ -50,7 +50,7 @@ use super::events::{
     EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
     EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
 };
-use super::format::{FormatConfig, GameFormat, ZoneScope};
+use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
     CastingVariant, DayNight, DistributionUnit, NextSpellModifier, RetargetScope, SneakPlacement,
     TargetSelectionConstraint,
@@ -25130,6 +25130,9 @@ impl PersistedGameState {
                 .map_err(PersistedRestoreError::InvalidSpellSacrificeBatch)?;
         }
         state
+            .validate_restored_life_setup()
+            .map_err(PersistedRestoreError::UnsupportedFormat)?;
+        state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         state.restore_legacy_battlefield_entry_token_status()?;
@@ -25143,6 +25146,10 @@ impl PersistedGameState {
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
+            checkpoint
+                .state
+                .validate_restored_life_setup()
+                .map_err(PersistedRestoreError::UnsupportedFormat)?;
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
@@ -33616,6 +33623,10 @@ declare_game_state! {
     pub seat_order: Vec<PlayerId>,
     #[serde(default = "FormatConfig::standard")]
     pub format_config: FormatConfig,
+    /// Nonzero remainder included in the original fixed-team deal. Absence
+    /// preserves an even deal or a historical floor deal, never current life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_team_seed_remainder: Option<std::num::NonZeroU8>,
     #[serde(default)]
     pub eliminated_players: Vec<PlayerId>,
     #[serde(default)]
@@ -38466,6 +38477,7 @@ impl GameStateDecode {
         let mut state = serde_json::from_value::<ResolutionStateWire>(value)
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
+        state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
         validate_restored_entry_hold(&state)?;
@@ -45086,27 +45098,76 @@ impl GameState {
         }
     }
 
+    fn validate_restored_life_setup(&self) -> Result<(), String> {
+        if self.format_config.format == GameFormat::Horde {
+            self.format_config.validate_restored_for_player_count(
+                u8::try_from(self.players.len())
+                    .map_err(|_| "Horde roster exceeds the seat range")?,
+            )?;
+        }
+        if self.fixed_team_seed_remainder.is_some()
+            && self.fixed_team_seed_remainder != self.format_config.fixed_team_seed_remainder()
+        {
+            return Err("fixed-team dealt remainder does not match its configuration".into());
+        }
+        Ok(())
+    }
+
+    /// CR 103.4 + CR 119.1 + CR 810.9a: the baseline actually dealt, not
+    /// mutable current life. Missing receipts preserve historical floor deals for
+    /// a seat that holds its own life. A pooled side's starting life total is the
+    /// team's whole configured total (CR 810.9a), which is also what every game
+    /// before the exact odd deal read, so an old recording replays the same reads
+    /// ("your starting life total") it made when it was written.
+    pub fn starting_life_total(&self, player: PlayerId) -> i32 {
+        let config = &self.format_config;
+        let total = config.starting_life_total_for_player(player, self.players.len());
+        if matches!(
+            config.topology(),
+            crate::types::format::FormatTopology::FixedTeams { .. }
+        ) && !crate::game::topology::has_shared_life(self, player)
+        {
+            return if self.fixed_team_seed_remainder.is_some() {
+                total
+            } else {
+                config.starting_life_for_seat()
+            };
+        }
+        total
+    }
+
     /// Create a new game with the given format configuration and player count.
     pub fn new(config: FormatConfig, player_count: u8, seed: u64) -> Self {
-        let mut players: Vec<Player> = (0..player_count)
-            .map(|i| Player {
-                id: PlayerId(i),
-                life: config.starting_life_for_player(PlayerId(i), usize::from(player_count)),
-                ..Player::default()
+        // Single authority for the start-of-game life total: this constructor seeds from
+        // `starting_life_seeds`. The viewer projection publishes `GameState::starting_life_total`,
+        // which preserves a restored historical floor deal rather than recomputing a fresh
+        // remainder, so the bar and the dealt life cannot drift. It also carries the classic-Horde
+        // seats' lack of a life total (no CR rule; a casual variant), so the
+        // published flag and the seeded players come from one computation.
+        let players: Vec<Player> = config
+            .starting_life_seeds(usize::from(player_count))
+            .into_iter()
+            .enumerate()
+            .map(|(i, seed)| {
+                let (life, has_no_life_total) = match seed {
+                    SeatStartingLife::Life(life) => (life, false),
+                    SeatStartingLife::NoLifeTotal => (
+                        config
+                            .starting_life_for_player(PlayerId(i as u8), usize::from(player_count)),
+                        true,
+                    ),
+                };
+                Player {
+                    id: PlayerId(i as u8),
+                    life,
+                    has_no_life_total,
+                    ..Player::default()
+                }
             })
             .collect();
         let seat_order: Vec<PlayerId> = (0..player_count).map(PlayerId).collect();
         let starting_player = config.starting_player();
         let archenemy = config.archenemy_player();
-        // Horde Magic (casual variant): the survivors share ONE combined life
-        // total (CR 810.8/810.9a, pooled via `topology::has_shared_life`).
-        // `starting_life_for_player` seeded every seat — Horde included — with the
-        // full combined total (it can't split until the seat count is known here),
-        // so N survivors would sum to N × combined. Distribute the combined total
-        // across the SURVIVOR seats (every seat except the Horde) so
-        // `team_life_total` sums to it. The Horde seat's life is left untouched:
-        // it has no life total (damage mills it; exempt from the CR 704.5a life
-        // SBA) and is never consulted.
         // The Horde seats: the primary archenemy seat, plus — for a two-Horde deck
         // (LOTR "Two Towers") — the co-horde commanders at the seats immediately
         // after it. Anchored on `archenemy` (NOT seat 0) because the transport layer
@@ -45121,63 +45182,6 @@ impl GameState {
             .into_iter()
             .filter(|id| seat_order.contains(id))
             .collect();
-        if config.format == GameFormat::Horde {
-            let survivor_seats: Vec<PlayerId> = seat_order
-                .iter()
-                .copied()
-                .filter(|id| !horde_seats_designated.contains(id))
-                .collect();
-            let survivor_count = survivor_seats.len() as i32;
-            if survivor_count > 0 {
-                // Combined total = base + delta per extra survivor beyond the
-                // first. Both halves live on the per-deck ruleset (community
-                // decks: 100 base, −15 delta → 100/85/70 for 1/2/3 survivors;
-                // Theros: 20 base, 0 delta → flat shared 20). CR 810.9a routes
-                // every individual read through the team total, so an uneven
-                // split is fine. Fall back to the format-wide values only if a
-                // Horde config was built without a ruleset.
-                let (base_life, delta) =
-                    config
-                        .horde_ruleset
-                        .as_ref()
-                        .map_or((config.starting_life, 0), |ruleset| {
-                            (
-                                ruleset.combined_base_life,
-                                ruleset.per_extra_survivor_life_delta,
-                            )
-                        });
-                let combined_total = base_life + delta * (survivor_count - 1);
-                let base = combined_total / survivor_count;
-                let remainder = combined_total - base * survivor_count;
-                for (idx, &seat) in survivor_seats.iter().enumerate() {
-                    // Any remainder from an uneven split lands on the first survivor.
-                    let extra = if idx == 0 { remainder } else { 0 };
-                    players[seat.0 as usize].life = base + extra;
-                }
-            }
-            // Publish the no-life-total fact ON the Horde seat so clients can
-            // render it truthfully (its library is the real clock — it loses by
-            // decking out) instead of a life total frozen at its starting value.
-            // Set here, at the single point where the format config first meets
-            // the seats, so every construction path agrees — not only the live
-            // deck-loading one.
-            // Every classic-Horde seat has no life total (damage mills it;
-            // exempt from the CR 704.5a life SBA) — its library is the real
-            // clock. Boss-deck games (Turtle Team-Up) are the exception: the
-            // Boss seat keeps a real per-stage life total, seeded here from
-            // the ruleset's life table so every construction path agrees.
-            let boss_life = config
-                .horde_ruleset
-                .as_ref()
-                .and_then(|r| r.boss_stages.as_ref())
-                .map(|b| b.life_for_survivor_count(survivor_seats.len()));
-            for &horde_seat in &horde_seats_designated {
-                match boss_life {
-                    Some(life) => players[horde_seat.0 as usize].life = life,
-                    None => players[horde_seat.0 as usize].has_no_life_total = true,
-                }
-            }
-        }
 
         // Horde Magic setup turns: the survivors take `survivor_setup_turns`
         // consecutive turns to establish a board before the Horde's first turn
@@ -45346,6 +45350,7 @@ impl GameState {
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
+            fixed_team_seed_remainder: config.fixed_team_seed_remainder(),
             format_config: config,
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
@@ -49582,6 +49587,7 @@ impl GameState {
             current_combat_attacker_restriction_source: _,
             seat_order: _,
             format_config: _,
+            fixed_team_seed_remainder: _,
             eliminated_players: _,
             commander_damage: _,
             priority_passes: _,
@@ -51233,6 +51239,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         current_combat_attacker_restriction_source: _,
         seat_order: _,
         format_config: _,
+        fixed_team_seed_remainder: _,
         eliminated_players: _,
         commander_damage: _,
         priority_passes: _,
@@ -51977,6 +51984,7 @@ impl PartialEq for GameState {
                 == other.current_combat_attacker_restriction_source
             && self.seat_order == other.seat_order
             && self.format_config == other.format_config
+            && self.fixed_team_seed_remainder == other.fixed_team_seed_remainder
             && self.eliminated_players == other.eliminated_players
             && self.commander_damage == other.commander_damage
             && self.priority_passes == other.priority_passes
@@ -70626,6 +70634,104 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             loop_states_equal(&a, &b),
             "loop_states_equal (CR 104.4b/732.2a) must exclude unimplemented_oracle_ids"
         );
+    }
+
+    #[test]
+    fn loop_equality_distinguishes_starting_life_at_the_same_current_life() {
+        let mut config = FormatConfig::two_headed_giant();
+        config.starting_life = 31;
+        let fresh = GameState::new(config, 4, 7).normalize_for_loop();
+        let mut legacy = fresh.clone();
+        legacy.fixed_team_seed_remainder = None;
+        assert_eq!(fresh.players, legacy.players);
+        assert_eq!(fresh.starting_life_total(PlayerId(0)), 31);
+        // A pooled side's starting life total is the whole configured total in either
+        // case; the receipt is dealt-split provenance that still separates the states.
+        assert_eq!(legacy.starting_life_total(PlayerId(0)), 31);
+        assert_ne!(fresh, legacy);
+        assert!(!loop_states_equal(&fresh, &legacy));
+    }
+
+    #[test]
+    fn restored_starting_life_validates_recovered_checkpoint() {
+        fn descriptor(mut state: GameState) -> GameState {
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            let checkpoint = state.clone();
+            state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+                wire_version: 1,
+                owner: PlayerId(0),
+                root: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(1),
+                    PlayerId(0),
+                )),
+                transcript: vec![],
+                base_waiting_for: state.waiting_for.clone(),
+                resolving_trigger_context: None,
+                recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+                    state: Box::new(checkpoint),
+                    events: vec![],
+                    log_entries: vec![],
+                    consumed: 0,
+                })),
+            }));
+            state
+        }
+        let mut odd = FormatConfig::two_headed_giant();
+        odd.starting_life = 31;
+        for (config, reason) in [
+            (odd, "fixed-team dealt remainder"),
+            (
+                FormatConfig::horde(
+                    crate::types::format::ChallengeDeck::CybermanHorde.default_ruleset(),
+                ),
+                "Horde starting totals",
+            ),
+        ] {
+            let valid = descriptor(GameState::new(config, 4, 7));
+            assert!(PersistedGameState::capture(valid.clone())
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .is_ok());
+            let mut corrupt = valid.clone();
+            let checkpoint = &mut corrupt
+                .payment_transaction
+                .as_deref_mut()
+                .unwrap()
+                .recovered
+                .as_deref_mut()
+                .unwrap()
+                .state;
+            if checkpoint.format_config.format == GameFormat::Horde {
+                checkpoint
+                    .format_config
+                    .horde_ruleset
+                    .as_mut()
+                    .unwrap()
+                    .per_extra_survivor_life_delta = i32::MAX;
+            } else {
+                checkpoint.fixed_team_seed_remainder = std::num::NonZeroU8::new(2);
+            }
+            let error = PersistedGameState::capture(corrupt.clone())
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect_err("checkpoint-only invalid life setup rejects");
+            assert!(
+                matches!(error, PersistedRestoreError::UnsupportedFormat(message) if message.contains(reason))
+            );
+            let wire = serde_json::to_value(PersistedGameState::capture(valid)).unwrap();
+            let restored = serde_json::from_value::<PersistedGameState>(wire)
+                .expect("valid checkpoint decodes");
+            assert!(restored
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .is_ok());
+            let wire = serde_json::to_value(PersistedGameState::capture(corrupt)).unwrap();
+            let error = serde_json::from_value::<PersistedGameState>(wire)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     /// Loop-equality guard for the telemetry accumulator: `pending_trigger_abandons`

@@ -3773,7 +3773,7 @@ fn mandatory_outcome(
                     state.mark_unbounded_loop(
                         winner,
                         &delta.unbounded_axes_for(winner),
-                        &delta.rising_unbounded_axes_for(winner),
+                        &delta.rising_unbounded_axes_for(winner, state),
                     );
                     super::elimination::end_game(state, Some(winner), &mut result.events);
                     return true;
@@ -3941,7 +3941,7 @@ fn build_cert(
     };
     crate::analysis::loop_check::LoopCertificate {
         unbounded: delta.unbounded_axes_for(winner),
-        rising: delta.rising_unbounded_axes_for(winner),
+        rising: delta.rising_unbounded_axes_for(winner, state),
         win_kind: Some(crate::analysis::loop_check::classify_win_kind(
             winner,
             &win_kind_delta,

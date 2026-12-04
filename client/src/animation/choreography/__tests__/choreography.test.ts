@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { act, createElement } from "react";
 
 import type { GameObject, GameState } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
@@ -8,13 +10,15 @@ import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxS
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import type { AnimationEvent, StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
 import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { presentEffect } from "../index.ts";
+import { normalizeEvents } from "../../eventNormalizer.ts";
+import { formatLifeReadout, useDisplayedLife } from "../../../hooks/useDisplayedLife.ts";
 
 const slams = vi.hoisted(() => ({
   impact: null as (() => void) | null,
@@ -726,5 +730,108 @@ describe("a step's mill batch", () => {
     expect(lastFlightDelay).toBeCloseTo((lastFlightIndex * (STEP_MS / 2)) / (count - 1), 8);
     expect(lastFlightDelay).toBeLessThanOrEqual(STEP_MS / 2);
     expect(timings[timings.length - 1]?.index).toBe(count - 1);
+  });
+});
+
+function SharedLifeReadout({ playerId }: { playerId: number }) {
+  return createElement("span", { "data-testid": `shared-life-${playerId}` }, formatLifeReadout(useDisplayedLife(playerId)));
+}
+
+describe("engine-published shared-life impacts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.setState({
+      engineCommitEpoch: 4,
+      gameState: gameStateFactory.withPlayers(
+        { id: 0, life: 15 }, { id: 1, life: 15 },
+        { id: 2, life: 15 }, { id: 3, life: 15 },
+      ).build({
+        derived: { shared_life: [
+          { members: [0, 1], current: 30, starting: 30 },
+          { members: [2, 3], current: 30, starting: 30 },
+        ] },
+      }),
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it.each([[-3, 27], [3, 37]])("publishes amount %i's supplied total atomically to its whole side", (amount, total) => {
+    render(createElement("div", null, ...[0, 1, 2, 3].map((id) => createElement(SharedLifeReadout, { key: id, playerId: id }))));
+    const notifications: Array<Array<[number, number]>> = [];
+    const unsubscribe = useAnimationStore.subscribe((state, previous) => {
+      if (state.displayedLife !== previous.displayedLife) {
+        notifications.push([...state.displayedLife!.totals]);
+      }
+    });
+    act(() => {
+      run(effectFor({ type: "LifeChanged", data: { player_id: 0, amount, new_total: total } }), "none");
+    });
+    unsubscribe();
+    expect(notifications).toEqual([[[0, total], [1, total]]]);
+    for (const id of [0, 1]) expect(screen.getByTestId(`shared-life-${id}`).textContent).toBe(String(total));
+    for (const id of [2, 3]) expect(screen.getByTestId(`shared-life-${id}`).textContent).toBe("30");
+    expect(useGameStore.getState().gameState?.derived?.shared_life?.[0].current).toBe(30);
+  });
+
+  it("binds members and epoch at scheduling and discards an older callback", () => {
+    const callbacks: Array<() => void> = [];
+    const calls: string[] = [];
+    const context: ChoreographyContext = {
+      stepEffects: [], owningStepMs: 500, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic(calls), scheduleStepTimeout: (callback) => callbacks.push(callback) },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    const effect = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: 27 } });
+    presentEffect(effect, { ...context, stepEffects: [effect] });
+    expect(callbacks).toHaveLength(1);
+    // Same-epoch membership is latched, not reselected from a different snapshot.
+    useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2, 3).build() });
+    callbacks[0]();
+    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 27], [1, 27]]);
+    useGameStore.setState({ engineCommitEpoch: 5 });
+    useAnimationStore.getState().recordDisplayedLife([0, 1], 35, 5, 0, 1);
+    callbacks[0]();
+    expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 35], [1, 35]]);
+  });
+
+  it.each([false, true])("ignores a late same-epoch callback for a shared side: %s", (shared) => {
+    if (!shared) {
+      useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2).build() });
+    }
+    render(createElement("div", null, ...[0, 1, 2].map((id) =>
+      createElement(SharedLifeReadout, { key: id, playerId: id }))));
+    const callbacks: Array<() => void> = [];
+    const context: ChoreographyContext = {
+      stepEffects: [], owningStepMs: 500, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), scheduleStepTimeout: (callback) => callbacks.push(callback) },
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    const effects = normalizeEvents([
+      { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: shared ? 27 : 17 } },
+      { type: "LifeChanged", data: { player_id: shared ? 1 : 0, amount: -1, new_total: shared ? 26 : 16 } },
+    ]).flatMap((step) => step.effects);
+    for (const effect of effects) presentEffect(effect, { ...context, stepEffects: effects });
+    expect(callbacks).toHaveLength(2);
+    act(() => { callbacks[1](); });
+    expect(screen.getByTestId("shared-life-0").textContent).toBe(shared ? "26" : "16");
+    act(() => { callbacks[0](); });
+    expect(screen.getByTestId("shared-life-0").textContent).toBe(shared ? "26" : "16");
+    expect(screen.getByTestId("shared-life-1").textContent).toBe(shared ? "26" : "20");
+    expect(screen.getByTestId("shared-life-2").textContent).toBe(shared ? "30" : "20");
+  });
+
+  it("still presents an old event without inventing a total", () => {
+    const { calls } = run(effectFor({ type: "LifeChanged", data: { player_id: 0, amount: 3 } }), "none");
+    expect(calls).toContain("float:3:#22c55e");
+    expect(useAnimationStore.getState().displayedLife).toBeNull();
   });
 });

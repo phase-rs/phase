@@ -228,6 +228,7 @@ mod stack_session_batch_authority;
 mod staged_replacement_scheduler;
 mod stargaze_dynamic_keep;
 mod starting_intensity_keyword;
+mod starting_life_publication;
 mod starting_player_choice;
 mod state_trigger_source_anaphor_recheck_and_self_suppression;
 mod statecraft_damage_prevention;
