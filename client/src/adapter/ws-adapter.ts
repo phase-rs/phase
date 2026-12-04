@@ -2004,8 +2004,6 @@ export class WebSocketAdapter implements EngineAdapter {
     number,
     { resolve: (result: SubmitResult) => void; reject: (error: Error) => void }
   >();
-  /** Command IDs for interaction submissions that are SayPhrase responses. */
-  private readonly sayingInteractionCommandIds = new Set<number>();
   /** The answering frame's revision, not the latest ambient publication.
    * Read synchronously by the native P2P bridge before revision fan-out. */
   private settledCommandRevision: number | null = null;
@@ -3094,7 +3092,6 @@ export class WebSocketAdapter implements EngineAdapter {
             reportUncaughtError(error);
           }
         }
-      }
       }
       if (this.disposed || this.ws !== socket.ws || this.stateCodecPreparation !== preparation) return;
       setupMessages = null;
@@ -4588,7 +4585,11 @@ export class WebSocketAdapter implements EngineAdapter {
             const sayingPending = this.pendingSayingCommands.get(msg.command_id);
             if (sayingPending) {
               this.pendingSayingCommands.delete(msg.command_id);
-              sayingPending.resolve({ events: data.events, log_entries: data.log_entries });
+              sayingPending.resolve({
+                events: data.events,
+                log_entries: data.log_entries,
+                is_saying: true,
+              });
             }
           }
           if (msg.command_id !== undefined) {
@@ -4626,7 +4627,11 @@ export class WebSocketAdapter implements EngineAdapter {
           const sayingPending = this.pendingSayingCommands.get(msg.command_id);
           if (sayingPending) {
             this.pendingSayingCommands.delete(msg.command_id);
-            sayingPending.resolve({ events: data.events, log_entries: data.log_entries });
+            sayingPending.resolve({
+              events: data.events,
+              log_entries: data.log_entries,
+              is_saying: true,
+            });
             isSaying = true;
             sayingPendingResolved = true;
           }
@@ -4666,10 +4671,6 @@ export class WebSocketAdapter implements EngineAdapter {
             this.pendingSayingCommands.delete(msg.command_id);
             sayingPending.reject(error);
           }
-          const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
-          if (isSayingInteraction) {
-            this.sayingInteractionCommandIds.delete(msg.command_id);
-          }
         }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
@@ -4698,10 +4699,6 @@ export class WebSocketAdapter implements EngineAdapter {
           if (sayingPending) {
             this.pendingSayingCommands.delete(msg.command_id);
             sayingPending.reject(error);
-          }
-          const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
-          if (isSayingInteraction) {
-            this.sayingInteractionCommandIds.delete(msg.command_id);
           }
         }
         const pending = this.submission.take(msg.command_id);
@@ -4758,13 +4755,9 @@ export class WebSocketAdapter implements EngineAdapter {
         } else {
           if (typeof msg.command_id === "number") {
             const sayingPending = this.pendingSayingCommands.get(msg.command_id);
-            const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
             if (sayingPending) {
               this.pendingSayingCommands.delete(msg.command_id);
-              sayingPending.resolve({ events: [], log_entries: [] });
-              withheldSaying = true;
-            } else if (isSayingInteraction) {
-              this.sayingInteractionCommandIds.delete(msg.command_id);
+              sayingPending.resolve({ events: [], log_entries: [], is_saying: true });
               withheldSaying = true;
             }
           }
@@ -4792,13 +4785,9 @@ export class WebSocketAdapter implements EngineAdapter {
         if (pending) {
           // Check if this was a saying command (direct SayPhrase action or SayPhrase interaction)
           const sayingPending = commandId !== undefined ? this.pendingSayingCommands.get(commandId) : undefined;
-          const isSayingInteraction = commandId !== undefined && this.sayingInteractionCommandIds.has(commandId);
-          const isSaying = Boolean(sayingPending) || isSayingInteraction;
+          const isSaying = Boolean(sayingPending);
           if (sayingPending) {
             this.pendingSayingCommands.delete(commandId!);
-          }
-          if (isSayingInteraction) {
-            this.sayingInteractionCommandIds.delete(commandId!);
           }
           // A generic no-op stays neutral: the classification is only asserted
           // when this command was actually a saying, so an ordinary no-op can

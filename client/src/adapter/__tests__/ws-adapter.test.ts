@@ -394,6 +394,7 @@ describe("WebSocketAdapter", () => {
       async () => {},
       async () => {},
       () => undefined,
+      () => {},
     );
     (adapter as unknown as { initializePregame: () => Promise<unknown> }).initializePregame = async () => ({
       gameCode: "GAME01",
@@ -3786,7 +3787,7 @@ describe("WebSocketAdapter", () => {
       events.mockClear();
       deliverOwnershipStateUpdate(socket, "own-stale-saying-completion", 4, commandId);
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [{ marker: "own-stale-saying-completion" }], log_entries: [] },
+        resolvedWith: { events: [{ marker: "own-stale-saying-completion" }], log_entries: [], is_saying: true },
       });
       // The stale snapshot itself is never applied.
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
@@ -3804,7 +3805,7 @@ describe("WebSocketAdapter", () => {
       const commandId = lastSubmissionCommandId(socket);
       deliverWithheld(6, commandId);
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [], log_entries: [] },
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
       });
       expect(latestDelivery(events)).toEqual({ revision: 6, reason: WITHHELD_REASON });
       // The notice answered this client's own saying: a relaying native host
@@ -3813,6 +3814,76 @@ describe("WebSocketAdapter", () => {
         type: "stateDelivery",
         withheld: { revision: 6, reason: WITHHELD_REASON },
         saying: true,
+      });
+    });
+
+    it("settles an eventless saying action from its own correlated delivered StateUpdate with the is_saying marker", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      events.mockClear();
+      // A saying whose publication carries no events (the sidecar already
+      // presented the board) still settles its own command as a saying.
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 6,
+          state: { ...createMockState(), turn_number: 6 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("settles an eventless saying from a correlated stale StateUpdate with the is_saying marker", async () => {
+      deliverOwnershipStateUpdate(socket, "newer-peer-update", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      events.mockClear();
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 4,
+          state: { ...createMockState(), turn_number: 4 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+      // The stale snapshot itself is never applied.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("keeps an ordinary correlated ActionNoOp's settle free of the is_saying marker", async () => {
+      const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: lastSubmissionCommandId(socket),
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [] },
       });
     });
 
@@ -3842,7 +3913,7 @@ describe("WebSocketAdapter", () => {
       const outcome = trackRejection(subject.submitAction(sayingAction, 0));
       deliverOwnershipStateUpdate(socket, "toy-boat-said", 6, lastSubmissionCommandId(socket));
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [] },
+        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [], is_saying: true },
       });
       // The caller commits the promise's events; a second `stateChanged`
       // carrying the same events would append them to history twice.
@@ -3864,7 +3935,7 @@ describe("WebSocketAdapter", () => {
       const outcome = trackRejection(subject.submitAction(sayingAction, 0));
       deliverOwnershipStateUpdate(socket, "toy-boat-said", 6, lastSubmissionCommandId(socket));
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [] },
+        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [], is_saying: true },
       });
       const changed = events.mock.calls
         .map(([event]) => event as { type: string })
