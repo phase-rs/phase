@@ -25,17 +25,17 @@ use super::ability::{
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
     AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid, CastingPermission,
     CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
-    CoinFlipResult, ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope,
-    CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection,
-    DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
-    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
-    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
-    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
-    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
-    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef,
-    ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
-    TriggerProducerOrigin,
+    CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
+    CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
+    CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind,
+    DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
+    EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
+    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
+    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
+    TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TriggerBaseSetInstanceRef,
+    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
+    TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -2132,6 +2132,9 @@ pub enum ActivationTargetFact {
 /// Snapshot of a spell's characteristics at cast time for per-turn history queries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpellCastRecord {
+    /// The linked suppliers captured at announcement for this cast.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     /// CR 201.2: Card name captured at cast time so name-filtered history
     /// queries (e.g. Approach of the Second Sun's "another spell named
     /// {LITERAL} this game") can resolve against `FilterProp::Named { name }`
@@ -2256,6 +2259,7 @@ impl Default for SpellCastRecord {
             was_kicked: false,
             spell_object_id: None,
             prepared_copy_source: None,
+            linked_exile: Vec::new(),
         }
     }
 }
@@ -3803,6 +3807,8 @@ pub struct PendingDamagePostCounter {
     pub ctx: DamageContextSnapshot,
     /// The damaged creature.
     pub target: TargetRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_recipient: Option<CommittedDamageRecipient>,
     /// The post-replacement damage amount.
     pub actual_amount: u32,
     /// CR 120.4a + CR 120.10: the excess computed before the counters were placed; the resume never recomputes it.
@@ -13185,6 +13191,9 @@ impl CastTimingRoute {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingCast {
+    /// CR 601.2a: The paired suppliers of the card before it becomes a spell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     pub object_id: ObjectId,
     pub card_id: CardId,
     pub ability: Box<ResolvedAbility>,
@@ -14524,6 +14533,7 @@ impl PendingCast {
             card_id,
             ability: Box::new(ability),
             cost,
+            linked_exile: Vec::new(),
             prepaid_actual_mana_spent: None,
             base_cost: None,
             declared_mana_additions: Vec::new(),
@@ -17546,6 +17556,13 @@ pub struct TopOfLibraryCastLatch {
     pub alt_cost: Option<AbilityCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    /// CR 611.3d + CR 601.2a: the elected permission's gains rider, kept from
+    /// announcement (Thundermane Dragon).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::ability::PendingEntersModifications::is_empty"
+    )]
+    pub enters_modifications: crate::types::ability::PendingEntersModifications,
 }
 
 /// CR 601.2f + CR 601.2h + CR 614.1c: a graveyard permission's terms as they
@@ -20067,13 +20084,28 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
     }
     if let Some(pending) = &state.pending_replacement {
         if let Some(owner) = pending.damage_delivery_owner {
-            if !matches!(
-                pending.proposed,
+            let owned = match pending.proposed {
                 ProposedEvent::Damage {
-                    is_combat: false,
-                    ..
-                }
-            ) {
+                    is_combat: false, ..
+                } => true,
+                ProposedEvent::LifeGain { player_id, .. } => state
+                    .resolution_stack
+                    .ability_continuations()
+                    .map(|pending| pending.chain.as_ref())
+                    .any(|chain| {
+                        chain.context.damage_delivery_owner == Some(owner)
+                            && matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+                            && chain
+                                .context
+                                .parked_damage_batch
+                                .as_ref()
+                                .and_then(|parked| parked.lifelink.as_ref())
+                                .and_then(|lifelink| lifelink.awaiting)
+                                == Some(player_id)
+                    }),
+                _ => false,
+            };
+            if !owned {
                 return Err("unrelated replacement carries a damage-delivery owner".into());
             }
             owners.active(owner)?;
@@ -24901,6 +24933,9 @@ pub struct PendingHeroEvent {
     /// as a single simultaneous batch (CR 101.4 / CR 603.10a).
     #[serde(default)]
     pub departure_carry: HeroEventDepartureCarry,
+    /// CR 608.2c: a damage step must finish its owned split before the next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_owner: Option<DamageDeliveryOwnerId>,
 }
 
 /// Battlefield-departure cohort carried across one hero-Event instruction's
@@ -28143,7 +28178,22 @@ pub struct PendingLifelinkGain {
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
 /// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
 /// same data takes once the batch is parked or drained.
-pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), i32>;
+pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreventedDamage {
+    pub amount: i32,
+    pub damage_source: Option<ObjectId>,
+}
+
+impl PreventedDamage {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.amount += other.amount;
+        if self.damage_source != other.damage_source {
+            self.damage_source = None;
+        }
+    }
+}
 
 /// CR 510.2 + CR 615.13 + CR 120.3: one simultaneous combat-damage batch's
 /// prevented amount, per shield AND per RECIPIENT.
@@ -28167,6 +28217,10 @@ pub struct PreventedDamageEntry {
     /// filter.
     pub recipient: TargetRef,
     pub amount: i32,
+    /// The common dealer of the prevented damage, if known. Older saves
+    /// and applications covering different sources use the shield's host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_source: Option<ObjectId>,
 }
 
 /// CR 510.2 + CR 616.1: one combat-damage assignment still owed after a
@@ -32256,6 +32310,10 @@ declare_game_state! {
     /// consults it only inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_casting_permission_index: Option<CastingPermissionIndex>,
+    /// CR 601.2a + CR 609.4b: The exile spell's prepared route during mana
+    /// probes and while the finalizer temporarily owns the pending cast.
+    #[serde(skip)]
+    pub(crate) active_exile_cast_route: Option<(ObjectId, CastingVariant)>,
     /// CR 601.2a + CR 609.4b: transient copy of the graveyard permission latch
     /// (`SpellContext::graveyard_permission_latch`) while finalization owns the
     /// `PendingCast` by value, so the spend reads the grant's mana concession.
@@ -35396,7 +35454,7 @@ declare_game_state! {
     /// test fails with "missing expected owner". The alias exists only where
     /// clippy's `type_complexity` lint demands one — `replace_combat_damage_batch`'s
     /// return type.
-    pub combat_prevention_tally: Option<HashMap<(AppliedReplacementKey, TargetRef), i32>>,
+    pub combat_prevention_tally: Option<HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>>,
     /// CR 510.2 + CR 700.1 + CR 615.8 + CR 611.3a: what one simultaneous damage batch has
     /// settled. Only this ledger is suspended during independent follow-ups, then restored
     /// before the next portion; the prevention tally remains active. Restored to its prior
@@ -39542,7 +39600,7 @@ pub(crate) struct DamageBatchLedger {
     /// CR 614.9 + CR 120.4b: portions a capped redirect split off while the batch settles its
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
-    pub(crate) split_portions: Vec<crate::types::ability::SplitDamagePortion>,
+    pub(crate) split_portions: Option<Vec<crate::types::ability::SplitDamagePortion>>,
 }
 
 /// Who owns a player-counter or energy change (on its own or nested under a
@@ -44475,6 +44533,7 @@ impl GameState {
             pre_entry_board_cache: Default::default(),
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
+            active_exile_cast_route: None,
             active_graveyard_permission_latch: None,
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
@@ -48723,6 +48782,7 @@ impl GameState {
             pre_entry_board_cache: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
+            active_exile_cast_route: _,
             active_graveyard_permission_latch: _,
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
@@ -50333,6 +50393,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pre_entry_board_cache: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
+        active_exile_cast_route: _,
         active_graveyard_permission_latch: _,
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,
@@ -52306,6 +52367,7 @@ mod drain_stack_reentrancy_tests {
             object_id: ObjectId(1),
             player_id: PlayerId(0),
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         for state in [
             ParkedEntryState::Completed,
@@ -54229,6 +54291,7 @@ mod tests {
                 crate::types::ability::TypedFilter::default()
                     .with_type(crate::types::ability::TypeFilter::Creature),
             )),
+            duration: None,
         };
         let policy =
             ResolutionCastFacePolicy::new(TargetFilter::Any, ObjectId(7), PlayerId(0), None);
@@ -54363,6 +54426,7 @@ mod tests {
                     keyword: Keyword::Haste,
                 }],
                 cast_filter: None,
+                duration: None,
             },
             "a populated legacy offer array must restore as the unconditional rider"
         );
@@ -57384,6 +57448,7 @@ mod tests {
                 // silently replaced it would still deserialize.
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
+                damage_source: None,
             }],
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
@@ -57457,6 +57522,7 @@ mod tests {
                 },
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
+                damage_source: None,
             }],
             "the prevention tally round-trips as a Vec — an enum key is not a JSON map key — \
              and CR 120.3's recipient round-trips WITH it, so a parked batch resumes naming \
@@ -67216,6 +67282,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     cast_mana_value: Some(4),
                     cast_mana_spent: Some(4),
                     cast_incarnation: Some(named),
+                    linked_exile: Vec::new(),
                 },
                 LkiCarrierKind::TurnedFaceUp => GameEvent::TurnedFaceUp {
                     object_id: x,
@@ -68338,6 +68405,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),
@@ -68381,7 +68449,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         };
         let mut original_spell = spell.clone();
         original_spell.incarnation = trigger_incarnation;
-        let cast_event = GameEvent::spell_cast(&original_spell, player);
+        let cast_event = GameEvent::spell_cast(&state, &original_spell, player);
 
         if trigger_incarnation != live_incarnation {
             state.departed_stack_spells.insert(
@@ -68524,11 +68592,12 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let records = state.departed_stack_spells.get_mut(&spell_id).unwrap();
             let old_record = records.get_mut(&older).unwrap();
             old_record.object.mana_spent_to_cast_amount = 3;
-            let cause = GameEvent::spell_cast(&old_record.object, PlayerId(0));
+            let old_spell = old_record.object.clone();
             let mut new_record = old_record.clone();
             new_record.object.incarnation = newer;
             new_record.object.mana_spent_to_cast_amount = 9;
             records.insert(newer, new_record);
+            let cause = GameEvent::spell_cast(&state, &old_spell, PlayerId(0));
 
             let trigger = state.stack.back_mut().unwrap();
             let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut trigger.kind else {
@@ -68590,7 +68659,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
 
         let mut both = nested_position(0);
         let newer = &both.departed_stack_spells[&ObjectId(30)][&3].object;
-        let newer_cast = GameEvent::spell_cast(newer, PlayerId(0));
+        let newer_cast = GameEvent::spell_cast(&both, newer, PlayerId(0));
         let batch = both
             .stack_trigger_event_batches
             .get_mut(&ObjectId(40))
@@ -68684,6 +68753,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),
@@ -72166,6 +72236,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     fn waiting_for_variants_exist() {
         fn dummy_pending() -> Box<PendingCast> {
             Box::new(PendingCast {
+                linked_exile: Vec::new(),
                 alternative_cost_keyword: None,
                 object_id: ObjectId(1),
                 card_id: CardId(1),
@@ -72924,6 +72995,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         // inline variants share the same match arm; the destructuring pattern
         // makes coverage compiler-visible.
         let pending = Box::new(PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: ObjectId(1),
             card_id: CardId(1),
@@ -76584,6 +76656,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn spell_cast_record_explicit_from_zone_round_trips() {
         let original = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Sorcery],
             supertypes: vec![],
@@ -80891,6 +80964,7 @@ mod legacy_damage_each_player_source_restore_tests {
             cast_mana_value: Some(1),
             cast_mana_spent: Some(1),
             cast_incarnation: Some(cast_incarnation),
+            linked_exile: Vec::new(),
         };
         push_legacy_damage_each_player_trigger(
             &mut state,

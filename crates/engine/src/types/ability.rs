@@ -482,6 +482,7 @@ mod resolution_cast_face_policy_serde_tests {
             cast_filter: Some(TargetFilter::Typed(
                 TypedFilter::default().with_type(TypeFilter::Creature),
             )),
+            duration: None,
         };
 
         // FreeCastWindow — an empty rider is skipped on the wire and the
@@ -532,6 +533,7 @@ mod resolution_cast_face_policy_serde_tests {
         let unqualified = PendingEntersModifications {
             modifications: rider.modifications.clone(),
             cast_filter: None,
+            duration: None,
         };
         let encoded_unqualified = serde_json::to_value(&unqualified).unwrap();
         assert!(
@@ -1997,6 +1999,14 @@ pub enum DamageGuardReading {
     Fails,
 }
 
+/// CR 400.7 + CR 608.2h: the named source of a damage portion, read at proposal time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedDamageSource {
+    pub snapshot: DamageContextSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// CR 616.1 + CR 101.4: a damage portion's replacement choice that a redirect handed to a player
 /// later in APNAP order than another outstanding choice of the same batch. The batch asks it once
 /// every earlier player's outstanding choice is answered. The event keeps the replacements
@@ -2019,6 +2029,57 @@ pub struct DeferredDamageChoice {
     /// portion from spending a shield the choice could still pick.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ReplacementId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<NamedDamageSource>,
+    #[serde(default)]
+    pub depth: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_choice_tail: Option<crate::types::game_state::ReplacementAutoChoiceTail>,
+}
+
+/// CR 101.4 + CR 616.1: lifelink results already offered or still owed by a
+/// noncombat damage batch whose replacements produced multiple portions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitLifelinkResults {
+    pub remaining: Vec<crate::types::game_state::PendingLifelinkGain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting: Option<PlayerId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged: Vec<crate::types::game_state::PendingLifelinkGain>,
+}
+
+/// Where a batch came from determines how it reports prevented damage and
+/// whether it owes an ability completion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamageBatchOrigin {
+    #[default]
+    BatchInstruction,
+    IndividualDamageInstruction,
+    InternalDamage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifelink_credit: Option<crate::types::game_state::PendingLifelinkGain>,
+    },
+}
+
+/// CR 702.15e: Split damage results must be gathered once per source, even
+/// if a replacement effect prevents one of the resulting portions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamageBatchSplit {
+    #[default]
+    Intact,
+    Split,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageBatchSchedule {
+    pub origin: DamageBatchOrigin,
+    pub split: DamageBatchSplit,
+}
+
+impl DamageBatchSchedule {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// CR 616.1 + CR 615.5: a parked two-phase damage batch's outstanding work besides its
@@ -2033,8 +2094,8 @@ pub struct ParkedDamageBatch {
     /// damage is dealt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::types::game_state::HeldBatchRider>,
-    /// CR 614.9 + CR 120.4b: portions a capped redirect split off during replacement, still to go
-    /// through the batch's replacement.
+    /// CR 120.4b + CR 614.9: portions still to go through the batch's replacement, including the
+    /// parts capped redirects split off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split: Vec<SplitDamagePortion>,
     /// CR 104.4a + CR 614.6: `Some` while the batch's simultaneous event (its damage and
@@ -2048,6 +2109,13 @@ pub struct ParkedDamageBatch {
     /// many pauses it spans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prevention_tally: Vec<crate::types::game_state::PreventedDamageEntry>,
+    #[serde(default, skip_serializing_if = "DamageBatchSchedule::is_default")]
+    pub schedule: DamageBatchSchedule,
+    /// CR 616.1: context of the exact portion whose answer this batch awaits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaited_context: Option<NamedDamageSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifelink: Option<SplitLifelinkResults>,
 }
 
 /// CR 104.3e + CR 104.3f + CR 104.4a: the effect-stated wins and losses of one simultaneous
@@ -2061,10 +2129,24 @@ pub struct EventOutcomes {
     pub winners: Vec<PlayerId>,
 }
 
-/// CR 614.9 + CR 614.5: the part of a portion a capped redirect ("The next 1 damage that would be
-/// dealt to this creature this turn is dealt to target creature you control instead.") sends to
-/// its new recipient. It is a portion of the same simultaneous batch, keeping the replacements
-/// already applied to it.
+/// Whether the portion has passed the pre-replacement damage gate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamagePortionGate {
+    #[default]
+    Pending,
+    Passed,
+}
+
+impl DamagePortionGate {
+    fn is_pending(&self) -> bool {
+        *self == Self::Pending
+    }
+}
+
+/// CR 614.9 + CR 614.5: a parked portion of a damage batch, either one still waiting for its
+/// replacement or the part a capped redirect ("The next 1 damage that would be dealt to this
+/// creature this turn is dealt to target creature you control instead.") sends to its new
+/// recipient. It keeps its gate and the replacements already applied to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitDamagePortion {
     pub source: ObjectId,
@@ -2074,6 +2156,14 @@ pub struct SplitDamagePortion {
     pub is_combat: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<AppliedReplacementKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<NamedDamageSource>,
+    #[serde(default, skip_serializing_if = "DamagePortionGate::is_pending")]
+    pub gate: DamagePortionGate,
 }
 
 fn is_zero_i32(value: &i32) -> bool {

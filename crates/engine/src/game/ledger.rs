@@ -111,15 +111,20 @@ pub(crate) fn cast_occurrence_is_current(
     occurrence: CastOccurrence,
     object_id: ObjectId,
 ) -> bool {
-    usize::try_from(occurrence.turn_journal_index)
-        .ok()
-        .and_then(|index| {
-            state
-                .spells_cast_this_turn_by_player
-                .get(&occurrence.caster)
-                .and_then(|records| records.get(index))
-        })
-        .is_some_and(|record| record.spell_object_id == Some(object_id))
+    spell_cast_record_at(state, occurrence, object_id).is_some()
+}
+
+pub(crate) fn spell_cast_record_at(
+    state: &GameState,
+    occurrence: CastOccurrence,
+    object_id: ObjectId,
+) -> Option<&SpellCastRecord> {
+    let index = usize::try_from(occurrence.turn_journal_index).ok()?;
+    state
+        .spells_cast_this_turn_by_player
+        .get(&occurrence.caster)?
+        .get(index)
+        .filter(|record| record.spell_object_id == Some(object_id))
 }
 
 /// Validate every fallible spell-cast ledger precondition without mutation.

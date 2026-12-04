@@ -1366,9 +1366,8 @@ fn djinn_land_face_entry_choice_pauses_resumes_and_triggers_once() {
         hand_before + 1,
         "Horn of Greed fired exactly once for the land play"
     );
-    // The paused entry parks a clone of `LandPlayed` for the resume-time
-    // trigger scan (`park_land_played_for_deferred_entry`), so the event stream
-    // carries it on both actions; the single Horn of Greed draw above is the
+    // The entry choice parks `LandPlayed` for publication on resume
+    // (`park_pending_entry`). The single Horn of Greed draw above is the
     // no-duplicate-trigger check.
     assert!(land_played_count(&drive, board.top) >= 1);
     assert_eq!(lands_played(&board.runner, P0), 1);
