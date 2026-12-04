@@ -2139,21 +2139,22 @@ pub(crate) fn parse_trigger_line_with_index_ir(
 
     // CR 110.2 + CR 603.6a: an entrant filter that introduces a single
     // owner gives the body a player antecedent distinct from the entrant.
-    let entrant_owner_scope = match (&partial_def.mode, &partial_def.valid_card) {
-        (TriggerMode::ChangesZone, Some(TargetFilter::Typed(entrant)))
-            if partial_def.destination == Some(Zone::Battlefield)
+    let entrant_owner_scope =
+        if let (TriggerMode::ChangesZone, Some(TargetFilter::Typed(entrant))) =
+            (&partial_def.mode, &partial_def.valid_card)
+        {
+            (partial_def.destination == Some(Zone::Battlefield)
                 && partial_def.zone_change_clauses.is_empty()
                 && entrant
                     .properties
                     .iter()
                     .filter(|prop| matches!(prop, FilterProp::Owned { .. }))
                     .count()
-                    == 1 =>
-        {
-            Some(ControllerRef::ParentTargetOwner)
-        }
-        _ => None,
-    };
+                    == 1)
+                .then_some(ControllerRef::ParentTargetOwner)
+        } else {
+            None
+        };
 
     let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
     let mut effect_ctx = ParseContext {
@@ -2239,9 +2240,10 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     };
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
-    // `"that player"` resolution inside the trigger effect body. Delegated to the
-    // single-authority `relative_player_scope_for_condition` so the delayed-trigger
-    // split path derives the identical scope from the same condition.
+    // `"that player"` resolution inside the trigger effect body. The phrase lookup
+    // `relative_player_scope_for_condition` is shared with the delayed-trigger split
+    // path; the entrant-owner fallback comes from the parsed entry event and applies
+    // only here.
     if let Some(scope) = relative_player_scope_for_condition(&cond_lower).or(entrant_owner_scope) {
         effect_ctx.relative_player_scope = Some(scope);
     } else if effect_body_introduces_defending_player(&effect_lower) {
