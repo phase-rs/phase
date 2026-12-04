@@ -19723,6 +19723,34 @@ fn self_changezone_derivation_visits_sub_else_and_mode_branches() {
     }
 }
 
+#[test]
+fn mandatory_self_exile_cost_requires_exactly_one_source() {
+    // Lost Isle Calling supplies the implicit case. Hand and graveyard origins
+    // also occur in the parser's Suspend and Renew cost forms.
+    for zone in [None, Some(Zone::Hand), Some(Zone::Graveyard)] {
+        for count in [0, 1, 2] {
+            let cost = AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Exile {
+                        zone,
+                        count,
+                        filter: Some(TargetFilter::SelfRef),
+                    },
+                ],
+            };
+            assert_eq!(
+                find_mandatory_cost(&cost, mandatory_self_exile_zone).copied(),
+                (count == 1).then_some(zone),
+            );
+            assert_eq!(
+                activation_zone_from_self_cost(&cost),
+                if count == 1 { zone } else { None },
+            );
+        }
+    }
+}
+
 /// V7 — cost-shape NEAR-MISSES must not short-circuit to the wrong zone.
 /// Phantasmagorian's cost discards *other* cards (`self_scope` is not
 /// `SourceCard`), and Salvage Titan's cost exiles *other* artifact cards from
@@ -41485,4 +41513,178 @@ fn parapet_thrasher_destroy_mode_targets_one_artifact_of_the_damaged_opponent() 
         target
     ));
     assert!(crate::types::ability::effect_target_slot_filter(&destroy.effect).is_none());
+}
+
+#[test]
+fn attachment_relative_clause_static_boundaries() {
+    use crate::types::ability::TypeFilter;
+    use crate::types::ability::{AttachmentKind, ContinuousModification as Mod, SourceExclusion};
+
+    let either_attachment = FilterProp::HasAnyAttachmentOf {
+        kinds: vec![AttachmentKind::Aura, AttachmentKind::Equipment],
+        controller: None,
+    };
+    let cases = [
+        (
+            "Halvar, God of Battle",
+            "Creatures you control that are enchanted or equipped have double strike.",
+            // Synthetic continuation, nearest printed card: Halvar.
+            "Creatures you control that are enchanted and are tapped have double strike.",
+            vec![either_attachment.clone()],
+            vec![Mod::AddKeyword { keyword: Keyword::DoubleStrike }],
+        ),
+        (
+            "Archon of the Wild Rose",
+            "Other creatures you control that are enchanted by Auras you control have base power and toughness 4/4 and have flying.",
+            // Synthetic qualifier, nearest printed card: Archon.
+            "Other creatures you control that are enchanted by legendary Auras have flying.",
+            vec![
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    controller: Some(ControllerRef::You),
+                    exclude_source: SourceExclusion::Include,
+                },
+                FilterProp::Another,
+            ],
+            vec![
+                Mod::SetPower { value: 4 },
+                Mod::SetToughness { value: 4 },
+                Mod::AddKeyword { keyword: Keyword::Flying },
+            ],
+        ),
+        (
+            "Koll, the Forgemaster",
+            "Creature tokens you control that are enchanted or equipped get +1/+1.",
+            // Synthetic continuation, nearest printed card: Koll.
+            "Creature tokens you control that are enchanted and are tapped get +1/+1.",
+            vec![FilterProp::Token, either_attachment],
+            vec![Mod::AddPower { value: 1 }, Mod::AddToughness { value: 1 }],
+        ),
+    ];
+
+    for (card, printed, synthetic, properties, modifications) in cases {
+        let parsed = parse(printed, card, &[], &["Creature"], &[]);
+        assert!(!parsed_has_unimplemented(&parsed), "{card}: {parsed:#?}");
+        assert_eq!(parsed.statics.len(), 1, "{card}: {parsed:#?}");
+        let def = &parsed.statics[0];
+        let Some(TargetFilter::Typed(filter)) = &def.affected else {
+            panic!("{card}: expected a typed host filter, got {def:#?}");
+        };
+        assert_eq!(filter.type_filters, vec![TypeFilter::Creature], "{card}");
+        assert_eq!(filter.controller, Some(ControllerRef::You), "{card}");
+        assert_eq!(filter.properties, properties, "{card}");
+        assert_eq!(def.modifications.len(), modifications.len(), "{card}");
+        for modification in modifications {
+            assert!(
+                def.modifications.contains(&modification),
+                "{card}: {def:#?}"
+            );
+        }
+
+        let declined = parse(synthetic, card, &[], &["Creature"], &[]);
+        assert!(
+            declined.statics.is_empty() && parsed_has_unimplemented(&declined),
+            "{card}: unsupported attachment qualification must decline, got {declined:#?}"
+        );
+    }
+}
+
+#[test]
+fn attachment_relative_clause_qualified_body_preserves_predicate_remainder() {
+    use crate::types::ability::{AttachmentKind, SourceExclusion};
+    let parse_suffix = crate::parser::oracle_target::parse_that_clause_suffix;
+    for clause in [
+        " that are enchanted by auras you control",
+        " that's enchanted by an aura you control",
+    ] {
+        let text = format!("{clause} have flying");
+        assert_eq!(
+            parse_suffix(&text, None),
+            Some((
+                vec![FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    controller: Some(ControllerRef::You),
+                    exclude_source: SourceExclusion::Include,
+                }],
+                clause.len(),
+            )),
+        );
+    }
+    // Synthetic: no printed card has this qualifier; Archon of the Wild Rose is the closest.
+    assert!(parse_suffix(" that are enchanted by legendary auras", None).is_none());
+}
+
+#[test]
+fn attachment_relative_clause_kaima_preserves_both_controllers() {
+    use crate::types::ability::{AttachmentKind, SourceExclusion, TriggerConstraint, TypeFilter};
+
+    // SHAPE: parse the full Oracle text, including the goad reminder text.
+    let parsed = parse(
+        "At the beginning of your end step, goad each creature your opponents control that's enchanted by an Aura you control. Put a +1/+1 counter on Kaima for each creature goaded this way. (Until your next turn, the goaded creatures attack each combat if able and attack a player other than you if able.)",
+        "Kaima, the Fractured Calm",
+        &[],
+        &["Creature"],
+        &["Spirit"],
+    );
+    assert!(!parsed_has_unimplemented(&parsed), "{parsed:#?}");
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one Kaima trigger, got {:?}", parsed.triggers);
+    };
+    // CR 603.2b: Kaima's ability triggers at the start of its controller's end step.
+    assert_eq!(trigger.mode, TriggerMode::Phase);
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+
+    let goad = trigger
+        .execute
+        .as_deref()
+        .expect("Kaima's triggered ability");
+    let Effect::GoadAll {
+        target: TargetFilter::Typed(filter),
+    } = goad.effect.as_ref()
+    else {
+        panic!(
+            "expected GoadAll with a typed filter, got {:?}",
+            goad.effect
+        );
+    };
+    // CR 303.4e: the enchanted creature and its Aura have independent controllers.
+    assert_eq!(filter.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(
+        filter.controller,
+        Some(ControllerRef::Opponent),
+        "creature controller"
+    );
+    assert_eq!(
+        filter.properties,
+        vec![FilterProp::HasAttachment {
+            kind: AttachmentKind::Aura,
+            controller: Some(ControllerRef::You),
+            exclude_source: SourceExclusion::Include,
+        }],
+        "Aura predicate"
+    );
+
+    let counters = goad
+        .sub_ability
+        .as_deref()
+        .expect("Kaima's counter instruction");
+    assert!(
+        matches!(
+            counters.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                target: TargetFilter::SelfRef,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { .. },
+                },
+                ..
+            }
+        ),
+        "expected counters on Kaima based on the goaded set, got {:?}",
+        counters.effect
+    );
 }

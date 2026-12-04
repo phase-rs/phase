@@ -67,6 +67,42 @@ pub struct RewindOption {
     pub active_player: PlayerId,
 }
 
+/// Why [`admit_rewind`] refuses to put an earlier state over a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindRefusal {
+    /// CR 104.1: the game has ended. Its result stands.
+    GameEnded,
+}
+
+/// The admission rule every rewind of an installed game shares: a takeback
+/// ([`TakebackLedger::request`]) and the local undo (`engine-wasm`'s
+/// `undo_to_checkpoint`). Each asks about the installed game the rewind would
+/// replace, never about a board a client is still presenting: the local undo
+/// in the same call as its restore; a takeback when it is requested, after
+/// which the ledger admits no action but a concession until the vote
+/// resolves (`TakebackLedger::admit_action`), and a concession that removes a
+/// player withdraws the vote.
+///
+/// CR 104.1: A game ends immediately when a player wins, when the game is a
+/// draw, or when the game is restarted. An installed game that has ended is
+/// not rewound. The engine holds an ended game in `WaitingFor::GameOver`, for
+/// a win (CR 104.2) and a draw (CR 104.4) alike; it implements no restart
+/// (CR 727). A player leaving a multiplayer game that goes on (CR 800.4) does
+/// not end it. Between the games of a match the installed state has left
+/// `GameOver` (`match_flow::handle_game_over_transition`), so this rule does
+/// not keep a rewind out of an earlier game; the takeback ledger does that by
+/// retiring its history at the game boundary.
+///
+/// Rewinding is product policy, not a rule; CR 104.1 is the boundary it keeps.
+/// A restore that installs a game rather than rewinding one (import, recovery,
+/// the debug panel's restore) does not ask.
+pub fn admit_rewind(state: &GameState) -> Result<(), RewindRefusal> {
+    if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        return Err(RewindRefusal::GameEnded);
+    }
+    Ok(())
+}
+
 /// Why a takeback vote ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -386,8 +422,12 @@ impl TakebackLedger {
         if matches!(state.waiting_for, WaitingFor::PhysicalContest { .. }) {
             return Err("A takeback cannot be requested while a contest is running".to_string());
         }
-        if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
-            return Err("A takeback cannot be requested after the game has ended".to_string());
+        if let Err(refusal) = admit_rewind(state) {
+            return Err(match refusal {
+                RewindRefusal::GameEnded => {
+                    "A takeback cannot be requested after the game has ended".to_string()
+                }
+            });
         }
         if self.pending.is_some() {
             return Err("A takeback request is already pending for this game".to_string());
@@ -1031,6 +1071,42 @@ mod tests {
             table.request(P0),
             Err("A takeback cannot be requested after the game has ended".to_string())
         );
+    }
+
+    /// The shared rewind admission refuses a game that has ended (CR 104.1),
+    /// whether won or drawn (CR 104.4a), and admits a multiplayer game a
+    /// player has left while it goes on (CR 800.4).
+    #[test]
+    fn a_rewind_is_admitted_until_the_game_ends() {
+        // CR 120.3a + CR 704.5a + CR 104.2a: Bolt's 3 damage takes P1 from 3
+        // to 0 life, P1 loses, and P0, the only player left, wins.
+        let (mut won, bolt) = duel([20, 3], 1, add_bolt);
+        won.cast(P0, bolt, 0, Some(TargetRef::Player(P1)));
+        won.pass(P0);
+        assert_eq!(admit_rewind(&won.state), Ok(()));
+        won.pass(P1);
+        assert_eq!(
+            won.state.waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        );
+        assert_eq!(admit_rewind(&won.state), Err(RewindRefusal::GameEnded));
+
+        // CR 104.4a: Earthquake with X=3 takes both players to 0 at once.
+        let (mut drawn, quake) = duel([3, 3], 4, add_earthquake);
+        drawn.cast(P0, quake, 3, None);
+        drawn.pass(P0);
+        drawn.pass(P1);
+        assert_eq!(
+            drawn.state.waiting_for,
+            WaitingFor::GameOver { winner: None }
+        );
+        assert_eq!(admit_rewind(&drawn.state), Err(RewindRefusal::GameEnded));
+
+        // CR 800.4: P2 has left the four-player game, which goes on.
+        let (_, before_pass, _) = bolt_3h(20);
+        assert_eq!(before_pass.eliminated_players, vec![P2]);
+        assert_eq!(before_pass.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(admit_rewind(&before_pass), Ok(()));
     }
 
     /// L4. A seat in the game conceding is an actual departure: both rings are

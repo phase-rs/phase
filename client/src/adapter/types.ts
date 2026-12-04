@@ -564,6 +564,24 @@ export type DeckCopyLimit =
  *  `commander_damage_threshold`). */
 export const U8_MAX = 255;
 
+/**
+ * Horde Magic pregame seating, mirroring the engine's `HordeSeating`
+ * (`FormatConfig::horde_seating`). Engine-resolved: the lobby renders it and
+ * never re-derives the roster or the anchor rule.
+ */
+export interface HordeSeating {
+  /** Seats the Horde occupies: one per Horde library. */
+  roster_size: number;
+  /** Smallest table that seats the whole roster plus one survivor. */
+  min_players: number;
+  /** Seats a hosted lobby reserves as AI for the Horde. */
+  reserved_seats: PlayerId[];
+  /** Where the Horde anchors under the given AI layout; null when no AI run covers the roster. */
+  anchor: PlayerId | null;
+  /** Seats designated as the Horde under `anchor`; empty when `anchor` is null. */
+  designated_seats: PlayerId[];
+}
+
 export interface FormatConfig {
   format: GameFormat;
   starting_life: number;
@@ -6204,6 +6222,13 @@ export type AiProposalSubmission =
   | { status: "stale"; reason: string }
   | { status: "rejected"; rejection: ActionRejection };
 
+/**
+ * What an undo did to the engine's game. The engine will not rewind a game that
+ * has ended (CR 104.1). It reads the game it would replace in the same
+ * operation that replaces it, and a refusal changes nothing.
+ */
+export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
+
 export interface EngineAdapter {
   initialize(): Promise<void>;
   initializeGame(
@@ -6325,6 +6350,13 @@ export interface EngineAdapter {
   llmProviderCatalog?(): Promise<unknown>;
   /** Use the external source for user-imported files or text, including trusted-format envelopes. */
   restoreState(state: PersistedGameState, source?: "external"): void | Promise<void>;
+  /**
+   * Undo to `state`, a checkpoint this client captured, unless the engine's
+   * game has ended. Only an adapter that owns the engine offers it, and the
+   * Undo controls need it. Import, recovery and debug restores use
+   * `restoreState`.
+   */
+  undoToCheckpoint?(state: PersistedGameState): Promise<UndoOutcome>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;
