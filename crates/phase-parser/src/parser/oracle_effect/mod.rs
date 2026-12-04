@@ -213,7 +213,7 @@ use self::subject::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -53729,8 +53729,14 @@ fn parse_effect_chain_ir_body(
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
         ctx.chain_declared_slots = chain_declared_slot_registry(builder.clauses());
         if ctx.departure_subject_noun.is_some() {
-            ctx.prior_trigger_body_object_target = outer_prior_object_target
-                || builder.clauses().iter().any(clause_declares_object_target);
+            ctx.prior_trigger_body_object_target = if outer_prior_object_target
+                == PriorTriggerBodyTargets::ObjectTargetDeclared
+                || builder.clauses().iter().any(clause_declares_object_target)
+            {
+                PriorTriggerBodyTargets::ObjectTargetDeclared
+            } else {
+                PriorTriggerBodyTargets::NoObjectTarget
+            };
         }
         // CR 608.2c + CR 601.2c: "those creatures" names the nearest announced
         // creature-target set, reassigned per chunk like the slot registry.

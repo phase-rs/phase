@@ -11283,7 +11283,8 @@ mod departure_counter_binding_tests {
             ..Default::default()
         };
         let prior_target = ParseContext {
-            prior_trigger_body_object_target: true,
+            prior_trigger_body_object_target:
+                crate::parser::oracle_ir::context::PriorTriggerBodyTargets::ObjectTargetDeclared,
             ..departure.clone()
         };
         let mut delayed = departure.clone();

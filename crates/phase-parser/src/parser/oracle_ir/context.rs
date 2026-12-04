@@ -350,6 +350,16 @@ pub enum DepartureSubjectNoun {
     Permanent,
 }
 
+/// CR 115.1d + CR 608.2c: whether an earlier instruction in the current
+/// trigger body declared an object target, which competes with the departure
+/// noun as the antecedent of "that creature".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PriorTriggerBodyTargets {
+    #[default]
+    NoObjectTarget,
+    ObjectTargetDeclared,
+}
+
 /// Parser-only provenance: which objects the enclosing trigger's CONDITION
 /// names, as classified from that condition's parsed `TriggerDefinition` and
 /// its text (`oracle_trigger::trigger_condition_objects`).
@@ -1384,7 +1394,7 @@ pub struct ParseContext {
     /// The singular noun named by a proven battlefield-departure trigger.
     pub departure_subject_noun: Option<DepartureSubjectNoun>,
     /// Whether earlier instructions in this trigger body declared an object target.
-    pub prior_trigger_body_object_target: bool,
+    pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
     /// characteristic binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
@@ -1476,8 +1486,9 @@ impl ParseContext {
     }
 
     pub(crate) fn departure_subject_noun(&self) -> Option<DepartureSubjectNoun> {
-        self.departure_subject_noun
-            .filter(|_| !self.prior_trigger_body_object_target)
+        self.departure_subject_noun.filter(|_| {
+            self.prior_trigger_body_object_target == PriorTriggerBodyTargets::NoObjectTarget
+        })
     }
 
     /// CR 608.2c: carry the caller's player antecedents and the proven singular
