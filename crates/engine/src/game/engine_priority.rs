@@ -1937,6 +1937,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
+            unpreventable_counter_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();

@@ -3717,8 +3717,38 @@ pub(crate) enum LogicalZoneTriggerCollection<'a> {
     /// `trigger_observation_time` places it in this state, so each
     /// (definition, event) pair is matched by exactly one of the two passes.
     Observed(TriggerObservationTime),
-    Segment(&'a LogicalZoneChangeGroup),
+    Segment(&'a LogicalZoneChangeGroup, SegmentObservation),
     Settlement(&'a LogicalZoneChangeGroup),
+}
+
+/// CR 603.6a: entry replacements can split physical delivery across answers.
+#[derive(Clone, Copy)]
+pub(crate) enum SegmentObservation {
+    BeforePlayerDeparture,
+    Delivery,
+    CompletedEntries(TriggerObservationTime),
+}
+
+fn announced_joint_entry(
+    group: &LogicalZoneChangeGroup,
+    event: &GameEvent,
+) -> Option<ObjectIncarnationRef> {
+    let GameEvent::ZoneChanged {
+        from: Some(_),
+        to: Zone::Battlefield,
+        record,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let prior = record.trigger_source_context()?.identity.reference;
+    (group.prospective_entrants.len() > 1
+        && group
+            .prospective_entrants
+            .iter()
+            .any(|member| member.identity == prior))
+    .then_some(prior)
 }
 
 #[derive(Clone, Copy)]
@@ -3775,7 +3805,7 @@ impl LogicalZoneTriggerCollection<'_> {
             // introduce a new member identity: every same-id successor here is
             // the announced member's post-move object and must wait for the
             // record-owned settlement context.
-            Self::Segment(group) => {
+            Self::Segment(group, _) => {
                 matches!(visit, TriggerSourceVisit::EventSubject)
                     || !group.prospective_battlefield_members.iter().any(|member| {
                         member.identity.object_id == source.object_id
@@ -3792,7 +3822,7 @@ impl LogicalZoneTriggerCollection<'_> {
     }
 
     fn skips_batched_definitions(self) -> bool {
-        matches!(self, Self::Segment(_) | Self::Settlement(_))
+        matches!(self, Self::Segment(..) | Self::Settlement(_))
     }
 
     fn omits_member_event_subject(self, source: ObjectIncarnationRef, event: &GameEvent) -> bool {
@@ -3802,7 +3832,7 @@ impl LogicalZoneTriggerCollection<'_> {
                 .iter()
                 .find(|occurrence| occurrence.event == *event)
                 .is_some_and(|occurrence| group.is_member_own_occurrence(source, occurrence)),
-            Self::Ordinary | Self::Observed(_) | Self::Segment(_) => false,
+            Self::Ordinary | Self::Observed(_) | Self::Segment(..) => false,
         }
     }
 
@@ -3811,6 +3841,10 @@ impl LogicalZoneTriggerCollection<'_> {
     /// zone changes (an unattach, a phase-out, a sacrifice), are read only in
     /// the look-back pass: their classification is by event kind.
     fn admits_observation(self, trigger: &TriggerDefinition, event: &GameEvent) -> bool {
+        if let Self::Segment(_, SegmentObservation::CompletedEntries(time)) = self {
+            return observes_from_immediately_after(trigger, event)
+                == (time == TriggerObservationTime::ImmediatelyAfter);
+        }
         let Self::Observed(time) = self else {
             return true;
         };
@@ -6837,7 +6871,7 @@ pub(crate) fn collect_logical_zone_trigger_segment(
     collect_pending_triggers_with_collection(
         state,
         events,
-        LogicalZoneTriggerCollection::Segment(group),
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::BeforePlayerDeparture),
         &mut session,
     )
 }
@@ -7011,7 +7045,13 @@ fn collect_owner_logical_zone_trigger_segment(
         })
         .cloned()
         .collect();
-    let pending = collect_logical_zone_trigger_segment(state, group, &owner_collected_events);
+    let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+    let pending = collect_pending_triggers_with_collection(
+        state,
+        &owner_collected_events,
+        LogicalZoneTriggerCollection::Segment(group, SegmentObservation::Delivery),
+        &mut session,
+    );
     resolve_and_apply_trigger_collection(
         state,
         ResolvedTriggerCollection::DeferPending { contexts: pending },
@@ -7199,6 +7239,60 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
     // so a restore binds every copy to its occurrence.
     mirror_logical_zone_change_entry_stamps(state, group);
     collect_owner_logical_zone_trigger_segment(state, group, final_events, collector)?;
+    if collector == EntryOccurrenceCollector::Owner && group.prospective_entrants.len() > 1 {
+        let entries: Vec<_> = group
+            .all_origin_occurrences
+            .iter()
+            .skip(group.first_unobserved_entry_ordinal)
+            .map(|occurrence| &occurrence.event)
+            .filter(|event| {
+                announced_joint_entry(group, event).is_some()
+                    && crate::types::game_state::CollectedZoneChange::of(event)
+                        .is_none_or(|key| !group.collected_before_departure.contains(&key))
+            })
+            .cloned()
+            .collect();
+        let mut session = TriggerCollectionSession::new(TriggerCollectionOverlay::default());
+        let mut pending = Vec::new();
+        // CR 603.10a: among battlefield arrivals, only leaving a graveyard looks back.
+        let graveyard_entries: Vec<_> = entries
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged {
+                        from: Some(Zone::Graveyard),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect();
+        for (time, events) in [
+            (
+                TriggerObservationTime::ImmediatelyBefore,
+                graveyard_entries.as_slice(),
+            ),
+            (TriggerObservationTime::ImmediatelyAfter, entries.as_slice()),
+        ] {
+            if !events.is_empty() {
+                pending.extend(collect_pending_triggers_with_collection(
+                    state,
+                    events,
+                    LogicalZoneTriggerCollection::Segment(
+                        group,
+                        SegmentObservation::CompletedEntries(time),
+                    ),
+                    &mut session,
+                ));
+            }
+        }
+        resolve_and_apply_trigger_collection(
+            state,
+            ResolvedTriggerCollection::DeferPending { contexts: pending },
+        )
+        .map_err(|error| error.to_string())?;
+    }
     latch_logical_zone_change_group_immediately_after(state, group);
 
     let post_event_members: Vec<_> = group
@@ -8039,15 +8133,11 @@ struct TriggerObservationBoard {
 }
 
 impl TriggerObservationBoard {
-    fn prepare(state: &GameState, payment_entrant: Option<ObjectId>) -> Self {
-        let pre_entry = payment_entrant.and_then(|entrant| {
-            let mut absent = super::effects::token_copy::entering_token_co_entrants(state, entrant);
-            absent.push(entrant);
-            match super::filter::pre_entry_board(state, &absent) {
-                Cow::Borrowed(_) => None,
-                Cow::Owned(board) => Some(Box::new(board)),
-            }
-        });
+    fn prepare(state: &GameState, absent: &[ObjectId]) -> Self {
+        let pre_entry = match super::filter::pre_entry_board(state, absent) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(board) => Some(Box::new(board)),
+        };
         Self { pre_entry }
     }
 
@@ -8094,7 +8184,46 @@ fn collect_pending_triggers_with_collection(
     // occurrence-count == 1 for the placement that just fired. Same chokepoint as
     // the tap ledger, so effect, ETB, and ability counter placements all count.
     session.prepare(state, events);
-    let mut observation = TriggerObservationBoard::prepare(state, session.payment_entrant);
+    let absent = if let LogicalZoneTriggerCollection::Segment(
+        group,
+        SegmentObservation::CompletedEntries(TriggerObservationTime::ImmediatelyBefore),
+    ) = collection
+    {
+        // CR 603.10a + CR 614.12a: the residents that survived payment observe the
+        // graveyard departures before any successful co-entrant supplies static effects.
+        group
+            .all_origin_occurrences
+            .iter()
+            .filter_map(|occurrence| {
+                let prior = announced_joint_entry(group, &occurrence.event)?;
+                let successor =
+                    super::merge::departure_successor(prior.object_id, prior.incarnation);
+                state
+                    .objects
+                    .get(&prior.object_id)
+                    .filter(|obj| {
+                        obj.zone == Zone::Battlefield
+                            && ObjectIncarnationRef::from_object(obj) == successor
+                    })
+                    .map(|_| prior.object_id)
+            })
+            .collect()
+    } else if let Some(entrant) = session.payment_entrant {
+        let mut absent = super::zone_pipeline::simultaneous_entrants_of(state, entrant);
+        absent.push(entrant);
+        absent
+    } else {
+        Vec::new()
+    };
+    let mut observation = TriggerObservationBoard::prepare(state, &absent);
+    let admits_own_entry_keywords = !matches!(
+        collection,
+        LogicalZoneTriggerCollection::Observed(TriggerObservationTime::ImmediatelyBefore)
+            | LogicalZoneTriggerCollection::Segment(
+                _,
+                SegmentObservation::CompletedEntries(TriggerObservationTime::ImmediatelyBefore)
+            )
+    );
     let mut pending: Vec<PendingTriggerContext> = Vec::new();
     // CR 603.2c: Track which batched triggers (source_id, trig_idx) have already
     // fired in this pass so "one or more" triggers fire at most once per batch.
@@ -8137,7 +8266,7 @@ fn collect_pending_triggers_with_collection(
     // belong to the ordinary live-board scan (CR 603.6a).
     if let Some(entrant) = session.payment_entrant {
         battlefield_entry_observations.treat_as_not_yet_entered(
-            super::effects::token_copy::entering_token_co_entrants(state, entrant)
+            super::zone_pipeline::simultaneous_entrants_of(state, entrant)
                 .into_iter()
                 .chain(std::iter::once(entrant)),
             events.len(),
@@ -8159,7 +8288,7 @@ fn collect_pending_triggers_with_collection(
             .admitted_observers(state),
         LogicalZoneTriggerCollection::Ordinary
         | LogicalZoneTriggerCollection::Observed(_)
-        | LogicalZoneTriggerCollection::Segment(_)
+        | LogicalZoneTriggerCollection::Segment(..)
         | LogicalZoneTriggerCollection::Settlement(_) => Vec::new(),
     };
     // CR 603.2c: the departure-window arm's own "one or more" ledger, one set
@@ -8172,6 +8301,13 @@ fn collect_pending_triggers_with_collection(
         .collect();
 
     for (event_idx, event) in events.iter().enumerate() {
+        // CR 603.2c + CR 603.6a: the completed owner reads the whole joint entry once
+        // in each observation state. Keep its events in this slice for the batch indices.
+        if matches!(collection, LogicalZoneTriggerCollection::Segment(group, SegmentObservation::Delivery)
+            if announced_joint_entry(group, event).is_some())
+        {
+            continue;
+        }
         // CR 603.2 + CR 603.2c: an `AbilityTriggered` occurrence is collected
         // exactly once, by the dispatch window that produced it
         // (`collect_dispatch_side_effects_into_deferred`). Every other pass
@@ -8302,9 +8438,8 @@ fn collect_pending_triggers_with_collection(
                     } else {
                         0
                     },
-                    matches!(event, GameEvent::ZoneChanged { .. })
-                        && obj.has_keyword(&Keyword::Exploit),
-                    obj.has_keyword(&Keyword::Ravenous),
+                    admits_own_entry_keywords && obj.has_keyword(&Keyword::Exploit),
+                    admits_own_entry_keywords && obj.has_keyword(&Keyword::Ravenous),
                     fb_amount,
                     wards,
                     obj.has_keyword(&Keyword::Decayed),
@@ -8906,7 +9041,7 @@ fn collect_pending_triggers_with_collection(
                 // own; no other path visits the card for its own entry.
                 let mut registered_by_card = HashSet::new();
                 let matched_triggers = collect_matching_triggers_from_context(
-                    state,
+                    observation.read(state),
                     event,
                     events,
                     source_context,
@@ -13928,6 +14063,31 @@ pub(super) fn collect_answer_ordinary_observers_matching(
     );
 }
 
+/// CR 603.10a + CR 614.12a: complete the ordinary observation of the sacrifice
+/// while its owner and its own event span are both present. Delayed observers
+/// retain their ordinary post-action claim.
+pub(super) fn collect_sacrifice_answer_observers(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    source: ObjectId,
+    span: std::ops::Range<usize>,
+) {
+    let collection = if super::engine_replacement::entrant_entry_is_pending(state, source) {
+        ObserverCollection::EntryPayment(source)
+    } else {
+        ObserverCollection::ThroughEntryGate
+    };
+    let owned = super::announcement_triggers::take_inline_trigger_span(state, events, span.start);
+    collect_observers_matching(
+        state,
+        &events[..span.end.min(owned.end)],
+        owned.start,
+        |_, _| true,
+        collection,
+        DelayedObservers::Skip,
+    );
+}
+
 /// CR 603.2c + CR 603.7: the delayed half of every paused exit: the delayed
 /// triggers of `events[event_start..]` that no collector has claimed and no
 /// live owner retains.
@@ -13968,6 +14128,8 @@ fn paused_exit_retained_events(state: &GameState) -> Vec<GameEvent> {
 pub(crate) enum ObserverCollection {
     /// Matched now, as every paused exit inside a payment is.
     Direct,
+    /// CR 614.12a: the sacrifice belongs to this object's still-pending entry.
+    EntryPayment(ObjectId),
     /// CR 603.6a: battlefield entries pass [`settle_entry_batch_scan`] first, so an entry
     /// whose entering instruction is still suspended is held, not matched.
     ThroughEntryGate,
@@ -14018,6 +14180,9 @@ fn collect_unclaimed_ordinary_observers_matching(
         .collect();
     match collection {
         ObserverCollection::Direct => collect_triggers_into_deferred(state, &ordinary.events),
+        ObserverCollection::EntryPayment(entrant) => {
+            collect_entry_payment_triggers_into_deferred(state, &ordinary.events, entrant)
+        }
         ObserverCollection::ThroughEntryGate => {
             let scan = ordinary.settle_entry_batch(state);
             let departures = ActionDepartures::from_positions(
@@ -62523,6 +62688,65 @@ pub mod tests {
             .is_err(),
             "settlement fails closed without an exact post-event context"
         );
+    }
+
+    /// CR 603.6a + CR 603.10a: the arriving Warden could see the Giant only
+    /// after entry. Konrad looks back at the graveyard for all three returns.
+    #[test]
+    fn migrated_entry_prefix_is_excluded_from_both_completed_observations() {
+        use crate::game::{
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        let db = crate::test_support::shared_card_db();
+        for historical in [false, true] {
+            let mut scenario = GameScenario::new();
+            let konrad = scenario.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+            let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, db);
+            let warden = scenario.add_real_card(P0, "Soul Warden", Zone::Graveyard, db);
+            let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+            let mut state = scenario.state;
+            let mut group = allocate_logical_zone_change_group(
+                &mut state,
+                &ZoneChangeAnnouncement::all(&[giant, warden, bears], Zone::Battlefield),
+            );
+            let mut prefix = Vec::new();
+            crate::game::zones::move_to_zone(&mut state, giant, Zone::Battlefield, &mut prefix);
+            append_and_collect_logical_zone_trigger_segment(&mut state, &mut group, &prefix)
+                .unwrap();
+            assert_eq!(group.all_origin_occurrences.len(), 1);
+            assert!(state.deferred_triggers.is_empty());
+            let mut wire = serde_json::to_value(group).unwrap();
+            if historical {
+                wire.as_object_mut()
+                    .unwrap()
+                    .remove("first_unobserved_entry_ordinal");
+            }
+            let mut group = serde_json::from_value(wire).unwrap();
+            let mut suffix = Vec::new();
+            for id in [warden, bears] {
+                crate::game::zones::move_to_zone(&mut state, id, Zone::Battlefield, &mut suffix);
+            }
+            complete_logical_zone_trigger_collection(&mut state, &mut group, &mut suffix).unwrap();
+            for (source, subjects) in [(konrad, vec![warden, bears]), (warden, vec![bears])] {
+                let mut expected = subjects;
+                if !historical {
+                    expected.push(giant);
+                }
+                let mut actual: Vec<_> = state
+                    .deferred_triggers
+                    .iter()
+                    .filter(|c| c.pending.source_id == source)
+                    .map(|c| match &c.pending.trigger_event {
+                        Some(GameEvent::ZoneChanged { object_id, .. }) => *object_id,
+                        other => panic!("unexpected trigger event {other:?}"),
+                    })
+                    .collect();
+                expected.sort();
+                actual.sort();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     // PRODUCER-BLOCKED (P04-1d lead adjudication): no production ZoneChange replacement can yield ApplyResult::Prevented today; the production-carrier prevented-member row activates when a zone-change prevention producer ships. Settlement classification is covered by the direct-group tests below.

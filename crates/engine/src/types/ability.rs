@@ -2070,10 +2070,28 @@ pub enum DamageBatchSplit {
     Split,
 }
 
+/// CR 120.4b + CR 603.2: which observers to collect when a damage
+/// continuation leaves its action on another choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamagePauseObservers {
+    #[default]
+    None,
+    Ordinary,
+    All,
+}
+
+impl DamagePauseObservers {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageBatchSchedule {
     pub origin: DamageBatchOrigin,
     pub split: DamageBatchSplit,
+    #[serde(default, skip_serializing_if = "DamagePauseObservers::is_none")]
+    pub pause_observers: DamagePauseObservers,
 }
 
 impl DamageBatchSchedule {
