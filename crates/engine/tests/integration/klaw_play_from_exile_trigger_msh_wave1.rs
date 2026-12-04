@@ -86,6 +86,7 @@ fn klaw_fires_on_land_played_from_exile() {
         object_id: land,
         player_id: P0,
         from_zone: Zone::Exile,
+        linked_exile: Vec::new(),
     }];
     process_triggers(runner.state_mut(), &events);
     drain_priority(&mut runner);
@@ -125,6 +126,7 @@ fn klaw_does_not_fire_on_land_played_from_hand() {
         object_id: land,
         player_id: P0,
         from_zone: Zone::Hand,
+        linked_exile: Vec::new(),
     }];
     process_triggers(runner.state_mut(), &events);
     drain_priority(&mut runner);
@@ -163,6 +165,7 @@ fn klaw_does_not_fire_on_opponent_land_from_exile() {
         object_id: land,
         player_id: P1,
         from_zone: Zone::Exile,
+        linked_exile: Vec::new(),
     }];
     process_triggers(runner.state_mut(), &events);
     drain_priority(&mut runner);

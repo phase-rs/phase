@@ -19207,6 +19207,7 @@ mod tests {
     #[test]
     fn spell_record_matches_qualified_filter() {
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![Supertype::Legendary],
@@ -19325,6 +19326,7 @@ mod tests {
     #[test]
     fn spell_record_has_x_in_cost_filter() {
         let x_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -19509,6 +19511,7 @@ mod tests {
     #[test]
     fn spell_record_matches_cast_origin_zone_filter() {
         let hand_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -27878,6 +27881,7 @@ mod tests {
                            subtypes: Vec<String>|
          -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types,
                 supertypes,
@@ -28534,6 +28538,7 @@ mod tests {
     fn changeling_spell_record_matches_subtype_filter() {
         let all_creature_types = vec!["Dragon".to_string(), "Goblin".to_string()];
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
