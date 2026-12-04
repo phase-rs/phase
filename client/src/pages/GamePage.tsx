@@ -20,7 +20,6 @@ import type {
   DeckCardCount,
   FormatConfig,
   GameFormat,
-  GameObject,
   MatchConfig,
   ObjectAction,
   ObjectId,
@@ -3648,19 +3647,19 @@ function AbilityChoiceModal() {
   // actions (a destroyed Fatestitcher offers Unearth from the graveyard), so
   // "has some action" is not enough: the prompt stays only while every action
   // it offers is still one the engine publishes for the object, and while it is
-  // the same incarnation of the object that the prompt opened on (the client's
-  // object carries no incarnation counter, so a zone change stands for it).
+  // the same incarnation of the object that the prompt opened on (CR 400.7: a
+  // flickered permanent returns as a new object in the same zone).
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const openedOn = useRef<{ seq: number; zone: GameObject["zone"] } | null>(null);
+  const openedOn = useRef<{ seq: number; incarnation: number | undefined } | null>(null);
   if (pending != null && obj != null && openedOn.current?.seq !== promptSeq) {
-    openedOn.current = { seq: promptSeq, zone: obj.zone };
+    openedOn.current = { seq: promptSeq, incarnation: obj.incarnation };
   }
   const sourceGone =
     pending != null
     && hasGameState
     && (obj == null
       || (openedOn.current?.seq === promptSeq
-        && openedOn.current.zone !== obj.zone)
+        && openedOn.current.incarnation !== obj.incarnation)
       || !pendingActionsStillPublished(
         pending.actions,
         collectObjectActions(legalActionsByObject, pending.objectId),

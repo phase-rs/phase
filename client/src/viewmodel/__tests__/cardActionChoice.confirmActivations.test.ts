@@ -92,7 +92,7 @@ function tapLandAction(objectId: number): Extract<GameAction, { type: "TapLandFo
 
 const crewAction: GameAction = {
   type: "CrewVehicle",
-  data: { vehicle_id: 1, creature_ids: [2] },
+  data: { vehicle_id: 1, creature_ids: [] },
 };
 
 const ninjutsuAction: GameAction = {
@@ -180,9 +180,10 @@ describe("confirmActivations preference", () => {
     expect(resolveSingleActionDispatch([tap], object)).toBe(tap);
   });
 
+  // The opening actions as the engine publishes them: no creature is chosen yet.
   it.each<[string, GameAction]>([
-    ["Calamity, Galloping Inferno", { type: "SaddleMount", data: { mount_id: 1, creature_ids: [2] } }],
-    ["Exploration Broodship", { type: "ActivateStation", data: { spacecraft_id: 1, creature_id: 2 } }],
+    ["Calamity, Galloping Inferno", { type: "SaddleMount", data: { mount_id: 1, creature_ids: [] } }],
+    ["Exploration Broodship", { type: "ActivateStation", data: { spacecraft_id: 1, creature_id: null } }],
   ])("on: a %s action keeps its own creature-choice prompt", (name, action) => {
     usePreferencesStore.setState({ confirmActivations: true });
     // A printed name with none of the synthetic pinger's body or ability: these

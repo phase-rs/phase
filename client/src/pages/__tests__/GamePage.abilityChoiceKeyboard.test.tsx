@@ -656,7 +656,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
           ...state,
           objects: {
             ...state.objects,
-            [ENGINE_ID]: { ...state.objects[ENGINE_ID], zone: "Graveyard" },
+            [ENGINE_ID]: { ...state.objects[ENGINE_ID], zone: "Graveyard", incarnation: 1 },
           },
         },
         legalActionsByObject: { [String(ENGINE_ID)]: [UNEARTH] },
@@ -668,22 +668,41 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it("closes a chooser when the object changed zones even if its action list is unchanged", async () => {
+  it("closes a chooser when the object left and returned with its action list unchanged", async () => {
     seedChooser();
     render(gamePageElement());
     await focusedChooserOption();
 
-    // Same id, same published action, but a different incarnation: it left the
-    // battlefield and came back from the graveyard.
+    // Modelled on Flicker of Fate ("Exile target creature or enchantment, then
+    // return it to the battlefield under its owner's control."): both moves fit
+    // in one snapshot, so the id, zone and published action are all unchanged
+    // and only the incarnation differs (CR 400.7).
     const state = useGameStore.getState().gameState!;
     act(() =>
       useGameStore.setState({
         gameState: {
           ...state,
-          objects: { ...state.objects, [ENGINE_ID]: { ...state.objects[ENGINE_ID], zone: "Graveyard" } },
+          objects: { ...state.objects, [ENGINE_ID]: { ...state.objects[ENGINE_ID], incarnation: 1 } },
         },
       }),
     );
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("closes a chooser when its action is withdrawn and the same object offers another", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    // Same object, same incarnation, and it still has an action: only comparing
+    // the offered action with the published ones can close this prompt.
+    const OTHER: ObjectAction = {
+      type: "ActivateAbility",
+      data: { source_id: ENGINE_ID, ability_index: 1 },
+    };
+    act(() => useGameStore.setState({ legalActionsByObject: { [String(ENGINE_ID)]: [OTHER] } }));
 
     await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
     expect(dispatchMock).not.toHaveBeenCalled();
