@@ -10338,6 +10338,24 @@ pub(crate) fn bound_state_duration_holds(
     evaluate_condition_with_recipient(state, condition, controller, source_id, subject.object_id)
 }
 
+// CR 611.2b: once a state-bound duration ends it cannot restart.
+fn state_duration_lapsed(state: &GameState, tce: &TransientContinuousEffect) -> bool {
+    matches!(tce.duration, Duration::ForAsLongAs { .. })
+        && (tce
+            .affected_recipient
+            .is_some_and(|recipient| !recipient.is_current(state))
+            || !transient_duration_holds(state, tce))
+}
+
+/// Whether cached characteristics need the existing layer/duration settlement.
+pub(super) fn needs_read_settlement(state: &GameState) -> bool {
+    state.layers_dirty.is_dirty()
+        || state.transient_continuous_effects.iter().any(|tce| {
+            state_duration_lapsed(state, tce)
+                || !host_bound_duration_holds(state, &tce.duration, tce.source_id, tce.controller)
+        })
+}
+
 /// CR 611.2b: remove each ended state-duration record exactly once. Event
 /// deadlines are deliberately excluded: a stale UntilEvent subject is not an
 /// event, and its departure must not shorten the promised deadline.
@@ -10348,13 +10366,7 @@ fn prune_lapsed_state_durations(
     let ended: Vec<_> = state
         .transient_continuous_effects
         .iter()
-        .filter(|tce| {
-            matches!(tce.duration, Duration::ForAsLongAs { .. })
-                && (tce
-                    .affected_recipient
-                    .is_some_and(|recipient| !recipient.is_current(state))
-                    || !transient_duration_holds(state, tce))
-        })
+        .filter(|tce| state_duration_lapsed(state, tce))
         .cloned()
         .collect();
     retire_ended_effects(state, ended, retirement_owner)

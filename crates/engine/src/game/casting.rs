@@ -27053,13 +27053,7 @@ fn exact_mana_ability_successors(
     // The witness clone opens its own action boundary; a spell carrier still on it belongs
     // to the outer action that called this witness.
     state.in_flight_spell_trigger_carrier = None;
-    if apply_for_seat_with_mode(
-        &mut state,
-        player,
-        action,
-        PublicFinalizeMode::DeferredDisplay,
-    )
-    .is_err()
+    if apply_for_seat_with_mode(&mut state, player, action, PublicFinalizeMode::RulesOnly).is_err()
     {
         return Vec::new();
     }
@@ -27121,14 +27115,9 @@ fn settle_exact_mana_ability_prompts(
         .into_iter()
         .filter_map(|action| {
             let mut next = state.clone();
-            apply_for_seat_with_mode(
-                &mut next,
-                player,
-                action,
-                PublicFinalizeMode::DeferredDisplay,
-            )
-            .ok()
-            .map(|_| settle_exact_mana_ability_prompts(next, player, remaining_steps - 1))
+            apply_for_seat_with_mode(&mut next, player, action, PublicFinalizeMode::RulesOnly)
+                .ok()
+                .map(|_| settle_exact_mana_ability_prompts(next, player, remaining_steps - 1))
         })
         .flatten()
         .collect()
@@ -43591,5 +43580,89 @@ mod card_hold_scratch_tests {
                     .all(|&id| !is_held_by_payment_probe(probe, id)));
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod pt_exact_mana_tests {
+    #[test]
+    fn exact_mana_walk_does_not_publish_wall_of_roots_cost() {
+        use crate::game::{
+            engine, perf_counters,
+            scenario::{GameScenario, P0},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::{actions::GameAction, phase::Phase, zones::Zone};
+        // Wall of Roots: "Defender\nPut a -0/-1 counter on this creature: Add {G}. Activate only once each turn."
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let wall = s.add_real_card(P0, "Wall of Roots", Zone::Battlefield, &db);
+        let mut original = s.build().state().clone();
+        crate::game::layers::flush_layers(&mut original);
+        let selection =
+            crate::game::mana_sources::activatable_mana_source_selections(&original, P0)
+                .into_iter()
+                .find(|selection| selection.source.object_id == wall)
+                .expect("engine-authored Wall source");
+        perf_counters::reset_pt_publication_scans();
+        let mut direct = original.clone();
+        let speculative = engine::apply_for_seat_with_mode(
+            &mut direct,
+            P0,
+            GameAction::ActivateManaSource {
+                selection: selection.clone(),
+            },
+            engine::PublicFinalizeMode::RulesOnly,
+        )
+        .unwrap();
+        assert_eq!(direct.objects[&wall].toughness, Some(4));
+        assert!(speculative
+            .events
+            .iter()
+            .all(|e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"));
+        let successors = super::exact_mana_ability_successors(original.clone(), P0, &selection);
+        assert!(
+            !successors.is_empty(),
+            "the exact walk executed the printed mana cost"
+        );
+        assert_eq!(perf_counters::pt_publication_scans(), 0);
+        for next in &successors {
+            assert_eq!(next.objects[&wall].toughness, Some(4));
+            assert!(matches!(
+                next.waiting_for,
+                crate::types::game_state::WaitingFor::Priority { .. }
+            ));
+            assert_ne!(
+                next.objects[&wall].counters,
+                original.objects[&wall].counters
+            );
+            assert_ne!(next.players[0].mana_pool, original.players[0].mana_pool);
+            assert_eq!(
+                next.players[0]
+                    .mana_pool
+                    .count_color(crate::types::mana::ManaType::Green),
+                1
+            );
+            assert_eq!(next.players[0].mana_pool.total(), 1);
+        }
+        assert_eq!(original.objects[&wall].toughness, Some(5));
+        let mut live = original.clone();
+        let result =
+            engine::apply(&mut live, P0, GameAction::ActivateManaSource { selection }).unwrap();
+        let glows: Vec<_> = result
+            .events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .filter(|event| event["data"]["kind"] == "BoundaryPresentation")
+            .collect();
+        assert_eq!(
+            glows,
+            vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+                "object_id":wall,"incarnation":original.objects[&wall].incarnation,
+                "kind":"BoundaryPresentation","power":0,"toughness":4,"power_delta":0,"toughness_delta":-1
+            }})]
+        );
+        assert!(perf_counters::pt_publication_scans() > 0);
     }
 }

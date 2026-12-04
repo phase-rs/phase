@@ -2238,6 +2238,25 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
+        departure_subject_noun: if !partial_def.batched
+            && matches!(partial_def.valid_card, Some(TargetFilter::Typed(_)))
+            && (condition == TriggerMode::LeavesBattlefield
+                || (condition == TriggerMode::ChangesZone
+                    && trigger_head_dies_zone_change(&cond_lower).is_some()))
+        {
+            preceded(
+                (opt(alt((tag("whenever "), tag("when ")))), tag("a ")),
+                terminated(
+                    crate::parser::oracle_quantity::parse_departure_subject_noun,
+                    peek(tag(" ")),
+                ),
+            )
+            .parse(cond_lower.as_str())
+            .ok()
+            .map(|(_, noun)| noun)
+        } else {
+            None
+        },
         ..Default::default()
     };
 

@@ -1,4 +1,4 @@
-import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, PersistedGameState, RewindOption, WaitingFor } from "../adapter/types";
+import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
@@ -721,6 +721,16 @@ async function processQueue(generation: number): Promise<void> {
           next.resolve();
           continue;
         }
+        // An action chosen on the board an undo is taking back, queued before
+        // the press, must not reach the engine either: the undo's request may
+        // already be ahead of it, so it would land on the restored game. This is
+        // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
+        // made again here, since the queue drains while the engine answers.
+        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+          debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
+          next.resolve();
+          continue;
+        }
         inFlightLocalAction = {
           action: next.action,
           actor: next.actor,
@@ -1196,7 +1206,6 @@ export async function restoreGameState(
   if (!adapter) return "No adapter available";
 
   abandonPendingDispatches();
-  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
     if (options.source === "external") await adapter.restoreState(state, options.source);
     else await adapter.restoreState(state);
@@ -1204,6 +1213,10 @@ export async function restoreGameState(
     if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
+  // Once the engine holds the restored game: the gameplay preferences sync
+  // sends its standing preferences again on a rewind, and they must land on
+  // the restored game, not on the one it replaces.
+  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
 
   // Post-restore fetch — newest-by-construction, so it always passes the gate.
   const snapshot = await adapter.getSnapshot();
@@ -1243,16 +1256,24 @@ let latestUndoId = 0;
  * undoable action, and anything still in flight after it. The one entry point
  * for the Undo button and the Z shortcut, and the one owner of an undo.
  *
- * Like `restoreGameState`, the undo replaces the engine state wholesale, so it
- * abandons the dispatch pipeline's queued and in-flight work first. A play still
- * animating would otherwise commit after the rewind: its log lines into the
- * rewound log, which the next LLM prompt is built from, and its checkpoint onto
- * the ring, where the next undo would redo it. Pressed while one of the
- * player's own undoable actions animates, the undo takes that action back too:
- * it never committed, and the restored checkpoint precedes it. A store
- * `dispatch` begun before the press needs no fence: both engine transports
- * answer in call order, so it commits before the undo does, and the undo's
- * commit takes its log lines and checkpoint back.
+ * The engine admits the undo, not this store: `undoToCheckpoint` refuses when
+ * the game it would replace has ended (CR 104.1), in the same operation as the
+ * restore. The store may still be presenting the board before the action that
+ * ended the game, whose animation is playing, so its `waitingFor` cannot decide
+ * this. A refused undo changes nothing: the action that ended the game commits
+ * as usual, with its log lines and checkpoint, and the result and the replay
+ * recording stand.
+ *
+ * Once the engine has restored, the undo abandons the dispatch pipeline's
+ * queued and in-flight work, as `restoreGameState` does. A play still animating
+ * would otherwise commit after the rewind: its log lines into the rewound log,
+ * which the next LLM prompt is built from, and its checkpoint onto the ring,
+ * where the next undo would redo it. Pressed while one of the player's own
+ * undoable actions animates, the undo takes that action back too: the restored
+ * checkpoint precedes it. Work that commits while the engine is answering needs
+ * no fence, and neither does a store `dispatch` begun before the press: both
+ * engine transports answer in call order, and the undo's commit takes their
+ * log lines and checkpoints back.
  *
  * While `pendingUndoId` is set, no choice made on the board reaches the
  * engine: the store still shows the board being undone, so an action chosen
@@ -1293,22 +1314,38 @@ export async function undoLastAction(): Promise<void> {
     });
   };
 
-  abandonPendingDispatches();
   // Before the first await: from the restore on, the engine may hold the
   // restored state while the store still shows the one being undone.
   latestUndoId += 1;
   const undoId = latestUndoId;
-  useGameStore.setState((s) => ({ pendingUndoId: undoId, rewindCount: s.rewindCount + 1 }));
+  useGameStore.setState({ pendingUndoId: undoId });
   try {
+    let outcome: UndoOutcome;
     try {
-      await adapter.restoreState(previous.state);
+      outcome = await adapter.undoToCheckpoint(previous.state);
     } catch (err) {
-      // The engine presumably holds what it held, abandoned work included.
+      // The engine presumably holds what it held. The board is read from it
+      // again below, so the work in flight is abandoned rather than left to
+      // commit over that read. The dispatch queue and the rewind count are
+      // global: an undo whose game was torn down or replaced meanwhile leaves
+      // them to the game that holds them now.
+      if (isBoundGameSessionCurrent(session)) {
+        abandonPendingDispatches();
+        useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+      }
       await recoverFromFailedUndo(err, session, (snapshot) => {
         useGameStore.getState().commitEngineSnapshot(snapshot);
       });
       return;
     }
+    // The game has ended, and the engine kept it: leave the work in flight to
+    // commit it.
+    if (outcome.status === "gameEnded") return;
+    // As above: a restore answered after its game was torn down or replaced
+    // must not cancel the work of the game that replaced it.
+    if (!isBoundGameSessionCurrent(session)) return;
+    abandonPendingDispatches();
+    useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
     // Commit the snapshot's OWN state, not `previous`: post-restore the engine
     // is the source of truth, and taking both halves from one snapshot is what
     // keeps the pair coherent. Newest-by-construction, so it passes the gate.

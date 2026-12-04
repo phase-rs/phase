@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::str::FromStr;
 
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
@@ -2175,14 +2174,11 @@ pub(super) fn map_token_keyword(text: &str) -> Option<Keyword> {
     if trimmed.eq_ignore_ascii_case("all creature types") {
         return Some(Keyword::Changeling);
     }
-    match Keyword::from_str(trimmed) {
-        Ok(Keyword::Unknown(_)) => {
+    match super::super::oracle_keyword::parse_oracle_keyword_from_str(trimmed) {
+        Some(Keyword::Unknown(_)) => {
             super::super::oracle_keyword::parse_granted_keyword_fragment(&trimmed.to_lowercase())
         }
-        Ok(keyword) => Some(keyword),
-        Err(_) => {
-            super::super::oracle_keyword::parse_granted_keyword_fragment(&trimmed.to_lowercase())
-        }
+        keyword => keyword,
     }
 }
 
