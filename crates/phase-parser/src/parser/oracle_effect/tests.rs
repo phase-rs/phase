@@ -84184,15 +84184,15 @@ fn rite_of_the_serpent_chain_shape() {
     );
 }
 
-/// Blocker 1 regression: Lost Isle Calling (JUD) — "…If it had seven or more
+/// Blocker 1 regression: Lost Isle Calling (LTR) — "…If it had seven or more
 /// verse counters on it, take an extra turn after this one." — is an
 /// ACTIVATED ability whose "it" is the SOURCE (exiled as a cost), not a spell
 /// target. The leading demonstrative `alt` carries only the four explicit
 /// "if that <permanent> had " forms, never a bare "if it had ", so this
-/// sentence must stay exactly as swallowed as it is today: no
-/// `ChainRootTarget` anywhere, condition still absent on the extra-turn sub.
+/// sentence must never bind to `ChainRootTarget`. Its extra-turn condition
+/// reads the exiled source's last-known verse counters.
 #[test]
-fn lost_isle_calling_second_sentence_stays_swallowed() {
+fn lost_isle_calling_second_sentence_does_not_bind_chain_root_target() {
     let parsed = parse_oracle_text(
         "Whenever you scry, put a verse counter on this enchantment.\n\
          {4}{U}{U}, Exile this enchantment: Draw a card for each verse counter on this \
