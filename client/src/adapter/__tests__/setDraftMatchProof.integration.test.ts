@@ -291,8 +291,8 @@ describe("Set draft to real bot match", () => {
       };
       const sheets = {
         ordinary: { cards: [corpse], total_weight: 1, foil: false, balance_colors: false },
-        foil: { cards: [corpse], total_weight: 1, foil: true, balance_colors: false },
-        land: { cards: [forest], total_weight: 1, foil: true, balance_colors: false },
+        foil: { cards: [{ ...corpse, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false },
+        land: { cards: [{ ...forest, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false },
       };
       const sequence: SetPackSequence = {
         sequence: [code],

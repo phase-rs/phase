@@ -25,7 +25,7 @@ const pools: SetPackSequence = {
     code: "ISD", name: "Innistrad", release_date: null, prints: [], basic_lands: [],
     sheets: {
       common: { cards: [corpse], total_weight: 1, foil: false, balance_colors: false },
-      foil: { cards: [corpse], total_weight: 1, foil: true, balance_colors: false },
+      foil: { cards: [{ ...corpse, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false },
     },
     pack_variants_total_weight: 1,
     pack_variants: [{

@@ -206,9 +206,9 @@ async function serveFoilDraftData(page: Page): Promise<void> {
     name: "Forest", set_code: "OTJ", collector_number: "276", rarity: "common",
     weight: 1, colors: [], cmc: 0, type_line: "Basic Land — Forest",
   };
-  const sheet = (card: typeof corpse, foil: boolean) =>
-    ({ cards: [card], total_weight: 1, foil, balance_colors: false });
-  const sheets = { first: sheet(corpse, true), foil: sheet(corpse, true), forest: sheet(forest, true) };
+  const foilSheet = (card: typeof corpse) =>
+    ({ cards: [{ ...card, foil_finish: FOIL }], total_weight: 1, foil: true, balance_colors: false });
+  const sheets = { first: foilSheet(corpse), foil: foilSheet(corpse), forest: foilSheet(forest) };
   await page.route((url) => url.pathname === "/draft-pools.json", (route) => route.fulfill({ json: {
     isd: {
       code: "ISD", name: "Innistrad", release_date: null, prints: [], basic_lands: [], sheets,
