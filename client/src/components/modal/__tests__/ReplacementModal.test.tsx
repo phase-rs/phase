@@ -131,13 +131,13 @@ describe("ReplacementModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 0 } });
   });
 
-  it("substitutes each candidate's source name for the engine's self-reference", () => {
+  it("substitutes each candidate's own source name for the engine's self-reference", () => {
     const optional = prompt({ type: "OptionalBranch" });
     if (optional.type !== "ReplacementChoice") throw new Error("fixture");
     optional.data.candidate_count = 2;
     optional.data.candidates = [
       { source_id: 10, source_name: "Soul Warden", description: "When ~ enters, you gain 1 life." },
-      { source_id: 10, source_name: "Soul Warden", description: "Decline" },
+      { source_id: 11, source_name: "Blood Artist", description: "Whenever ~ or another creature dies, target player loses 1 life." },
     ];
     seed(optional);
     render(<ReplacementModal />);
@@ -145,6 +145,10 @@ describe("ReplacementModal", () => {
     expect(
       screen.getByRole("button", { name: /When Soul Warden enters, you gain 1 life\./ }),
     ).toBeInTheDocument();
-    expect(document.body.textContent).not.toContain("~");
+    expect(
+      screen.getByRole("button", {
+        name: /Whenever Blood Artist or another creature dies, target player loses 1 life\./,
+      }),
+    ).toBeInTheDocument();
   });
 });
