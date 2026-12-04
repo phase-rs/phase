@@ -5237,10 +5237,9 @@ pub(crate) fn milled_observer_life_gain(def: &TriggerDefinition) -> Option<i64> 
 /// Fail-closed: every axis this predicate cannot classify keeps the caller's conservative veto.
 ///
 /// It takes neither a `&GameState` nor a class member, because its proof is
-/// zone/event-key disjointness against sets its caller supplies. Its one consult sits inside
-/// `certify_instructed_library_departure`, which runs on both projected and
-/// unprojected frames, so binding this proof to a frame would make its verdict depend on which
-/// caller asked.
+/// zone/event-key disjointness against sets its caller supplies. Its callers run on both
+/// projected and unprojected frames, so binding this proof to a frame would make its verdict
+/// depend on which caller asked.
 ///
 /// `destinations` is the caller's own certified set's landing zones plus
 /// `Zone::Graveyard`. Taking it as a PARAMETER is what keeps the admitted set and this

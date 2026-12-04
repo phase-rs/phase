@@ -15378,7 +15378,7 @@ fn two_creature_cards_milled_together_tally_as_one_batch() {
 }
 
 /// CR 704.5j + CR 603.3b: a Syr Konrad, the Grim under each player; each creature card milled
-/// fires both, one batch of two kinds with P0's queued first. P0 at 19 is offered 6 (D1: a
+/// fires both, one batch of two kinds with P0's queued first. P0 at 19 is offered 6 (a
 /// repetition costs P0 1 visibly and 2 for its hidden milled cards, CR 401.2). The take of 6
 /// applies repetitions 3-5, repetition 5's batch among them, and performs 6: P0 loses 1 a
 /// repetition and 1 per Bears, P1 2 and 1 per Bears.

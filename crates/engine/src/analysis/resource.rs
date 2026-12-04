@@ -4861,10 +4861,9 @@ pub(crate) fn certify_instructed_library_departure(
     // matches.
     let fires = |source: &GameObject, def: &crate::types::ability::TriggerDefinition, id| {
         !crate::game::visibility::interaction_object_identity_is_visible(current, id)
-            || current
-                .objects
-                .get(&id)
-                .is_some_and(|card| departed_card_matches(current, source, def, id, card.zone))
+            || current.objects.get(&id).is_some_and(|card| {
+                departed_card_matches(current, source, def, id, card.zone, LibraryDeparture::Mill)
+            })
     };
     let mut relieved_life: BTreeMap<PlayerId, i64> = BTreeMap::new();
     for (source, def) in functioning_board_triggers(current) {
@@ -4987,13 +4986,15 @@ impl DepartureClass {
 
 /// CR 603.2 + CR 603.2c: an observer fires once per departed card its trigger event matches.
 /// Whether `def`, functioning on `source`, matches the move of `id` from its owner's library to
-/// `to`, the card read as `state` holds it, so a blank card matches only what any card would.
+/// `to` by `departure`, the card read as `state` holds it, so a blank card matches only what any
+/// card would.
 pub(crate) fn departed_card_matches(
     state: &GameState,
     source: &GameObject,
     def: &crate::types::ability::TriggerDefinition,
     id: ObjectId,
     to: Zone,
+    departure: LibraryDeparture,
 ) -> bool {
     let (Some(card), Some(matcher)) = (
         state.objects.get(&id),
@@ -5003,29 +5004,43 @@ pub(crate) fn departed_card_matches(
     };
     let latched = crate::game::triggers::trigger_source_context_for_latch(state, source);
     let context = crate::game::triggers::source_context_for_definition(&latched, def);
-    library_departure_events(card, to)
+    library_departure_events(card, to, departure)
         .iter()
         .any(|event| matcher(event, def, &context, state))
 }
 
-/// CR 701.17a: the events moving `card` from its owner's library to `to` produces.
+/// What moved a card out of its owner's library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LibraryDeparture {
+    /// CR 121.1.
+    Draw,
+    /// CR 701.17a.
+    Mill,
+    /// Any other move, such as an exile from the top.
+    Other,
+}
+
+/// CR 701.17a + CR 121.1: the events moving `card` from its owner's library to `to` by
+/// `departure` produces; only a mill is one, so neither a draw (landing in hand) nor a move no
+/// mill made (an exile from the top) emits `Milled`.
 pub(crate) fn library_departure_events(
     card: &GameObject,
     to: Zone,
-) -> [crate::types::events::GameEvent; 2] {
-    [
-        crate::types::events::GameEvent::ZoneChanged {
-            object_id: card.id,
-            from: Some(Zone::Library),
-            to,
-            record: Box::new(card.snapshot_for_zone_change(card.id, Some(Zone::Library), to)),
-        },
-        crate::types::events::GameEvent::Milled {
+    departure: LibraryDeparture,
+) -> Vec<crate::types::events::GameEvent> {
+    let moved = crate::types::events::GameEvent::ZoneChanged {
+        object_id: card.id,
+        from: Some(Zone::Library),
+        to,
+        record: Box::new(card.snapshot_for_zone_change(card.id, Some(Zone::Library), to)),
+    };
+    let milled =
+        (departure == LibraryDeparture::Mill).then_some(crate::types::events::GameEvent::Milled {
             player_id: card.owner,
             object_id: card.id,
             to,
-        },
-    ]
+        });
+    std::iter::once(moved).chain(milled).collect()
 }
 
 /// CR 120.3a + CR 702.90b: what one firing of an observer C2 admits costs each player it
@@ -19653,7 +19668,14 @@ mod tests {
         let matches = |card| {
             crate::game::functioning_abilities::active_trigger_definitions(state, source).any(
                 |active| {
-                    departed_card_matches(state, source, active.definition, card, Zone::Graveyard)
+                    departed_card_matches(
+                        state,
+                        source,
+                        active.definition,
+                        card,
+                        Zone::Graveyard,
+                        LibraryDeparture::Mill,
+                    )
                 },
             )
         };

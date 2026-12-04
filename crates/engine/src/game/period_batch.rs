@@ -882,7 +882,7 @@ pub(crate) fn perform(
         if k >= 1 {
             run.applied(k);
         }
-        // CR 603.2c: an occurrence the delta has no template for is measured where it lies.
+        // An occurrence the delta has no template for is measured where it lies.
         if opens_window(&delta, state) {
             continue;
         }
