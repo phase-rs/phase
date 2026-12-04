@@ -24055,13 +24055,24 @@ fn evaluate_trigger_condition_with_source(
             if kicker_cost.is_some() && variant.is_none() {
                 false
             } else {
-                let event_object_id = trigger_event.and_then(|event| match event {
-                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+                // The stack captures the post-entry source. Recheck that same
+                // incarnation even when the card has since left and returned.
+                let other_subject = trigger_event.and_then(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id, record, ..
+                    } => {
+                        let self_entry = source_context.is_some_and(|context| {
+                            record.to_zone == Zone::Battlefield
+                                && context.identity.expected_zone == Zone::Battlefield
+                                && context.identity.reference.object_id == *object_id
+                                && record.entered_incarnation
+                                    == Some(context.identity.reference.incarnation)
+                        });
+                        (!self_entry).then_some(*object_id)
+                    }
                     _ => None,
                 });
-                if let Some(event_object_id) = event_object_id {
-                    // Event-subject read: this is the object named by the
-                    // triggering ZoneChanged event, never the trigger source.
+                if let Some(event_object_id) = other_subject {
                     state.objects.get(&event_object_id).is_some_and(|object| {
                         additional_cost_paid_matches(
                             *source,
@@ -53579,19 +53590,39 @@ pub mod tests {
             vec![],
         );
 
+        let condition = TriggerCondition::AdditionalCostPaid {
+            source: crate::types::ability::AdditionalCostPaymentSource::Any,
+            origin: None,
+            origin_ordinal: None,
+            variant: None,
+            kicker_cost: None,
+            min_count: 1,
+        };
         assert!(check_trigger_condition(
             &state,
-            &TriggerCondition::AdditionalCostPaid {
-                source: crate::types::ability::AdditionalCostPaymentSource::Any,
-                origin: None,
-                origin_ordinal: None,
-                variant: None,
-                kicker_cost: None,
-                min_count: 1,
-            },
+            &condition,
             PlayerId(0),
             Some(source),
-            Some(&event),
+            Some(&event)
+        ));
+        state
+            .objects
+            .get_mut(&entering)
+            .unwrap()
+            .kickers_paid
+            .clear();
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .kickers_paid
+            .push(KickerVariant::First);
+        assert!(!check_trigger_condition(
+            &state,
+            &condition,
+            PlayerId(0),
+            Some(source),
+            Some(&event)
         ));
     }
 
