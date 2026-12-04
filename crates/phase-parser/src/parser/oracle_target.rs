@@ -27525,6 +27525,7 @@ mod tests {
     #[test]
     fn bare_noncreature_or_subtype_spell_filter_shape() {
         use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::StaticCondition;
         use crate::types::statics::{CastFreeOrigin, CastFrequency, StaticMode};
         use crate::types::triggers::TriggerMode;
 
@@ -27582,6 +27583,7 @@ mod tests {
             }
         );
         assert_eq!(permission.affected, Some(expected("Robot")));
+        assert_eq!(permission.condition, Some(StaticCondition::DuringYourTurn));
     }
 
     #[test]

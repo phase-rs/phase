@@ -2615,7 +2615,6 @@ face = [
   { key = "yuna's decision", class = "wrong_count", clauses = ["then you may put a creature card and/or a land card from your hand onto the battlefield."] },
   { key = "yuriko, blade of the mighty", class = "dropped_qualifier", clauses = ["During combat, players can't cast spells or activate abilities that aren't mana abilities."] },
   { key = "yusri, fortune's flame", class = "condition_wrong", clauses = ["For each flip you lose, Yusri deals 2 damage to you.", "If you won five flips this way, you may cast spells from your hand this turn without paying their mana costs."] },
-  { key = "zaffai and the tempests", class = "dropped_qualifier", clauses = ["Once during each of your turns, you may cast an instant or sorcery spell from your hand without paying its mana cost."] },
   { key = "zara, renegade recruiter", class = "wrong_zone", clauses = ["Whenever Zara attacks, look at defending player's hand.", "You may put a creature card from it onto the battlefield under your control tapped and attacking that player or a planeswalker they control."] },
   { key = "zareth san, the trickster", class = "dropped_qualifier", clauses = ["Whenever Zareth San deals combat damage to a player, you may put target permanent card from that player's graveyard onto the battlefield under your control."] },
   { key = "zealot il-vec", class = "wrong_object", clauses = ["If you do, prevent all combat damage this creature would deal this turn."] },

@@ -20052,6 +20052,8 @@ fn hand_cast_free_zaffai_once_per_turn() {
         "expected CastFromHandFree {{ OncePerTurn }}, got: {:?}",
         def.mode
     );
+    // CR 109.5: "your turns" are the turns of the source's controller.
+    assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
     // Affected filter must reject non-instant/sorcery hand spells.
     let filter = def.affected.expect("should have affected filter");
     match filter {
