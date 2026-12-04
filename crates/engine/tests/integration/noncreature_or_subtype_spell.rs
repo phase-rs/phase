@@ -1,11 +1,13 @@
 //! Printed cast triggers and hand-cast permissions with independently scoped type arms.
 
 use crate::support::shared_card_db;
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 use engine::game::coverage::card_face_coverage;
+use engine::game::engine::apply;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -242,4 +244,77 @@ fn vision_cannot_cast_a_flash_robot_on_an_opponents_turn() {
     );
     assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
     assert!(runner.state().stack.is_empty());
+}
+
+#[test]
+fn vision_offers_a_free_cast_on_its_controllers_shared_team_turn() {
+    let db = shared_card_db().expect("integration fixture");
+    for active in [P0, P2] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let vision =
+            scenario.add_real_card(P1, "Vision, Spectral Synthezoid", Zone::Battlefield, db);
+        let spell = scenario.add_real_card(P1, "Sentry Bot", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.state_mut().active_player = active;
+        runner.state_mut().priority_player = active;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: active };
+        if active == P2 {
+            runner.act(GameAction::PassPriority).unwrap();
+            runner.act(GameAction::PassPriority).unwrap();
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
+        assert!(runner.state().players[1].mana_pool.is_empty());
+        assert!(runner.state().hand_cast_free_permissions_used.is_empty());
+
+        // CR 805.4 + CR 805.5a: Both teammates take the turn and may act
+        // when their team has priority, with P0 representing P1's team.
+        let (actions, _, _) = legal_actions_for_viewer(runner.state(), P1);
+        let offered = actions.iter().any(|action| {
+            matches!(action, GameAction::CastSpellForFree { object_id, source_id, .. }
+                if *object_id == spell && *source_id == vision)
+        });
+        let action = GameAction::CastSpellForFree {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            source_id: vision,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        if active == P0 {
+            assert!(
+                offered,
+                "Vision must offer P1 a free cast on P0's active team"
+            );
+            apply(runner.state_mut(), P1, action).expect("P1 can use Vision on the team's turn");
+            assert_eq!(runner.state().stack.len(), 1, "expected one spell");
+            let entry = &runner.state().stack[0];
+            assert_eq!(entry.source_id, spell);
+            assert!(matches!(
+                &entry.kind,
+                StackEntryKind::Spell {
+                    casting_variant: CastingVariant::HandPermission { source, frequency: CastFrequency::OncePerTurn },
+                    ..
+                } if *source == vision
+            ));
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        } else {
+            assert!(
+                !offered,
+                "Vision must withhold the offer on the opposing team's turn"
+            );
+            apply(runner.state_mut(), P1, action)
+                .expect_err("P1 cannot use Vision on the opposing team's turn");
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+            assert!(runner.state().stack.is_empty());
+        }
+    }
 }
