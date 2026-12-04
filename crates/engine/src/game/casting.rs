@@ -30399,8 +30399,15 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 /// graveyard cost-fodder enumerations, including the live Suspend reservation.
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
-        pending.object_id == object_id
-            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
+        (pending.payment_mode == CastPaymentMode::Auto
+            && pending.named_exile().is_some_and(|payment| {
+                payment
+                    .selected
+                    .iter()
+                    .any(|pin| pin.object_id == object_id)
+            }))
+            || pending.object_id == object_id
+                && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
     }) || state
         .players
         .iter()

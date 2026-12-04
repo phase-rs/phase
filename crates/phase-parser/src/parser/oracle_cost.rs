@@ -1603,19 +1603,18 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     // "Forage" — exile three cards from your graveyard or sacrifice a Food
     // (CR 701.61a). A modal cost: both ways are offered, so a player who can't
     // exile three cards can still forage by sacrificing a Food (and vice versa).
-    if lower == "forage" {
-        return AbilityCost::OneOf {
-            costs: vec![
-                AbilityCost::Exile {
-                    count: 3,
-                    zone: Some(Zone::Graveyard),
-                    filter: None,
-                },
-                AbilityCost::Sacrifice(SacrificeCost::count(
-                    TargetFilter::Typed(TypedFilter::permanent().subtype("Food".to_string())),
-                    1,
-                )),
-            ],
+    if all_consuming(tag_no_case::<_, _, E<'_>>("forage"))
+        .parse(text)
+        .is_ok()
+    {
+        return if channel == CostChannel::SpellAdditionalCost {
+            AbilityCost::EffectCost {
+                effect: Box::new(crate::types::ability::Effect::Forage),
+            }
+        } else {
+            AbilityCost::OneOf {
+                costs: AbilityCost::forage_methods(),
+            }
         };
     }
 

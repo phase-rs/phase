@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { AdditionalCost, GameAction, GameObject, Keyword, ManaCost } from "../../adapter/types.ts";
+import type { AdditionalCost, CostResume, DeferredSpellSacrifice, PendingCast, GameAction, GameObject, Keyword, ManaCost } from "../../adapter/types.ts";
 import { buildGameObject } from "../../test/factories/gameObjectFactory.ts";
 import i18n from "../../i18n";
 import {
@@ -647,6 +647,10 @@ describe("formatAbilityCost — recipient effect-cost", () => {
     },
   };
 
+  it("labels the named forage method", () => {
+    expect(formatAbilityCost({ type: "EffectCost", effect: { type: "Forage" } })).toBe("Forage");
+  });
+
   it("labels the opponent life-gain cost", () => {
     expect(formatAbilityCost(opponentGainsThree)).toBe("Have an opponent gain 3 life");
   });
@@ -739,4 +743,23 @@ describe("unlessPaymentCanBeDeclined follows the engine's payment stage", () => 
       false,
     );
   });
+});
+
+it("accepts named and historical spell payment records", () => {
+  const legacy: DeferredSpellSacrifice = { type: "Selected", object_id: 4, filter: { type: "SelfRef" } };
+  const pin = { object_id: 4, incarnation: 1 };
+  const current: DeferredSpellSacrifice = { ...legacy, source: "Forage", pin };
+  const spell: PendingCast = {
+    object_id: 1, card_id: 2, ability: { targets: [] }, cost: { type: "NoCost" },
+    deferred_sacrificed_permanents: [current],
+  };
+  const resume: CostResume = { type: "SpellCost", Spell: spell, cost: { type: "Sacrifice" }, source: "Forage" };
+  expect(resume.Spell.deferred_sacrificed_permanents).toEqual([current]);
+  expect(legacy).not.toHaveProperty("source");
+  const exile: PendingCast = {
+    ...spell,
+    deferred_sacrificed_permanents: [],
+    spell_cost_selection: { Exile: { action: "Forage", selected: [pin, { ...pin, object_id: 5 }, { ...pin, object_id: 6 }] } },
+  };
+  expect(exile.spell_cost_selection).toHaveProperty("Exile.selected", [pin, { ...pin, object_id: 5 }, { ...pin, object_id: 6 }]);
 });

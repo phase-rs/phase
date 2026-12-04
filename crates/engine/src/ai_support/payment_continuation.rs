@@ -1150,7 +1150,7 @@ fn classify_parked_cost_move_root(state: &GameState) -> PaymentContinuationState
         PendingCostMoveResume::Cast {
             pending: Some(pending),
             player,
-            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+            completion: PendingCostMoveCompletion::FinalizePrepaidExile { .. },
             ..
         } => PaymentContinuationState::Affiliated(root_from_pending_cast(pending, *player)),
         // CR 602.2b: The parked mill leg retains the announced activation's

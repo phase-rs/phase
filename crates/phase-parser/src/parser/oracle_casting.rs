@@ -1296,6 +1296,34 @@ mod tests {
     use crate::types::zones::Zone;
 
     #[test]
+    fn feed_the_cycle_retains_the_named_forage_cost() {
+        let text = "As an additional cost to cast this spell, forage or pay {B}.";
+        let Some(AdditionalCost::Choice(costs)) =
+            parse_additional_cost_line(&text.to_lowercase(), text)
+        else {
+            panic!("expected a mandatory cost choice")
+        };
+        assert!(matches!(costs.as_slice(), [forage, AbilityCost::Mana {..}] if forage.is_forage()));
+        use super::super::oracle_cost::parse_single_cost_in;
+        use super::super::oracle_nom::target::CostChannel;
+        for channel in [
+            CostChannel::ActivatedAbility,
+            CostChannel::ResolutionPayment,
+            CostChannel::SourceCost,
+        ] {
+            assert_eq!(
+                parse_single_cost_in("FoRaGe", channel),
+                AbilityCost::OneOf {
+                    costs: AbilityCost::forage_methods()
+                }
+            );
+        }
+        assert!(
+            !parse_single_cost_in("forage twice", CostChannel::SpellAdditionalCost).is_forage()
+        );
+    }
+
+    #[test]
     fn conditional_self_payment_reads_the_full_condition_price_and_sentence() {
         assert!(parse_conditional_self_payment(
             "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell."

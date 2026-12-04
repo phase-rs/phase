@@ -21632,6 +21632,25 @@ impl AbilityCost {
         found
     }
 
+    /// CR 701.61a: the two ways to perform the forage keyword action.
+    pub fn forage_methods() -> Vec<Self> {
+        vec![
+            Self::Exile {
+                count: 3,
+                zone: Some(Zone::Graveyard),
+                filter: None,
+            },
+            Self::Sacrifice(SacrificeCost::count(
+                TargetFilter::Typed(TypedFilter::permanent().subtype("Food".into())),
+                1,
+            )),
+        ]
+    }
+
+    pub fn is_forage(&self) -> bool {
+        matches!(self, Self::EffectCost { effect } if matches!(effect.as_ref(), Effect::Forage))
+    }
+
     /// CR 601.2h + CR 602.2b: a disjunctive cost leg is resolved to the chosen
     /// instruction and the total cost is then paid as a whole.
     ///

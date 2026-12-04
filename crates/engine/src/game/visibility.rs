@@ -5330,6 +5330,9 @@ fn redact_pending_cast_payment(
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // The chooser separately carries its public menu. Candidate pins and
+    // selected payment roots are server-side settlement authority.
+    pending.spell_cost_selection = None;
 }
 
 /// A paused mana ability keeps the ability it pays for in its resume cursors. Its
@@ -9830,6 +9833,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -14640,7 +14644,8 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
-                completion: PendingCostMoveCompletion::FinalizeDelvedCast {
+                completion: PendingCostMoveCompletion::FinalizePrepaidExile {
+                    origin: crate::types::game_state::PrepaidExileOrigin::Delve,
                     phyrexian_choices: None,
                     pre_payment_checks: None,
                 },

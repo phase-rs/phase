@@ -13153,6 +13153,11 @@ impl ActivationResidual {
 #[serde(tag = "type")]
 pub enum DeferredSpellSacrifice {
     Selected {
+        /// CR 701.61a: retain the elected named action across mana and replacement choices.
+        #[serde(default, skip_serializing_if = "SpellCostSource::is_other")]
+        source: SpellCostSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<ObjectIncarnationRef>,
         object_id: ObjectId,
         filter: TargetFilter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -13608,6 +13613,8 @@ pub struct PendingCast {
     /// They stay in the graveyard until the total cost is paid at commit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delved_cards: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_cost_selection: Option<Box<SpellCostSelection>>,
     /// CR 601.2g + CR 601.2h: Non-mana spell additional-cost permanents selected
     /// for sacrifice, but whose actual zone move is deferred until the final
     /// payment commit so mana abilities can be activated first.
@@ -13830,7 +13837,10 @@ pub enum PendingCostMoveCompletion {
     /// CR 601.2h + CR 702.66a: The cast's mana is already paid and `pending`
     /// carries that payment; once the Delve exiles settle, re-enter the inner
     /// finalizer with what the first pass already decided.
-    FinalizeDelvedCast {
+    #[serde(alias = "FinalizeDelvedCast")]
+    FinalizePrepaidExile {
+        #[serde(default)]
+        origin: PrepaidExileOrigin,
         phyrexian_choices: Option<Vec<ShardChoice>>,
         /// `None` when the first pass had not reached the pre-payment checks.
         pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
@@ -14753,6 +14763,27 @@ pub struct StagedLifeGainSubstitute {
     pub amount: Option<i32>,
 }
 
+/// A spell's additional-cost election advances from methods to objects to payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpellCostSelection {
+    Methods(Vec<AbilityCost>),
+    Objects(Vec<ObjectIncarnationRef>),
+    Exile(NamedExilePayment),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedExilePayment {
+    pub action: PlayerActionKind,
+    pub selected: [ObjectIncarnationRef; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PrepaidExileOrigin {
+    #[default]
+    Delve,
+    Named(NamedExilePayment),
+}
+
 impl PendingCast {
     pub fn new(
         object_id: ObjectId,
@@ -14804,6 +14835,7 @@ impl PendingCast {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -14903,8 +14935,16 @@ impl PendingCast {
     /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
     /// at the commit, after the mana-ability window: a deferred sacrifice,
     /// hand discard or tap.
+    pub fn named_exile(&self) -> Option<&NamedExilePayment> {
+        match self.spell_cost_selection.as_deref() {
+            Some(SpellCostSelection::Exile(debt)) => Some(debt),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_commit_time_costs(&self) -> bool {
-        !self.deferred_sacrificed_permanents.is_empty()
+        self.named_exile().is_some()
+            || !self.deferred_sacrificed_permanents.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -18052,6 +18092,13 @@ pub enum SpellCostSource {
     Other,
     Offering,
     Emerge,
+    Forage,
+}
+
+impl SpellCostSource {
+    fn is_other(&self) -> bool {
+        *self == Self::Other
+    }
 }
 
 /// Serde default for offer-payload source fields added after the variant
@@ -37311,7 +37358,7 @@ fn visit_cost_move_completion_chains<'a>(
             .map_or(Ok(()), |waiting_for| {
                 visit_waiting_for_chains(waiting_for, f)
             }),
-        PendingCostMoveCompletion::FinalizeDelvedCast {
+        PendingCostMoveCompletion::FinalizePrepaidExile {
             pre_payment_checks, ..
         } => pre_payment_checks
             .as_deref()
@@ -73094,6 +73141,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 declared_kickers_to_pay: Vec::new(),
                 declined_kickers: Vec::new(),
                 convoked_creatures: Vec::new(),
+                spell_cost_selection: None,
                 delved_cards: Vec::new(),
                 deferred_sacrificed_permanents: Vec::new(),
                 deferred_tapped_permanents: Vec::new(),
@@ -73854,6 +73902,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -79951,7 +80000,7 @@ mod restored_exact_attack_authority_tests {
     /// choice), staged payment transaction, pending cast, deferred life cost,
     /// scoped search, search delivery, player-scope sacrifice, loyalty activation
     /// and bound-event unless roots; rows 20-23 the cost-move completions that hand
-    /// back a prompt (`FinalizeCast`, `FinalizeDelvedCast`, `FinalizeSpell`, and a
+    /// back a prompt (`FinalizeCast`, `FinalizePrepaidExile`, `FinalizeSpell`, and a
     /// counter-removal cost's `FinalizeCast`); rows 24-25 and 27 the departed stack
     /// records in the three shapes `record_departed_stack_entry` writes (a spell in
     /// `departed_stack_spells`, an activation in `departed_activated_abilities`,
@@ -80384,7 +80433,8 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
-                        completion: PendingCostMoveCompletion::FinalizeDelvedCast {
+                        completion: PendingCostMoveCompletion::FinalizePrepaidExile {
+                            origin: crate::types::game_state::PrepaidExileOrigin::Delve,
                             phyrexian_choices: None,
                             pre_payment_checks: Some(Box::new(pre_payment_checks())),
                         },

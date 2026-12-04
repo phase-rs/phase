@@ -9442,7 +9442,7 @@ pub(crate) fn drain_pending_cost_move_resume(
                     state.pending_cost_move_resume,
                     Some(
                         PendingCostMoveResume::Cast {
-                            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+                            completion: PendingCostMoveCompletion::FinalizePrepaidExile { .. },
                             ..
                         } | PendingCostMoveResume::ManaAbilityPayment { .. }
                             | PendingCostMoveResume::CounterCostRemovalPayment { .. }
@@ -18554,7 +18554,7 @@ fn apply_non_priority_pass_action(
                             let pending_for_restore = pending.clone();
                             // CR 601.2h + CR 702.66a: the delve exile is paid with the rest of the
                             // total cost, after the division is announced.
-                            let paid = casting_costs::pay_delve_after_distribution(
+                            let paid = casting_costs::pay_exile_cost_after_distribution(
                                 state,
                                 p,
                                 &mut pending,

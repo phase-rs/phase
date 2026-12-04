@@ -11989,13 +11989,37 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
     assert!(matches!(
         runner.state().pending_cost_move_resume,
         Some(PendingCostMoveResume::Cast {
-            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+            completion: PendingCostMoveCompletion::FinalizePrepaidExile {
+                origin: engine::types::game_state::PrepaidExileOrigin::Delve,
+                ..
+            },
             ..
         })
     ));
-    runner
+    let Some(PendingCostMoveResume::Cast { completion, .. }) =
+        runner.state_mut().pending_cost_move_resume.as_mut()
+    else {
+        unreachable!()
+    };
+    let mut wire = serde_json::to_value(&*completion).unwrap();
+    let mut payload = wire
+        .as_object_mut()
+        .unwrap()
+        .remove("FinalizePrepaidExile")
+        .unwrap();
+    payload.as_object_mut().unwrap().remove("origin");
+    *completion =
+        serde_json::from_value(serde_json::json!({"FinalizeDelvedCast":payload})).unwrap();
+    let completed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("the redirect resolves and the commit resumes");
+        .expect("legacy delve resumes");
+    assert!(!completed.events.iter().any(|e| matches!(
+        e,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::Forage,
+            ..
+        }
+    )));
 
     assert_eq!(runner.state().objects[&fuel].zone, Zone::Hand);
     assert!(runner.state().pending_cost_move_resume.is_none());

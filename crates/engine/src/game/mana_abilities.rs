@@ -11624,6 +11624,8 @@ mod tests {
         pending
             .deferred_sacrificed_permanents
             .push(DeferredSpellSacrifice::Selected {
+                pin: None,
+                source: crate::types::game_state::SpellCostSource::Other,
                 instance: None,
                 payment_start: None,
                 object_id: reserved,

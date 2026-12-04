@@ -16,7 +16,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
-use crate::types::events::{GameEvent, ManaTapState};
+use crate::types::events::{GameEvent, ManaTapState, PlayerActionKind};
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AssistState, CastOccurrence,
     CastOpponentChoicePurpose, CastPaymentMode, CastTimingRoute, CastingPermissionIndex,
@@ -28,6 +28,7 @@ use crate::types::game_state::{
     PendingSacrificeCostCompletion, PrepaidSpellFinalization, SpellCostSource, StackEntry,
     StackEntryKind, StackPaidSnapshot, StagedLifeGains, TargetSelectionSlot, WaitingFor,
 };
+use crate::types::game_state::{NamedExilePayment, PrepaidExileOrigin, SpellCostSelection};
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
 use crate::types::mana::{ManaCost, ManaCostShard, ManaSupertype, ManaType, PaymentContext};
@@ -748,6 +749,8 @@ fn declaration_offerable_with_payment_root(
                 root.deferred_sacrificed_permanents
                     .extend(objects.iter().map(|&(object_id, _)| {
                         DeferredSpellSacrifice::Selected {
+                            source: SpellCostSource::Other,
+                            pin: None,
                             object_id,
                             filter: TargetFilter::SpecificObject { id: object_id },
                             instance: None,
@@ -1254,7 +1257,7 @@ pub(crate) fn handle_decide_additional_cost(
     // offered. Reject an out-of-domain index with a typed refusal here, before
     // any branch reads it — indexing the option list unchecked would let a
     // malformed action panic the engine.
-    let option = optional_cost_options(additional_cost)
+    let mut option = optional_cost_options(additional_cost)
         .get(index)
         .cloned()
         .ok_or_else(|| {
@@ -1325,6 +1328,11 @@ pub(crate) fn handle_decide_additional_cost(
                     "Printed additional-cost choice no longer exists".into(),
                 ));
             };
+            let path = match pending.spell_cost_selection.as_deref() {
+                Some(SpellCostSelection::Methods(methods)) => methods.as_slice(),
+                _ => &[],
+            };
+            let printed = path.first().unwrap_or(chosen);
             for origin in [
                 current_instance.as_ref().map(|instance| &instance.cost),
                 pending.additional_cost_flow.as_ref(),
@@ -1332,20 +1340,20 @@ pub(crate) fn handle_decide_additional_cost(
             .into_iter()
             .flatten()
             {
-                let AdditionalCost::Choice(branches) = origin else {
-                    return Err(EngineError::InvalidAction(
-                        "Additional-cost choice no longer matches the pending cast".into(),
-                    ));
-                };
-                ensure_supported_choice(branches)?;
-                if !branches.contains(chosen) {
+                if !matches!(origin, AdditionalCost::Choice(branches) if branches.contains(printed))
+                {
                     return Err(EngineError::InvalidAction(
                         "Additional-cost choice no longer matches the pending cast".into(),
                     ));
                 }
             }
-            ensure_supported_choice(source)?;
-            if !source.contains(chosen)
+            if !source.contains(printed)
+                || path
+                    .iter()
+                    .zip(path.iter().skip(1).chain(std::iter::once(chosen)))
+                    .any(|(parent, child)| {
+                        !spell_method_choices(parent).is_some_and(|options| options.contains(child))
+                    })
                 || !printed_method_payable(
                     state,
                     player,
@@ -1359,6 +1367,52 @@ pub(crate) fn handle_decide_additional_cost(
                     "Selected additional cost cannot be paid".into(),
                 ));
             }
+            if let Some(methods) = spell_method_choices(chosen) {
+                let choices = payable_printed_choices(
+                    state,
+                    player,
+                    &pending,
+                    &methods,
+                    pending.deferred_required_additional_cost.as_ref(),
+                    DefilerCredit::Settled,
+                )?;
+                let mut path = path.to_vec();
+                path.push(chosen.clone());
+                pending.spell_cost_selection = Some(Box::new(SpellCostSelection::Methods(path)));
+                return match choices.len() {
+                    0 => Err(EngineError::ActionNotAllowed("No payable method".into())),
+                    1 => handle_decide_additional_cost(
+                        state,
+                        player,
+                        pending,
+                        &AdditionalCost::Choice(choices),
+                        0,
+                        events,
+                    ),
+                    _ => Ok(make_optional_cost_choice(
+                        state,
+                        player,
+                        AdditionalCost::Choice(choices),
+                        0,
+                        pending,
+                    )),
+                };
+            }
+            // CR 601.2h: the named action belongs only to its elected component.
+            // Its ordinary siblings remain payable on the same declaration.
+            if let Some((_, index)) = path.last().and_then(named_forage_component) {
+                let mut costs = mana_abilities::mana_ability_cost_components(chosen);
+                let method = costs.remove(index);
+                if let Some(other) = residual_from_parts(costs) {
+                    pending.deferred_required_additional_cost = Some(merge_required_cost(
+                        other,
+                        pending.deferred_required_additional_cost.take(),
+                    ));
+                }
+                option = OptionalCostOption::Pay(method);
+                pending.additional_cost_source = SpellCostSource::Forage;
+            }
+            pending.spell_cost_selection = None;
         }
     }
     if current_instance.as_ref().is_some_and(|instance| {
@@ -4048,7 +4102,7 @@ pub(crate) fn finish_pending_cost_or_cast(
             &mut pending.cost,
         );
     }
-    if !pending.deferred_sacrificed_permanents.is_empty() {
+    if pending.named_exile().is_some() || !pending.deferred_sacrificed_permanents.is_empty() {
         // CR 601.2f: the total is locked once, with the reduction the kept
         // Emerge or Offering sacrifice earned applied in the caster's order
         // (asking for that order when it is observable), never below {0}.
@@ -5569,7 +5623,10 @@ fn selected_battlefield_departures<'a>(
 fn cost_move_tracks_exile_by_source(completion: &PendingCostMoveCompletion) -> bool {
     matches!(
         completion,
-        PendingCostMoveCompletion::FinalizeDelvedCast { .. }
+        PendingCostMoveCompletion::FinalizePrepaidExile {
+            origin: PrepaidExileOrigin::Delve,
+            ..
+        }
     )
 }
 
@@ -5612,8 +5669,15 @@ fn move_cost_objects(
     cost_event_start: usize,
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
-) -> Option<WaitingFor> {
+) -> Result<Option<WaitingFor>, EngineError> {
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
+        if let PendingCostMoveCompletion::FinalizePrepaidExile {
+            origin: PrepaidExileOrigin::Named(payment),
+            ..
+        } = completion
+        {
+            validate_named_exile(state, player, &payment.selected[index..])?;
+        }
         let mut request = ZoneMoveRequest::cost(object_id, destination, pending.object_id);
         // CR 406.6: the delve exile is the casting spell's own cost, so a delivered
         // card is linked to that spell.
@@ -5659,14 +5723,14 @@ fn move_cost_objects(
                         &waiting_for,
                     );
                 }
-                return Some(waiting_for);
+                return Ok(Some(waiting_for));
             }
             ZoneMoveResult::NeedsAuraAttachmentChoice => {
                 unreachable!("a cost move to Hand or Exile cannot require an Aura attachment")
             }
         }
     }
-    None
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5686,6 +5750,18 @@ fn finish_cost_object_moves(
     mut ledger: CostMoveLedger,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if let PendingCostMoveCompletion::FinalizePrepaidExile {
+        origin: PrepaidExileOrigin::Named(payment),
+        ..
+    } = &completion
+    {
+        if chosen != payment.selected.map(|pin| pin.object_id) || start_at_index > chosen.len() {
+            return Err(EngineError::InvalidAction(
+                "Invalid named payment cursor".into(),
+            ));
+        }
+        validate_named_exile(state, player, &payment.selected[start_at_index..])?;
+    }
     if let Some(waiting_for) = move_cost_objects(
         state,
         player,
@@ -5698,7 +5774,7 @@ fn finish_cost_object_moves(
         cost_event_start,
         &mut ledger,
         events,
-    ) {
+    )? {
         return Ok(waiting_for);
     }
 
@@ -5760,6 +5836,10 @@ fn finish_cost_object_moves(
 
     let waiting_for = match completion {
         PendingCostMoveCompletion::FinishPending => {
+            if pending.additional_cost_source == SpellCostSource::Forage {
+                pending.additional_cost_source = SpellCostSource::Other;
+                emit_paid_action(player, PlayerActionKind::Forage, events);
+            }
             finish_pending_cost_or_cast(state, player, pending, events)?
         }
         PendingCostMoveCompletion::CompleteSelectedReturnToHand {
@@ -5847,17 +5927,23 @@ fn finish_cost_object_moves(
                 events,
             )?
         }
-        PendingCostMoveCompletion::FinalizeDelvedCast {
+        PendingCostMoveCompletion::FinalizePrepaidExile {
+            origin,
             phyrexian_choices,
             pre_payment_checks,
-        } => resume_prepaid_spell_finalization(
-            state,
-            player,
-            pending,
-            phyrexian_choices.as_deref(),
-            pre_payment_checks.map(|checks| *checks),
-            events,
-        )?,
+        } => {
+            if let PrepaidExileOrigin::Named(payment) = origin {
+                emit_paid_action(player, payment.action, events);
+            }
+            resume_prepaid_spell_finalization(
+                state,
+                player,
+                pending,
+                phyrexian_choices.as_deref(),
+                pre_payment_checks.map(|checks| *checks),
+                events,
+            )?
+        }
     };
     if park_events_after_completion {
         park_cost_payment_triggers_if_paused(
@@ -6536,18 +6622,70 @@ fn debit_cast_energy(
     events.push(GameEvent::EnergyChanged { player, delta });
     Ok(())
 }
+fn validate_named_exile(
+    state: &GameState,
+    player: PlayerId,
+    pins: &[ObjectIncarnationRef],
+) -> Result<(), EngineError> {
+    // CR 400.7 + CR 601.2h: only the originally elected cards can settle this debt.
+    for (index, pin) in pins.iter().enumerate() {
+        if !state.graveyard_of(player).contains(&pin.object_id)
+            || pins[..index]
+                .iter()
+                .any(|other| other.object_id == pin.object_id)
+            || !state.objects.get(&pin.object_id).is_some_and(|obj| {
+                obj.zone == Zone::Graveyard && ObjectIncarnationRef::from_object(obj) == *pin
+            })
+        {
+            return Err(EngineError::ActionNotAllowed(
+                "Selected graveyard cost is no longer payable".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn emit_paid_action(player: PlayerId, action: PlayerActionKind, events: &mut Vec<GameEvent>) {
+    events.push(GameEvent::PlayerPerformedAction {
+        player_id: player,
+        action,
+        look_count: None,
+        scry_bottom_count: None,
+        scry_top_count: None,
+    });
+}
+
 fn validate_deferred_spell_sacrifices_at_commit(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
 ) -> Result<(), EngineError> {
+    if let Some(debt) = pending.named_exile() {
+        validate_named_exile(state, player, &debt.selected)?;
+    }
     // CR 601.2h: Costs are paid only if they remain payable; a deferred
     // sacrifice selection must still satisfy the original cost at commit.
     for selection in &pending.deferred_sacrificed_permanents {
         let (id, filter) = match selection {
             DeferredSpellSacrifice::Selected {
-                object_id, filter, ..
-            } => (*object_id, filter),
+                object_id,
+                filter,
+                pin,
+                ..
+            } => {
+                if pin.is_some_and(|expected| {
+                    state
+                        .objects
+                        .get(object_id)
+                        .map(ObjectIncarnationRef::from_object)
+                        != Some(expected)
+                }) {
+                    return Err(EngineError::InvalidAction(
+                        "Selected sacrifice changed zones".into(),
+                    ));
+                }
+                (*object_id, filter)
+            }
             DeferredSpellSacrifice::All { filter } => {
                 if super::casting::find_determined_sacrifice_set(
                     state,
@@ -7016,24 +7154,24 @@ fn settle_delve_markers(
 
 /// CR 601.2h: the post-payment division is announced before the total cost is
 /// paid, so the delve exile runs when that division completes.
-pub(super) fn pay_delve_after_distribution(
+pub(super) fn pay_exile_cost_after_distribution(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     let spent = recorded_mana_spent_to_cast(state, pending.object_id);
-    let completion = PendingCostMoveCompletion::FinalizeDelvedCast {
+    let completion = PendingCostMoveCompletion::FinalizePrepaidExile {
+        origin: crate::types::game_state::PrepaidExileOrigin::Delve,
         phyrexian_choices: None,
         pre_payment_checks: None,
     };
-    pay_delve_at_commit(state, player, pending, spent, completion, events)
+    pay_exile_cost_at_commit(state, player, pending, spent, completion, events)
 }
 
-/// CR 601.2h + CR 702.66a: pay the delve part of the total cost. Each card whose
-/// marker the mana payment consumed is exiled through the cost-move authority; an
-/// exile that parks leaves a `Cast` root that re-enters the finalizer.
-fn pay_delve_at_commit(
+/// CR 601.2h: settle the elected exile cost after mana payment. Named costs bind
+/// exact cards. Delve consumes only the cards whose mana markers paid.
+fn pay_exile_cost_at_commit(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
@@ -7041,12 +7179,45 @@ fn pay_delve_at_commit(
     completion: PendingCostMoveCompletion,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
+    if let Some(payment) = pending.named_exile().cloned() {
+        pending.spell_cost_selection = None;
+        validate_named_exile(state, player, &payment.selected)?;
+        let chosen = payment.selected.map(|pin| pin.object_id);
+        let snapshots = capture_cost_paid_snapshots(state, &chosen, "validated named exile");
+        pending
+            .ability
+            .set_cost_paid_object_recursive(snapshots[0].clone());
+        pending.ability.add_cost_paid_objects_recursive(&snapshots);
+        let mut parked = pending.clone();
+        parked.cost = ManaCost::NoCost;
+        parked.prepaid_actual_mana_spent = Some(actual_mana_spent);
+        let mut completion = completion;
+        let PendingCostMoveCompletion::FinalizePrepaidExile { origin, .. } = &mut completion else {
+            unreachable!()
+        };
+        *origin = PrepaidExileOrigin::Named(payment);
+        return finish_cost_object_moves(
+            state,
+            player,
+            parked,
+            chosen.to_vec(),
+            0,
+            Zone::Exile,
+            completion,
+            None,
+            events.len(),
+            false,
+            CostMoveLedger::default(),
+            events,
+        )
+        .map(Some);
+    }
     settle_delve_markers(state, player, pending)?;
     let spent = std::mem::take(&mut pending.delved_cards);
     let mut parked = pending.clone();
     parked.cost = ManaCost::NoCost;
     parked.prepaid_actual_mana_spent = Some(actual_mana_spent);
-    Ok(move_cost_objects(
+    move_cost_objects(
         state,
         player,
         &parked,
@@ -7058,7 +7229,7 @@ fn pay_delve_at_commit(
         events.len(),
         &mut CostMoveLedger::default(),
         events,
-    ))
+    )
 }
 
 /// CR 603.10a: Retain the state-ledger identities for every selected permanent
@@ -7385,6 +7556,24 @@ fn finish_sacrifice_for_cost(
         &departure_record_indices,
         &departed,
     );
+    if matches!(
+        completion,
+        PendingSacrificeCostCompletion::FinalizeSpell { .. }
+    ) {
+        if let Some(pending) = &pending {
+            for selection in &pending.deferred_sacrificed_permanents {
+                if matches!(
+                    selection,
+                    DeferredSpellSacrifice::Selected {
+                        source: SpellCostSource::Forage,
+                        ..
+                    }
+                ) {
+                    emit_paid_action(player, PlayerActionKind::Forage, events);
+                }
+            }
+        }
+    }
     let current_end = events.len();
 
     // Cost-trigger collection must see the fully stamped, cross-action group
@@ -7823,6 +8012,17 @@ pub(crate) fn handle_sacrifice_for_cost(
         }
     }
 
+    if let Some(payment) = paid_cost.filter(|p| p.source == SpellCostSource::Forage) {
+        validate_offered_cost_objects(state, &pending, chosen)?;
+        if !exact_forage_method_payable(state, player, &pending, chosen, payment.cost)? {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot pay for the spell with the selected Food".into(),
+            ));
+        }
+        pending.spell_cost_selection = None;
+        pending.additional_cost_source = SpellCostSource::Other;
+    }
+
     // CR 702.48b-c / CR 702.119a-c: If this sacrifice is paying an Offering or
     // Emerge additional cost, use the chosen permanent's ObjectId BEFORE it
     // leaves the battlefield so the mana-value reduction can read its mana cost.
@@ -7869,7 +8069,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                     apply_emerge_cost_reduction(state, first, &mut pending.cost);
                     amount
                 }
-                SpellCostSource::Other => None,
+                SpellCostSource::Other | SpellCostSource::Forage => None,
             };
             if pending.deferred_target_selection {
                 if let Some((object, amount)) = state.objects.get(&first).zip(amount) {
@@ -7928,17 +8128,23 @@ pub(crate) fn handle_sacrifice_for_cost(
                 .then_some(pending.deferred_sacrificed_permanents.len());
             pending
                 .deferred_sacrificed_permanents
-                .extend(
-                    chosen
-                        .iter()
-                        .copied()
-                        .map(|object_id| DeferredSpellSacrifice::Selected {
-                            object_id,
-                            filter: filter.clone(),
-                            instance,
-                            payment_start,
-                        }),
-                );
+                .extend(chosen.iter().copied().map(|object_id| {
+                    DeferredSpellSacrifice::Selected {
+                        source: paid_cost.map_or(SpellCostSource::Other, |p| p.source),
+                        pin: paid_cost
+                            .filter(|p| p.source == SpellCostSource::Forage)
+                            .and_then(|_| {
+                                state
+                                    .objects
+                                    .get(&object_id)
+                                    .map(ObjectIncarnationRef::from_object)
+                            }),
+                        object_id,
+                        filter: filter.clone(),
+                        instance,
+                        payment_start,
+                    }
+                }));
             return finish_pending_cost_or_cast(state, player, pending, events);
         }
     }
@@ -8835,9 +9041,11 @@ pub(crate) fn resume_counter_cost_removal_payment(
         ),
         PendingCostMoveCompletion::PublishExileTrackedSet
         | PendingCostMoveCompletion::FinalizeCast { .. }
-        | PendingCostMoveCompletion::FinalizeDelvedCast { .. } => Err(EngineError::InvalidAction(
-            "a counter-cost removal root cannot carry a cast finalization".to_string(),
-        )),
+        | PendingCostMoveCompletion::FinalizePrepaidExile { .. } => {
+            Err(EngineError::InvalidAction(
+                "a counter-cost removal root cannot carry a cast finalization".to_string(),
+            ))
+        }
     }
 }
 
@@ -9474,6 +9682,31 @@ fn finish_exile_selection_for_cost(
 
     for &id in chosen {
         revalidate(state, player, id, &pending)?;
+    }
+
+    if pending.additional_cost_source == SpellCostSource::Forage {
+        validate_offered_cost_objects(state, &pending, chosen)?;
+        let method = AbilityCost::Exile {
+            count: 3,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        };
+        if !exact_forage_method_payable(state, player, &pending, chosen, &method)? {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot pay with the selected graveyard cards".into(),
+            ));
+        }
+        let ids: &[ObjectId; 3] = chosen.try_into().map_err(|_| {
+            EngineError::InvalidAction("Forage requires three graveyard cards".into())
+        })?;
+        let selected = ids.map(|id| ObjectIncarnationRef::from_object(&state.objects[&id]));
+        pending.spell_cost_selection =
+            Some(Box::new(SpellCostSelection::Exile(NamedExilePayment {
+                action: PlayerActionKind::Forage,
+                selected,
+            })));
+        pending.additional_cost_source = SpellCostSource::Other;
+        return finish_pending_cost_or_cast(state, player, pending, events);
     }
 
     // CR 601.2f: Cost reductions that count cards exiled this way read the
@@ -13784,7 +14017,7 @@ fn defiler_offer_alongside<'a>(
 }
 
 fn ensure_supported_choice(branches: &[AbilityCost]) -> Result<(), EngineError> {
-    if branches.is_empty() || branches.iter().any(super::casting::cost_contains_choice) {
+    if branches.is_empty() {
         return Err(EngineError::ActionNotAllowed(
             "Unsupported printed additional-cost choice".into(),
         ));
@@ -13907,6 +14140,118 @@ fn pending_printed_choice_admissible(
     Ok(false)
 }
 
+/// CR 601.2b + CR 701.61a: elect a method at the position of the unresolved cost.
+fn spell_method_choices(cost: &AbilityCost) -> Option<Vec<AbilityCost>> {
+    if let Some(choices) = super::casting::find_one_of_cost(cost) {
+        return Some(
+            choices
+                .iter()
+                .filter_map(|choice| cost.resolve_first_one_of(choice))
+                .collect(),
+        );
+    }
+    if cost.is_forage() {
+        return Some(AbilityCost::forage_methods());
+    }
+    if !matches!(cost, AbilityCost::Composite { .. }) {
+        return None;
+    }
+    let (components, index) = named_forage_component(cost)?;
+    Some(
+        AbilityCost::forage_methods()
+            .into_iter()
+            .map(|method| {
+                let mut costs = components.clone();
+                costs[index] = method;
+                AbilityCost::Composite { costs }
+            })
+            .collect(),
+    )
+}
+
+fn named_forage_component(cost: &AbilityCost) -> Option<(Vec<AbilityCost>, usize)> {
+    let components = mana_abilities::mana_ability_cost_components(cost);
+    let index = components.iter().position(AbilityCost::is_forage)?;
+    Some((components, index))
+}
+
+fn exact_forage_method_payable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    chosen: &[ObjectId],
+    method: &AbilityCost,
+) -> Result<bool, EngineError> {
+    let exact = match method {
+        AbilityCost::Sacrifice(sac) if chosen.len() == 1 => {
+            let mut sac = sac.clone();
+            sac.target = TargetFilter::And {
+                filters: vec![sac.target, TargetFilter::SpecificObject { id: chosen[0] }],
+            };
+            AbilityCost::Sacrifice(sac)
+        }
+        AbilityCost::Exile {
+            count: 3,
+            zone: Some(Zone::Graveyard),
+            ..
+        } if chosen.len() == 3 => AbilityCost::Exile {
+            count: 3,
+            zone: Some(Zone::Graveyard),
+            filter: Some(TargetFilter::Or {
+                filters: chosen
+                    .iter()
+                    .map(|&id| TargetFilter::SpecificObject { id })
+                    .collect(),
+            }),
+        },
+        _ => return Ok(false),
+    };
+    printed_method_payable(
+        state,
+        player,
+        pending,
+        &exact,
+        pending.deferred_required_additional_cost.as_ref(),
+        DefilerCredit::Settled,
+    )
+}
+
+fn remember_offered_cost_objects(
+    state: &GameState,
+    pending: &mut PendingCast,
+    choices: &[ObjectId],
+) {
+    pending.spell_cost_selection = Some(Box::new(SpellCostSelection::Objects(
+        choices
+            .iter()
+            .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+            .collect(),
+    )));
+}
+fn validate_offered_cost_objects(
+    state: &GameState,
+    pending: &PendingCast,
+    chosen: &[ObjectId],
+) -> Result<(), EngineError> {
+    let Some(SpellCostSelection::Objects(offered)) = pending.spell_cost_selection.as_deref() else {
+        return Err(EngineError::InvalidAction(
+            "Missing offered object identities".into(),
+        ));
+    };
+    if chosen.iter().all(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| offered.contains(&ObjectIncarnationRef::from_object(obj)))
+    }) {
+        Ok(())
+    } else {
+        Err(EngineError::InvalidAction(
+            "Selected cost object has changed zones".into(),
+        ))
+    }
+}
+
 fn printed_method_payable(
     state: &GameState,
     player: PlayerId,
@@ -13915,6 +14260,14 @@ fn printed_method_payable(
     other: Option<&AbilityCost>,
     credit: super::casting::DefilerCredit,
 ) -> Result<bool, EngineError> {
+    if let Some(methods) = spell_method_choices(method) {
+        for concrete in methods {
+            if printed_method_payable(state, player, pending, &concrete, other, credit)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     let complete = merge_required_cost(method.clone(), other.cloned());
     declaration_offerable_with_terms(state, player, pending, &complete, None, Some(credit))
 }
@@ -14390,6 +14743,7 @@ pub(crate) fn pending_carries_unpaid_committed_costs(pending: &PendingCast) -> b
         pending.additional_cost_flow,
         Some(AdditionalCost::Required(_))
     ) || pending.deferred_required_additional_cost.is_some()
+        || pending.named_exile().is_some()
         || !pending.deferred_sacrificed_permanents.is_empty()
 }
 
@@ -14623,7 +14977,8 @@ pub(crate) fn handle_order_cost_reductions(
     // that sacrifice, and the lock there honours this election.
     // CR 118.9d: a cast carrying a deferred life-gain alternative cost resumes the
     // same way, so its life instruction survives the election.
-    if !pending.deferred_sacrificed_permanents.is_empty()
+    if pending.named_exile().is_some()
+        || !pending.deferred_sacrificed_permanents.is_empty()
         || pending.deferred_life_gain_cost.is_some()
     {
         let mut pending = pending;
@@ -15115,8 +15470,20 @@ fn pay_additional_cost_with_source(
                 }
             } else {
                 // CR 118.3: Non-self sacrifice needs interactive selection
-                let eligible =
+                let mut pending = pending;
+                let mut eligible =
                     unreserved_spell_sacrifice_candidates(state, player, &pending, target);
+                if cost_source == SpellCostSource::Forage {
+                    let method = AbilityCost::Sacrifice(cost.clone());
+                    let mut payable = Vec::new();
+                    for id in eligible {
+                        if exact_forage_method_payable(state, player, &pending, &[id], &method)? {
+                            payable.push(id);
+                        }
+                    }
+                    eligible = payable;
+                    remember_offered_cost_objects(state, &mut pending, &eligible);
+                }
                 // CR 601.2b + CR 601.2h: a minimum number of sacrifices is
                 // a payment choice. The variable requirement can carry announced X.
                 let (min_count, max_count) = sacrifice_cost_bounds(
@@ -15351,12 +15718,21 @@ fn pay_additional_cost_with_source(
                     "Not enough eligible cards in {zone:?} to exile"
                 )));
             }
+            let mut pending = pending;
+            if cost_source == SpellCostSource::Forage {
+                pending.additional_cost_source = cost_source;
+                remember_offered_cost_objects(state, &mut pending, &eligible);
+            }
             return Ok(WaitingFor::PayCost {
                 player,
                 kind: PayCostKind::ExileFromZone { zone: narrow_zone },
                 choices: eligible,
                 count: count as usize,
-                min_count: 0,
+                min_count: if cost_source == SpellCostSource::Forage {
+                    count as usize
+                } else {
+                    0
+                },
                 resume: CostResume::SpellCost {
                     spell: Box::new(pending),
                     cost: Box::new(cost.clone()),
@@ -17792,6 +18168,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     deferred_life_resume_pending: Option<&PendingCast>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if let Some(pending) = deferred_life_resume_pending {
+        validate_deferred_spell_sacrifices_at_commit(state, player, pending)?;
+    }
     let cost_event_start = events.len();
     let FinalizePrePaymentChecks {
         early_waiting_for,
@@ -17981,12 +18360,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
 
     // CR 601.2h + CR 702.66a: the delve exile is part of the same total-cost payment.
     if let Some(mut pending) = deferred_life_resume_pending
-        .filter(|pending| !pending.delved_cards.is_empty())
+        .filter(|pending| !pending.delved_cards.is_empty() || pending.named_exile().is_some())
         .cloned()
     {
         let actual_mana_spent = prepaid_actual_mana_spent
             .unwrap_or_else(|| recorded_mana_spent_to_cast(state, object_id));
-        let completion = PendingCostMoveCompletion::FinalizeDelvedCast {
+        let completion = PendingCostMoveCompletion::FinalizePrepaidExile {
+            origin: crate::types::game_state::PrepaidExileOrigin::Delve,
             phyrexian_choices: phyrexian_choices.map(<[_]>::to_vec),
             pre_payment_checks: Some(Box::new(FinalizePrePaymentChecks {
                 early_waiting_for: None,
@@ -17996,7 +18376,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 cast_this_way_enters_mods: cast_this_way_enters_mods.clone(),
             })),
         };
-        if let Some(waiting_for) = pay_delve_at_commit(
+        if let Some(waiting_for) = pay_exile_cost_at_commit(
             state,
             player,
             &mut pending,
@@ -23101,6 +23481,10 @@ fn finalize_mana_payment_with_resume(
     mana_resume: ManaAbilityResume,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if let Some(pending) = state.pending_cast.as_deref() {
+        validate_deferred_spell_sacrifices_at_commit(state, player, pending)?;
+    }
+
     // CR 107.4f + CR 601.2f: Pause for per-shard Phyrexian choice if the cost contains
     // Phyrexian mana AND at least one shard has both mana and life options available.
     // `PendingCast` stays in `state.pending_cast` across the pause — the resume handler
@@ -23513,6 +23897,9 @@ fn finalize_mana_payment_with_resume(
             pending_resumed.linked_exile = pending.linked_exile.clone();
             pending_resumed.origin_zone = pending.origin_zone;
             pending_resumed.convoked_creatures = pending.convoked_creatures.clone();
+            pending_resumed
+                .spell_cost_selection
+                .clone_from(&pending.spell_cost_selection);
             pending_resumed.delved_cards = pending.delved_cards.clone();
             pending_resumed.deferred_life_gain_cost = pending.deferred_life_gain_cost.clone();
 
@@ -23655,6 +24042,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     phyrexian_choices: &[crate::types::game_state::ShardChoice],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if let Some(pending) = state.pending_cast.as_deref() {
+        validate_deferred_spell_sacrifices_at_commit(state, player, pending)?;
+    }
+
     let mut pending = state
         .pending_cast
         .take()
@@ -23979,6 +24370,9 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             pending_resumed.linked_exile = pending.linked_exile.clone();
             pending_resumed.origin_zone = pending.origin_zone;
             pending_resumed.convoked_creatures = pending.convoked_creatures.clone();
+            pending_resumed
+                .spell_cost_selection
+                .clone_from(&pending.spell_cost_selection);
             pending_resumed.delved_cards = pending.delved_cards.clone();
             pending_resumed.deferred_life_gain_cost = pending.deferred_life_gain_cost.clone();
 
@@ -27403,6 +27797,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -33954,6 +34349,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -34111,6 +34507,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -34237,6 +34634,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -34353,6 +34751,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -34502,6 +34901,7 @@ mod tests {
             declared_kickers_to_pay: Vec::new(),
             declined_kickers: Vec::new(),
             convoked_creatures: Vec::new(),
+            spell_cost_selection: None,
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
             deferred_tapped_permanents: Vec::new(),
@@ -40795,6 +41195,8 @@ its replicate cost was paid.)\nDraw a card.";
             let mut pending = make_spell_pending(spell);
             pending.cost = ManaCost::generic(2);
             pending.deferred_sacrificed_permanents = vec![DeferredSpellSacrifice::Selected {
+                pin: None,
+                source: SpellCostSource::Other,
                 instance: None,
                 payment_start: None,
                 object_id: victim,

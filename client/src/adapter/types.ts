@@ -1117,9 +1117,11 @@ export type CollectEvidenceResume =
 
 // CR 118.12 + CR 601.2b + CR 605.3b + CR 702.37e: resumption context after a `PayCost`
 // choice. The frontend treats the inner pending payload as opaque pass-through.
+export type SpellCostSource = "Other" | "Offering" | "Emerge" | "Forage";
+
 export type CostResume =
   | { type: "Spell"; Spell: PendingCast }
-  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: "Other" | "Offering" | "Emerge" }
+  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: SpellCostSource }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
   | {
@@ -2628,7 +2630,7 @@ export interface StackEntryDisplay {
 // ── Pending Cast (for target selection) ──────────────────────────────────
 
 export type DeferredSpellSacrifice =
-  | { type: "Selected"; object_id: ObjectId; filter: TargetFilter }
+  | { type: "Selected"; object_id: ObjectId; filter: TargetFilter; source?: SpellCostSource; pin?: ObjectIncarnationRef }
   | { type: "All"; filter: TargetFilter };
 
 export interface PendingCast {
@@ -2642,6 +2644,11 @@ export interface PendingCast {
   activation_residual?: "XMana" | "ManaLeg";
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
+  additional_cost_source?: SpellCostSource;
+  spell_cost_selection?:
+    | { Methods: SerializedAbilityCost[] }
+    | { Objects: ObjectIncarnationRef[] }
+    | { Exile: { action: PlayerActionKind; selected: [ObjectIncarnationRef, ObjectIncarnationRef, ObjectIncarnationRef] } };
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
   // CR 601.2b + CR 601.2h: creatures selected before targets for a spell tap
   // cost, tapped at the payment commit. Absent when none.

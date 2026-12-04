@@ -133,15 +133,9 @@ type SerializedCost = {
   };
 };
 
-/**
- * Display-only formatting of an engine `EffectCost` (precedent: `formatFilteredCard`).
- * The engine is the authority on what the cost is; this only renders the
- * recipient shapes it pays at cast time — "have an opponent gain N life"
- * (Invigorate) and "have each other player gain N life" (Reverent Silence).
- * Every other effect-cost has no rendering here (null), so `formatCost` keeps
- * its generic "Activate" label and keyword detail shows nothing.
- */
+/** Render named Forage and the supported opponent life-gain cost shapes. */
 function formatEffectCost(effect: SerializedCost["effect"]): string | null {
+  if (effect?.type === "Forage") return effect.type;
   if (effect?.type !== "GainLife") return null;
   const player = effect.player;
   const amount = formatQuantity(effect.amount, 1);
