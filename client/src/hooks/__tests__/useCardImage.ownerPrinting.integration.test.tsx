@@ -195,6 +195,7 @@ function response(input: string) {
       [gandalfOracle]: [gandalfPinned, gandalfPicked],
       [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
       [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
+      [emrakulOracle]: [emrakulPrinting], [solRingOracle]: [solRingPrinting],
     });
   }
   if (input.includes("scryfall-data")) return Response.json({
@@ -476,6 +477,22 @@ const signetPrinting: PrintingEntry = {
   ...witnessPrinting, id: "7b4b3e1c-1dc4-46d9-9234-f9d1d2ebb8f8",
   set: "fdc", set_name: "Foundations Commander", collector_number: "1",
   games: ["paper"], finishes: ["foil"], promo_types: ["startercollection"],
+};
+
+const emrakulName = "Emrakul, the Exigent Doom";
+const emrakulOracle = "4421ab7d-6d9b-4edd-b5a0-53a8ed84da6f";
+const emrakulPrinting: PrintingEntry = {
+  ...commanderPrinting("be305eb6-13b6-4b5d-9ca0-2dd4cafd0ac7", "fra", "413", ["foil"]),
+  set_name: "Reality Fracture", released_at: "2026-10-02", full_art: true,
+  frame_effects: ["legendary", "showcase", "inverted"],
+  frame: "2015", promo_types: ["fracturefoil", "japanshowcase"],
+};
+const solRingName = "Sol Ring";
+const solRingOracle = "6ad8011d-3471-4369-9d68-b264cc027487";
+const solRingPrinting: PrintingEntry = {
+  ...commanderPrinting("5b9fe249-9bda-462b-922c-f01c904c233a", "sld", "1664", ["nonfoil", "foil"]),
+  set_name: "Secret Lair Drop", released_at: "2024-07-29", games: ["paper"],
+  frame: "1997", promo_types: [],
 };
 
 it("resolves paper eligibility and availability through the real engine binding", async () => {
@@ -1105,7 +1122,7 @@ it("preserves saved replay finishes through real playback header decode and seek
 }, 60_000);
 
 it.each(["worker", "fallback"] as const)("validates finished runs through the real %s binding", async (route) => {
-  const cards = await realFinishCards();
+  const cards = await realFinishCards(emrakulName, solRingName);
   const originalWorker = globalThis.Worker;
   const originalFetch = globalThis.fetch;
   const originalCache = globalThis.caches;
@@ -1133,7 +1150,9 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
           self.postMessage = ((response: { id: number; data?: unknown; type: string }) => {
             if (replyIds.delete(response.id) && response.type === "result") {
               workerResolutions++;
-              expect(response.data).toEqual(workerResolutions === 1 ? ["nonfoil"] : [{ foil: "standard" }, "nonfoil"]);
+              if (workerResolutions <= 3) {
+                expect(response.data).toEqual(workerResolutions === 1 ? ["nonfoil"] : [{ foil: "standard" }, "nonfoil"]);
+              }
               if (corruptReply) response = { ...response, data: [{ foil: 7 }, "nonfoil"] };
             }
             queueMicrotask(() => this.onmessage?.({ data: response }));
@@ -1149,7 +1168,7 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
         terminate() {}
       });
     } else {
-      expect(load_card_database(JSON.stringify(cards))).toBe(2);
+      expect(load_card_database(JSON.stringify(cards))).toBe(4);
     }
     await getSharedAdapter().warmCardDatabase();
     const baseDeck = parseMtgaDeck("Deck\n2 Eternal Witness (CMM) 286");
@@ -1193,6 +1212,22 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
         resolveFinishes.mockRestore();
       }
     }
+    corruptReply = false;
+    const special = parseMtgaDeck(`Deck
+1 ${emrakulName} (FRA) 413 *F*
+1 ${solRingName} (SLD) 1664 *F*`);
+    expect((await submitParsedDeck(special, plain)).printings).toEqual([
+      {
+        section: "main_deck", name: emrakulName, count: 1,
+        printing: { set_code: "fra", collector_number: "413", finish: { foil: "fracture" } },
+      },
+      {
+        section: "main_deck", name: solRingName, count: 1,
+        printing: { set_code: "sld", collector_number: "1664", finish: { foil: "retro" } },
+      },
+    ]);
+    expect(workerRequests).toBe(route === "worker" ? 4 : 0);
+    expect(workerResolutions).toBe(route === "worker" ? 4 : 0);
   } finally {
     getSharedAdapter().dispose();
     self.onmessage = originalHandler;
