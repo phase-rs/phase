@@ -1,6 +1,8 @@
+import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, GameEvent, GameState } from "../../adapter/types";
+import { loadCheckpoints, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
@@ -127,6 +129,88 @@ describe("turn checkpoints", () => {
     await inFlight;
 
     expect(useGameStore.getState().turnCheckpoints).toHaveLength(0);
+  });
+
+  it("discards a late game-one turn capture and persists a fresh game-two capture", async () => {
+    useGameStore.getState().reset();
+    const gameId = "turn-checkpoints-best-of-three";
+    const gameOne = {
+      game_number: 1, match_phase: "InGame", match_score: { p0_wins: 0, p1_wins: 0, draws: 0 },
+    } as const;
+    const gameTwo = {
+      game_number: 2, match_phase: "InGame", match_score: { p0_wins: 1, p1_wins: 0, draws: 0 },
+    } as const;
+    const gameOneBefore = buildGameState({ ...gameOne, turn_number: 1, stack: [] });
+    const gameOneAfter = buildGameState({ ...gameOne, turn_number: 2, stack: [] });
+    const gameTwoBefore = buildGameState({ ...gameTwo, turn_number: 1, stack: [] });
+    const gameTwoAfter = buildGameState({ ...gameTwo, turn_number: 2, stack: [] });
+    const initialCheckpoint = { state: gameOneBefore, precast_shortcut_runtime: null };
+    const lateCheckpoint = { state: gameOneAfter, precast_shortcut_runtime: null };
+    const nextCheckpoint = { state: gameTwoAfter, precast_shortcut_runtime: null };
+    let releaseTurnExport!: (json: string) => void;
+    const heldTurnExport = new Promise<string>((resolve) => { releaseTurnExport = resolve; });
+    const exportPersistenceState = vi.fn()
+      .mockResolvedValueOnce(JSON.stringify(initialCheckpoint)) // Undo
+      .mockResolvedValueOnce(JSON.stringify(lateCheckpoint)) // Autosave
+      .mockReturnValueOnce(heldTurnExport); // Turn checkpoint
+    const submitAction = vi.fn()
+      .mockResolvedValueOnce({ events: [turnStartedEvent(2)] })
+      .mockResolvedValueOnce({ events: [turnStartedEvent(2)] });
+    const adapter = buildEngineAdapterMock(gameOneBefore, {
+      exportPersistenceState,
+      submitAction,
+      getState: vi.fn()
+        .mockResolvedValueOnce(gameOneAfter)
+        .mockResolvedValueOnce(gameTwoBefore)
+        .mockResolvedValueOnce(gameTwoAfter),
+    });
+    seedStore(gameOneBefore, adapter);
+    useGameStore.setState({ gameId, turnCheckpoints: [initialCheckpoint] });
+    const { gameSessionGeneration } = useGameStore.getState();
+    await saveCheckpoints(gameId, [initialCheckpoint]);
+    expect(await loadCheckpoints(gameId)).toEqual([initialCheckpoint]);
+
+    const pass = { type: "PassPriority" } as const;
+    const pendingGameOne = dispatchAction(pass, 0);
+    try {
+      await vi.waitFor(() => expect(exportPersistenceState).toHaveBeenCalledTimes(3));
+      expect(submitAction).toHaveBeenCalledExactlyOnceWith(pass, 0);
+      const [undoExport, autosaveExport, turnExport] = exportPersistenceState.mock.invocationCallOrder;
+      const [submit] = submitAction.mock.invocationCallOrder;
+      expect(undoExport).toBeLessThan(submit);
+      expect(submit).toBeLessThan(autosaveExport);
+      expect(autosaveExport).toBeLessThan(turnExport);
+
+      const newer = await adapter.getSnapshot();
+      expect(newer.state).toBe(gameTwoBefore);
+      expect(useGameStore.getState().commitEngineSnapshot(newer)).toBe(true);
+      expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+      await vi.waitFor(async () => expect(await loadCheckpoints(gameId)).toEqual([]));
+    } finally {
+      releaseTurnExport(JSON.stringify(lateCheckpoint));
+      await pendingGameOne;
+    }
+
+    const afterGameOne = useGameStore.getState();
+    expect(afterGameOne.adapter).toBe(adapter);
+    expect(afterGameOne).toMatchObject({ gameId, gameSessionGeneration });
+    expect(afterGameOne.eventHistory).toContainEqual(turnStartedEvent(2));
+    expect(afterGameOne.gameState).toBe(gameTwoBefore);
+    expect(afterGameOne.turnCheckpoints).toEqual([]);
+    // Drain earlier writes for this game without replacing the checkpoint key.
+    await saveResumableGameStrict(gameId, { state: gameTwoBefore, precast_shortcut_runtime: null });
+    expect(await loadCheckpoints(gameId)).toEqual([]);
+
+    exportPersistenceState
+      .mockResolvedValueOnce(JSON.stringify({ state: gameTwoBefore, precast_shortcut_runtime: null }))
+      .mockResolvedValue(JSON.stringify(nextCheckpoint));
+    await dispatchAction(pass, 0);
+
+    expect(submitAction).toHaveBeenNthCalledWith(2, pass, 0);
+    expect(exportPersistenceState).toHaveBeenCalledTimes(6);
+    expect(useGameStore.getState().gameState).toBe(gameTwoAfter);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([nextCheckpoint]);
+    await vi.waitFor(async () => expect(await loadCheckpoints(gameId)).toEqual([nextCheckpoint]));
   });
 });
 
