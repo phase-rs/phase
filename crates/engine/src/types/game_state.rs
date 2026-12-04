@@ -7194,16 +7194,13 @@ pub struct PendingChooseOneOf {
     pub trigger_context: Option<ResolvingTriggerContext>,
 }
 
-/// CR 101.4 + CR 608.2c: Per-player `ChooseFromZone { zone_owner: EachPlayer }`
-/// iteration state. A single chooser picks one card from EACH player's zone;
-/// this stashes the players not yet chosen for while either the controller's
-/// order prompt (CR 101.4c, `current == None`) or one player's
-/// `WaitingFor::ChooseFromZoneChoice` (`current == Some(player)`) is
-/// outstanding. Created when the first prompt is parked, drained after each
-/// pick accumulates into the resolution chain's tracked set, and disposed
-/// once every player has been chosen for — at which point the parked
-/// `pending_continuation` (e.g. "put those cards onto the battlefield") runs.
-/// Building block for Breach the Multiverse and Ultimate Magic: Meteor.
+/// CR 101.4 + CR 608.2c: Per-player zone choices can use player-local pools
+/// or a shared public pool. A single chooser may order the pools they will
+/// select from (CR 101.4c), or a team representative may order teammates’
+/// individual choices (CR 805.6). While an order prompt is outstanding,
+/// `current` is `None`; a pending card choice records the iterated player.
+/// Once all players are processed, the parked continuation reads the
+/// accumulated tracked set.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingPerPlayerZoneChoice {
     #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
@@ -7224,7 +7221,7 @@ pub struct PendingPerPlayerZoneChoice {
     #[serde(default)]
     pub accumulated: bool,
     /// The iterated player whose pool choice is pending, or `None` while the
-    /// order choice (CR 101.4c) is pending. Kept through an election, so a
+    /// order choice (CR 101.4c or CR 805.6) is pending. Kept through an election, so a
     /// pending pool is never lost while its maker is being replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<PlayerId>,
@@ -25215,8 +25212,8 @@ pub enum ZoneOpponentChooserPurpose {
     #[default]
     Ordinary,
     BindReciprocalConsume,
-    /// CR 101.4c: the single chooser of a per-player iteration picks whose
-    /// selection to make next. Candidates may include the chooser themself.
+    /// A single chooser may order the pools they will select from (CR 101.4c),
+    /// or a team representative may order teammates’ individual choices (CR 805.6).
     PerPlayerChoiceOrder,
     /// CR 800.4g + CR 800.4h: the player who would make a pending per-player
     /// pick has left the game; the next player in turn order after the

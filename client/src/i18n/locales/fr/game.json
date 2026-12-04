@@ -397,6 +397,7 @@
   },
   "player": {
     "opponent": "Adv {{seat}}",
+    "seat": "Siège {{seat}}",
     "cardsInHand": "Cartes en main",
     "hand": "Main",
     "creaturesAbbr": "Cré",
@@ -2248,7 +2249,7 @@
     "title": "Choisir un adversaire",
     "subtitle": "Choisissez quel adversaire fait le choix.",
     "orderTitle": "Choisir le joueur suivant",
-    "orderSubtitle": "Choisissez pour qui faire la prochaine sélection.",
+    "orderSubtitle": "Choisissez à qui revient la prochaine sélection.",
     "substituteTitle": "Choisir un joueur",
     "substituteSubtitle": "Choisissez qui fait ce choix."
   },

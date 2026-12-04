@@ -284,14 +284,16 @@ pub(super) enum LocalChoicePair {
 /// available to their ordinary grammar.
 pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
     let (remaining, (action, (quantity, noun))) = local_reader(tail).ok()?;
-    if super::imperative::local_choice_subject(head).is_err() {
-        // A gate on the head alone cannot authorize its unconditional reader.
-        let (guard, body) = super::strip_leading_general_conditional(head, &mut ctx.clone());
-        return (guard.is_some() && super::imperative::local_choice_subject(&body).is_ok())
-            .then_some(LocalChoicePair::Unbound);
-    }
+    use super::imperative::{parse_local_choice, LocalChoiceError};
+
+    let (guard, body) = super::strip_leading_general_conditional(head, &mut ctx.clone());
+    let choice = match parse_local_choice(&body, ctx) {
+        Err(LocalChoiceError::Foreign) => return None,
+        Err(LocalChoiceError::Unsupported) => return Some(LocalChoicePair::Unbound),
+        Ok(_) if guard.is_some() => return Some(LocalChoicePair::Unbound),
+        Ok(choice) => choice,
+    };
     let pair = || {
-        let choice = super::imperative::parse_local_choice(head, ctx)?;
         let Effect::ChooseFromZone {
             zone,
             filter: Some(filter),
@@ -765,6 +767,36 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn printed_choices_from_other_players_permanents_keep_their_full_original_abilities() {
+        // Whole-face spell chains from the pre-distributed-choice production export.
+        let faces: serde_json::Value = serde_json::from_str(include_str!(
+            "snapshots/foreign_per_player_choice_faces.json"
+        ))
+        .unwrap();
+        for face in faces.as_array().unwrap() {
+            let name = face["name"].as_str().unwrap();
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                face["oracle"].as_str().unwrap(),
+                name,
+                &[],
+                &["Sorcery".into()],
+                &[],
+            );
+            assert_eq!(
+                serde_json::json!(parsed.abilities),
+                face["abilities"],
+                "{name}"
+            );
+            assert!(
+                parsed.triggers.is_empty()
+                    && parsed.statics.is_empty()
+                    && parsed.replacements.is_empty(),
+                "{name}"
+            );
         }
     }
 

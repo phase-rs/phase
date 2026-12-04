@@ -433,6 +433,7 @@
   },
   "player": {
     "opponent": "Opp {{seat}}",
+    "seat": "Seat {{seat}}",
     "cardsInHand": "Cards in hand",
     "hand": "Hand",
     "creaturesAbbr": "Crt",
@@ -2289,7 +2290,7 @@
     "title": "Choose Opponent",
     "subtitle": "Choose which opponent makes the choice.",
     "orderTitle": "Choose Next Player",
-    "orderSubtitle": "Choose whose selection to make next.",
+    "orderSubtitle": "Choose whose selection comes next.",
     "substituteTitle": "Choose Player",
     "substituteSubtitle": "Choose who makes this choice."
   },

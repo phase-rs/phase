@@ -16,7 +16,7 @@ export function PriorZoneChoices({ choices }: { choices?: PublicZoneChoice[] }) 
       <ol aria-label={heading} className="list-inside list-decimal">
         {choices.map(({ player, chosen }, index) => (
           <li key={index}>
-            {getPlayerDisplayName(player, viewer)} — {chosen ? (
+            {getPlayerDisplayName(player, viewer, "seat")} — {chosen ? (
               <>
                 {chosen.public_name && `${chosen.public_name} · `}
                 <span>{t("priorZoneChoices.object", { id: chosen.id })}</span>

@@ -397,6 +397,7 @@
   },
   "player": {
     "opponent": "Op {{seat}}",
+    "seat": "Asiento {{seat}}",
     "cardsInHand": "Cartas en la mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -2248,7 +2249,7 @@
     "title": "Elegir oponente",
     "subtitle": "Elige qué oponente hace la elección.",
     "orderTitle": "Elegir siguiente jugador",
-    "orderSubtitle": "Elige para quién harás la siguiente selección.",
+    "orderSubtitle": "Elige a quién le corresponde la siguiente selección.",
     "substituteTitle": "Elegir jugador",
     "substituteSubtitle": "Elige quién hace esta elección."
   },

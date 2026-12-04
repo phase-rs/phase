@@ -83,6 +83,23 @@ describe("ZoneOpponentChooserModalContent", () => {
     });
   });
 
+  it("identifies unnamed teammates by seat when ordering their choices", () => {
+    const prompt = zoneOpponentChooserWaitingFor();
+    prompt.data.purpose = "PerPlayerChoiceOrder";
+    prompt.data.candidates = [2, 0];
+    prompt.data.prior_choices = [{ player: 1, chosen: { id: 37, public_name: null } }];
+    const dispatch = renderModal(prompt);
+
+    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Seat 3", "You"]);
+    const prior = screen.getByRole("list", { name: "Previous choices" });
+    expect(within(prior).getByRole("listitem")).toHaveTextContent("Seat 2 — Object #37");
+    fireEvent.click(screen.getByRole("button", { name: "Seat 3" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseZoneOpponentChooser", data: { opponent: 2 },
+    });
+  });
+
   it("renders candidates in the engine-supplied order", () => {
     // Candidate ordering is game ordering and belongs to the engine — the
     // client must not re-sort it. The fixture lists [2, 1]; the buttons must

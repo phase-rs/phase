@@ -3077,8 +3077,9 @@ impl GameObject {
 
     /// CR 202.3d + CR 709.4b: This object's mana value accounting for the split
     /// card rule. Off the stack, a split card's mana value is the combined mana
-    /// value of both halves; in every other case it is this object's own cost
-    /// (including announced X while on the stack, per CR 202.3e). Every off-stack
+    /// value of both halves. A nonmodal back-face permanent uses its front mana cost
+    /// under CR 202.3b, subject to the copy exception. Other objects use their
+    /// applicable current cost (including announced X on the stack, CR 202.3e). Every off-stack
     /// mana-value read for a split-capable object must route through here rather
     /// than reading `self.mana_cost.mana_value()` directly.
     pub fn effective_mana_value(&self) -> u32 {

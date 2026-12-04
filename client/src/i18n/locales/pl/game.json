@@ -397,6 +397,7 @@
   },
   "player": {
     "opponent": "Przec {{seat}}",
+    "seat": "Miejsce {{seat}}",
     "cardsInHand": "Karty w ręce",
     "hand": "Ręka",
     "creaturesAbbr": "Stw",
@@ -2248,7 +2249,7 @@
     "title": "Wybierz przeciwnika",
     "subtitle": "Wybierz, który przeciwnik dokonuje wyboru.",
     "orderTitle": "Wybierz następnego gracza",
-    "orderSubtitle": "Wybierz, dla kogo dokonać następnego wyboru.",
+    "orderSubtitle": "Wskaż gracza, którego wybór będzie następny.",
     "substituteTitle": "Wybierz gracza",
     "substituteSubtitle": "Wybierz, kto dokona tego wyboru."
   },
