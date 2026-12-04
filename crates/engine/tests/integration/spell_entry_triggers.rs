@@ -17,18 +17,41 @@
 //! - Praetor's Grasp: "Search target opponent's library for a card and exile it face
 //!   down. Then that player shuffles. You may play that card for as long as it remains
 //!   exiled." (an owner who is not the spell's controller, CR 608.3a + CR 110.2b)
+//! - Phage the Untouchable: "When Phage enters, if you didn't cast it from your hand,
+//!   you lose the game.\nWhenever Phage deals combat damage to a creature, destroy that
+//!   creature. It can't be regenerated.\nWhenever Phage deals combat damage to a player,
+//!   that player loses the game." (a trigger-level intervening-if, CR 603.4)
+//! - Josu Vess, Lich Knight: "Kicker {5}{B} (You may pay an additional {5}{B} as you
+//!   cast this spell.)\nMenace\nWhen Josu Vess enters, if he was kicked, create eight 2/2
+//!   black Zombie Knight creature tokens with menace."
+//! - Kroxa, Titan of Death's Hunger: "When Kroxa enters, sacrifice it unless it
+//!   escaped.\nWhenever Kroxa enters or attacks, each opponent discards a card, then each
+//!   opponent who didn't discard a nonland card this way loses 3 life.\nEscape—{B}{B}{R}{R},
+//!   Exile five other cards from your graveyard. (You may cast this card from your
+//!   graveyard for its escape cost.)"
+//! - Invasion of Zendikar: "(As a Siege enters, choose an opponent to protect it. You and
+//!   others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen
+//!   this Siege enters, search your library for up to two basic land cards, put them onto
+//!   the battlefield tapped, then shuffle." // Awakened Skyclave: "Vigilance, haste\nAs
+//!   long as this creature is on the battlefield, it's a land in addition to its other
+//!   types.\n{T}: Add one mana of any color." (cast transformed, CR 712.8c + CR 712.13)
+//! - Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::own_triggers_on_entry;
-use engine::types::ability::{Effect, ResolvedAbility};
+use engine::types::ability::{
+    AbilityCondition, AbilityDefinition, ChosenAttribute, Effect, TriggerDefinition,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, StackEntryKind};
+use engine::types::counter::CounterType;
+use engine::types::game_state::{CastOfferKind, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 const ORACLE: &str = "Thassa's Oracle";
@@ -46,10 +69,15 @@ fn mana(colors: &[ManaType]) -> Vec<ManaUnit> {
 }
 
 /// The ability or any ability in its sub-chain wins the game.
-fn wins_the_game(ability: &ResolvedAbility) -> bool {
-    matches!(ability.effect, Effect::WinTheGame { .. })
-        || ability.sub_ability.as_deref().is_some_and(wins_the_game)
-        || ability.else_ability.as_deref().is_some_and(wins_the_game)
+fn wins_the_game(def: &AbilityDefinition) -> bool {
+    matches!(*def.effect, Effect::WinTheGame { .. })
+        || def.sub_ability.as_deref().is_some_and(wins_the_game)
+        || def.else_ability.as_deref().is_some_and(wins_the_game)
+}
+
+/// The triggered ability's effect chain wins the game.
+fn chain_wins(def: &TriggerDefinition) -> bool {
+    def.execute.as_deref().is_some_and(wins_the_game)
 }
 
 /// P0 has cast its own Thassa's Oracle, which waits on the stack. `resident` is
@@ -91,7 +119,7 @@ fn e1_the_oracle_enters_and_triggers_its_own_win() {
     let state = runner.state();
     let triggers = own_triggers_on_entry(state, oracle);
     assert_eq!(
-        triggers.iter().filter(|ability| wins_the_game(ability)).count(),
+        triggers.iter().filter(|def| chain_wins(def)).count(),
         1,
         "CR 603.6a: with no suppressor, the Oracle's own enters trigger fires once, got {triggers:?}"
     );
@@ -171,7 +199,7 @@ fn e4_its_controllers_own_elesh_norn_does_not_stop_the_trigger() {
     let state = runner.state();
     let triggers = own_triggers_on_entry(state, oracle);
     assert!(
-        triggers.iter().any(wins_the_game),
+        triggers.iter().any(chain_wins),
         "the AI's own Elesh Norn does not stop its Oracle's trigger, got {triggers:?}"
     );
     assert_read_only(state, oracle, Zone::Stack, 1);
@@ -270,7 +298,7 @@ fn e5b_its_controllers_norn_does_not_stop_a_borrowed_entrant() {
     let state = runner.state();
     let triggers = own_triggers_on_entry(state, oracle);
     assert!(
-        triggers.iter().any(wins_the_game),
+        triggers.iter().any(chain_wins),
         "P0's Elesh Norn does not stop the trigger of the Oracle P0 controls, got {triggers:?}"
     );
     assert_read_only(state, oracle, Zone::Stack, 1);
@@ -305,4 +333,239 @@ fn e6_an_entrant_that_is_no_spell_on_the_stack_reads_empty() {
         "an Oracle that is no longer a spell on the stack does not enter"
     );
     assert_read_only(state, oracle, Zone::Battlefield, stack_len);
+}
+
+/// P0 casts `name` from its hand with `pool`; the spell waits on the stack.
+fn own_spell_on_stack(name: &str, pool: &[ManaType], kicked: bool) -> (GameRunner, ObjectId) {
+    let db = db();
+    let mut scenario = GameScenario::new_n_player(2, 0x5e11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, name, Zone::Hand, &db);
+    scenario.with_mana_pool(P0, mana(pool));
+    let mut runner = scenario.build();
+    if kicked {
+        runner.cast(spell).accept_optional().commit();
+    } else {
+        runner.cast(spell).commit();
+    }
+    let state = runner.state();
+    assert!(
+        state.stack.len() == 1
+            && matches!(
+                state.stack.last(),
+                Some(entry) if entry.id == spell && matches!(entry.kind, StackEntryKind::Spell { .. })
+            ),
+        "reach: {name} waits alone on the stack as a spell, got {:?}",
+        state.stack
+    );
+    (runner, spell)
+}
+
+#[test]
+fn e7_an_intervening_if_on_a_cast_fact_is_not_answered_from_the_scratch() {
+    // CR 603.4 + CR 400.7d: Phage was cast from its owner's hand, so its enters
+    // trigger does not trigger. The scratch entry does not carry that cast fact, so
+    // the read reports no definition with a trigger-level condition.
+    let (runner, phage) = own_spell_on_stack("Phage the Untouchable", &[ManaType::Black; 7], false);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&phage].cast_from_zone,
+        Some(Zone::Hand),
+        "reach: the live Phage spell records that it was cast from the hand"
+    );
+    let triggers = own_triggers_on_entry(state, phage);
+    assert!(
+        triggers.is_empty(),
+        "Phage cast from hand: its \"you lose the game\" trigger does not trigger, got {triggers:?}"
+    );
+    assert_read_only(state, phage, Zone::Stack, 1);
+}
+
+#[test]
+fn e8_an_effect_level_kicker_gate_is_neither_excluded_nor_evaluated() {
+    // CR 702.33d: the kicker was paid. The parse places the "if he was kicked" gate on
+    // the effect, which is checked as the ability resolves, so the definition is
+    // returned with the gate unevaluated.
+    let (runner, josu) = own_spell_on_stack("Josu Vess, Lich Knight", &[ManaType::Black; 10], true);
+    let state = runner.state();
+    // A creature spell carries no spell ability, so its kicker is read from the
+    // finalized paid facts resolution reads.
+    assert_eq!(
+        state
+            .stack_paid_facts
+            .get(&josu)
+            .map(|facts| facts.kickers_paid),
+        Some(1),
+        "reach: the Josu spell was kicked"
+    );
+    assert!(
+        state.players[0].mana_pool.is_empty(),
+        "reach: P0 paid all ten mana"
+    );
+    let triggers = own_triggers_on_entry(state, josu);
+    assert_eq!(triggers.len(), 1, "one enters trigger, got {triggers:?}");
+    let trigger = &triggers[0];
+    assert!(
+        trigger.condition.is_none()
+            && trigger.execute.as_deref().is_some_and(|execute| {
+                matches!(*execute.effect, Effect::Token { .. })
+                    && matches!(
+                        execute.condition,
+                        Some(AbilityCondition::AdditionalCostPaid { .. })
+                    )
+            }),
+        "the token creation rides out with its kicker gate unevaluated, got {trigger:?}"
+    );
+    assert_read_only(state, josu, Zone::Stack, 1);
+}
+
+#[test]
+fn e9_the_intervening_if_exclusion_is_per_definition() {
+    // Kroxa's second ability triggers whether or not it escaped and is returned. Its
+    // sacrifice trigger carries a trigger-level condition, so by the documented rule it
+    // is not reported (a labeled false negative: cast from hand, it does trigger).
+    let (runner, kroxa) = own_spell_on_stack(
+        "Kroxa, Titan of Death's Hunger",
+        &[ManaType::Black, ManaType::Red],
+        false,
+    );
+    let state = runner.state();
+    let live: Vec<_> = state.objects[&kroxa]
+        .trigger_definitions
+        .iter_unchecked()
+        .map(|entry| &entry.definition)
+        .collect();
+    assert!(
+        live.iter().any(|def| def.condition.is_some())
+            && live.iter().any(|def| def.condition.is_none()),
+        "reach: Kroxa carries one conditioned and one unconditioned trigger, got {live:?}"
+    );
+    let triggers = own_triggers_on_entry(state, kroxa);
+    assert!(
+        triggers.len() == 1
+            && triggers[0].mode == TriggerMode::EntersOrAttacks
+            && triggers[0].condition.is_none(),
+        "only the enters-or-attacks trigger is returned, got {triggers:?}"
+    );
+    assert_read_only(state, kroxa, Zone::Stack, 1);
+}
+
+#[test]
+fn e10_a_spell_cast_transformed_is_read_back_face_up() {
+    // CR 310.12b + CR 120.3h: Lightning Bolt removes the Siege's last defense counter,
+    // and P0 casts it transformed. CR 712.8c + CR 712.13: it enters as Awakened
+    // Skyclave, which has no triggered ability, so the front face's enters trigger
+    // does not trigger.
+    let db = db();
+    let mut scenario = GameScenario::new_n_player(2, 0x5e11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let siege = scenario.add_real_card(P0, "Invasion of Zendikar", Zone::Battlefield, &db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+    // Setup only: placing the Siege abandoned its as-enters choice; restore P0's window.
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    let mut runner = scenario.build();
+    {
+        // Setup only: its as-enters choice named P1; it has its printed defense.
+        let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
+        obj.chosen_attributes.push(ChosenAttribute::Player(P1));
+        obj.counters.insert(CounterType::Defense, 3);
+    }
+    {
+        let state = runner.state();
+        assert_eq!(state.objects[&siege].protector(), Some(P1));
+        assert_eq!(state.objects[&siege].counters[&CounterType::Defense], 3);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    runner.cast(bolt).target_object(siege).commit();
+    let mut reached = false;
+    for _ in 0..32 {
+        let state = runner.state();
+        let siege_spell_on_top = matches!(
+            state.stack.last(),
+            Some(entry) if entry.id == siege && matches!(entry.kind, StackEntryKind::Spell { .. })
+        );
+        if siege_spell_on_top && state.waiting_for == (WaitingFor::Priority { player: P0 }) {
+            reached = true;
+            break;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } if !state.stack.is_empty() => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::FreeCastWindow { .. },
+            } => GameAction::FreeCastWindowChoice {
+                selection: Some(siege),
+            },
+            other => panic!("unexpected prompt on the way to the victory cast: {other:?}"),
+        };
+        runner.act(action).expect("the driver's answer is legal");
+    }
+    assert!(
+        reached,
+        "reach: the Siege's victory cast put it on the stack"
+    );
+    let state = runner.state();
+    assert!(
+        state.stack.len() == 1
+            && matches!(
+                state.stack.last(),
+                Some(entry) if entry.id == siege
+                    && entry.controller == P0
+                    && matches!(entry.kind, StackEntryKind::Spell { .. })
+            ),
+        "reach: only P0's Siege spell is on the stack, got {:?}",
+        state.stack
+    );
+    assert!(
+        state.stack_paid_facts[&siege].cast_transformed,
+        "reach: the Siege was cast transformed"
+    );
+    let live = &state.objects[&siege];
+    assert!(
+        live.name == "Invasion of Zendikar" && live.back_face.is_some() && !live.transformed,
+        "reach: the Siege spell is front face up on the stack, got {} (transformed {})",
+        live.name,
+        live.transformed
+    );
+    assert!(
+        live.trigger_definitions.iter_unchecked().any(|entry| {
+            let def = &entry.definition;
+            def.mode == TriggerMode::ChangesZone
+                && def.destination == Some(Zone::Battlefield)
+                && def.condition.is_none()
+                && def
+                    .execute
+                    .as_deref()
+                    .is_some_and(|execute| matches!(*execute.effect, Effect::SearchLibrary { .. }))
+        }),
+        "reach: the stack object still carries the front face's enters trigger"
+    );
+    assert_eq!(
+        state.objects[&bolt].zone,
+        Zone::Graveyard,
+        "reach: Lightning Bolt resolved"
+    );
+    let paid_before = state.stack_paid_facts[&siege].clone();
+    let triggers = own_triggers_on_entry(state, siege);
+    assert!(
+        !triggers.iter().any(|def| def
+            .execute
+            .as_deref()
+            .is_some_and(|execute| matches!(*execute.effect, Effect::SearchLibrary { .. }))),
+        "the front face's enters trigger does not trigger, got {triggers:?}"
+    );
+    assert!(
+        triggers.is_empty(),
+        "Awakened Skyclave has no triggered ability, got {triggers:?}"
+    );
+    assert_read_only(state, siege, Zone::Stack, 1);
+    assert!(
+        matches!(state.stack.last(), Some(entry) if entry.id == siege)
+            && state.stack_paid_facts[&siege] == paid_before,
+        "the read leaves the Siege spell and its paid facts as they were"
+    );
 }

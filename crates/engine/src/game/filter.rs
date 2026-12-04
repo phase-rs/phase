@@ -6120,6 +6120,9 @@ impl BattlefieldEntrantProjection {
     /// primitive resets the controller to the owner, so it is applied explicitly, as
     /// resolution's `controller_override` does), with every continuous effect that exists
     /// applied to it as it enters (full layer pass), and the events its placement emitted.
+    /// CR 712.8c + CR 712.13 + CR 712.14a: with `enter_transformed` (a spell cast
+    /// transformed, which the engine keeps front face up on the stack), the entrant is
+    /// turned back face up after placement, as delivery does.
     /// The move removes the entrant's own stack entry from the scratch stack, so the board
     /// is exactly the post-entry board. Unlike [`Self::new`], no pre-entry population
     /// condition is pinned: trigger collection reads the realized battlefield. A detached
@@ -6129,13 +6132,14 @@ impl BattlefieldEntrantProjection {
         state: &GameState,
         entrant: ObjectId,
         controller: PlayerId,
+        enter_transformed: bool,
     ) -> Option<(GameState, Vec<crate::types::events::GameEvent>)> {
         let (scratch, _origin, events) = Self::place(
             state,
             entrant,
             &EntrantStaging {
                 controller_override: Some(controller),
-                face: EntryFace::Front,
+                face: EntryFace::from_enter_transformed(enter_transformed),
                 face_down_profile: None,
                 chain_referent: crate::types::zones::ChainReferentIntent::Silent,
                 enter_with_choices: None,

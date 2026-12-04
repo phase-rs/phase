@@ -326,7 +326,10 @@ fn opposing_entry_resolves_first(state: &GameState, first_above: usize, player: 
 /// count (Thassa's Oracle). The engine decides whether it triggers
 /// (`own_triggers_on_entry`): not under a resolved Dress Down (its abilities
 /// are removed as it enters), Torpor Orb or an opponent's Elesh Norn, Mother of
-/// Machines; yes under the AI's own Elesh Norn.
+/// Machines; yes under the AI's own Elesh Norn. The engine never reports a
+/// trigger with an intervening-if (CR 603.4), so a payoff whose enters trigger
+/// has one is never counted. That errs toward holding Consultation, and
+/// Thassa's Oracle has none.
 fn enters_with_library_count_win(state: &GameState, spell: ObjectId) -> bool {
     state
         .objects
@@ -334,7 +337,8 @@ fn enters_with_library_count_win(state: &GameState, spell: ObjectId) -> bool {
         .is_some_and(has_library_count_win_trigger)
         && own_triggers_on_entry(state, spell)
             .iter()
-            .any(resolved_wins_on_library_count)
+            .filter_map(|def| def.execute.as_deref())
+            .any(chain_wins_on_library_count)
 }
 
 /// A cheap structural pre-filter only: the object carries some triggered
