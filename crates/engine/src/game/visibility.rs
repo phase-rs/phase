@@ -3560,6 +3560,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::ChooseFromZoneChoice {
+        ref prior_choices,
         player,
         ref cards,
         count,
@@ -3571,6 +3572,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         if !can_view_private_for_player(player) {
             filtered.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: prior_choices.clone(),
                 player,
                 cards: cards.iter().map(|_| ObjectId(0)).collect(),
                 count,
@@ -8872,6 +8874,7 @@ mod tests {
                 "/waiting_for/".to_string(),
                 2,
                 prompt(WaitingFor::ChooseFromZoneOpponentChooser {
+                    prior_choices: Default::default(),
                     player: owner,
                     candidates: vec![opponent_id],
                     ability: effect(),
@@ -13187,6 +13190,7 @@ mod tests {
         state.active_player = PlayerId(1);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(1),
             cards: vec![card_id],
             count: 1,
@@ -13240,6 +13244,7 @@ mod tests {
         state.active_player = PlayerId(0);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![card_id],
             count: 1,
@@ -14934,6 +14939,7 @@ mod tests {
                 prevention_tally: Vec::new(),
                 sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                 replacement: None,
+                unpreventable_counter_riders: Vec::new(),
                 phase_c_remnant: None,
             }));
 

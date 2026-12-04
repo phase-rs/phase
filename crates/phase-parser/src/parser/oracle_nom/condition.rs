@@ -37,8 +37,8 @@ use crate::types::ability::{
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, CyclingHistoryWindow, DamageChannel,
     DamageGroupKey, DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, QuantityExpr,
-    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
+    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -3028,7 +3028,10 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         ),
         value(StaticCondition::IsRingBearer, tag("~ is your ring-bearer")),
         parse_source_is_type,
-        parse_source_power_toughness_condition,
+        alt((
+            parse_attached_creature_pt_condition,
+            parse_source_power_toughness_condition,
+        )),
     ))
     .parse(input)
 }
@@ -3509,7 +3512,7 @@ fn parse_this_type_entered_this_turn(input: &str) -> OracleResult<'_, StaticCond
 ///
 /// Two grammar forms compose through a shared comparator suffix:
 /// - Possessive subject + linking verb: `its power is N`,
-///   `enchanted creature's toughness is N`, `equipped creature's power is N`.
+///   or `his toughness is N`.
 /// - Source subject + `has`: `~ has power N`, `this creature has toughness N`,
 ///   etc. — every subject accepted by `parse_source_subject`.
 ///
@@ -3530,7 +3533,61 @@ pub(crate) fn parse_source_power_toughness_condition(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, qty) = alt((parse_possessive_property, parse_subject_has_property)).parse(input)?;
-    let (rest, (comparator, n)) = alt((
+    let (rest, (comparator, n)) = parse_pt_threshold(rest)?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref { qty },
+            comparator,
+            rhs: QuantityExpr::Fixed { value: n as i32 },
+        },
+    ))
+}
+
+/// CR 303.4b + CR 301.5f + CR 603.4: compare the source's current
+/// attachment host. With no creature host, the filtered population is empty.
+fn parse_attached_creature_pt_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = terminated(
+        verify(parse_attached_condition_subject_core, |subject| {
+            subject.type_filter == TypeFilter::Creature
+        }),
+        (parse_apostrophe_s, tag(" ")),
+    )
+    .parse(input)?;
+    let (rest, stat) = terminated(
+        alt((
+            value(PtStat::Power, tag("power")),
+            value(PtStat::Toughness, tag("toughness")),
+        )),
+        tag(" is "),
+    )
+    .parse(rest)?;
+    let (rest, (comparator, n)) = parse_pt_threshold(rest)?;
+    let mut creature = TypedFilter::creature();
+    creature.properties.push(FilterProp::PtComparison {
+        stat,
+        scope: PtValueScope::Current,
+        comparator,
+        value: QuantityExpr::Fixed { value: n as i32 },
+    });
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::And {
+                        filters: vec![TargetFilter::AttachedTo, TargetFilter::Typed(creature)],
+                    },
+                },
+            },
+            comparator: Comparator::GT,
+            rhs: QuantityExpr::Fixed { value: 0 },
+        },
+    ))
+}
+
+fn parse_pt_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    alt((
         map(preceded(tag("greater than "), parse_number), |n| {
             (Comparator::GT, n)
         }),
@@ -3556,15 +3613,7 @@ pub(crate) fn parse_source_power_toughness_condition(
             Ok((rest, (comparator, n)))
         },
     ))
-    .parse(rest)?;
-    Ok((
-        rest,
-        StaticCondition::QuantityComparison {
-            lhs: QuantityExpr::Ref { qty },
-            comparator,
-            rhs: QuantityExpr::Fixed { value: n as i32 },
-        },
-    ))
+    .parse(input)
 }
 
 /// CR 208.1 + CR 603.4 + CR 603.10a: Intervening-if comparing the *triggering*
@@ -3698,11 +3747,6 @@ fn parse_possessive_property(input: &str) -> OracleResult<'_, QuantityRef> {
         // ambiguous between a singular-they object and a player possessive.)
         tag("her "),
         tag("his "),
-        recognize((
-            alt((tag("enchanted creature"), tag("equipped creature"))),
-            parse_apostrophe_s,
-            tag(" "),
-        )),
     ))
     .parse(input)?;
     // CR 208.1: decouple the property axis (power/toughness) from the linking-
@@ -22286,20 +22330,32 @@ mod tests {
         let (rest, c) =
             parse_inner_condition("enchanted creature's power is four or greater").unwrap();
         assert_eq!(rest, "");
-        match c {
-            StaticCondition::QuantityComparison {
-                lhs:
-                    QuantityExpr::Ref {
-                        qty:
-                            QuantityRef::Power {
-                                scope: crate::types::ability::ObjectScope::Source,
-                            },
-                    },
+        let StaticCondition::QuantityComparison {
+            lhs:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::ObjectCount {
+                            filter: TargetFilter::And { filters },
+                        },
+                },
+            comparator: Comparator::GT,
+            rhs: QuantityExpr::Fixed { value: 0 },
+        } = c
+        else {
+            panic!("expected existence of a matching attachment host, got {c:?}");
+        };
+        let [TargetFilter::AttachedTo, TargetFilter::Typed(creature)] = filters.as_slice() else {
+            panic!("expected a source-bound creature filter, got {filters:?}");
+        };
+        assert!(matches!(
+            creature.properties.as_slice(),
+            [FilterProp::PtComparison {
+                stat: PtStat::Power,
+                scope: PtValueScope::Current,
                 comparator: Comparator::GE,
-                rhs: QuantityExpr::Fixed { value: 4 },
-            } => {}
-            other => panic!("expected SelfPower GE 4, got {other:?}"),
-        }
+                value: QuantityExpr::Fixed { value: 4 },
+            }]
+        ));
     }
 
     /// CR 208.1: The `~ has power N or greater` form is the canonical

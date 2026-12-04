@@ -18,8 +18,8 @@ use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, REPLAY_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -63,6 +63,8 @@ pub enum ReplayError {
         "replay requires a card database to resolve its recorded deck data, but none was loaded"
     )]
     MissingCardDatabase,
+    #[error("invalid replay format configuration: {0}")]
+    InvalidFormat(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -95,11 +97,49 @@ fn reconstruct_initial_state_for_version(
     combos: &ComboTable,
     format_version: u32,
 ) -> Result<GameState, ReplayError> {
+    if header.format_config.format == crate::types::format::GameFormat::Horde {
+        header
+            .format_config
+            .validate_restored_for_player_count(header.player_count)
+            .map_err(ReplayError::InvalidFormat)?;
+    }
     let mut state = GameState::new(
         header.format_config.clone(),
         header.player_count,
         header.seed,
     );
+    if format_version < EXACT_TEAM_DEAL_VERSION {
+        if let crate::types::format::FormatTopology::FixedTeams { .. } =
+            state.format_config.topology()
+        {
+            state.fixed_team_seed_remainder = None;
+            let floor = state.format_config.starting_life_for_seat();
+            for player in &mut state.players {
+                player.life = floor;
+            }
+        }
+        // Replay compatibility: the older engine read a different baseline for
+        // Horde survivor pools, Boss stages and nonpooling team shares, so a
+        // card asking "your starting life total" could read a different number
+        // than it did when this game was recorded. Nothing would report the
+        // difference, so refuse the recording when the two readings differ.
+        let seats = state.players.len();
+        for player in &state.players {
+            let legacy = state
+                .format_config
+                .legacy_starting_life_total_for_player(player.id, seats);
+            let current = state.starting_life_total(player.id);
+            if current != legacy {
+                return Err(ReplayError::Desync {
+                    index: 0,
+                    message: format!(
+                        "recording predates replay format version {EXACT_TEAM_DEAL_VERSION}: seat {} read {legacy} as its starting life total, now {current}",
+                        player.id.0
+                    ),
+                });
+            }
+        }
+    }
     // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
@@ -1116,6 +1156,9 @@ mod tests {
         let WaitingFor::ChooseStartingPlayer { player: winner, .. } = live.waiting_for else {
             panic!("a current-format contest header reconstructs to the CR 103.1 choice");
         };
+        assert!(crate::game::derived_views::derive_views(&live, None)
+            .turn
+            .is_none());
         let starter = PlayerId(1 - winner.0);
         let answer = GameAction::ChooseStartingPlayer { player: starter };
         apply(&mut live, winner, answer.clone()).expect("the chooser names the other seat");
@@ -1135,6 +1178,13 @@ mod tests {
             live.current_starting_player
         );
         assert_eq!(replayed.turn_number, live.turn_number);
+        assert_eq!(
+            crate::game::derived_views::derive_views(replayed, None)
+                .turn
+                .unwrap()
+                .owner,
+            Some(crate::game::derived_views::TurnOwner::Individual(starter)),
+        );
         Ok(())
     }
 

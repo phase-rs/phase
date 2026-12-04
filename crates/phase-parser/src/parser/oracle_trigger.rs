@@ -2139,6 +2139,25 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     let (condition, partial_def) = parse_trigger_condition(condition_text, ctx);
     let condition_diagnostics = ctx.diagnostics.split_off(condition_diagnostics_start);
 
+    // CR 110.2 + CR 603.6a: an entrant filter that introduces a single
+    // owner gives the body a player antecedent distinct from the entrant.
+    let entrant_owner_scope =
+        if let (TriggerMode::ChangesZone, Some(TargetFilter::Typed(entrant))) =
+            (&partial_def.mode, &partial_def.valid_card)
+        {
+            (partial_def.destination == Some(Zone::Battlefield)
+                && partial_def.zone_change_clauses.is_empty()
+                && entrant
+                    .properties
+                    .iter()
+                    .filter(|prop| matches!(prop, FilterProp::Owned { .. }))
+                    .count()
+                    == 1)
+                .then_some(ControllerRef::ParentTargetOwner)
+        } else {
+            None
+        };
+
     let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
@@ -2183,7 +2202,14 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // ("Whenever you cast a spell, if ~ is in your graveyard, ... return it")
         // is the card that discriminates them — the spell-cast axis would
         // otherwise bind "return it" to the cast spell instead of the Phoenix.
-        object_pronoun_ref: if_pronoun_ref.clone().or(anaphors.object_pronoun_ref),
+        object_pronoun_ref: if_pronoun_ref
+            .clone()
+            .or_else(|| {
+                entrant_owner_scope
+                    .as_ref()
+                    .map(|_| TargetFilter::TriggeringSource)
+            })
+            .or(anaphors.object_pronoun_ref),
         object_pronoun_role: if if_pronoun_ref.is_some() {
             ObjectPronounRole::SubjectAndObject
         } else {
@@ -2198,15 +2224,17 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             &if_condition,
         ),
         in_trigger: true,
-        // CR 603.10 + CR 400.7 + CR 122.2: establish the zone-change authority
-        // this trigger body's past-tense predicates read. Only a head shape that
-        // PROVES the pair may do so — `trigger_head_dies_zone_change` returns
-        // `None` for every non-dies head, so an ETB/attack/cast body keeps no
-        // authority and its "if it had …" text stays an honest gap.
-        trigger_zone_change: trigger_head_dies_zone_change(&cond_lower).map_or_else(
-            TriggerZoneChangeProvenance::none,
-            |(origin, destination)| TriggerZoneChangeProvenance::established(origin, destination),
-        ),
+        // CR 603.10a + CR 608.2h: retain the phrase proof used by existing
+        // body readers. Bare return comparands require agreement across all
+        // limbs of the parsed head.
+        trigger_zone_change: trigger_head_dies_zone_change(&cond_lower)
+            .map_or_else(
+                TriggerZoneChangeProvenance::none,
+                |(origin, destination)| {
+                    TriggerZoneChangeProvenance::established(origin, destination)
+                },
+            )
+            .with_parsed_pair(battlefield_to_graveyard_pair(&partial_def)),
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
@@ -2214,10 +2242,11 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     };
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
-    // `"that player"` resolution inside the trigger effect body. Delegated to the
-    // single-authority `relative_player_scope_for_condition` so the delayed-trigger
-    // split path derives the identical scope from the same condition.
-    if let Some(scope) = relative_player_scope_for_condition(&cond_lower) {
+    // `"that player"` resolution inside the trigger effect body. The phrase lookup
+    // `relative_player_scope_for_condition` is shared with the delayed-trigger split
+    // path; the entrant-owner fallback comes from the parsed entry event and applies
+    // only here.
+    if let Some(scope) = relative_player_scope_for_condition(&cond_lower).or(entrant_owner_scope) {
         effect_ctx.relative_player_scope = Some(scope);
     } else if effect_body_introduces_defending_player(&effect_lower) {
         // CR 506.2 + CR 508.5: the head condition names no relative player
@@ -2718,6 +2747,28 @@ pub(crate) fn lower_trigger_node_ir(ir: &TriggerNodeIr) -> TriggerDefinition {
         TriggerNodeIr::Parsed(trigger) => lower_trigger_ir(trigger),
         TriggerNodeIr::Assembled { definition, .. } => (**definition).clone(),
     }
+}
+
+/// CR 603.10a: every possible firing must identify a permanent departing
+/// for a graveyard before the body can use that event as its comparand.
+fn battlefield_to_graveyard_pair(def: &TriggerDefinition) -> Option<(Zone, Zone)> {
+    if def.mode != TriggerMode::ChangesZone {
+        return None;
+    }
+    let (origin, destination) = (Zone::Battlefield, Zone::Graveyard);
+    let matches_pair = if def.zone_change_clauses.is_empty() {
+        def.origin == Some(origin)
+            && def.origin_zones.is_empty()
+            && def.destination == Some(destination)
+            && def.destination_constraint.is_any()
+    } else {
+        def.zone_change_clauses.iter().all(|clause| {
+            clause.origin == OriginConstraint::Equals(origin)
+                && clause.destination == Some(destination)
+                && clause.destination_constraint.is_any()
+        })
+    };
+    matches_pair.then_some((origin, destination))
 }
 
 /// CR 603.10a + CR 704.5n: whether this trigger reads the attachment relation of
@@ -7028,7 +7079,7 @@ fn parse_unless_counted_target_filter(rest: &str) -> Option<(u32, TargetFilter)>
     }
 
     let target_phrase = format!("target {filter_text}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7254,7 +7305,7 @@ fn parse_unless_they_sacrifice_filter(input: &str) -> Option<(AbilityCost, &str)
         .map(|(rest, _)| rest)
         .unwrap_or(branch_text);
     let target_phrase = format!("target {stripped}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) || !remainder.trim().is_empty() {
         return None;
     }
@@ -7388,7 +7439,8 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
         {
             if !filter_text.is_empty() {
                 let target_phrase = format!("target {}", filter_text.trim());
-                let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+                let (filter, remainder) =
+                    super::oracle_target::parse_synthetic_target(&target_phrase);
                 if !matches!(filter, TargetFilter::Any) && remainder.trim().is_empty() {
                     return Some(AbilityCost::Sacrifice(SacrificeCost::new(
                         filter,
@@ -7430,7 +7482,7 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
     // Delegate filter parsing to the shared building block. The `target {...}`
     // wrapper triggers the article-stripping + type-phrase path.
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7474,7 +7526,7 @@ fn parse_unless_return_to_hand(rest: &str) -> Option<AbilityCost> {
     // Delegate to parse_target which handles "another", articles, type phrases,
     // "you control" (controller suffix), and "from your graveyard" (zone suffix).
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }

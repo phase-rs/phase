@@ -23,8 +23,9 @@ use super::oracle_nom::target::{
 };
 use super::oracle_static::parse_dynamic_x_clause;
 use super::oracle_target::{
-    distribute_shared_properties, fold_article_led_type_union, parse_shared_quality, parse_target,
-    parse_target_with_syntax, parse_type_phrase_folding, target_filter_has_meaningful_content,
+    distribute_shared_properties, fold_article_led_type_union, parse_shared_quality,
+    parse_synthetic_target, parse_synthetic_target_with_ctx, parse_target,
+    parse_type_phrase_folding, target_filter_has_meaningful_content,
 };
 use super::oracle_util::parse_count_expr;
 use super::oracle_util::parse_creature_subtype;
@@ -584,7 +585,7 @@ fn fixup_bare_noun_continuations(costs: &mut [AbilityCost]) {
                 if stripped.is_empty() {
                     continue;
                 }
-                let (filter, _) = parse_target(&format!("target {}", stripped));
+                let (filter, _) = parse_synthetic_target(&format!("target {}", stripped));
                 if matches!(filter, TargetFilter::Any) {
                     continue;
                 }
@@ -952,7 +953,7 @@ fn tap_x_head(input: &str) -> OracleResult<'_, bool> {
 
 fn tap_cost_filter(text: &str, count_word: CountWord) -> Option<TargetFilter> {
     let target_text = format!("target {text}");
-    let (filter, remainder) = parse_target(&target_text);
+    let (filter, remainder) = parse_synthetic_target(&target_text);
     remainder.trim().is_empty().then(|| match count_word {
         CountWord::SourceExclusion => distribute_shared_properties(filter, &[FilterProp::Another]),
         CountWord::Plain => filter,
@@ -992,7 +993,7 @@ pub(super) fn parse_minimum_sacrifice_quantifier(input: &str) -> OracleResult<'_
 pub(super) fn parse_ranged_sacrifice_filter(filter_text: &str) -> Option<TargetFilter> {
     let phrase = format!("target {filter_text}");
     let mut ctx = ParseContext::default();
-    let (filter, remainder, _) = parse_target_with_syntax(&phrase, &mut ctx);
+    let (filter, remainder) = parse_synthetic_target_with_ctx(&phrase, &mut ctx);
     (take_until::<_, _, OracleError<'_>>(". ")
         .parse(filter_text)
         .is_err()
@@ -1100,7 +1101,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         }) {
             let filter_text = rest_after_any.trim().trim_end_matches('.');
             let target_phrase = format!("target {filter_text}");
-            let (filter, remainder) = parse_target(&target_phrase);
+            let (filter, remainder) = parse_synthetic_target(&target_phrase);
             if remainder.trim().is_empty() {
                 return AbilityCost::Sacrifice(SacrificeCost::new(
                     filter,
@@ -1801,7 +1802,7 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                 .or_else(|| filter_raw.strip_suffix(" cards"))
                 .unwrap_or(filter_raw)
                 .trim();
-            let (filter, _) = parse_target(&format!("target {filter_raw}"));
+            let (filter, _) = parse_synthetic_target(&format!("target {filter_raw}"));
             return AbilityCost::Reveal {
                 count: QuantityExpr::Fixed { value: 1 },
                 filter: Some(filter),
@@ -2433,7 +2434,7 @@ fn ensure_another_sacrifice_filter(filter: TargetFilter, phrase: &str) -> Target
 /// channel, and the corpus proves it.
 fn parse_sacrifice_cost_filter(filter_text: &str) -> Option<TargetFilter> {
     let phrase = format!("target {filter_text}");
-    let (base, rest) = parse_target(&phrase);
+    let (base, rest) = parse_synthetic_target(&phrase);
     let lower = filter_text.to_ascii_lowercase();
     if let Ok((suffix, _)) = parse_comma_type_list(&lower) {
         // Only the bare list is modeled here. The target grammar can consume
@@ -2805,7 +2806,7 @@ fn try_parse_return_to_hand_cost(rest_lower: &str) -> Option<AbilityCost> {
     }
 
     let target_text = format!("target {filter_text}");
-    let (filter, rem) = parse_target(&target_text);
+    let (filter, rem) = parse_synthetic_target(&target_text);
     let filter = if rem.trim().is_empty() {
         filter
     } else {

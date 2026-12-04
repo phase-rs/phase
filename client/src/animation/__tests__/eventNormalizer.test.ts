@@ -589,6 +589,22 @@ describe("normalizeEvents", () => {
     });
   });
 
+  it.each([false, true])("retains chronological life provenance when using fallback grouping: %s", (fallback) => {
+    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, index) => index + 1);
+    const events: GameEvent[] = sources.flatMap((sourceId, index) => [
+      combatPlayerDamage(sourceId), lifeChanged(0, -1, 19 - index),
+    ]);
+    events.push(fallback
+      ? { type: "CombatDamageDealtToPlayer", data: { player_id: 0, total_damage: sources.length } }
+      : combatAggregate(sources));
+    const steps = normalizeEvents(events);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects[1]).toMatchObject({
+      event: { type: "LifeChanged", data: { new_total: 20 - sources.length } },
+      sourceEventOrder: sources.length * 2 - 1,
+    });
+  });
+
   it("leaves a collapsed run's synthesized total absent when no consumed event carried one", () => {
     const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 1);
     const events = [

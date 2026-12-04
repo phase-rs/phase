@@ -2715,7 +2715,7 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
             vote::drain_active_vote_ballot(state, events);
         }
         ResolutionFrame::PerPlayerZoneChoice(_) => {
-            choose_from_zone::drain_active_per_player_zone_choice(state, &[], events);
+            choose_from_zone::drain_active_per_player_zone_choice(state, None, events);
         }
         ResolutionFrame::PerCategoryZoneChoice(_) => {
             let _ = choose_from_zone::drain_active_per_category_zone_choice(state, &[], events);
@@ -5749,6 +5749,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 state,
             ));
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: else_resolved.controller,
                 cards: candidates,
                 count: 1,
@@ -6770,6 +6771,17 @@ pub(crate) fn apply_parent_chain_context(
     effect_context_object: Option<&CostPaidObjectSnapshot>,
     state: &mut GameState,
 ) {
+    let handed = state.last_parent_target_missing_reason.take();
+    bind_parent_chain_context(child, parent, effect_context_object, handed, state);
+}
+
+fn bind_parent_chain_context(
+    child: &mut ResolvedAbility,
+    parent: &ResolvedAbility,
+    effect_context_object: Option<&CostPaidObjectSnapshot>,
+    handed: Option<crate::types::ability::ParentTargetMissingReason>,
+    state: &GameState,
+) {
     // The face-down Exile marker is authored on the exact ChangeZone node by
     // the parser.  Ordinary chain context handoff replaces the child's
     // context wholesale, so preserve the node-local intent while inheriting
@@ -6912,7 +6924,6 @@ pub(crate) fn apply_parent_chain_context(
     // RevealHand reveal-choice/ExileTop/RevealUntil/library search coming up
     // with nothing. Consume it at this real parent->child hand-off, then give
     // that fresh result precedence over an inherited missing referent.
-    let handed = state.last_parent_target_missing_reason.take();
     inherit_missing_parent_referent(child, parent);
     if let Some(reason) = handed {
         child.parent_target_missing_reason = Some(reason);
@@ -17264,17 +17275,27 @@ fn resolve_effect_step(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    resolve_effect_step_with_damage_run(state, ability, None, events)
+}
+
+fn resolve_effect_step_with_damage_run(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    events: &mut Vec<GameEvent>,
+) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
         state,
         events,
         Some(crate::game::zones::InstructionNode::of(ability)),
-        |state, events| resolve_effect_node(state, ability, events),
+        |state, events| resolve_effect_node(state, ability, joined_damage, events),
     )
 }
 
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
+    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     match &ability.effect {
@@ -17312,8 +17333,13 @@ fn resolve_effect_node(
         // reports the same contract.
         effect if deal_damage::is_multi_event_damage_instruction(effect) => {
             let (tail, progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
-                let tail = deal_damage::resolve_instruction(state, ability, events)
-                    .expect("multi-event damage instruction dispatches")?;
+                let tail = match joined_damage {
+                    Some((anchor, portions)) => deal_damage::resolve_joined_damage_run(
+                        state, ability, anchor, portions, events,
+                    ),
+                    None => deal_damage::resolve_instruction(state, ability, events)
+                        .expect("multi-event damage instruction dispatches"),
+                }?;
                 retire_empty_replacement_frames(state, boundary);
                 Ok(tail)
             })?;
@@ -18103,6 +18129,7 @@ fn park_resolution_object_choice(
 ) -> ResolutionProgress {
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
         player: ability.controller,
         cards,
         count: 1,
@@ -21696,6 +21723,7 @@ fn drive_empty_reciprocal_producer(
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
@@ -28338,6 +28366,10 @@ fn resolve_ability_chain_with_root_result(
         return Err(EffectError::ChainTooDeep);
     }
 
+    // Reject malformed distributed choices before root setup changes the
+    // tracked set or either the chosen or random dispatcher runs the chain.
+    choose_from_zone::validate_distributed_choice(&ability.effect)?;
+
     // Clear stale revealed IDs at the top-level chain entry to prevent leaking
     // across unrelated ability resolutions.
     if depth == 0 {
@@ -31059,6 +31091,7 @@ fn resolve_chain_body(
                                     state,
                                 ));
                                 state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                                    prior_choices: Default::default(),
                                     player: chosen,
                                     cards: candidates,
                                     count: 1,
@@ -32032,6 +32065,7 @@ fn resolve_chain_body(
                         state,
                     ));
                     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                        prior_choices: Default::default(),
                         player: chooser,
                         cards: candidates,
                         count: 1,
@@ -32077,6 +32111,7 @@ fn resolve_chain_body(
     let mut synchronous_searcher = None;
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
+    let mut joined_damage_tail = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -32615,7 +32650,21 @@ fn resolve_chain_body(
                                 )
                             })
                         } else {
-                            resolve_effect_step(state, iter_effective, events)
+                            let portions =
+                                deal_damage::prepare_joined_damage_run(state, iter_effective).map(
+                                    |run| {
+                                        // The joined instruction owns this first hand-off now.
+                                        state.last_parent_target_missing_reason = None;
+                                        joined_damage_tail = Some(run.tail_anchor);
+                                        run.portions
+                                    },
+                                );
+                            resolve_effect_step_with_damage_run(
+                                state,
+                                iter_effective,
+                                joined_damage_tail.as_deref().zip(portions),
+                                events,
+                            )
                         }
                     };
                     let resolved =
@@ -32810,6 +32859,10 @@ fn resolve_chain_body(
             state, events,
         );
     }
+
+    // CR 608.2c + CR 608.2f: the joined instruction has one result. Hand it
+    // to the first unconsumed clause from the last bound damage clause.
+    let ability = joined_damage_tail.as_deref().unwrap_or(ability);
 
     // CR 608.2c: Extract the numeric result emitted by this parent effect for
     // `QuantityRef::PreviousEffectAmount` / `EventContextAmount` in sub-abilities.
@@ -38364,6 +38417,7 @@ pub(crate) fn evaluate_condition(
                 trigger_source: ability.trigger_source.clone(),
                 stack_trigger_context: None,
                 recipient: None,
+                threshold_candidate: None,
                 scoped_player: ability.scoped_player,
                 damage_source: None,
                 // No spell scope at a condition gate; a resolving ability is

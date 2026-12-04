@@ -75,6 +75,9 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  /** Index of the engine LifeChanged in its batch, retained through regrouping.
+   *  Presentation metadata only; never part of the event payload. */
+  sourceEventOrder?: number;
   /** This effect's combat strike band, decided once by `normalizeEvents` from
    *  the pre-event state. Absent for non-combat damage and for calls with no
    *  pre-event state (today's fixed slam). */
