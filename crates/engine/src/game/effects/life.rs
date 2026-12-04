@@ -1433,27 +1433,31 @@ pub(super) fn optional_loss_is_infeasible(
     if ability.optional_for.is_some() {
         return false;
     }
+    use crate::types::game_state::StackEntryKind;
     let event = match pending {
         Some(entry) => match &entry.kind {
-            crate::types::game_state::StackEntryKind::TriggeredAbility {
-                trigger_event, ..
-            } => trigger_event
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event
                 .as_ref()
                 .or_else(|| state.stack_trigger_event_batches.get(&entry.id)?.first()),
-            _ => None,
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
         },
         None => state.current_trigger_event.as_ref(),
     };
-    let event_player =
-        || match crate::game::targeting::resolve_event_context_target_for_event_or_state(
+    let event_player = || {
+        // allow-raw-event-referent: CR 608.2h reads the recorded event's player, owner or controller even after departure; only that player can lose life.
+        match crate::game::targeting::resolve_event_context_target_for_event_or_state(
             state,
             filter,
             ability.source_id,
             event,
         ) {
             Some(TargetRef::Player(player)) => Some(player),
-            _ => None,
-        };
+            Some(TargetRef::Object(_)) | None => None,
+        }
+    };
     // CR 608.2h: a parent binding takes precedence over the triggering event.
     // Read the latter from its own entry when examining an unresolving trigger.
     let player = match filter {

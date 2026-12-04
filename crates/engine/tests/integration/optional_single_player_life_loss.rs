@@ -15,6 +15,7 @@ use engine::{
             AutoMayChoice, CastPaymentMode, PersistedGameState, PersistedRestoreFinalization,
             WaitingFor,
         },
+        identifiers::ObjectId,
         phase::Phase,
         player::PlayerId,
         zones::Zone,
@@ -62,6 +63,175 @@ fn restore(save: PersistedGameState) -> GameRunner {
     GameRunner::from_state(state)
 }
 
+/// Decisions reached by the three public-action drivers in this regression.
+enum Prompt<'a> {
+    Priority(PlayerId),
+    SelectTarget,
+    OrderTriggers(usize),
+    Optional(PlayerId),
+    Attackers,
+    Blockers,
+    SelectCards(PlayerId, &'a [ObjectId]),
+    Unexpected,
+}
+
+fn prompt(waiting: &WaitingFor) -> Prompt<'_> {
+    use WaitingFor::*;
+    match waiting {
+        Priority { player } => Prompt::Priority(*player),
+        TargetSelection { .. } | TriggerTargetSelection { .. } => Prompt::SelectTarget,
+        OrderTriggers { triggers, .. } => Prompt::OrderTriggers(triggers.len()),
+        OptionalEffectChoice { player, .. } => Prompt::Optional(*player),
+        DeclareAttackers { .. } => Prompt::Attackers,
+        DeclareBlockers { .. } => Prompt::Blockers,
+        EffectZoneChoice { player, cards, .. } => Prompt::SelectCards(*player, cards),
+        ResolveAllConsent { .. }
+        | ResolveAllReady { .. }
+        | MeldPairChoice { .. }
+        | MeldAttackTargetChoice { .. }
+        | EntryAttackTargetChoice { .. }
+        | MulliganDecision { .. }
+        | OpeningHandBottomCards { .. }
+        | ManaPayment { .. }
+        | ManaSourceSelection { .. }
+        | AssistChoosePlayer { .. }
+        | AssistPayment { .. }
+        | ChooseXValue { .. }
+        | UntapChoice { .. }
+        | ChooseUntapSubset { .. }
+        | ExertChoice { .. }
+        | EnlistChoice { .. }
+        | GameOver { .. }
+        | ReplacementChoice { .. }
+        | ReplacementDecisionOrder { .. }
+        | EntryControllerChoice { .. }
+        | CopyTargetChoice { .. }
+        | ExploreChoice { .. }
+        | ReturnAsAuraTarget { .. }
+        | ChooseTokenHost { .. }
+        | EquipTarget { .. }
+        | CrewVehicle { .. }
+        | StationTarget { .. }
+        | SaddleMount { .. }
+        | LibraryTopArrangement { .. }
+        | ScryChoice { .. }
+        | RippleRevealChoice { .. }
+        | RippleBottomOrder { .. }
+        | RevealUntilBottomOrder { .. }
+        | DigBottomOrder { .. }
+        | ArrangePlanarDeckTopChoice { .. }
+        | RedistributeLifeTotals { .. }
+        | CoinFlipKeepChoice { .. }
+        | DieKeepChoice { .. }
+        | DigChoice { .. }
+        | DigRestSplitChoice { .. }
+        | SurveilChoice { .. }
+        | RevealChoice { .. }
+        | SearchChoice { .. }
+        | SearchPartitionChoice { .. }
+        | OutsideGameChoice { .. }
+        | ChooseFromZoneChoice { .. }
+        | BeholdChoice { .. }
+        | EmpowerJaceChoice { .. }
+        | MemberOrderChoice { .. }
+        | ChooseOneOfBranch { .. }
+        | ConniveDiscard { .. }
+        | DiscardChoice { .. }
+        | HeroEventChoice { .. }
+        | DrawnThisTurnTopdeckChoice { .. }
+        | LearnChoice { .. }
+        | ManifestDreadChoice { .. }
+        | BetweenGamesSideboard { .. }
+        | BetweenGamesChoosePlayDraw { .. }
+        | ChooseStartingPlayer { .. }
+        | ChooseDrawStepOrder { .. }
+        | NamedChoice { .. }
+        | OpponentGuess { .. }
+        | SpellbookDraft { .. }
+        | DamageSourceChoice { .. }
+        | ModeChoice { .. }
+        | DiscardToHandSize { .. }
+        | OptionalCostChoice { .. }
+        | ChooseGiftRecipient { .. }
+        | SpliceOffer { .. }
+        | DefilerPayment { .. }
+        | OrderCostReductions { .. }
+        | CastOffer { .. }
+        | ModalFaceChoice { .. }
+        | AlternativeCastChoice { .. }
+        | MutateMergeChoice { .. }
+        | CipherEncodeChoice { .. }
+        | CastingVariantChoice { .. }
+        | ChoosePermanentTypeSlot { .. }
+        | MultiTargetSelection { .. }
+        | AbilityModeChoice { .. }
+        | ResolutionOptionalPaymentChoice { .. }
+        | PairChoice { .. }
+        | TributeChoice { .. }
+        | MiracleReveal { .. }
+        | OpponentMayChoice { .. }
+        | LoopShortcut { .. }
+        | RespondToShortcut { .. }
+        | PrecastCopyShortcutOffer { .. }
+        | RespondToPrecastCopyShortcut { .. }
+        | UnlessPayment { .. }
+        | UnlessPaymentChooseCost { .. }
+        | WardDiscardChoice { .. }
+        | UnlessBlightChoice { .. }
+        | WardSacrificeChoice { .. }
+        | UnlessBounceChoice { .. }
+        | ChooseRingBearer { .. }
+        | ChooseRoomDoor { .. }
+        | ChooseDungeon { .. }
+        | ChooseDungeonRoom { .. }
+        | SpecializeColor { .. }
+        | PayCost { .. }
+        | ActivationCostOneOfChoice { .. }
+        | CostTypeChoice { .. }
+        | BlightChoice { .. }
+        | PayManaAbilityMana { .. }
+        | ManaAbilityManaPayment { .. }
+        | ChooseManaColor { .. }
+        | CollectEvidenceChoice { .. }
+        | HarmonizeTapChoice { .. }
+        | RevealUntilKeptChoice { .. }
+        | RepeatDecision { .. }
+        | TopOrBottomChoice { .. }
+        | PopulateChoice { .. }
+        | ClashChooseOpponent { .. }
+        | ChooseFromZoneOpponentChooser { .. }
+        | ChooseAnnouncingOpponent { .. }
+        | ClashCardPlacement { .. }
+        | PhysicalContest { .. }
+        | VoteChoice { .. }
+        | SeparatePilesChooseOpponent { .. }
+        | SeparatePilesPartition { .. }
+        | SeparatePilesChoice { .. }
+        | SecretAgendaChoice { .. }
+        | CompanionReveal { .. }
+        | ChooseLegend { .. }
+        | CommanderZoneChoice { .. }
+        | BattleProtectorChoice { .. }
+        | ProliferateChoice { .. }
+        | TimeTravelChoice { .. }
+        | ChooseObjectsSelection { .. }
+        | CategoryChoice { .. }
+        | EachPlayerCopyChosenSelection { .. }
+        | KeepWithinTotalPowerChoice { .. }
+        | KeepExactPermanentsChoice { .. }
+        | CopyRetarget { .. }
+        | AssignCombatDamage { .. }
+        | AssignBlockerDamage { .. }
+        | DistributeAmong { .. }
+        | MoveCountersDistribution { .. }
+        | RemoveCountersChoice { .. }
+        | PayAmountChoice { .. }
+        | RetargetChoice { .. }
+        | CombatTaxPayment { .. }
+        | PhyrexianPayment { .. } => Prompt::Unexpected,
+    }
+}
+
 /// Drive through targets, ordering, and priority until the stack clears.
 /// Each test supplies its own answer to any optional question.
 fn resolve_stack(
@@ -71,26 +241,26 @@ fn resolve_stack(
     let mut choices = 0;
     for _ in 0..120 {
         let state = runner.state();
-        let action = match &state.waiting_for {
-            WaitingFor::Priority { .. } if state.stack.is_empty() => return choices,
-            WaitingFor::Priority { player } => {
+        let action = match prompt(&state.waiting_for) {
+            Prompt::Priority(_) if state.stack.is_empty() => return choices,
+            Prompt::Priority(player) => {
                 assert!(!state.players[player.0 as usize].is_eliminated);
                 GameAction::PassPriority
             }
-            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
-                GameAction::ChooseTarget {
-                    target: Some(TargetRef::Player(P1)),
-                }
-            }
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
+            Prompt::SelectTarget => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
             },
-            WaitingFor::OptionalEffectChoice { player, .. } => {
-                assert_eq!(*player, P0);
+            Prompt::OrderTriggers(count) => GameAction::OrderTriggers {
+                order: (0..count).collect(),
+            },
+            Prompt::Optional(player) => {
+                assert_eq!(player, P0);
                 choices += 1;
                 answer(runner)
             }
-            other => panic!("unexpected decision {other:?}"),
+            Prompt::Attackers | Prompt::Blockers | Prompt::SelectCards(..) | Prompt::Unexpected => {
+                panic!("unexpected decision {:?}", state.waiting_for)
+            }
         };
         runner.act(action).unwrap();
     }
@@ -141,22 +311,23 @@ fn assert_next_turn(runner: &mut GameRunner, turn: u32, next: PlayerId) {
             assert_eq!(state.active_player, next);
             return;
         }
-        let action = match &state.waiting_for {
-            WaitingFor::Priority { player } => {
+        let action = match prompt(&state.waiting_for) {
+            Prompt::Priority(player) => {
                 assert!(!state.players[player.0 as usize].is_eliminated);
                 GameAction::PassPriority
             }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                GameAction::DecideOptionalEffect { accept: false }
-            }
-            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+            Prompt::Optional(_) => GameAction::DecideOptionalEffect { accept: false },
+            Prompt::Attackers => GameAction::DeclareAttackers {
                 attacks: vec![],
                 bands: vec![],
             },
-            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+            Prompt::Blockers => GameAction::DeclareBlockers {
                 assignments: vec![],
             },
-            other => panic!("unexpected turn decision {other:?}"),
+            Prompt::SelectTarget
+            | Prompt::OrderTriggers(_)
+            | Prompt::SelectCards(..)
+            | Prompt::Unexpected => panic!("unexpected turn decision {:?}", state.waiting_for),
         };
         runner.act(action).unwrap();
     }
@@ -413,20 +584,24 @@ fn choice_of_damnations_zero_loss_and_negative_rider() {
         engine::game::effects::resolve_ability_chain(r.state_mut(), &loss, &mut vec![], 1).unwrap();
         let mut choices = 0;
         for _ in 0..12 {
-            let a = match &r.state().waiting_for {
-                WaitingFor::OptionalEffectChoice { player, .. } => {
-                    assert_eq!(*player, P0);
+            let a = match prompt(&r.state().waiting_for) {
+                Prompt::Optional(player) => {
+                    assert_eq!(player, P0);
                     choices += 1;
                     GameAction::DecideOptionalEffect { accept }
                 }
-                WaitingFor::EffectZoneChoice { player, cards, .. } => {
-                    assert_eq!(*player, P1);
+                Prompt::SelectCards(player, cards) => {
+                    assert_eq!(player, P1);
                     let id = forest.unwrap_or(emperor);
                     assert!(cards.contains(&id));
                     GameAction::SelectCards { cards: vec![id] }
                 }
-                WaitingFor::Priority { .. } => break,
-                other => panic!("unexpected {other:?}"),
+                Prompt::Priority(_) => break,
+                Prompt::SelectTarget
+                | Prompt::OrderTriggers(_)
+                | Prompt::Attackers
+                | Prompt::Blockers
+                | Prompt::Unexpected => panic!("unexpected {:?}", r.state().waiting_for),
             };
             r.act(a).unwrap();
         }
