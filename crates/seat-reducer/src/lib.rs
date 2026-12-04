@@ -137,6 +137,16 @@ fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, Seat
         SeatKind::Ai { .. } | SeatKind::WaitingHuman => {}
     }
 
+    // The smaller roster must still be one the format can deal: Horde sizes the
+    // survivor pool by seat count, so a ruleset admitted at N seats can have a
+    // pool below 1 at N-1. Refuse here, before any seat is dropped, so the
+    // session rebuild never sees a roster the engine would panic on. This runs
+    // after the seat-kind checks so an unremovable seat keeps its own error.
+    state
+        .format
+        .validate_restored_for_player_count((state.seats.len() - 1) as u8)
+        .map_err(SeatError::InvalidRoster)?;
+
     let removed_kind = state.seats.remove(seat);
     state.tokens.remove(seat);
 

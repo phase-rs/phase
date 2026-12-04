@@ -474,6 +474,48 @@ fn remove_rejects_claimed_human_seat() {
     assert_eq!(err, SeatError::SeatClaimed);
 }
 
+/// A Horde ruleset whose survivor pool is 1 for two survivors (base 0, +1 per
+/// extra survivor) is admitted at three seats, but one survivor would be
+/// dealt a pool of 0. Removing a seat must be refused before the roster
+/// changes, because the session rebuild panics on an invalid survivor pool.
+fn horde_with_pool_below_one_at_one_survivor() -> FormatConfig {
+    let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+    ruleset.combined_base_life = 0;
+    ruleset.per_extra_survivor_life_delta = 1;
+    FormatConfig::horde(ruleset)
+}
+
+#[test]
+fn remove_refuses_a_roster_the_horde_ruleset_cannot_deal() {
+    let format = horde_with_pool_below_one_at_one_survivor();
+    format
+        .validate_restored_for_player_count(3)
+        .expect("two survivors have a pool of 1, so three seats are admitted");
+    let mut state = SeatState {
+        seats: vec![
+            SeatKind::HostHuman,
+            SeatKind::WaitingHuman,
+            SeatKind::WaitingHuman,
+        ],
+        tokens: vec!["host".to_string(), String::new(), String::new()],
+        format,
+        game_started: false,
+    };
+    let (seats_before, tokens_before) = (state.seats.clone(), state.tokens.clone());
+    let err = crate::apply(&mut state, SeatMutation::Remove { seat_index: 2 }, &ctx()).unwrap_err();
+    assert!(matches!(err, SeatError::InvalidRoster(_)), "{err:?}");
+    assert_eq!(
+        state.seats, seats_before,
+        "a refused removal keeps every seat"
+    );
+    assert_eq!(state.tokens, tokens_before);
+
+    // An unremovable seat keeps its own refusal; the roster check never masks it.
+    state.seats[2] = SeatKind::JoinedHuman;
+    let err = crate::apply(&mut state, SeatMutation::Remove { seat_index: 2 }, &ctx()).unwrap_err();
+    assert_eq!(err, SeatError::SeatClaimed);
+}
+
 /// The `SetKind` the client sends for an AI seat holding `deck_data`, spelled
 /// the way the client spells it (`expandParsedDeck`'s key order).
 fn client_set_kind(deck_data: &str) -> String {

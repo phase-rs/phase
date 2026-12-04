@@ -1,7 +1,8 @@
-//! The dealt baseline is computed at construction; the viewer projection publishes it
-//! through `GameState::starting_life_total` (config/roster plus the optional dealt-remainder
-//! receipt; absence means a fresh even deal or a historical floor deal, publishing the
-//! floor value actually received), so a restored legacy deal is not re-derived from fresh seeds.
+//! The dealt share is computed at construction; the viewer projection publishes it through
+//! `GameState::starting_life_total` (config/roster plus the optional dealt-remainder receipt;
+//! absence means a fresh even deal or a historical floor deal) for a seat whose life is its
+//! own, so a restored legacy deal is not re-derived from fresh seeds. A pooled side reads the
+//! team's whole configured total instead.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +15,7 @@ use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{PlayerScope, QuantityExpr, QuantityRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::custom_format::CustomFormatDef;
 use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig, MAX_STARTING_LIFE};
@@ -224,20 +225,19 @@ fn odd_deals_and_reconstructed_legacy_floors_survive_public_play_and_two_checked
                     player.life = 15;
                 }
             }
-            let baseline = if pooled {
-                if legacy {
-                    30
-                } else {
-                    31
-                }
+            // CR 810.9a: the pool actually dealt (a floor deal is 30), and the
+            // starting life total every read sees (a pooled side reads its whole
+            // configured total, as every game written before the exact deal did).
+            let (dealt, baseline) = if pooled {
+                (if legacy { 30 } else { 31 }, 31)
             } else if legacy {
-                15
+                (15, 15)
             } else {
-                16
+                (16, 16)
             };
             let outcome = runner.cast(bolt).target_player(P0).resolve();
             assert!(outcome.events().iter().any(|event| matches!(event,
-                GameEvent::LifeChanged { player_id, amount: -3, new_total } if *player_id == P0 && new_total.0 == Some(baseline - 3))));
+                GameEvent::LifeChanged { player_id, amount: -3, new_total } if *player_id == P0 && new_total.0 == Some(dealt - 3))));
             assert!(runner.state().stack.is_empty());
             assert!(matches!(
                 runner.state().waiting_for,
@@ -247,11 +247,11 @@ fn odd_deals_and_reconstructed_legacy_floors_survive_public_play_and_two_checked
             for _ in 0..2 {
                 state = checked_round_trip(state);
                 assert_baseline(&state, P0, baseline);
-                assert_eq!(displayed_life_total(&state, P0), Some(baseline - 3));
+                assert_eq!(displayed_life_total(&state, P0), Some(dealt - 3));
                 let views = derive_views(&state, None);
                 if pooled {
                     let side = side_for(&views, P0).unwrap();
-                    assert_eq!((side.current, side.starting), (baseline - 3, baseline));
+                    assert_eq!((side.current, side.starting), (dealt - 3, baseline));
                 } else {
                     for player in &state.players {
                         let expected = if legacy || player.id.0 % 2 == 1 {
@@ -264,7 +264,10 @@ fn odd_deals_and_reconstructed_legacy_floors_survive_public_play_and_two_checked
                     }
                     assert!(views.shared_life.is_empty());
                 }
-                assert_eq!(quantity(&state, P0, QuantityRef::LifeAboveStarting), -3);
+                assert_eq!(
+                    quantity(&state, P0, QuantityRef::LifeAboveStarting),
+                    dealt - 3 - baseline
+                );
             }
         }
     }
@@ -402,17 +405,47 @@ fn starting_choice_publishes_only_the_established_nondefault_owner() {
         assert!(candidates.contains(&chosen));
         let wire = serde_json::to_value(ClientGameStateRef::wrap(state, None)).unwrap();
         assert!(wire["derived"].get("turn").is_none());
-        apply(
+        let result = apply(
             state,
             player,
             GameAction::ChooseStartingPlayer { player: chosen },
         )
         .unwrap();
+        // CR 103.5: libraries are loaded, so the opening hands and mulligan
+        // declarations come before the first turn, though the engine already
+        // counts turn 1. Reach guard: the game really is in the mulligans.
+        assert!(matches!(
+            result.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        assert_eq!(state.turn_number, 1);
+        assert!(derive_views(state, None).turn.is_none());
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(state, None)).unwrap();
+        assert!(wire["derived"].get("turn").is_none());
+        // Every pending player keeps; CR 103.8: the chosen starter then owns turn 1.
+        for _ in 0..16 {
+            let WaitingFor::MulliganDecision { pending, .. } = &state.waiting_for else {
+                break;
+            };
+            let decider = pending[0].player;
+            assert!(derive_views(state, None).turn.is_none());
+            apply(
+                state,
+                decider,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            )
+            .unwrap();
+        }
+        assert!(!matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
         assert_eq!(
             derive_views(state, None).turn.unwrap().owner,
             Some(expected)
         );
-        assert_eq!(state.turn_number, 1);
     }
 }
 
@@ -591,4 +624,251 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+/// Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+/// Mountain: "({T}: Add {R}.)"
+/// CR 810.9a: a replay reads the starting total its writer actually dealt, after a
+/// real cast whose mana came from a recorded land play and mana ability (a
+/// recording the production writer can make; it never keeps a debug action).
+#[test]
+fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
+    use engine::ai_support::legal_actions_full;
+    use engine::database::card_db::CardDatabase;
+    use engine::game::deck_loading::{DeckList, PlayerDeckList};
+    use engine::game::players::teammates;
+    use engine::game::replay::ReplayPlayer;
+    use engine::types::ability::TargetRef;
+    use engine::types::replay::{ReplayHeader, ReplayLog, EXACT_TEAM_DEAL_VERSION};
+    use std::sync::Arc;
+
+    fn record(state: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
+        apply(state, actor, action.clone()).expect("recorded public action applies");
+        log.push_action(actor, action);
+    }
+    // CR 805.5b: a parked representative's pass does not pass for its teammate.
+    fn passing_seat(state: &GameState, holder: PlayerId) -> PlayerId {
+        if state.priority_passes.contains(&holder) {
+            teammates(state, holder)
+                .into_iter()
+                .find(|seat| !state.priority_passes.contains(seat))
+                .unwrap_or(holder)
+        } else {
+            holder
+        }
+    }
+    /// Startup through keep-all mulligans to the first precombat main phase.
+    fn start_to_main(live: &mut GameState, log: &mut ReplayLog) {
+        for _ in 0..64 {
+            if live.phase == Phase::PreCombatMain
+                && matches!(live.waiting_for, WaitingFor::Priority { .. })
+            {
+                return;
+            }
+            let (actor, action) = match &live.waiting_for {
+                WaitingFor::ChooseStartingPlayer { player, candidates } => {
+                    assert!(candidates.contains(&PlayerId(2)));
+                    (
+                        *player,
+                        GameAction::ChooseStartingPlayer {
+                            player: PlayerId(2),
+                        },
+                    )
+                }
+                WaitingFor::MulliganDecision { pending, .. } => (
+                    pending[0].player,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    },
+                ),
+                WaitingFor::Priority { player } => {
+                    (passing_seat(live, *player), GameAction::PassPriority)
+                }
+                other => panic!("unexpected startup prompt {other:?}"),
+            };
+            record(live, log, actor, action);
+        }
+        panic!("startup did not reach the first main phase");
+    }
+
+    let db =
+        Arc::new(CardDatabase::from_integration_fixture().expect("required integration fixture"));
+    let mut main_deck = vec!["Mountain".to_string(); 30];
+    main_deck.extend(vec!["Lightning Bolt".to_string(); 30]);
+    let deck = PlayerDeckList {
+        main_deck,
+        ..Default::default()
+    };
+    for version in 2..=EXACT_TEAM_DEAL_VERSION {
+        // A seed whose first-turn seat holds both a Mountain and a Bolt.
+        let mut ran = false;
+        for seed in 0..64u64 {
+            let mut config = FormatConfig::two_headed_giant();
+            config.starting_life = 31;
+            let header = ReplayHeader {
+                format_config: config,
+                match_config: Default::default(),
+                player_count: 4,
+                first_player: None,
+                seed,
+                deck_data: Some(DeckList {
+                    player: deck.clone(),
+                    opponent: deck.clone(),
+                    ai_decks: vec![deck.clone(); 2],
+                    ..Default::default()
+                }),
+            };
+            let mut log = ReplayLog::new(header);
+            log.format_version = Some(version);
+            // The public loader reconstructs the start under this version's rules.
+            let mut live = ReplayPlayer::load(log.clone(), Some(&db), &Default::default())
+                .unwrap()
+                .seek(0)
+                .unwrap()
+                .clone();
+            start_to_main(&mut live, &mut log);
+            let actor = live.active_player;
+            let in_hand = |name: &str| {
+                live.players[usize::from(actor.0)]
+                    .hand
+                    .iter()
+                    .copied()
+                    .find(|id| live.objects[id].name == name)
+            };
+            let (Some(mountain), Some(bolt)) = (in_hand("Mountain"), in_hand("Lightning Bolt"))
+            else {
+                continue;
+            };
+            ran = true;
+            // Written by hand, not derived from the reader under test. A recording
+            // before the exact deal dealt 15/15 (a pool of 30); one from the exact deal
+            // on dealt 16/15 (31). Every version reads the team's whole configured total,
+            // 31, as "your starting life total" (the reading Oketra's Last Mercy, "Your
+            // life total becomes equal to your starting life total", made when each
+            // older recording was written). After a Bolt on the actor's own side:
+            let (dealt, after, rest_above, above) = if version < EXACT_TEAM_DEAL_VERSION {
+                (30, 27, -1, -4)
+            } else {
+                (31, 28, 0, -3)
+            };
+            assert_eq!(team_life_total(&live, actor), dealt);
+            assert_eq!(live.starting_life_total(actor), 31);
+
+            // A recorded land play and mana ability pay for the Bolt.
+            let mountain_card = live.objects[&mountain].card_id;
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::PlayLand {
+                    object_id: mountain,
+                    card_id: mountain_card,
+                },
+            );
+            let selection = legal_actions_full(&live)
+                .2
+                .get(&mountain)
+                .into_iter()
+                .flatten()
+                .find_map(|action| match action {
+                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    _ => None,
+                })
+                .expect("the engine authors the Mountain's mana selection");
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::TapLandForMana { selection },
+            );
+            assert_eq!(
+                live.players[usize::from(actor.0)]
+                    .mana_pool
+                    .count_color(ManaType::Red),
+                1,
+                "reach guard: the recorded tap produced the Bolt's mana"
+            );
+            let bolt_card = live.objects[&bolt].card_id;
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::CastSpell {
+                    object_id: bolt,
+                    card_id: bolt_card,
+                    targets: vec![],
+                    payment_mode: Default::default(),
+                },
+            );
+            assert!(matches!(
+                live.waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ));
+            record(
+                &mut live,
+                &mut log,
+                actor,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(actor)),
+                },
+            );
+            assert!(!live.stack.is_empty(), "the cast committed");
+            for _ in 0..16 {
+                if live.stack.is_empty() {
+                    break;
+                }
+                let WaitingFor::Priority { player } = live.waiting_for else {
+                    panic!("Bolt priority")
+                };
+                let passer = passing_seat(&live, player);
+                record(&mut live, &mut log, passer, GameAction::PassPriority);
+            }
+            assert!(live.stack.is_empty());
+            assert!(matches!(live.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(team_life_total(&live, actor), after);
+            assert_eq!(live.objects[&bolt].zone, Zone::Graveyard);
+
+            // Production never keeps a debug action, so the recording has none.
+            assert!(log
+                .actions
+                .iter()
+                .all(|recorded| !matches!(recorded.action, GameAction::Debug(_))));
+            let end = log.actions.len() as u32;
+            let mut replay = ReplayPlayer::load(log, Some(&db), &Default::default()).unwrap();
+            for index in [end, 0, end] {
+                let state = replay.seek(index).unwrap();
+                assert_eq!(state.starting_life_total(actor), 31);
+                assert_eq!(
+                    quantity(
+                        state,
+                        actor,
+                        QuantityRef::StartingLifeTotal {
+                            player: PlayerScope::Controller
+                        }
+                    ),
+                    31
+                );
+                assert_eq!(
+                    quantity(state, actor, QuantityRef::LifeAboveStarting),
+                    if index == end { above } else { rest_above }
+                );
+                let views = derive_views(state, None);
+                let side = views
+                    .shared_life
+                    .iter()
+                    .find(|s| s.members.contains(&actor))
+                    .unwrap();
+                assert_eq!(
+                    (side.current, side.starting),
+                    (if index == end { after } else { dealt }, 31)
+                );
+                assert_eq!(side.current, team_life_total(state, actor));
+            }
+            break;
+        }
+        assert!(
+            ran,
+            "no seed in 0..64 dealt a Mountain and a Bolt (version {version})"
+        );
+    }
 }

@@ -27,7 +27,7 @@ export const presentLifeChanged: Choreography = (effect, context) => {
       () => {
         if (useGameStore.getState().engineCommitEpoch !== impactEpoch) return;
         useAnimationStore.getState().recordDisplayedLife(
-          members, new_total, impactEpoch, effect.sourceEventOrder ?? 0,
+          members, new_total, impactEpoch, effect.sourceEventOrder ?? 0, context.snapshotSeq,
         );
       },
       lifeChangeImpactDelayMs(effect, stepEffects, player_id, damageCauseState()) * pace,

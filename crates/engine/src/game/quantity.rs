@@ -15564,12 +15564,10 @@ mod tests {
                     .into_game_state()
                     .unwrap();
                 for p in &state.players {
+                    // CR 810.9a: a pooled side reads its whole configured total, also
+                    // for a floor deal (30 dealt), as every older game did.
                     let expected = if pooled {
-                        if legacy {
-                            30
-                        } else {
-                            31
-                        }
+                        31
                     } else if legacy || p.id.0 % 2 == 1 {
                         15
                     } else {
@@ -15597,7 +15595,8 @@ mod tests {
                             p.id,
                             ObjectId(0)
                         ),
-                        0
+                        // The dealt floor pool (30) sits one below the whole total (31).
+                        if pooled && legacy { -1 } else { 0 }
                     );
                 }
             }

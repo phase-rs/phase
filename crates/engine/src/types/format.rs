@@ -4227,13 +4227,11 @@ impl FormatConfig {
     /// The setup allocation in seat order.
     ///
     /// SINGLE AUTHORITY: `GameState::new` seeds every `Player::life` from this.
-    /// The viewer projection publishes the baseline the game actually dealt
-    /// through `GameState::starting_life_total` (config/roster plus the optional
-    /// dealt-remainder receipt; absence of the receipt means the configured deal
-    /// carried no nonzero remainder — a fresh even deal or a historical floor
-    /// deal — so the published baseline is the floor value the seats actually
-    /// received), so a bar is drawn against the dealt number even when a
-    /// restored save's fresh seeds would differ.
+    /// The viewer projection publishes `GameState::starting_life_total`: a seat
+    /// whose life is its own reads the share it was dealt (config/roster plus the
+    /// optional dealt-remainder receipt), so a bar is drawn against the dealt
+    /// number even when a restored save's fresh seeds would differ; a pooled side
+    /// reads the team's whole configured total.
     pub fn starting_life_seeds(&self, player_count: usize) -> Vec<SeatStartingLife> {
         debug_assert!(player_count <= usize::from(u8::MAX));
         if self.format != GameFormat::Horde {

@@ -624,12 +624,9 @@ mod tests {
                         .into_game_state()
                         .unwrap();
                     for player in &state.players {
+                        // CR 810.9a: a pooled side reads its whole configured total.
                         let life = if pooled {
-                            if legacy {
-                                30
-                            } else {
-                                total
-                            }
+                            total
                         } else if legacy || player.id.0 % 2 == 1 {
                             15
                         } else {

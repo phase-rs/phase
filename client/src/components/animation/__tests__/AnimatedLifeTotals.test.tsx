@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import type { AnimationStep } from "../../../animation/types.ts";
-import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS } from "../../../animation/types.ts";
+import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -210,11 +210,16 @@ describe("life totals during a damage animation", () => {
     expect(readings()).toEqual([String(total), String(total), "30", "30"]);
   });
 
-  it.each([2, 3])("keeps the latest shared combat reading when the final hit is on P%i", (lastHead) => {
-    // Secure the Wastes: "Create X 1/1 white Warrior creature tokens." X=24.
-    // After summoning sickness expires, all attack unblocked, twelve per head.
-    // CR 805.10b + CR 510.1b + CR 510.2 + CR 810.9: individual hits, one shared pool.
-    const targets = [...Array.from({ length: 11 }, () => [2, 3]).flat(), 5 - lastHead, lastHead];
+  it("keeps the latest shared combat reading when the grouped beat plays after the single hit", () => {
+    // Secure the Wastes: "Create X 1/1 white Warrior creature tokens." After
+    // summoning sickness expires, thirteen Warriors attack unblocked: twelve at
+    // one head and one at the other. CR 805.10b + CR 510.1b + CR 510.2 + CR 810.9:
+    // individual hits, one shared pool of 30.
+    // The engine's order (combat_damage.rs, order_batch_by_affected_seat): hits
+    // are grouped by the player they affect, and each hit changes life first and
+    // then emits DamageDealt. So the twelve hits on P2 come first (pool 29..18),
+    // then the single hit on P3 (pool 17).
+    const targets = [...Array.from({ length: 12 }, () => 2), 3];
     const warriors = targets.map((_, index) => gameObjectFactory.creature(1, 1)
       .named("Warrior").ownedBy(0).onBattlefield().tapped().colored("White")
       .withId(100 + index).build({
@@ -223,60 +228,54 @@ describe("life totals during a damage animation", () => {
       }));
     const snapshot = (afterCombat: boolean) => gameStateFactory.withPlayers(
       { id: 0, life: 15 }, { id: 1, life: 15 },
-      { id: 2, life: afterCombat ? 3 : 15 }, { id: 3, life: afterCombat ? 3 : 15 },
+      { id: 2, life: afterCombat ? 8 : 15 }, { id: 3, life: afterCombat ? 9 : 15 },
     ).withObjects(...warriors).onTurn(2).build({ derived: { shared_life: [
       { members: [0, 1], current: 30, starting: 30 },
-      { members: [2, 3], current: afterCombat ? 6 : 30, starting: 30 },
+      { members: [2, 3], current: afterCombat ? 17 : 30, starting: 30 },
     ] } });
-    const events: GameEvent[] = targets.flatMap((head, index) => combatHit(warriors[index].id, head, 1, 29 - index));
-    // Engine aggregates retain first-recipient order, not last-hit order.
+    const events: GameEvent[] = targets.flatMap((head, index): GameEvent[] => [
+      { type: "LifeChanged", data: { player_id: head, amount: -1, new_total: 29 - index } },
+      { type: "DamageDealt", data: { source_id: warriors[index].id, target: { Player: head }, amount: 1, is_combat: true } },
+    ]);
     for (const head of [2, 3]) {
       const source_amounts: [number, number][] = warriors.flatMap((warrior, index) =>
         targets[index] === head ? [[warrior.id, 1] as [number, number]] : []);
-      expect(source_amounts).toHaveLength(12);
-      events.push({ type: "CombatDamageDealtToPlayer", data: { player_id: head, total_damage: 12, source_amounts } });
+      events.push({ type: "CombatDamageDealtToPlayer", data: { player_id: head, total_damage: source_amounts.length, source_amounts } });
     }
     useGameStore.setState({ gameState: snapshot(false) });
     const steps = normalizeEvents(events);
-    expect(steps).toHaveLength(2);
-    expect(steps.map((step) => step.effects[0].event)).toEqual([2, 3].map((head) => ({
-      type: "GroupedDamageFlurry",
-      data: {
-        player_id: head,
-        source_ids: warriors.filter((_, index) => targets[index] === head).map((warrior) => warrior.id),
-        total_damage: 12, hit_count: 12,
-      },
-    })));
+    // Premise of the guard: the twelve-hit grouped beat plays AFTER the single
+    // hit, though its last hit came earlier in the engine's list.
+    const groupedIndex = steps.findIndex((step) => step.effects.some((e) => e.event.type === "GroupedDamageFlurry"));
+    const singleIndex = steps.findIndex((step) => step.effects.some((e) => e.event.type === "LifeChanged" && e.event.data.player_id === 3));
+    expect(groupedIndex).toBeGreaterThanOrEqual(0);
+    expect(singleIndex).toBeGreaterThanOrEqual(0);
+    expect(groupedIndex).toBeGreaterThan(singleIndex);
     render(<>
       <AnimationOverlay containerRef={containerRef} />
       {[0, 1, 2, 3].map((id) => <div key={id} data-testid={`plate-${id}`}><LifeTotal playerId={id} hideLabel /></div>)}
     </>);
     const readings = () => [0, 1, 2, 3].map((id) => screen.getByTestId(`plate-${id}`).textContent);
     expect(readings()).toEqual(["30", "30", "30", "30"]);
-    const impacts: number[][] = [];
+    const impacts: number[] = [];
     const unsubscribe = useAnimationStore.subscribe((state, previous) => {
       if (state.displayedLife && state.displayedLife !== previous.displayedLife) {
-        impacts.push([state.displayedLife.totals.get(2)!, state.displayedLife.totals.get(3)!]);
+        impacts.push(state.displayedLife.totals.get(2)!);
       }
     });
     try {
       playSteps(steps);
-      act(() => { vi.advanceTimersByTime(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS); });
-      const firstReading = lastHead === 2 ? "6" : "7";
-      expect(readings()).toEqual(["30", "30", firstReading, firstReading]);
-      act(() => { vi.advanceTimersByTime(steps[0].duration - GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS); });
-      act(() => { vi.advanceTimersByTime(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS); });
-      expect(readings()).toEqual(["30", "30", "6", "6"]);
-      expect(useGameStore.getState().gameState?.derived?.shared_life?.[1].current).toBe(30);
-      act(() => { vi.advanceTimersByTime(steps[1].duration); });
+      // One act per step: the overlay presents a step in an effect that runs
+      // when the previous step's timer hands over.
+      for (const step of steps) act(() => { vi.advanceTimersByTime(step.duration); });
+      act(() => { vi.advanceTimersByTime(2000); });
       expect(useAnimationStore.getState().activeStep).toBeNull();
-      expect(useAnimationStore.getState().queue).toEqual([]);
-      expect(readings()).toEqual(["30", "30", "6", "6"]);
+      // The pool only ever goes down, and ends on the engine's last total.
+      expect(impacts.length).toBeGreaterThan(0);
+      expect(impacts).toEqual([...impacts].sort((x, y) => y - x));
+      expect(readings()).toEqual(["30", "30", "17", "17"]);
       act(() => useGameStore.setState({ gameState: snapshot(true), engineCommitEpoch: 2 }));
-      expect(readings()).toEqual(["30", "30", "6", "6"]);
-      act(() => { vi.advanceTimersByTime(1000); });
-      expect(readings()).toEqual(["30", "30", "6", "6"]);
-      expect(impacts).toEqual(lastHead === 2 ? [[6, 6]] : [[7, 7], [6, 6]]);
+      expect(readings()).toEqual(["30", "30", "17", "17"]);
     } finally {
       unsubscribe();
     }

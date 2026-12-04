@@ -21,8 +21,12 @@ interface DisplayedLifeTotals {
    */
   epoch: number;
   totals: Map<number, number>;
-  /** Same lifetime as totals: commits invalidate the epoch; clears drop both maps. */
-  eventOrders: Map<number, number>;
+  /**
+   * Same lifetime as totals: commits invalidate the epoch; clears drop both maps.
+   * A position is only comparable inside its own batch (the snapshot seq the
+   * step was queued with), so each entry keeps both.
+   */
+  eventOrders: Map<number, { batch: number; order: number }>;
 }
 
 /** A step as queued, stamped with the `EngineSnapshot.seq` of the state it
@@ -90,7 +94,13 @@ interface AnimationStoreActions {
   getPosition: (objectId: number) => DOMRect | undefined;
   setAnimationNewState: (state: GameState | null) => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
-  recordDisplayedLife: (members: readonly number[], life: number, engineCommitEpoch: number, sourceEventOrder: number) => void;
+  recordDisplayedLife: (
+    members: readonly number[],
+    life: number,
+    engineCommitEpoch: number,
+    sourceEventOrder: number,
+    batchSeq: number,
+  ) => void;
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
   /** Hide this object's card surfaces until its flight releases it. */
@@ -197,7 +207,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   setAnimationNewState: (state) => set({ animationNewState: state }),
 
-  recordDisplayedLife: (members, life, engineCommitEpoch, sourceEventOrder) => {
+  recordDisplayedLife: (members, life, engineCommitEpoch, sourceEventOrder, batchSeq) => {
     set((state) => {
       if (state.displayedLife && state.displayedLife.epoch > engineCommitEpoch) return state;
       // A commit landed since the last record, so those totals describe an older
@@ -207,12 +217,20 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
         : undefined;
       // Regrouped heads and delayed callbacks can land out of engine order.
       // Reject the whole side's stale reading before publishing any member.
-      if (members.some((member) => (previous?.eventOrders.get(member) ?? -1) > sourceEventOrder)) return state;
+      // Positions index one batch's event list, so a later batch (a larger queued
+      // snapshot seq) always supersedes an earlier one, whichever epoch each beat
+      // happened to be shown under.
+      const isStale = (member: number) => {
+        const seen = previous?.eventOrders.get(member);
+        if (!seen) return false;
+        return seen.batch > batchSeq || (seen.batch === batchSeq && seen.order > sourceEventOrder);
+      };
+      if (members.some(isStale)) return state;
       const totals = new Map(previous?.totals);
       const eventOrders = new Map(previous?.eventOrders);
       for (const member of members) {
         totals.set(member, life);
-        eventOrders.set(member, sourceEventOrder);
+        eventOrders.set(member, { batch: batchSeq, order: sourceEventOrder });
       }
       return { displayedLife: { epoch: engineCommitEpoch, totals, eventOrders } };
     });

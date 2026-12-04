@@ -797,7 +797,7 @@ describe("engine-published shared-life impacts", () => {
     callbacks[0]();
     expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 27], [1, 27]]);
     useGameStore.setState({ engineCommitEpoch: 5 });
-    useAnimationStore.getState().recordDisplayedLife([0, 1], 35, 5, 0);
+    useAnimationStore.getState().recordDisplayedLife([0, 1], 35, 5, 0, 1);
     callbacks[0]();
     expect([...useAnimationStore.getState().displayedLife!.totals]).toEqual([[0, 35], [1, 35]]);
   });

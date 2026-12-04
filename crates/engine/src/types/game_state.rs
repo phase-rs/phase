@@ -45013,7 +45013,11 @@ impl GameState {
     }
 
     /// CR 103.4 + CR 119.1 + CR 810.9a: the baseline actually dealt, not
-    /// mutable current life. Missing receipts preserve historical floor deals.
+    /// mutable current life. Missing receipts preserve historical floor deals for
+    /// a seat that holds its own life. A pooled side's starting life total is the
+    /// team's whole configured total (CR 810.9a), which is also what every game
+    /// before the exact odd deal read, so an old recording replays the same reads
+    /// ("your starting life total") it made when it was written.
     pub fn starting_life_total(&self, player: PlayerId) -> i32 {
         let config = &self.format_config;
         let total = config.starting_life_total_for_player(player, self.players.len());
@@ -45028,14 +45032,7 @@ impl GameState {
                 config.starting_life_for_seat()
             };
         }
-        if self.fixed_team_seed_remainder.is_none() {
-            total
-                - config
-                    .fixed_team_seed_remainder()
-                    .map_or(0, |n| i32::from(n.get()))
-        } else {
-            total
-        }
+        total
     }
 
     /// Create a new game with the given format configuration and player count.
@@ -70546,7 +70543,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         legacy.fixed_team_seed_remainder = None;
         assert_eq!(fresh.players, legacy.players);
         assert_eq!(fresh.starting_life_total(PlayerId(0)), 31);
-        assert_eq!(legacy.starting_life_total(PlayerId(0)), 30);
+        // A pooled side's starting life total is the whole configured total in either
+        // case; the receipt is dealt-split provenance that still separates the states.
+        assert_eq!(legacy.starting_life_total(PlayerId(0)), 31);
         assert_ne!(fresh, legacy);
         assert!(!loop_states_equal(&fresh, &legacy));
     }

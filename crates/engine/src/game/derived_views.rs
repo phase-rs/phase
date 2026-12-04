@@ -734,10 +734,9 @@ pub struct UnblockedAttackPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedLifeView {
     pub current: i32,
-    /// `GameState::starting_life_total` (config/roster plus the optional dealt-remainder
-    /// receipt; absence of the receipt means the configured deal carried no nonzero
-    /// remainder — a fresh even deal or a historical floor deal — so the published
-    /// baseline is the floor value the seats actually received).
+    /// `GameState::starting_life_total` for a pooled side: the team's whole
+    /// configured total (CR 810.9a), also for a game dealt before the exact odd
+    /// deal. The per-seat dealt share is not what a pooled side reads.
     pub starting: i32,
     /// Living seats in seat order. Clients never reconstruct this membership.
     pub members: Vec<PlayerId>,
@@ -1217,18 +1216,17 @@ pub struct DerivedViews {
     pub life_magnitude: BTreeMap<PlayerId, DisplayMagnitude>,
 
     /// The starting total the engine publishes for each individual seat —
-    /// `GameState::starting_life_total` (config/roster plus the optional dealt-remainder
-    /// receipt; absence of the receipt means the configured deal carried no nonzero
-    /// remainder — a fresh even deal or a historical floor deal — so the published
-    /// baseline is the floor value the seats actually received).
-    /// Pooled and no-life seats are omitted.
+    /// `GameState::starting_life_total` for a seat whose life is its own: the share
+    /// it was dealt (config/roster plus the optional dealt-remainder receipt; no
+    /// receipt means the deal carried no nonzero remainder, so the share is the
+    /// floor value the seat received). Pooled and no-life seats are omitted; a
+    /// pooled side's baseline is `shared_life[..].starting`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub starting_life: BTreeMap<PlayerId, i32>,
-    /// Current exact field sums and `GameState::starting_life_total` baselines
-    /// (config/roster plus the optional dealt-remainder receipt; absence of the
-    /// receipt means the configured deal carried no nonzero remainder — a fresh
-    /// even deal or a historical floor deal — so the published baseline is the
-    /// floor value the seats actually received). Members are collected once.
+    /// Current exact field sums and `GameState::starting_life_total` baselines. A
+    /// pooled side's baseline is the team's whole configured total (CR 810.9a), also
+    /// for a game dealt before the exact odd deal, which read that same total.
+    /// Members are collected once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_life: Vec<SharedLifeView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1948,10 +1946,17 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
-/// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn,
+/// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
+/// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
 /// then individual, shared (even singleton), or explicitly ownerless.
 fn turn_view(state: &GameState) -> Option<TurnView> {
     determined_starting_player(state)?;
+    // CR 103.5 + CR 103.6 + CR 103.8: the engine begins turn 1 when it assigns the
+    // starter, but the first turn is only taken after the mulligans and opening-hand
+    // actions, so no turn exists to own until the pregame procedure is over.
+    if crate::game::mulligan::pregame_in_progress(state) {
+        return None;
+    }
     let owner = crate::game::players::active_player(state).map(|active| {
         if topology::side_takes_shared_turn(state, active) {
             TurnOwner::Team(crate::game::players::turn_players(state))
@@ -2642,6 +2647,10 @@ pub fn derive_filtered_views(
     viewer: Option<PlayerId>,
 ) -> DerivedViews {
     let mut views = derive_views(filtered_state, viewer);
+    // The viewer filter clears `resolving_begin_game_abilities`, the only signal
+    // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
+    // from the pre-filter state or a viewer would see it before the first turn.
+    views.turn = turn_view(authoritative_state);
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
