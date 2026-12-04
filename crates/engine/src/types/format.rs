@@ -4329,8 +4329,8 @@ impl FormatConfig {
     }
 
     /// Replay compatibility: the "starting life total" a game recorded before
-    /// `EXACT_TEAM_DEAL_VERSION` read for `player`. It is the formats' single
-    /// configured total, with no per-survivor Horde pool, Boss stage or
+    /// `EXACT_TEAM_DEAL_VERSION` read for `player`. It uses the old
+    /// topology-based baseline, with no per-survivor Horde pool, Boss stage or
     /// nonpooling team share. Replay compares it with the reading the current
     /// engine would make and refuses a recording that would diverge.
     pub(crate) fn legacy_starting_life_total_for_player(

@@ -118,11 +118,11 @@ fn reconstruct_initial_state_for_version(
                 player.life = floor;
             }
         }
-        // Replay compatibility: a Horde survivor pool, a Boss stage or a
-        // nonpooling team share is a starting total the older engine never
-        // read, so a card asking "your starting life total" would read a
-        // different number than it did when this game was recorded. Nothing
-        // would report the difference, so refuse the recording instead.
+        // Replay compatibility: the older engine read a different baseline for
+        // Horde survivor pools, Boss stages and nonpooling team shares, so a
+        // card asking "your starting life total" could read a different number
+        // than it did when this game was recorded. Nothing would report the
+        // difference, so refuse the recording when the two readings differ.
         let seats = state.players.len();
         for player in &state.players {
             let legacy = state
