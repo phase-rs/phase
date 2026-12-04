@@ -17438,6 +17438,18 @@ fn resolution_spell_face_legality_for_permission(
     })
 }
 
+fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
+    matches!(
+        permission,
+        CastingPermission::ExileWithAltCost {
+            cost,
+            cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+            alt_ability_cost: None,
+            ..
+        } if cost.is_without_paying_mana()
+    )
+}
+
 /// The caller has already cloned and layer-flushed its immutable baseline.
 /// Candidate and elected-face state are still cloned below; only the generic
 /// target helper's redundant clone-and-flush fallback is bypassed.
@@ -17467,15 +17479,10 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
         })
     );
     let capped_free_cast = policy.constraint.is_some()
-        && matches!(
-            original.casting_permissions.get(permission_index.0),
-            Some(CastingPermission::ExileWithAltCost {
-                cost,
-                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
-                alt_ability_cost: None,
-                ..
-            }) if cost.is_without_paying_mana()
-        );
+        && original
+            .casting_permissions
+            .get(permission_index.0)
+            .is_some_and(is_free_exile_cast_permission);
     let mut legality = ResolutionSpellFaceLegality {
         front: false,
         back: false,
@@ -17569,10 +17576,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                !capped_free_cast
-                    || resolution_required_additional_cost_payable(
-                        &projected, player, object, &prepared,
-                    )
+                !capped_free_cast || trial_capped_resolution_cast(&mut projected, player, prepared)
             });
         if back_face {
             legality.back = allowed;
@@ -17584,26 +17588,101 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
     legality
 }
 
-/// CR 118.9d + CR 608.2d: a capped free cast can be offered only if the
-/// elected face's mandatory additional cost can be paid alongside the grant.
-fn resolution_required_additional_cost_payable(
-    state: &GameState,
+/// CR 608.2d + CR 107.3b: start the ordinary cast on the projected face using
+/// its exact permission, so target selection sees the X the caster can announce.
+/// CR 601.2c + CR 601.2f + CR 118.9d: when targets are still pending and the
+/// spell has a required additional cost, try legal assignments through the
+/// ordinary cost continuation so each total includes its target-dependent modifiers.
+fn trial_capped_resolution_cast(
+    state: &mut GameState,
     player: PlayerId,
-    object: &crate::game::game_object::GameObject,
-    prepared: &PreparedSpellCast,
+    prepared: PreparedSpellCast,
 ) -> bool {
-    let costs = match object.additional_cost.as_ref() {
-        Some(AdditionalCost::Required(cost)) => std::slice::from_ref(cost),
-        Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
-        Some(AdditionalCost::Optional { .. } | AdditionalCost::Kicker { .. }) | None => {
-            return true;
-        }
-    };
-    let pending = prepared_declaration_pending(prepared, player);
-    costs.iter().any(|cost| {
-        casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-            .unwrap_or(false)
+    // Stop a multi-cast window after this trial spell. Opening its next
+    // offer would recursively probe other candidates while the trial is still
+    // finishing.
+    let permission = prepared.casting_permission_index.and_then(|index| {
+        state
+            .objects
+            .get_mut(&prepared.object_id)?
+            .casting_permissions
+            .get_mut(index.0)
+    });
+    let success_action = permission.and_then(|permission| match permission {
+        CastingPermission::ExileWithAltCost {
+            resolution_cleanup: Some(cleanup),
+            ..
+        } => Some(&mut cleanup.success_action),
+        _ => None,
+    });
+    if let Some(crate::types::ability::ResolutionCastSuccessAction::FreeCastOfferRemaining {
+        remaining_casts,
+        ..
+    }) = success_action
+    {
+        *remaining_casts = Some(1);
+    }
+    let has_required_cost = matches!(
+        state.objects[&prepared.object_id].additional_cost,
+        Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
+    );
+    // Announcing a spell can write an undo checkpoint to the action's
+    // thread-local journal. Keep the projected cast in its own boundary.
+    let _undo =
+        super::engine_casting::CastUndoBoundaryGuard::enter(std::sync::Arc::new(state.clone()));
+    continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
+        !has_required_cost || trial_resolution_required_cost(state, player, prompt)
     })
+}
+
+/// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
+/// announcement, including choices still pending when the cast first pauses.
+fn trial_resolution_required_cost(state: &GameState, player: PlayerId, prompt: WaitingFor) -> bool {
+    match &prompt {
+        WaitingFor::ModeChoice {
+            player: chooser,
+            modal,
+            unavailable_modes,
+            ..
+        } => super::ability_utils::generate_modal_index_sequences(modal)
+            .into_iter()
+            .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx)))
+            .any(|indices| {
+                let mut trial = state.clone();
+                trial.waiting_for = prompt.clone();
+                handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new())
+                    .is_ok_and(|next| trial_resolution_required_cost(&trial, player, next))
+            }),
+        WaitingFor::TargetSelection {
+            pending_cast,
+            target_slots,
+            ..
+        } => build_target_assignments_for_ability_with_limit(
+            state,
+            &pending_cast.ability,
+            target_slots,
+            &pending_cast.target_constraints,
+            None,
+        )
+        .into_iter()
+        .any(|targets| {
+            let mut ability = (*pending_cast.ability).clone();
+            if assign_selected_slots_in_chain(state, &mut ability, &targets).is_err() {
+                return false;
+            }
+            let mut trial = state.clone();
+            casting_costs::finish_pending_cast_cost_or_pay(
+                &mut trial,
+                player,
+                (**pending_cast).clone(),
+                ability,
+                pending_cast.cost.clone(),
+                &mut Vec::new(),
+            )
+            .is_ok()
+        }),
+        _ => true,
+    }
 }
 
 /// Every legal face of a card under the exact temporary permission selected
@@ -22889,6 +22968,22 @@ fn continue_with_prepared(
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
             return casting_costs::enter_payment_step(state, player, None, events);
+        }
+        // CR 107.3b: a free cast of a printed {X} spell still announces X=0.
+        // Stamp it before building targets; an unset X means that selection
+        // must wait for an announcement.
+        if state
+            .objects
+            .get(&prepared.object_id)
+            .is_some_and(|object| {
+                casting_costs::cost_has_x(&object.mana_cost)
+                    && prepared
+                        .casting_permission_index
+                        .and_then(|index| object.casting_permissions.get(index.0))
+                        .is_some_and(is_free_exile_cast_permission)
+            })
+        {
+            resolved.set_chosen_x_recursive(0);
         }
     }
 

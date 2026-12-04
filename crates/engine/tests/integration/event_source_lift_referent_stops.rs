@@ -17,8 +17,8 @@
 //! Each test drives the real cast → ETB → resolution pipeline with verbatim
 //! Oracle text. Trigger sources are set to cost {0} with
 //! `CardBuilder::with_mana_cost(ManaCost::zero())` so no mana is needed; the
-//! library hits have their printed mana costs. The required-cost regressions
-//! use the printed Dragonstorm mana cost as well.
+//! library hits have their printed mana costs. The additional-cost and X
+//! regressions use the printed Dragonstorm mana cost as well.
 //!
 //! Rows:
 //! * R1 / R2: the declined Dragonstorm and Belzenlok put the exiled card into
@@ -31,12 +31,12 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -150,7 +150,11 @@ fn answer_dragonstorm_cast_offer(runner: &mut GameRunner, accept: bool) {
         .expect("answer Dragonstorm's cast offer");
 }
 
-fn resolve_dragonstorm_into_soul_immolation(creature: Option<&str>) -> (GameRunner, ObjectId) {
+fn resolve_printed_dragonstorm(
+    hit: &str,
+    creature: Option<&str>,
+    basic_lands: bool,
+) -> (GameRunner, ObjectId, Option<ObjectId>) {
     let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -160,23 +164,26 @@ fn resolve_dragonstorm_into_soul_immolation(creature: Option<&str>) -> (GameRunn
             .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
             .collect(),
     );
-    if let Some(creature) = creature {
-        scenario.add_real_card(P0, creature, Zone::Battlefield, db);
+    if basic_lands {
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::White);
     }
-    let hit = scenario.add_real_card(P0, "Soul Immolation", Zone::Library, db);
+    let creature = creature.map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+    let hit = scenario.add_real_card(P0, hit, Zone::Library, db);
     let storm = scenario.add_real_card(P0, "Breaching Dragonstorm", Zone::Hand, db);
     let mut runner = scenario.build();
     runner.cast(storm).commit();
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
-    (runner, hit)
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    (runner, hit, creature)
 }
 
 /// CR 118.9d + CR 701.68b + CR 608.2d: the free cast still requires blight,
 /// so the trigger puts Soul Immolation into hand if there is no creature.
 #[test]
 fn breaching_dragonstorm_skips_cast_with_unpayable_required_cost() {
-    let (runner, hit) = resolve_dragonstorm_into_soul_immolation(None);
+    let (runner, hit, _) = resolve_printed_dragonstorm("Soul Immolation", None, false);
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "an unpayable additional cost must skip the cast offer: {:?}",
@@ -187,7 +194,8 @@ fn breaching_dragonstorm_skips_cast_with_unpayable_required_cost() {
 
 #[test]
 fn breaching_dragonstorm_offers_cast_with_payable_required_cost() {
-    let (mut runner, hit) = resolve_dragonstorm_into_soul_immolation(Some("Colossal Dreadmaw"));
+    let (mut runner, hit, _) =
+        resolve_printed_dragonstorm("Soul Immolation", Some("Colossal Dreadmaw"), false);
     assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
     answer_dragonstorm_cast_offer(&mut runner, true);
     assert!(
@@ -198,6 +206,82 @@ fn breaching_dragonstorm_offers_cast_with_payable_required_cost() {
         "accepting the cast must reach the additional cost's X choice: {:?}",
         runner.state().waiting_for
     );
+}
+
+fn assert_dragonstorm_cast_target(runner: &GameRunner, hit: ObjectId, target: ObjectId) {
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+    let spell = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == hit)
+        .expect("the exiled card is now a spell on the stack");
+    assert_eq!(
+        spell.ability().expect("targeted spell ability").targets,
+        vec![TargetRef::Object(target)]
+    );
+    assert!(matches!(
+        spell.kind,
+        StackEntryKind::Spell {
+            actual_mana_spent: 0,
+            ..
+        }
+    ));
+    assert!(runner.state().players[0].mana_pool.is_empty());
+}
+
+/// CR 601.2c + CR 601.2f + CR 118.9d: targeting Killian makes the {1} branch free.
+#[test]
+fn breaching_dragonstorm_killian_reduces_caustic_exhale_additional_cost() {
+    let (mut runner, hit, killian) =
+        resolve_printed_dragonstorm("Caustic Exhale", Some("Killian, Ink Duelist"), false);
+    answer_dragonstorm_cast_offer(&mut runner, true);
+    assert_dragonstorm_cast_target(&runner, hit, killian.unwrap());
+}
+
+/// CR 118.9d + CR 608.2d: a free cast still requires a payable additional cost.
+#[test]
+fn breaching_dragonstorm_skips_caustic_exhale_without_a_payable_cost() {
+    let (runner, hit, _) =
+        resolve_printed_dragonstorm("Caustic Exhale", Some("Ornithopter"), false);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "a legal target alone must not make the additional cost payable: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+}
+
+/// CR 107.3b + CR 608.2d: March cannot be offered if X=0 allows no target.
+#[test]
+fn breaching_dragonstorm_march_skips_offer_without_a_zero_value_target() {
+    let (runner, hit, _) = resolve_printed_dragonstorm("March of Otherworldly Light", None, true);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "March at X=0 must skip the offer without a legal target: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+}
+
+/// CR 107.3b + CR 601.2c: at X=0, March can target Ornithopter.
+#[test]
+fn breaching_dragonstorm_march_can_target_ornithopter() {
+    let (mut runner, hit, ornithopter) =
+        resolve_printed_dragonstorm("March of Otherworldly Light", Some("Ornithopter"), true);
+    answer_dragonstorm_cast_offer(&mut runner, true);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { player: P0, .. }
+        ),
+        "accepting March must reach its optional exile cost: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 1 })
+        .expect("decline March's optional additional cost");
+    assert_dragonstorm_cast_target(&runner, hit, ornithopter.unwrap());
 }
 
 /// CR 608.2g: a hit at the ceiling is cast during resolution without mana.
