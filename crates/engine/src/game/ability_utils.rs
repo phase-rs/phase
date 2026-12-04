@@ -240,6 +240,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.declares_chosen_group = def.declares_chosen_group;
     resolved.reads_chosen_group = def.reads_chosen_group;
     resolved.target_reads = def.target_reads;
+    resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
     resolved.context.face_down_in_exile = def.face_down_in_exile;

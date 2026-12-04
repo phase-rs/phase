@@ -39688,6 +39688,20 @@ pub struct ReturnResultReadSpec {
     pub recipient: ControllerRef,
 }
 
+/// A trigger's ordinal among the characteristic triggers of its printed face.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedTriggerLocator {
+    pub face_name: String,
+    pub printed_index: usize,
+}
+
+/// CR 607.2a: the two ends of a proved printed exile relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkedExileRole {
+    Supplier,
+    Reader { supplier: PrintedTriggerLocator },
+}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39701,6 +39715,7 @@ pub struct ReturnResultReadSpec {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
     pub kind: AbilityKind,
+    pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
     /// Group announced by this clause, including its mutually exclusive cost branch.
     pub declares_chosen_group: Option<ChosenGroupId>,
@@ -40185,6 +40200,8 @@ struct AbilityDefinitionRepr<'a> {
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
     // would silently drop a `null` key the existing JSON / snapshots expect.
     kind: &'a AbilityKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_exile_role: &'a Option<LinkedExileRole>,
     effect: &'a Effect,
     #[serde(skip_serializing_if = "Option::is_none")]
     declares_chosen_group: &'a Option<ChosenGroupId>,
@@ -40288,6 +40305,7 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            linked_exile_role,
             effect,
             declares_chosen_group,
             reads_chosen_group,
@@ -40343,6 +40361,7 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
             declares_chosen_group,
@@ -40431,6 +40450,8 @@ impl Serialize for AbilityDefinition {
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
     kind: AbilityKind,
+    #[serde(default)]
+    linked_exile_role: Option<LinkedExileRole>,
     effect: Box<Effect>,
     #[serde(default)]
     declares_chosen_group: Option<ChosenGroupId>,
@@ -40563,6 +40584,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
             reads_chosen_group: de.reads_chosen_group,
@@ -41003,6 +41025,7 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,
             reads_chosen_group: None,

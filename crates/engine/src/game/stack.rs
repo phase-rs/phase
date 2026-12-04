@@ -5107,6 +5107,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         source_id: _,
@@ -5201,6 +5202,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
@@ -5373,6 +5375,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         source_id: _,
@@ -5466,6 +5469,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
@@ -5618,6 +5622,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         targets,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         source_id: _,
@@ -5716,6 +5721,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && targets.is_empty()
         && declares_chosen_group.is_none()
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
@@ -5973,6 +5979,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         targets: a_targets,
         declares_chosen_group: a_declares_chosen_group,
         reads_chosen_group: a_reads_chosen_group,
+        linked_exile_role: a_linked_exile_role,
         declares_return_result: a_declares_return_result,
         reads_return_result: a_reads_return_result,
         source_id: _,
@@ -6072,6 +6079,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         targets: b_targets,
         declares_chosen_group: b_declares_chosen_group,
         reads_chosen_group: b_reads_chosen_group,
+        linked_exile_role: b_linked_exile_role,
         declares_return_result: b_declares_return_result,
         reads_return_result: b_reads_return_result,
         source_id: _,
@@ -6185,6 +6193,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_targets == b_targets
         && a_declares_chosen_group == b_declares_chosen_group
         && a_reads_chosen_group == b_reads_chosen_group
+        && a_linked_exile_role == b_linked_exile_role
         && a_declares_return_result == b_declares_return_result
         && a_reads_return_result == b_reads_return_result
         && a_force_block_attacker == b_force_block_attacker

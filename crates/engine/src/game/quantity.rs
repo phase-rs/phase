@@ -1200,6 +1200,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         cost,
@@ -1260,7 +1261,8 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
         grant_chain: _,
     } = definition;
 
-    declares_return_result.is_none()
+    linked_exile_role.is_none()
+        && declares_return_result.is_none()
         && reads_return_result.is_none()
         && activation_mana_payment_restriction.is_none()
         && activator_filter.is_none()
@@ -1341,6 +1343,7 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role: None,
         declares_return_result: None,
         reads_return_result: None,
         cost,

@@ -30077,6 +30077,181 @@ fn journey_to_nowhere_ltb_returns_exiled_by_source() {
     assert_ltb_returns_exiled_by_source(&result, "Journey to Nowhere");
 }
 
+const DEFINITE_COPY: &str =
+    "{X}, {T}: Create a token that's a copy of the exiled card. X is the mana value of that card.";
+
+#[test]
+fn definite_exile_copy_binds_the_printed_trigger_slot_and_preserves_the_price_sibling() {
+    use crate::types::ability::{LinkedExileRole, PrintedTriggerLocator, TargetChoiceTiming};
+    use crate::types::mana::ManaCostShard;
+    for (name, noun, ty, prefix, index) in [
+        (
+            "Prototype Portal",
+            "an artifact",
+            TypeFilter::Artifact,
+            "",
+            0,
+        ),
+        ("Soul Foundry", "a creature", TypeFilter::Creature, "", 0),
+        (
+            "Probe",
+            "an artifact",
+            TypeFilter::Artifact,
+            "At the beginning of your upkeep, draw a card.\n",
+            1,
+        ),
+    ] {
+        let oracle = format!("{prefix}Imprint — When this artifact enters, you may exile {noun} card from your hand.\n{DEFINITE_COPY}");
+        let parsed = parse(&oracle, name, &[], &["Artifact"], &[]);
+        let trigger = &parsed.triggers[index];
+        let supplier = trigger.execute.as_deref().unwrap();
+        assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+        assert!(trigger.optional && supplier.optional);
+        assert_eq!(
+            supplier.target_choice_timing,
+            TargetChoiceTiming::Resolution
+        );
+        assert!(
+            matches!(supplier.effect.as_ref(), Effect::ChangeZone { origin: Some(Zone::Hand), destination: Zone::Exile, target: TargetFilter::Typed(f), .. } if f.type_filters == [ty])
+        );
+        assert_eq!(supplier.linked_exile_role, Some(LinkedExileRole::Supplier));
+        let reader = &parsed.abilities[0];
+        assert!(matches!(
+            reader.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::ExiledBySource,
+                ..
+            }
+        ));
+        assert_eq!(
+            reader.linked_exile_role,
+            Some(LinkedExileRole::Reader {
+                supplier: PrintedTriggerLocator {
+                    face_name: name.to_owned(),
+                    printed_index: index
+                }
+            })
+        );
+        assert!(
+            matches!(reader.cost.as_ref(), Some(AbilityCost::Composite { costs }) if matches!(costs.as_slice(), [AbilityCost::Mana { cost: ManaCost::Cost { shards, generic: 0 } }, AbilityCost::Tap] if shards == &[ManaCostShard::X]))
+        );
+        let price = reader
+            .sub_ability
+            .as_deref()
+            .expect("separate strict price definition");
+        assert_eq!(price.sub_link, SubAbilityLink::SequentialSibling);
+        assert_eq!(
+            price.effect.unimplemented_description(),
+            Some("X is the mana value of that card")
+        );
+        assert!(price.linked_exile_role.is_none());
+        let wire = serde_json::to_value(reader).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AbilityDefinition>(wire).unwrap(),
+            *reader
+        );
+        assert!(serde_json::to_value(price)
+            .unwrap()
+            .get("linked_exile_role")
+            .is_none());
+    }
+}
+
+#[test]
+fn definite_exile_copy_requires_one_direct_self_etb_and_a_complete_reader() {
+    let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
+    for (producers, suffix) in [
+        (String::new(), ""),
+        (format!("{supplier}\n{supplier}\n"), ""),
+        (format!("{supplier}\n{{T}}: Exile target creature.\n"), ""),
+        ("Whenever a creature enters, you may exile an artifact card from your hand.\n".into(), ""),
+        ("When this artifact enters, draw a card. Then you may exile an artifact card from your hand.\n".into(), ""),
+        ("When this artifact enters, at the beginning of the next end step, exile target creature.\n".into(), ""),
+        (format!("{supplier}\n"), " An unsupported sentence follows."),
+    ] {
+        let oracle = format!("{producers}{DEFINITE_COPY}{suffix}");
+        let parsed = parse(&oracle, "Probe", &[], &["Artifact"], &[]);
+        let reader = parsed.abilities.last().expect("printed activation remains");
+        assert!(reader.kind == AbilityKind::Activated && reader.linked_exile_role.is_none(), "{oracle}");
+        assert!(matches!(reader.effect.as_ref(), Effect::Unimplemented { .. }), "{oracle}: {:?}", reader.effect);
+        assert!(parsed.triggers.iter().all(|t| t.execute.as_deref().is_none_or(|ex| ex.linked_exile_role.is_none())));
+    }
+}
+
+#[test]
+fn definite_exile_copy_preserves_independent_operands_and_copy_modifiers() {
+    let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
+    for (cost, target, expected) in [
+        (
+            "Exile a creature card from your graveyard",
+            "the exiled card",
+            Some(TargetFilter::CostPaidObject),
+        ),
+        (
+            "{T}",
+            "the card exiled this way",
+            Some(TargetFilter::CostPaidObject),
+        ),
+        ("{T}", "target creature", None),
+    ] {
+        let text = format!("{supplier}\n{cost}: Create a token that's a copy of {target}.");
+        let parsed = parse(&text, "Probe", &[], &["Artifact"], &[]);
+        let reader = &parsed.abilities[0];
+        assert!(
+            matches!(reader.effect.as_ref(), Effect::CopyTokenOf { target, .. } if expected.as_ref().is_none_or(|want| want == target) && *target != TargetFilter::ExiledBySource)
+        );
+        assert!(reader.linked_exile_role.is_none());
+    }
+    let text = "Imprint — Whenever a nontoken creature dies, you may exile that card. If you do, return each other card exiled with this artifact to its owner's graveyard.\n{3}, {T}: Create a token that's a copy of a card exiled with this artifact. It gains haste. Exile it at the beginning of the next end step.";
+    let parsed = parse(text, "Mimic Vat", &[], &["Artifact"], &[]);
+    let reader = &parsed.abilities[0];
+    assert!(reader.linked_exile_role.is_none());
+    assert!(
+        matches!(reader.effect.as_ref(), Effect::CopyTokenOf { target: TargetFilter::And { filters }, .. } if filters.iter().any(|f| f == &TargetFilter::ExiledBySource))
+    );
+
+    let text = "At the beginning of combat on your turn, draw a card. Then you may exile an artifact or creature card from your hand. If you do, create a token that's a copy of the exiled card, except it's a 3/3 Golem artifact creature in addition to its other types.";
+    let parsed = parse(text, "Nexus of Becoming", &[], &["Artifact"], &[]);
+    let mut copies = Vec::new();
+    let _ = visit_ability_def_scoped(
+        parsed.triggers[0].execute.as_deref().unwrap(),
+        ResolutionScope::OwnResolutionOnly,
+        &mut |effect| {
+            if matches!(effect, Effect::CopyTokenOf { .. }) {
+                copies.push(serde_json::to_value(effect).unwrap());
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    assert_eq!(
+        copies,
+        [serde_json::json!({
+            "type":"CopyTokenOf", "target":{"type":"CostPaidObject"}, "owner":{"type":"Controller"},
+            "enters_attacking":false, "tapped":false, "count":{"type":"Fixed","value":1},
+            "additional_modifications":[{"type":"SetPower","value":3},{"type":"SetToughness","value":3},{"type":"AddSubtype","subtype":"Golem"},{"type":"AddType","core_type":"Artifact"},{"type":"AddType","core_type":"Creature"}]
+        })]
+    );
+}
+
+#[test]
+fn linked_exile_return_with_an_entry_rider_preserves_the_unsupported_marker() {
+    let text = "When this creature enters, exile all lands.\nWhen this creature leaves the battlefield, return the exiled cards to the battlefield tapped under their owners' control.";
+    let parsed = parse(text, "Realm Razer", &[], &["Creature"], &[]);
+    let ltb = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::LeavesBattlefield)
+        .expect("LTB");
+    let gap = ltb
+        .execute
+        .as_deref()
+        .unwrap()
+        .sub_ability
+        .as_deref()
+        .expect("entry rider gap");
+    assert!(gap.effect.unimplemented_description().is_some());
+}
+
 fn assert_ltb_returns_exiled_by_source(result: &ParsedAbilities, name: &str) {
     let ltb = result
         .triggers

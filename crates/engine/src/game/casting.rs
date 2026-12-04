@@ -35618,6 +35618,30 @@ pub(crate) fn capture_activation_record(
     )
 }
 
+/// CR 602.2a + CR 607.5: capture the selected slot and the linked supplier
+/// it can read before any cost changes the source or its characteristics.
+fn bind_activation_provenance(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: usize,
+    ability: &mut ResolvedAbility,
+) {
+    let source = state.objects.get(&source_id);
+    let provenance = source.map(|source| source.activated_ability_provenance(ability_index));
+    ability.set_source_ability_provenance_recursive(provenance);
+    if let Some(crate::types::ability::LinkedExileRole::Reader { supplier }) =
+        &ability.linked_exile_role
+    {
+        ability.context.linked_exile_reader = source.and_then(|source| {
+            source.bind_linked_exile_reader(
+                ObjectIncarnationRef::of(source.id, source.incarnation),
+                provenance,
+                supplier,
+            )
+        });
+    }
+}
+
 /// CR 602.2a + CR 607.1 + CR 613.1f: bind the facts an activated ability
 /// takes from its announcement — the journal record and whether the
 /// announced slot is a characteristic ability of its source (and of which
@@ -35647,11 +35671,7 @@ pub(crate) fn record_activation_announcement(
     {
         ability.context.loyalty_counters_removed = Some(0);
     }
-    let provenance = state
-        .objects
-        .get(&source_id)
-        .map(|source| source.activated_ability_provenance(ability_index));
-    ability.set_source_ability_provenance_recursive(provenance);
+    bind_activation_provenance(state, source_id, ability_index, ability);
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so
@@ -35756,13 +35776,12 @@ fn capture_settled_targets(state: &GameState, player: PlayerId, pending: &mut Pe
             // CR 602.2a: same announcement-phase binding as the record (before
             // payment).
             if pending.ability.context.source_ability_provenance.is_none() {
-                let provenance = state
-                    .objects
-                    .get(&pending.object_id)
-                    .map(|source| source.activated_ability_provenance(ability_index));
-                pending
-                    .ability
-                    .set_source_ability_provenance_recursive(provenance);
+                bind_activation_provenance(
+                    state,
+                    pending.object_id,
+                    ability_index,
+                    &mut pending.ability,
+                );
             }
         }
     }

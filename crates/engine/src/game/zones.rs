@@ -7834,17 +7834,23 @@ mod tests {
             Zone::Battlefield,
         );
         let incarnation = state.objects[&source].incarnation;
-        let own_pair = ExileSupplier::Paired(LinkedAbilitySource {
-            creator: ObjectIncarnationRef::of(source, incarnation),
-            characteristic_set: CharacteristicSetRef::Own,
-        });
-        let copied_pair = ExileSupplier::Paired(LinkedAbilitySource {
-            creator: ObjectIncarnationRef::of(source, incarnation),
-            characteristic_set: CharacteristicSetRef::Copied(CopyEffectInstanceRef {
-                continuous_effect_id: 7,
-                modification_index: 0,
-            }),
-        });
+        let own_pair = ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source, incarnation),
+                characteristic_set: CharacteristicSetRef::Own,
+            }
+            .into(),
+        );
+        let copied_pair = ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source, incarnation),
+                characteristic_set: CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+                    continuous_effect_id: 7,
+                    modification_index: 0,
+                }),
+            }
+            .into(),
+        );
         let supplier_preserved = |actual, expected| match (actual, expected) {
             (None, None) | (Some(ExileSupplier::Granted), Some(ExileSupplier::Granted)) => true,
             (Some(ExileSupplier::Paired(actual)), Some(ExileSupplier::Paired(expected))) => {

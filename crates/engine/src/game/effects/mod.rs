@@ -11278,6 +11278,7 @@ fn instruction_outlives_declined_gate(
         duration,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         announced_usage_key: _,
@@ -11383,6 +11384,7 @@ fn instruction_outlives_declined_gate(
         && declares_chosen_group
             .is_none_or(crate::types::ability::ChosenGroupId::is_declared_player)
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && else_ability.is_none()
@@ -16274,6 +16276,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
         reads_chosen_group: _, // bound selected targets
+        linked_exile_role: _, // printed operand binding; no per-seat choice
         declares_return_result: _, // publication marker
         reads_return_result: _, // consumes a settled value
         source_id: _,     // object id
