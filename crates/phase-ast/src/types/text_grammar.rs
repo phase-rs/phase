@@ -569,10 +569,7 @@ pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
         // CR 111.1: Tokens may represent any permanent type.
         value(
             TypedFilter::permanent().properties(vec![FilterProp::Token]),
-            terminated(
-                (tag("token"), opt(tag("s"))),
-                not(nom::character::complete::alphanumeric1),
-            ),
+            token_noun,
         ),
         // CR 700.6: Historic is a property, not a subtype.
         map(
@@ -587,6 +584,17 @@ pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
         parse_affinity_type_phrase,
     ))
     .parse(input)
+}
+
+/// The "token"/"tokens" noun, recognized by the shared `parse_token_suffix`.
+fn token_noun(input: &str) -> OracleResult<'_, ()> {
+    match parse_token_suffix(input) {
+        Some(consumed) => Ok((&input[consumed..], ())),
+        None => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Tag,
+        ))),
+    }
 }
 
 fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
@@ -625,7 +633,16 @@ fn parse_affinity_card_type(input: &str) -> OracleResult<'_, TypeFilter> {
         | TypeFilter::Land
         | TypeFilter::Planeswalker
         | TypeFilter::Sorcery => Some(ty),
-        _ => None,
+        // Kindred and Scheme don't appear in Affinity type runs; the rest are
+        // not card types (CR 205.2a).
+        TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => None,
     })
     .parse(input)
 }
