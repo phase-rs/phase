@@ -1053,7 +1053,7 @@ fn build_state_update_message(
         full_key: Some(full_key.clone()),
         state_revision: source.revision,
         state: filtered,
-        events: server_core::filter_events_for_player(source.events, raw_state, player),
+        events: server_core::filter_events_for_player(&source.events, raw_state, player),
         legal_actions: player_legals,
         auto_pass_recommended: source.decision.is_some()
             && engine_auto_pass_for_viewer(raw_state, player, legal_actions),
@@ -11068,7 +11068,7 @@ async fn broadcast_takeback_approved(
             let source = game_executor::StateUpdateSource {
                 revision: state_revision,
                 state: &state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 saying: false,
                 decision: Some(game_executor::DecisionInputs {
@@ -12778,7 +12778,7 @@ fn build_resync_state_message(
             let source = game_executor::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 saying: false,
                 decision: decision.as_ref().map(Into::into),
@@ -16974,6 +16974,172 @@ mod state_transport_derived_tests {
                 matches!(reports.as_slice(), [(index, StackResolutionOutcome::AllTargetsIllegal)] if *index > exit)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn shared_life_update_and_reconnect_read_the_damaged_side_not_the_seat_share() {
+        use engine::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use engine::types::{
+            events::GameEvent, format::FormatConfig, mana::ManaColor, zones::Zone,
+        };
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        // Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+        // CR 810.9a: every recipient reads the shared 27, not P3's stored 12.
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let format = FormatConfig::two_headed_giant();
+        let mut manager = SessionManager::new();
+        let (code, host) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                4,
+                Default::default(),
+                Some(format.clone()),
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let shared = Arc::new(Mutex::new(manager));
+        let mut session = handle.lock().await;
+        let mut tokens = vec![host];
+        for i in 1..4 {
+            tokens.push(
+                session
+                    .join_with_reservation(Default::default(), None, format!("Seat {i}"), None)
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut scenario = GameScenario::new_with_format(format, 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+        let secret = scenario.add_real_card(P3, "Island", Zone::Hand, &db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let mut runner = scenario.build();
+        runner.cast(bolt).target_player(P3).commit();
+        session.state = runner.state().clone();
+        for token in &tokens {
+            session
+                .handle_action(
+                    token,
+                    GameAction::SetPriorityPassingMode {
+                        mode: PriorityPassingMode::FullControl,
+                    },
+                )
+                .unwrap();
+        }
+        for token in &tokens[..3] {
+            session
+                .handle_action(token, GameAction::PassPriority)
+                .unwrap();
+        }
+        let result = session
+            .handle_action(&tokens[3], GameAction::PassPriority)
+            .unwrap();
+        assert!(session.state.stack.is_empty());
+        assert!(matches!(
+            session.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let source = game_executor::StateUpdateSource::from_result(&result, session.state_revision)
+            .guarded(&code)
+            .unwrap();
+        let key = server_core::FullSessionKey {
+            game_code: code.clone(),
+            generation: 1,
+        };
+        let inspect = |frame, viewer| {
+            let (state, derived) = match frame {
+                ServerMessage::StateUpdate {
+                    state,
+                    derived,
+                    events,
+                    ..
+                } => {
+                    let totals: Vec<_> = events
+                        .iter()
+                        .filter_map(|e| match e {
+                            GameEvent::LifeChanged {
+                                player_id,
+                                amount,
+                                new_total,
+                            } => Some((*player_id, *amount, new_total.0)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(totals, [(P3, -3, Some(27))]);
+                    (state, derived)
+                }
+                ServerMessage::GameStarted { state, derived, .. } => (state, derived),
+                _ => panic!("not a state frame"),
+            };
+            for (members, expected) in [([P0, P1], 30), ([P2, P3], 27)] {
+                let side = derived
+                    .shared_life
+                    .iter()
+                    .find(|s| s.members == members)
+                    .unwrap();
+                assert_eq!((side.current, side.starting), (expected, 30));
+            }
+            if viewer == P3 {
+                assert_eq!(state.objects.get(&secret).unwrap().name, "Island");
+            } else if matches!(viewer, P0 | P1 | SPECTATOR_PLAYER_ID) {
+                assert!(state
+                    .objects
+                    .get(&secret)
+                    .is_none_or(|card| card.name != "Island"));
+            }
+        };
+        // Positive owner reading first, before every masked negative.
+        for seat in [P3, P0, P1, P2] {
+            inspect(
+                build_state_update_message(&source, &key, seat, vec![], &[]),
+                seat,
+            );
+        }
+        inspect(
+            build_spectator_state_update_message(
+                &key,
+                &session.state,
+                &source.events,
+                &[],
+                session.state_revision,
+            )
+            .unwrap(),
+            SPECTATOR_PLAYER_ID,
+        );
+        for seat in [P3, P0, P1, P2] {
+            let when = Instant::now();
+            session.mark_disconnected_at(seat, when);
+            shared.lock().await.record_disconnect(&code, seat, when);
+            reconnect_seat_while_session_locked(
+                &shared,
+                &mut session,
+                &tokens[usize::from(seat.0)],
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+            inspect(
+                build_game_started_message(
+                    &session,
+                    &DecisionSnapshot::from_state(&session.state),
+                    seat,
+                    None,
+                    vec![],
+                ),
+                seat,
+            );
+        }
+        inspect(
+            build_spectator_game_started_message(&session).unwrap(),
+            SPECTATOR_PLAYER_ID,
+        );
     }
 
     #[tokio::test]
@@ -33511,5 +33677,121 @@ mod state_codec_handshake_tests {
             wire_rejection_message(&request, "denied".into()),
             ServerMessage::Error { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod pt_projection_tests {
+    use super::*;
+
+    #[test]
+    fn player_and_spectator_frames_keep_the_same_newest_rules_and_residual_glows() {
+        use engine::game::scenario::GameScenario;
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        // Supplied public face-down P/T and an eliminated viewer remain projection-only inputs.
+        use engine::game::scenario_db::GameScenarioDbExt;
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        let mut ids: Vec<_> = (0..7)
+            .map(|_| {
+                scenario.add_real_card(
+                    PlayerId(0),
+                    "Grizzly Bears",
+                    engine::types::zones::Zone::Battlefield,
+                    &db,
+                )
+            })
+            .collect();
+        // The eighth Bears is the only library card, so CR 701.40a manifest makes it a genuine face-down
+        // permanent (identity kept in `back_face`), the shape CR 708.5 redaction applies to.
+        ids.push(scenario.add_real_card(
+            PlayerId(0),
+            "Grizzly Bears",
+            engine::types::zones::Zone::Library,
+            &db,
+        ));
+        let mut state = scenario.build().state().clone();
+        engine::game::morph::manifest(&mut state, PlayerId(0), &mut Vec::new()).unwrap();
+        assert!(state.objects[&ids[7]].face_down && state.objects[&ids[7]].back_face.is_some());
+        state.players[3].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(3));
+        let cap = server_core::game_state_snapshot_wire_guard::MAX_SNAPSHOT_EVENTS;
+        let mut events: Vec<_> = (1..cap)
+            .map(|n| engine::types::events::GameEvent::TurnStarted {
+                player_id: PlayerId(0),
+                turn_number: n as u32,
+            })
+            .collect();
+        events.extend(ids.iter().map(|id| serde_json::from_value::<engine::types::events::GameEvent>(serde_json::json!({
+            "type":"PowerToughnessChanged","data":{"object_id":id,"incarnation":0,"kind":"BoundaryPresentation",
+            "power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+        })).unwrap()));
+        let source = game_executor::StateUpdateSource {
+            revision: 77,
+            state: &state,
+            events: events.as_slice().into(),
+            log_entries: &[],
+            decision: None,
+        }
+        .guarded("PTPROJ")
+        .unwrap();
+        let key = server_core::FullSessionKey {
+            game_code: "PTPROJ".into(),
+            generation: 1,
+        };
+        let mut frames: Vec<_> = (0..4)
+            .map(|seat| {
+                serde_json::to_value(build_state_update_message(
+                    &source,
+                    &key,
+                    PlayerId(seat),
+                    Vec::new(),
+                    &[],
+                ))
+                .unwrap()
+            })
+            .collect();
+        frames.push(
+            serde_json::to_value(
+                build_spectator_state_update_message(&key, &state, &source.events, &[], 77)
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        for (viewer, frame) in frames.into_iter().enumerate() {
+            assert_eq!(frame["data"]["state_revision"], 77);
+            let delivered = frame["data"]["events"].as_array().unwrap();
+            assert_eq!(delivered.len(), cap);
+            let turns: Vec<_> = delivered
+                .iter()
+                .filter(|e| e["type"] == "TurnStarted")
+                .map(|e| e["data"]["turn_number"].as_u64().unwrap())
+                .collect();
+            assert_eq!(turns, (1..cap as u64).collect::<Vec<_>>());
+            assert_eq!(
+                delivered.last().unwrap()["data"]["object_id"],
+                serde_json::to_value(ids[7]).unwrap()
+            );
+            assert_eq!(
+                delivered.last().unwrap()["data"]["kind"],
+                "BoundaryPresentation"
+            );
+            assert_eq!(delivered.last().unwrap()["data"]["incarnation"], 0);
+            assert_eq!(frame["data"]["legal_actions"], serde_json::json!([]));
+            let object = &frame["data"]["state"]["objects"][ids[7].0.to_string()];
+            assert_eq!(object["face_down"], true);
+            if viewer == 0 {
+                assert_eq!(
+                    object["name"], "Grizzly Bears",
+                    "controller may inspect its own card"
+                );
+            } else {
+                // CR 708.5: opposing seats, the eliminated seat and spectator cannot inspect it.
+                assert_eq!(object["name"], "Hidden Card");
+                assert!(!serde_json::to_string(object)
+                    .unwrap()
+                    .contains("Grizzly Bears"));
+            }
+        }
     }
 }

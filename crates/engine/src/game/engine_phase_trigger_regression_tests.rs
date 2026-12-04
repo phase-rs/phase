@@ -1347,6 +1347,7 @@ fn setup_esper_sentinel_unless_payment(pay_mana: bool) -> GameState {
             });
         trigger.unless_pay = Some(UnlessPayModifier {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,

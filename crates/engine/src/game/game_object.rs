@@ -447,6 +447,64 @@ pub struct LinkedAbilitySource {
     pub characteristic_set: CharacteristicSetRef,
 }
 
+/// CR 607.2a + CR 607.5: the characteristic occurrence within the supplying set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum CharacteristicTriggerSlot {
+    Printed {
+        base_set: TriggerBaseSetInstanceRef,
+        printed_index: usize,
+    },
+    CopiedValue {
+        copied_slot: usize,
+    },
+}
+
+impl CharacteristicTriggerSlot {
+    pub(super) fn from_occurrence(occurrence: &TriggerDefinitionOccurrenceRef) -> Option<Self> {
+        match occurrence {
+            TriggerDefinitionOccurrenceRef::Printed {
+                base_set,
+                printed_index,
+            } => Some(Self::Printed {
+                base_set: *base_set,
+                printed_index: *printed_index,
+            }),
+            TriggerDefinitionOccurrenceRef::CopiedValue {
+                copied_slot,
+                printed_origin: Some(_),
+                ..
+            } => Some(Self::CopiedValue {
+                copied_slot: *copied_slot,
+            }),
+            TriggerDefinitionOccurrenceRef::CopiedValue {
+                printed_origin: None,
+                ..
+            }
+            | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+            | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+            | TriggerDefinitionOccurrenceRef::Granted { .. }
+            | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+            | TriggerDefinitionOccurrenceRef::Unmaterialized => None,
+        }
+    }
+}
+
+/// CR 607.2a: older links carry the characteristic pair alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedExileSupplier {
+    #[serde(flatten)]
+    pub pair: LinkedAbilitySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<CharacteristicTriggerSlot>,
+}
+
+impl From<LinkedAbilitySource> for PairedExileSupplier {
+    fn from(pair: LinkedAbilitySource) -> Self {
+        Self { pair, slot: None }
+    }
+}
+
 /// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.
 /// `Granted` is foreign to every characteristic pair and is never mirrored
 /// to an emblem. The grant's effect identity is not tracked (CR 607.5), and this
@@ -461,7 +519,7 @@ pub struct LinkedAbilitySource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum ExileSupplier {
-    Paired(LinkedAbilitySource),
+    Paired(PairedExileSupplier),
     Granted,
 }
 
@@ -471,7 +529,7 @@ impl ExileSupplier {
         use ExileSupplier::{Granted, Paired};
 
         match (self, reader) {
-            (Paired(supplier), Paired(reader)) => supplier == reader,
+            (Paired(supplier), Paired(reader)) => supplier.pair == reader.pair,
             (Granted, Paired(_) | Granted) | (Paired(_), Granted) => false,
         }
     }
@@ -3019,11 +3077,27 @@ impl GameObject {
 
     /// CR 202.3d + CR 709.4b: This object's mana value accounting for the split
     /// card rule. Off the stack, a split card's mana value is the combined mana
-    /// value of both halves; in every other case it is this object's own cost
-    /// (including announced X while on the stack, per CR 202.3e). Every off-stack
+    /// value of both halves. A nonmodal back-face permanent uses its front mana cost
+    /// under CR 202.3b, subject to the copy exception. Other objects use their
+    /// applicable current cost (including announced X on the stack, CR 202.3e). Every off-stack
     /// mana-value read for a split-capable object must route through here rather
     /// than reading `self.mana_cost.mana_value()` directly.
     pub fn effective_mana_value(&self) -> u32 {
+        // CR 202.3b + CR 707.8a: a nonmodal double-faced permanent uses its
+        // own front cost, including a two-faced token. A layer-1 effect copying
+        // another permanent's face supplies that face's cost instead.
+        if self.zone == Zone::Battlefield
+            && self.merge_kind.is_none()
+            && !self.face_down
+            && self.layer1_copy_effect.is_none()
+            && super::transform::face_up(self) == CopiedFaceUp::TransformedBack
+        {
+            if let Some(front) = super::transform::stored_double_face(self)
+                .filter(|face| matches!(face.layout_kind, None | Some(LayoutKind::Transform)))
+            {
+                return front.mana_cost.mana_value();
+            }
+        }
         match self.split_half_to_combine() {
             // CR 202.3e: X = 0 off the stack, so `mana_value()` (X treated as 0)
             // on each half is the correct combined off-stack mana value. A fused
@@ -3997,6 +4071,94 @@ impl GameObject {
     pub fn characteristic_set(&self) -> CharacteristicSetRef {
         self.layer1_copy_effect
             .map_or(CharacteristicSetRef::Own, CharacteristicSetRef::Copied)
+    }
+
+    /// CR 607.2a + CR 607.5: bind a printed reader to its one producer in the
+    /// selected characteristic set, including a currently suppressed occurrence.
+    pub fn bind_linked_exile_reader(
+        &self,
+        creator: ObjectIncarnationRef,
+        provenance: Option<AbilityProvenance>,
+        locator: &crate::types::ability::PrintedTriggerLocator,
+    ) -> Option<PairedExileSupplier> {
+        let AbilityProvenance::Characteristic(characteristic_set) = provenance? else {
+            return None;
+        };
+        if creator != ObjectIncarnationRef::from_object(self)
+            || characteristic_set != self.characteristic_set()
+        {
+            return None;
+        }
+        let matches_origin = |origin: &TriggerPrintedOrigin| {
+            origin.printed_ref.face_name == locator.face_name
+                && origin.printed_occurrence == locator.printed_index
+        };
+        let slot = match characteristic_set {
+            CharacteristicSetRef::Own => {
+                // The intrinsic set survives independent suppression of its trigger.
+                let printed_index = if self.base_trigger_printed_origins.is_empty() {
+                    if self
+                        .base_printed_ref
+                        .as_ref()
+                        .is_some_and(|face| face.face_name != locator.face_name)
+                    {
+                        return None;
+                    }
+                    self.base_trigger_definitions.get(locator.printed_index)?;
+                    locator.printed_index
+                } else {
+                    let mut slots = (0..self.base_trigger_definitions.len()).filter(|index| {
+                        crate::types::game_state::printed_trigger_origin(self, *index)
+                            .as_ref()
+                            .is_some_and(matches_origin)
+                    });
+                    let index = slots.next()?;
+                    if slots.next().is_some() {
+                        return None;
+                    }
+                    index
+                };
+                CharacteristicTriggerSlot::Printed {
+                    base_set: self.trigger_base_set_instance,
+                    printed_index,
+                }
+            }
+            CharacteristicSetRef::Copied(effect) => {
+                let mut slots =
+                    self.trigger_definitions.iter_all().filter_map(|entry| {
+                        match &entry.occurrence {
+                            TriggerDefinitionOccurrenceRef::CopiedValue {
+                                copy_effect,
+                                copied_slot,
+                                printed_origin: Some(origin),
+                            } => (*copy_effect == effect && matches_origin(origin))
+                                .then_some(*copied_slot),
+                            TriggerDefinitionOccurrenceRef::Printed { .. }
+                            | TriggerDefinitionOccurrenceRef::CopiedValue {
+                                printed_origin: None,
+                                ..
+                            }
+                            | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+                            | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+                            | TriggerDefinitionOccurrenceRef::Granted { .. }
+                            | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+                            | TriggerDefinitionOccurrenceRef::Unmaterialized => None,
+                        }
+                    });
+                let copied_slot = slots.next()?;
+                if slots.next().is_some() {
+                    return None;
+                }
+                CharacteristicTriggerSlot::CopiedValue { copied_slot }
+            }
+        };
+        Some(PairedExileSupplier {
+            pair: LinkedAbilitySource {
+                creator,
+                characteristic_set,
+            },
+            slot: Some(slot),
+        })
     }
 
     /// CR 607.1 + CR 607.5 + CR 613.1f: whether the live activated-ability slot
@@ -5758,6 +5920,76 @@ mod tests {
             "Trigger Test".to_string(),
             Zone::Battlefield,
         )
+    }
+
+    #[test]
+    fn linked_exile_reader_binds_only_one_characteristic_printed_origin() {
+        use crate::types::ability::{CopyEffectInstanceRef, PrintedTriggerLocator};
+
+        // Synthetic mixed-origin set: both component faces have a zero ordinal.
+        let mut object = trigger_test_object();
+        let creator = ObjectIncarnationRef::from_object(&object);
+        let locator = PrintedTriggerLocator {
+            face_name: "Supplier face".into(),
+            printed_index: 0,
+        };
+        let origin = |name: &str| TriggerPrintedOrigin {
+            printed_ref: PrintedCardRef {
+                oracle_id: "component".into(),
+                face_name: name.into(),
+            },
+            printed_occurrence: 0,
+        };
+        let origins = vec![Some(origin("Other face")), Some(origin("Supplier face"))];
+        for _ in &origins {
+            object.push_printed_trigger(TriggerDefinition::new(TriggerMode::ChangesZone));
+        }
+        object.base_trigger_printed_origins = origins.clone();
+        object.trigger_definitions.clear();
+        let bind = |object: &GameObject, provenance| {
+            object.bind_linked_exile_reader(creator, provenance, &locator)
+        };
+        let own = Some(AbilityProvenance::Characteristic(CharacteristicSetRef::Own));
+        assert_eq!(
+            bind(&object, own).unwrap().slot,
+            Some(CharacteristicTriggerSlot::Printed {
+                base_set: object.trigger_base_set_instance,
+                printed_index: 1,
+            })
+        );
+        assert_eq!(bind(&object, None), None);
+        assert_eq!(bind(&object, Some(AbilityProvenance::Granted)), None);
+        object.base_trigger_printed_origins[0] = origins[1].clone();
+        assert_eq!(bind(&object, own), None, "ambiguous printed origin");
+
+        let effect = CopyEffectInstanceRef {
+            continuous_effect_id: 4,
+            modification_index: 0,
+        };
+        object.layer1_copy_effect = Some(effect);
+        let copied = Some(AbilityProvenance::Characteristic(
+            CharacteristicSetRef::Copied(effect),
+        ));
+        let slot = |copied_slot, printed_origin| {
+            TriggerEntry::new(
+                TriggerDefinitionOccurrenceRef::CopiedValue {
+                    copy_effect: effect,
+                    copied_slot,
+                    printed_origin,
+                },
+                TriggerDefinition::new(TriggerMode::ChangesZone),
+            )
+        };
+        object.trigger_definitions.push(slot(0, None));
+        assert_eq!(bind(&object, copied), None, "synthesized copied slot");
+        object.trigger_definitions.push(slot(1, origins[1].clone()));
+        assert_eq!(
+            bind(&object, copied).unwrap().slot,
+            Some(CharacteristicTriggerSlot::CopiedValue { copied_slot: 1 })
+        );
+        assert_eq!(bind(&object, own), None);
+        object.trigger_definitions.push(slot(2, origins[1].clone()));
+        assert_eq!(bind(&object, copied), None, "ambiguous copied origin");
     }
 
     #[test]

@@ -14,6 +14,7 @@ import { presentDestruction } from "./destruction.ts";
 import { presentGroupedDamageFlurry } from "./groupedDamageFlurry.ts";
 import { presentLifeChanged } from "./lifeChanged.ts";
 import { presentMelded } from "./melded.ts";
+import { presentPowerToughnessChanged } from "./powerToughnessChanged.ts";
 import { presentSpellCast } from "./spellCast.ts";
 import { presentTokenCreated } from "./tokenCreated.ts";
 import { presentTurnStarted } from "./turnStarted.ts";
@@ -23,6 +24,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   GroupedDamageFlurry: presentGroupedDamageFlurry,
   DamageDealt: presentDamageDealt,
   LifeChanged: presentLifeChanged,
+  PowerToughnessChanged: presentPowerToughnessChanged,
   CreatureDestroyed: presentDestruction,
   PermanentSacrificed: presentDestruction,
   SpellCast: presentSpellCast,

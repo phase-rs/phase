@@ -562,6 +562,91 @@ pub fn parse_type_filter_word(input: &str) -> OracleResult<'_, TypeFilter> {
     )))
 }
 
+/// CR 702.41a: Parse the lowercase quality counted by an Affinity cost
+/// reduction, leaving any unmodeled qualifier for the caller to reject.
+pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        // CR 111.1: Tokens may represent any permanent type.
+        value(
+            TypedFilter::permanent().properties(vec![FilterProp::Token]),
+            token_noun,
+        ),
+        // CR 700.6: Historic is a property, not a subtype.
+        map(
+            preceded(tag("historic "), parse_affinity_type_phrase),
+            |filter| filter.properties(vec![FilterProp::Historic]),
+        ),
+        // CR 205.4a: Supertypes qualify the type phrase.
+        map(
+            (parse_supertype_prefix, parse_affinity_type_phrase),
+            |(value, filter)| filter.properties(vec![FilterProp::HasSupertype { value }]),
+        ),
+        parse_affinity_type_phrase,
+    ))
+    .parse(input)
+}
+
+/// The "token"/"tokens" noun, recognized by the shared `parse_token_suffix`.
+fn token_noun(input: &str) -> OracleResult<'_, ()> {
+    match parse_token_suffix(input) {
+        Some(consumed) => Ok((&input[consumed..], ())),
+        None => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Tag,
+        ))),
+    }
+}
+
+fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        map(
+            (
+                parse_affinity_card_type,
+                many0(preceded(space1, parse_affinity_card_type)),
+            ),
+            |(head, tail)| {
+                tail.into_iter()
+                    .fold(TypedFilter::new(head), TypedFilter::with_type)
+            },
+        ),
+        // Keep the established Artifact + Equipment encoding for this subtype.
+        value(
+            TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()),
+            terminated(
+                tag("equipment"),
+                not(nom::character::complete::alphanumeric1),
+            ),
+        ),
+        map(parse_type_filter_word, TypedFilter::new),
+    ))
+    .parse(input)
+}
+
+// CR 205.2: Only card types form a run such as "artifact creatures".
+fn parse_affinity_card_type(input: &str) -> OracleResult<'_, TypeFilter> {
+    map_opt(parse_type_filter_word, |ty| match ty {
+        TypeFilter::Artifact
+        | TypeFilter::Battle
+        | TypeFilter::Creature
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Land
+        | TypeFilter::Planeswalker
+        | TypeFilter::Sorcery => Some(ty),
+        // Kindred and Scheme don't appear in Affinity type runs; the rest are
+        // not card types (CR 205.2a).
+        TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => None,
+    })
+    .parse(input)
+}
+
 /// CR 700.12: Parse the "outlaw"/"outlaws" head noun into a disjunction of the
 /// Assassin, Mercenary, Pirate, Rogue, and Warlock creature types. Matches the
 /// plural form first (longest-match), then requires a non-alphanumeric word

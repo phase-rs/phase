@@ -4377,10 +4377,8 @@ pub(super) fn strip_target_keyword_instead(text: &str) -> KeywordConditionStrip 
         // instead. Fixed-N power/toughness thresholds never reach here in the
         // chunk loop: they are claimed upstream by
         // `parse_target_pt_threshold_condition`.
-        let keyword = match Keyword::from_str(keyword_str).unwrap() {
-            Keyword::Unknown(_) => None,
-            keyword => Some(keyword),
-        };
+        let keyword = super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_str)
+            .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)));
         // Optional " and ~ doesn't" lack conjunct (Super-Adaptoid class). `~` is
         // the normalized card name; the bare anaphora forms cover un-normalized
         // text.
@@ -10914,7 +10912,7 @@ fn parse_entered_or_cast_from_zone_ability_condition(lower: &str) -> Option<Abil
 enum ZoneChangeObjectPredicate<'a> {
     /// Remaining text is a type phrase (parsed via `parse_type_phrase_folding`).
     Type(&'a str),
-    /// Remaining text is a keyword name (parsed via `Keyword::from_str`).
+    /// Remaining text is a keyword name (parsed via `parse_oracle_keyword_from_str`).
     Keyword(&'a str),
 }
 
@@ -10933,13 +10931,9 @@ fn zone_change_object_predicate_filter(
             Some(filter)
         }
         ZoneChangeObjectPredicate::Keyword(keyword_text) => {
-            let keyword: Keyword = keyword_text
-                .trim()
-                .parse()
-                .unwrap_or(Keyword::Unknown(String::new()));
-            if matches!(keyword, Keyword::Unknown(_)) {
-                return None;
-            }
+            let keyword =
+                super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_text.trim())
+                    .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)))?;
             Some(TargetFilter::Typed(TypedFilter {
                 properties: vec![FilterProp::WithKeyword { value: keyword }],
                 ..Default::default()
@@ -11497,6 +11491,26 @@ mod tests {
     };
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
+
+    /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
+    /// becoming a subtype. No printed card uses Affinity in a zone-change object
+    /// predicate: Miles "Tails" Prower checks flying on the entering Vehicle, and
+    /// Memnarchitect's spell grant supplies the unsupported payload.
+    #[test]
+    fn zone_change_keyword_predicate_reads_affinity_strictly() {
+        let declined = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifact creatures that weren't originally artifact creatures",
+        ));
+        assert_eq!(declined, None);
+        let accepted = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifacts",
+        ));
+        assert!(matches!(
+            accepted,
+            Some(TargetFilter::Typed(TypedFilter { ref properties, .. }))
+                if matches!(properties.as_slice(), [FilterProp::WithKeyword { value: Keyword::Affinity(_) }])
+        ));
+    }
 
     /// CR 608.2c + CR 118.12a: the unless-payer seeding gate admits exactly the
     /// bare affirmative/negated outcome pair — every other reflexive-strip

@@ -642,7 +642,7 @@ mod tests {
             &crate::game_executor::StateUpdateSource {
                 revision: 6,
                 state: &state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &log,
                 saying: false,
                 decision: None,

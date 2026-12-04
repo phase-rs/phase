@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Scelte precedenti",
+    "declined": "Ha rinunciato",
+    "object": "Oggetto n. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "In attesa",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Avv {{seat}}",
+    "seat": "Posto {{seat}}",
     "cardsInHand": "Carte in mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
     "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
     "creaturesLeft_one": "{{count}} creatura rimasta",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",
@@ -2243,7 +2254,7 @@
     "title": "Scegli avversario",
     "subtitle": "Scegli quale avversario effettua la scelta.",
     "orderTitle": "Scegli il giocatore successivo",
-    "orderSubtitle": "Scegli per chi effettuare la prossima selezione.",
+    "orderSubtitle": "Scegli a chi spetta la prossima selezione.",
     "substituteTitle": "Scegli giocatore",
     "substituteSubtitle": "Scegli chi effettua questa scelta."
   },

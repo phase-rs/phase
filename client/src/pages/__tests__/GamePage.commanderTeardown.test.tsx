@@ -112,28 +112,35 @@ vi.mock("../../game/dispatch.ts", () => ({
   currentSnapshot: new Map(),
 }));
 
-vi.mock("../../stores/gameStore", async () => ({
+vi.mock("../../stores/gameStore", async () => {
+  const snapshot = (): Record<string, unknown> => ({
+    gameState: storeOverrides.gameState,
+    gameMode: null,
+    waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
+    gameId: "pod-game-1",
+    legalActions: [],
+    endContinuousEffectOffers: [],
+    autoPassRecommended: false,
+    spellCosts: {},
+    legalActionsByObject: {},
+    activationBlockReasons: {},
+    events: [],
+    eventHistory: [],
+    logHistory: [],
+    adapter: null,
+    lobbyProgress: null,
+  });
+  return {
   useGameStore: Object.assign(
-    vi.fn((selector: (s: Record<string, unknown>) => unknown) =>
-      selector({
-        gameState: storeOverrides.gameState,
-        gameMode: null,
-        waitingFor: storeOverrides.waitingFor,
-        gameId: "pod-game-1",
-        legalActions: [],
-        endContinuousEffectOffers: [],
-        autoPassRecommended: false,
-        spellCosts: {},
-        legalActionsByObject: {},
-        activationBlockReasons: {},
-        events: [],
-        eventHistory: [],
-        logHistory: [],
-        adapter: null,
-        lobbyProgress: null,
-      }),
-    ),
-    { setState: mockSetGameState },
+    vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
+    {
+      getState: snapshot,
+      setState: mockSetGameState,
+      // Snapshot-only fixture: no store publications, but subscriptions can be released.
+      subscribe: vi.fn(() => vi.fn()),
+    },
   ),
   clearGame: vi.fn(),
   hasRemoteHumans: (
@@ -150,7 +157,8 @@ vi.mock("../../stores/gameStore", async () => ({
   clearActiveGame: vi.fn(),
   loadGame: vi.fn(() => Promise.resolve(null)),
   loadCheckpoints: vi.fn(() => Promise.resolve([])),
-}));
+  };
+});
 
 // SYNCHRONOUS factory, as in the sibling suite: an async one reorders module
 // evaluation and the real `dispatch.ts` top-level runs before happy-dom exists.

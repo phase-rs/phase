@@ -34,6 +34,7 @@ import type {
   TakebackNotice,
   TakebackReply,
   TakebackVote,
+  UndoOutcome,
   ViewerSnapshot,
   ViewerTransitionSnapshot,
 } from "./types";
@@ -1184,6 +1185,17 @@ export class WasmAdapter
     this.invalidateAiDecisionDiagnostics();
   }
 
+  async undoToCheckpoint(state: PersistedGameState): Promise<UndoOutcome> {
+    this.assertInitialized("undoToCheckpoint");
+    await this.requireCardDb();
+    const json = JSON.stringify(state);
+    const outcome = this.engine
+      ? await this.engine.undoToCheckpoint(json)
+      : await this.fallback!.undoToCheckpoint(json);
+    if (outcome.status === "restored") this.invalidateAiDecisionDiagnostics();
+    return outcome;
+  }
+
   async resumeRestoredGameState(): Promise<RestoredGameStateResult> {
     this.assertInitialized("resumeRestoredGameState");
     try {
@@ -1847,6 +1859,7 @@ interface MainThreadFallback {
   llmProviderCatalog(): Promise<unknown>;
   exportState(): Promise<string>;
   restoreState(stateJson: string, source?: "external"): Promise<void>;
+  undoToCheckpoint(stateJson: string): Promise<UndoOutcome>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -2138,6 +2151,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       enqueue(() => source === "external"
         ? wasm.import_game_state(stateJson)
         : wasm.restore_game_state(stateJson)),
+
+    undoToCheckpoint: (stateJson: string) =>
+      enqueue(() => wasm.undo_to_checkpoint(stateJson) as UndoOutcome),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({
