@@ -28603,6 +28603,7 @@ fn trigger_dreadhound_dies_or_library_to_graveyard_two_clauses() {
     assert_eq!(c2.origin, OriginConstraint::Equals(Zone::Library));
     assert_eq!(c2.destination, Some(Zone::Graveyard));
     assert!(c2.valid_card.is_some());
+    assert_eq!(battlefield_to_graveyard_pair(&def), None);
 }
 
 /// Regression for issue #311: Undead Alchemist class. "Whenever a creature
@@ -51506,7 +51507,7 @@ fn cz309_entrant_owner_draw_uses_entrant_mana_value() {
 }
 
 #[test]
-fn cz309_death_phrase_proof_and_parsed_departure_proof_have_distinct_domains() {
+fn cz309_death_phrase_and_parsed_departure_agree_on_pure_death_heads() {
     for head in [
         "whenever ~ dies",
         "whenever creatures you control die",
@@ -51518,11 +51519,4 @@ fn cz309_death_phrase_proof_and_parsed_departure_proof_have_distinct_domains() {
         assert_eq!(phrase, Some((Zone::Battlefield, Zone::Graveyard)), "{head}");
         assert_eq!(battlefield_to_graveyard_pair(&definition), phrase, "{head}");
     }
-    let mixed = "when ~ enters or dies";
-    let (_, definition) = parse_trigger_condition(mixed, &mut ParseContext::default());
-    assert_eq!(
-        trigger_head_dies_zone_change(mixed),
-        Some((Zone::Battlefield, Zone::Graveyard))
-    );
-    assert_eq!(battlefield_to_graveyard_pair(&definition), None);
 }

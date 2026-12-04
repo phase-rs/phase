@@ -3547,13 +3547,13 @@ pub(crate) fn parse_source_power_toughness_condition(
 /// CR 303.4b + CR 301.5f + CR 603.4: compare the source's current
 /// attachment host. With no creature host, the filtered population is empty.
 fn parse_attached_creature_pt_condition(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = (
-        alt((tag("enchanted "), tag("equipped "))),
-        tag("creature"),
-        parse_apostrophe_s,
-        tag(" "),
+    let (rest, _) = terminated(
+        verify(parse_attached_condition_subject_core, |subject| {
+            subject.type_filter == TypeFilter::Creature
+        }),
+        (parse_apostrophe_s, tag(" ")),
     )
-        .parse(input)?;
+    .parse(input)?;
     let (rest, stat) = terminated(
         alt((
             value(PtStat::Power, tag("power")),

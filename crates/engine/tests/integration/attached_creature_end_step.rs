@@ -28,9 +28,16 @@ fn setup(
         .with_subtypes(vec!["Aura"])
         .id();
     let bystander = scenario.add_vanilla(P1, 4, 5);
+    let db = crate::support::shared_card_db().expect("card db");
+    let flight = db.get_face_by_name("Flight").expect("Flight fixture");
     let other_aura = scenario
-        .add_enchantment_from_oracle(P1, "Other Aura", "Enchant creature")
+        .add_enchantment_from_oracle(
+            P1,
+            &flight.name,
+            flight.oracle_text.as_deref().expect("Flight Oracle text"),
+        )
         .with_subtypes(vec!["Aura"])
+        .with_mana_cost(flight.mana_cost.clone())
         .id();
     (scenario, aura, host, other_aura, bystander)
 }
