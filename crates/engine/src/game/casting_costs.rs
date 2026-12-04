@@ -1359,6 +1359,7 @@ pub(crate) fn handle_decide_additional_cost(
                     player,
                     &pending,
                     chosen,
+                    path.last().and_then(named_forage_component).map(|(_, i)| i),
                     pending.deferred_required_additional_cost.as_ref(),
                     super::casting::DefilerCredit::Settled,
                 )?
@@ -1373,6 +1374,7 @@ pub(crate) fn handle_decide_additional_cost(
                     player,
                     &pending,
                     &methods,
+                    named_forage_component(chosen).map(|(_, i)| i),
                     pending.deferred_required_additional_cost.as_ref(),
                     DefilerCredit::Settled,
                 )?;
@@ -9675,7 +9677,7 @@ fn finish_exile_selection_for_cost(
         )));
     }
     for id in chosen {
-        if !legal_cards.contains(id) {
+        if !legal_cards.contains(id) || super::casting::reserved_for_named_exile(&pending, *id) {
             return Err(EngineError::InvalidAction(illegal_message.to_string()));
         }
     }
@@ -14080,6 +14082,7 @@ pub(super) fn offerable_printed_choices(
         player,
         pending,
         branches,
+        None,
         other.as_ref(),
         super::casting::DefilerCredit::Offerable,
     )
@@ -14090,13 +14093,14 @@ fn payable_printed_choices(
     player: PlayerId,
     pending: &PendingCast,
     branches: &[AbilityCost],
+    named_index: Option<usize>,
     other: Option<&AbilityCost>,
     credit: super::casting::DefilerCredit,
 ) -> Result<Vec<AbilityCost>, EngineError> {
     ensure_supported_choice(branches)?;
     let mut payable = Vec::new();
     for branch in branches {
-        if printed_method_payable(state, player, pending, branch, other, credit)? {
+        if printed_method_payable(state, player, pending, branch, named_index, other, credit)? {
             payable.push(branch.clone());
         }
     }
@@ -14116,6 +14120,7 @@ fn pending_printed_choice_admissible(
             player,
             priced,
             branches,
+            None,
             pending.deferred_required_additional_cost.as_ref(),
             DefilerCredit::Offerable,
         )
@@ -14211,6 +14216,7 @@ fn exact_forage_method_payable(
         player,
         pending,
         &exact,
+        Some(0),
         pending.deferred_required_additional_cost.as_ref(),
         DefilerCredit::Settled,
     )
@@ -14257,19 +14263,105 @@ fn printed_method_payable(
     player: PlayerId,
     pending: &PendingCast,
     method: &AbilityCost,
+    named_index: Option<usize>,
     other: Option<&AbilityCost>,
     credit: super::casting::DefilerCredit,
 ) -> Result<bool, EngineError> {
     if let Some(methods) = spell_method_choices(method) {
+        let named_index = named_forage_component(method).map(|(_, i)| i);
         for concrete in methods {
-            if printed_method_payable(state, player, pending, &concrete, other, credit)? {
+            if printed_method_payable(
+                state,
+                player,
+                pending,
+                &concrete,
+                named_index,
+                other,
+                credit,
+            )? {
                 return Ok(true);
             }
         }
         return Ok(false);
     }
     let complete = merge_required_cost(method.clone(), other.cloned());
-    declaration_offerable_with_terms(state, player, pending, &complete, None, Some(credit))
+    let price = |cost: &AbilityCost| {
+        declaration_offerable_with_terms(state, player, pending, cost, None, Some(credit))
+    };
+    let Some(index) = named_index else {
+        return price(&complete);
+    };
+    let mut legs = mana_abilities::mana_ability_cost_components(&complete);
+    let AbilityCost::Exile {
+        count,
+        zone: Some(Zone::Graveyard),
+        filter,
+    } = legs.remove(index)
+    else {
+        return price(&complete);
+    };
+    let graveyard_exile = |leg: &AbilityCost| {
+        super::casting::find_non_self_exile(leg).is_some_and(|(_, zone, _)| zone == Zone::Graveyard)
+    };
+    if !legs.iter().any(graveyard_exile) {
+        return price(&complete);
+    }
+    // CR 118.3 + CR 601.2h: the named set is selected before its siblings.
+    // If the siblings alone cannot be paid, no assignment can complete the cast.
+    if !price(&AbilityCost::Composite {
+        costs: legs.clone(),
+    })? {
+        return Ok(false);
+    }
+    let candidates = super::cost_payability::eligible_exile_cost_objects(
+        state,
+        player,
+        pending.object_id,
+        pending.ability.context.granting_object,
+        Zone::Graveyard,
+        filter.as_ref(),
+        count,
+    );
+    if candidates.len() < count as usize {
+        return Ok(false);
+    }
+    let mut cursor: Vec<_> = (0..count as usize).collect();
+    loop {
+        let selected = TargetFilter::Or {
+            filters: cursor
+                .iter()
+                .map(|&i| TargetFilter::SpecificObject { id: candidates[i] })
+                .collect(),
+        };
+        let mut assigned = legs.clone();
+        for leg in assigned.iter_mut().filter(|leg| graveyard_exile(leg)) {
+            if let AbilityCost::Exile { filter, .. } = leg {
+                let remaining = TargetFilter::Not {
+                    filter: Box::new(selected.clone()),
+                };
+                *filter = Some(match filter.take() {
+                    Some(printed) => TargetFilter::And {
+                        filters: vec![printed, remaining],
+                    },
+                    None => remaining,
+                });
+            }
+        }
+        assigned.insert(
+            index,
+            AbilityCost::Exile {
+                count,
+                zone: Some(Zone::Graveyard),
+                filter: Some(selected),
+            },
+        );
+        if price(&AbilityCost::Composite { costs: assigned })? {
+            return Ok(true);
+        }
+        if !next_combination(&mut cursor, candidates.len()) {
+            return Ok(false);
+        }
+    }
 }
 
 fn offer_printed_choice(
@@ -14284,6 +14376,7 @@ fn offer_printed_choice(
         player,
         &pending,
         branches,
+        None,
         pending.deferred_required_additional_cost.as_ref(),
         super::casting::DefilerCredit::Settled,
     )?;
@@ -15705,7 +15798,7 @@ fn pay_additional_cost_with_source(
             // construction site.
             let narrow_zone = ExileCostSourceZone::try_from_zone(zone)
                 .expect("match guard restricts zone to Hand or Graveyard");
-            let eligible = super::casting::find_eligible_exile_for_cost_targets(
+            let mut eligible = super::casting::find_eligible_exile_for_cost_targets(
                 state,
                 player,
                 pending.object_id,
@@ -15713,6 +15806,7 @@ fn pay_additional_cost_with_source(
                 narrow_zone,
                 filter.as_ref(),
             );
+            eligible.retain(|&id| !super::casting::reserved_for_named_exile(&pending, id));
             if eligible.len() < count as usize {
                 return Err(EngineError::ActionNotAllowed(format!(
                     "Not enough eligible cards in {zone:?} to exile"

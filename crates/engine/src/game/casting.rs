@@ -30400,18 +30400,23 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
         (pending.payment_mode == CastPaymentMode::Auto
-            && pending.named_exile().is_some_and(|payment| {
-                payment
-                    .selected
-                    .iter()
-                    .any(|pin| pin.object_id == object_id)
-            }))
+            && reserved_for_named_exile(pending, object_id))
             || pending.object_id == object_id
                 && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
     }) || state
         .players
         .iter()
         .any(|player| player.probe_held_cards.contains(&object_id))
+}
+
+/// CR 118.3 + CR 601.2h: cards pledged to the named payment cannot pay another spell cost.
+pub(super) fn reserved_for_named_exile(pending: &PendingCast, object_id: ObjectId) -> bool {
+    pending.named_exile().is_some_and(|payment| {
+        payment
+            .selected
+            .iter()
+            .any(|pin| pin.object_id == object_id)
+    })
 }
 
 /// Shared eligibility helper for hand-card cost payments — returns every card

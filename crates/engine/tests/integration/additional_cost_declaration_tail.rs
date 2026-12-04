@@ -5188,6 +5188,7 @@ mod feed_the_cycle {
         swamps: usize,
         foods: usize,
         grave: usize,
+        breach: bool,
         goose: bool,
         rest: bool,
         legacy: bool,
@@ -5206,6 +5207,12 @@ mod feed_the_cycle {
             let price = cost(if self.morkrut { 4 } else { 1 }, &[ManaCostShard::Black]);
             let spell = if self.morkrut {
                 s.add_creature_to_hand_from_oracle(P0, "Morkrut Behemoth", 7, 6, MORKRUT_BEHEMOTH)
+                    .with_mana_cost(price)
+                    .id()
+            } else if self.breach {
+                add_breach(&mut s);
+                s.add_spell_to_graveyard(P0, "Feed the Cycle", true)
+                    .from_oracle_text(FEED_THE_CYCLE)
                     .with_mana_cost(price)
                     .id()
             } else {
@@ -5368,23 +5375,26 @@ mod feed_the_cycle {
             let index = options.iter().position(f).unwrap();
             self.act(GameAction::DecideOptionalCost { index });
         }
-        fn select(&mut self, ids: Vec<ObjectId>) {
-            if let WaitingFor::PayCost {
-                resume:
-                    engine::types::game_state::CostResume::SpellCost {
-                        spell,
-                        source: SpellCostSource::Forage,
-                        ..
-                    },
+        fn assert_cost_prompt(&self, expected: SpellCostSource) {
+            let WaitingFor::PayCost {
+                player,
+                resume: engine::types::game_state::CostResume::SpellCost { spell, source, .. },
                 ..
             } = &self.runner.state().waiting_for
-            {
-                let wire = serde_json::to_value(&self.runner.state().waiting_for).unwrap();
-                assert_eq!(spell.object_id, self.spell);
-                let resume = &wire["data"]["resume"];
-                assert_eq!(resume["source"], "Forage");
-                assert_eq!(resume["Spell"]["object_id"], serde_json::json!(self.spell));
-            }
+            else {
+                panic!("expected PayCost with SpellCost resume")
+            };
+            assert_eq!(*player, P0);
+            assert_eq!(*source, expected);
+            assert_eq!(spell.object_id, self.spell);
+            let wire = serde_json::to_value(&self.runner.state().waiting_for).unwrap();
+            assert_eq!(wire["data"]["player"], serde_json::json!(P0));
+            let resume = &wire["data"]["resume"];
+            assert_eq!(resume["type"], "SpellCost");
+            assert_eq!(resume["source"], serde_json::json!(expected));
+            assert_eq!(resume["Spell"]["object_id"], serde_json::json!(self.spell));
+        }
+        fn select(&mut self, ids: Vec<ObjectId>) {
             self.act(GameAction::SelectCards { cards: ids });
         }
         fn counters(&self) -> u32 {
@@ -5441,6 +5451,7 @@ mod feed_the_cycle {
                     },
                     2,
                 );
+                b.assert_cost_prompt(SpellCostSource::Forage);
                 if method == "exile" {
                     let WaitingFor::PayCost {
                         min_count,
@@ -5530,6 +5541,134 @@ mod feed_the_cycle {
             }
             assert_eq!(b.counters(), u32::from(method != "mana"));
             assert_eq!(b.forage_events(), usize::from(method != "mana"));
+        }
+    }
+    #[test]
+    fn escape_and_forage_pay_their_disjoint_prices() {
+        for (grave_count, food) in [(5, false), (6, false), (3, true)] {
+            let mut b = Setup {
+                swamps: 2,
+                grave: grave_count,
+                foods: usize::from(food),
+                breach: true,
+                ..Setup::default()
+            }
+            .build();
+            if grave_count == 5 {
+                assert!(!offered(&b.runner, b.spell));
+                let cast = cast_action(&b.runner, b.spell);
+                b.act(cast);
+                assert_eq!(b.runner.waiting_for_kind(), "TargetSelection");
+                assert!(b
+                    .runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(b.bear)),
+                    })
+                    .is_err());
+                assert_eq!(zone(&b.runner, b.spell), Zone::Graveyard);
+                assert!(b
+                    .grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+                assert!(b
+                    .swamps
+                    .iter()
+                    .all(|id| !b.runner.state().objects[id].tapped));
+                assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
+                assert_eq!(b.forage_events(), 0);
+                continue;
+            }
+            b.cast(CastPaymentMode::Auto);
+            b.target(b.bear);
+            b.assert_cost_prompt(SpellCostSource::Forage);
+            let named = if food {
+                b.foods.clone()
+            } else {
+                b.grave[..3].to_vec()
+            };
+            let escape = if food {
+                b.grave.clone()
+            } else {
+                b.grave[3..].to_vec()
+            };
+            let WaitingFor::PayCost { choices, .. } = &b.runner.state().waiting_for else {
+                unreachable!()
+            };
+            assert!(!choices.contains(&b.spell));
+            b.select(named.clone());
+            b.assert_cost_prompt(SpellCostSource::Other);
+            let WaitingFor::PayCost { choices, count, .. } = &b.runner.state().waiting_for else {
+                unreachable!()
+            };
+            assert_eq!(*count, 3);
+            assert_eq!(choices.len(), escape.len());
+            assert!(escape.iter().all(|id| choices.contains(id)));
+            assert!(b
+                .grave
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            if food {
+                assert_eq!(zone(&b.runner, named[0]), Zone::Battlefield);
+            }
+            assert_eq!(b.forage_events(), 0);
+            if !food {
+                let invalid = GameAction::SelectCards {
+                    cards: vec![escape[0], named[0], escape[2]],
+                };
+                assert!(b.runner.act(invalid.clone()).is_err());
+                b.runner = round_trip(&b.runner);
+                // An older or corrupted saved menu can still list a pledged card.
+                if let WaitingFor::PayCost { choices, .. } = &mut b.runner.state_mut().waiting_for {
+                    choices.push(named[0]);
+                }
+                assert!(b.runner.act(invalid).is_err());
+                assert!(b
+                    .grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+                assert!(b
+                    .swamps
+                    .iter()
+                    .all(|id| !b.runner.state().objects[id].tapped));
+                assert_eq!(b.forage_events(), 0);
+            }
+            b.select(escape);
+            assert_eq!(
+                b.runner.state().objects[&b.spell].mana_spent_to_cast_amount,
+                2
+            );
+            assert!(b
+                .swamps
+                .iter()
+                .all(|id| b.runner.state().objects[id].tapped));
+            assert_eq!(b.forage_events(), 1);
+            let receipt = b
+                .events
+                .iter()
+                .position(|event| {
+                    matches!(
+                        event,
+                        GameEvent::PlayerPerformedAction {
+                            action: engine::types::events::PlayerActionKind::Forage,
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            for id in b.grave.iter().chain(&b.foods) {
+                assert!(b.events[..receipt].iter().any(
+                    |e| matches!(e, GameEvent::ZoneChanged {object_id, ..} if object_id == id)
+                ));
+            }
+            assert!(b.grave.iter().all(|&id| zone(&b.runner, id) == Zone::Exile));
+            if food {
+                assert_eq!(zone(&b.runner, named[0]), Zone::Graveyard);
+            }
+            b.finish();
+            assert_eq!(b.forage_events(), 1);
+            assert_eq!(b.counters(), 1);
+            assert_eq!(zone(&b.runner, b.bear), Zone::Graveyard);
+            assert_eq!(zone(&b.runner, b.walker), Zone::Battlefield);
         }
     }
     #[test]
@@ -6170,6 +6309,7 @@ mod feed_the_cycle {
         .build();
         b.cast(CastPaymentMode::Auto);
         b.target(b.walker);
+        b.assert_cost_prompt(SpellCostSource::Other);
         b.select(b.grave[1..].to_vec());
         b.finish();
         assert_eq!(zone(&b.runner, b.walker), Zone::Graveyard);
@@ -6366,7 +6506,9 @@ mod feed_the_cycle {
             }
         )));
         assert_eq!(r.state().objects[&spell].effective_mana_value(), 2);
-        finish(&mut r);
+        r.advance_until_stack_empty();
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(zone(&r, bear), Zone::Graveyard);
         assert_eq!(zone(&r, spell), Zone::Graveyard);
         assert!(swamps.iter().all(|id| r.state().objects[id].tapped));
