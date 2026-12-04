@@ -3206,6 +3206,7 @@ pub(crate) fn apply_combat_damage(
         batch_events: events,
         damage_to_players: Vec::new(),
         prevention_tally: Vec::new(),
+        unpreventable_counter_riders: Vec::new(),
         sub_step,
         replacement: None,
         phase_c_remnant: None,
@@ -3258,6 +3259,7 @@ fn run_combat_damage_replacements(
             // reading (CR 608.2f). The tally is sorted so a parked state
             // serializes identically however the map iterated.
             record.prevention_tally = sorted_prevention_entries(pass.tally);
+            record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
                 entries: pass.entries,
                 resolved: pass.resolved,
@@ -3292,6 +3294,7 @@ fn resume_combat_damage_replacements(
         entries: parked.entries,
         resolved: parked.resolved,
         tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
+        unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
@@ -3339,6 +3342,7 @@ fn apply_combat_damage_survivors(
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
     let prevention_tally = sorted_prevention_entries(pass.tally);
+    record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
     // Owned legs so a leg pause parks the unapplied tail in the remnant and the
@@ -3571,6 +3575,35 @@ fn drain_combat_lifelink(
             }
         }
     }
+    // CR 615.12: the selected actions follow the batch results. Their amount
+    // and recipient were fixed while Phase B settled each damage proposal.
+    let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
+    let rank = apnap_ranker(state);
+    riders.sort_by_key(|rider| rank(rider.authority));
+    let mut riders = riders.into_iter();
+    while state.game_end.is_none() {
+        let Some(rider) = riders.next() else {
+            break;
+        };
+        if let replacement::DamageRiderDrain::Paused { .. } =
+            replacement::drain_held_unpreventable_damage_rider(
+                state,
+                rider,
+                &mut record.batch_events,
+            )
+        {
+            if state.game_end.is_none() {
+                record.unpreventable_counter_riders = riders.collect();
+                let events = record.batch_events.clone();
+                state.pending_combat_lifelink = Some(Box::new(record));
+                return CombatDamageBatch::Paused {
+                    events,
+                    waiting_for: Box::new(state.waiting_for.clone()),
+                };
+            }
+        }
+    }
+
     CombatDamageBatch::Complete(record.batch_events)
 }
 
@@ -4068,6 +4101,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
+            unpreventable_counter_riders: Vec::new(),
             phase_c_remnant: remnant.then(|| PendingCombatPhaseCRemnant {
                 remaining: Vec::new(),
                 lifelink_by_source: Vec::new(),

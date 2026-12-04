@@ -112,8 +112,8 @@ use super::oracle_target::{
     exiled_caused_tracked_set, history_clause_subject, parse_anaphoric_target_ref,
     parse_block_history_clause, parse_definite_anaphor, parse_definite_parent_reference,
     parse_event_context_ref, parse_exiled_card_anaphor, parse_fight_target,
-    parse_parent_target_controller_population, parse_target, parse_target_with_ctx,
-    parse_target_with_disjunctive_restriction, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_parent_target_controller_population, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
     parse_type_phrase_folding_with_ctx, population_drops_block_history_clause,
     resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
     unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
@@ -26337,7 +26337,7 @@ fn try_parse_verb_and_target<'a>(
         let is_mass = is_mass || returns_condition_pool;
         let (target, mut rem, target_syntax) = match condition_pool {
             Some(pool) => (pool, "", TargetSyntax::Descriptor),
-            None => parse_target_with_syntax(target_text, ctx),
+            None => parse_return_target_with_syntax(target_text, ctx),
         };
         if rem.is_empty() {
             rem = dest_remainder;
@@ -35400,7 +35400,10 @@ fn chain_prior_referent_is_created_token(clauses: &[ClauseIr]) -> bool {
             .sub_ability
             .as_deref()
             .is_none_or(instruction_spine_is_continuation);
-        if publishes_chain_created_referent(&prev.parsed.effect) {
+        if publishes_chain_created_referent(&prev.parsed.effect)
+            || lower::chosen_card_copy(&prev.parsed.effect, prev.parsed.sub_ability.as_deref())
+                .is_some()
+        {
             // CR 603.12: a GATED publisher may create no token, so seeding
             // `LastCreated` from it is safe only when
             // `relink_gated_token_referent_consumers` (lower.rs) will move the
@@ -37013,6 +37016,15 @@ fn lower_subject_predicate_ast_body(
                 }
             }
             inject_subject_target(&mut clause.effect, &subject, original_clause);
+            // CR 608.2h + CR 608.2k: the entrant supplying characteristics
+            // and the owner carrying out the instruction are separate antecedents.
+            if affected == TargetFilter::ParentTargetOwner {
+                if let Some(scope) = ctx.player_antecedents().characteristic_pronoun_owner {
+                    clause.effect.for_each_quantity_expr_mut(&mut |quantity| {
+                        rebind_anaphoric_object_scope(quantity, scope);
+                    });
+                }
+            }
             // CR 608.2c: the subject performs the zone moves its verb produced.
             // A "that player" the chain later rebinds to its antecedent
             // (`replace_player_anaphor`) carries the performer with it.
@@ -44316,7 +44328,35 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     }
 
     if let Some(ast) = parse_imperative_family_ast(tp.original, tp.lower, ctx) {
-        return lower_imperative_family_ast(ast);
+        let mut clause = lower_imperative_family_ast(ast);
+        if let Effect::CopyTokenOf { target, .. } = &mut clause.effect {
+            if token::chooses_linked_copy_source(tp.lower) {
+                // CR 607.3 + CR 608.2d: choose one at resolution, then copy the
+                // chosen card. Keep the clause conditions on the instruction head.
+                let filter = std::mem::replace(target, TargetFilter::ParentTarget);
+                let choose = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Exile,
+                    additional_zones: Vec::new(),
+                    zone_owner: ZoneOwner::AllOwners,
+                    filter: Some(filter),
+                    chooser: ZoneChoiceChooser::Controller,
+                    candidate_source: ZoneChoiceCandidateSource::Direct,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    constraint: None,
+                };
+                let mut copy = AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    std::mem::replace(&mut clause.effect, choose),
+                );
+                copy.sub_ability = clause.sub_ability.take();
+                clause.sub_ability = Some(Box::new(copy));
+            }
+        }
+        return clause;
     }
 
     // Duration-scoped "play the exiled card" grants permission to the object
@@ -52824,7 +52864,7 @@ struct SearchDeliveryEvidence {
     entry_counters: Vec<(CounterType, QuantityExpr)>,
 }
 
-fn plain_search_delivery_clause(clause: &ClauseIr) -> bool {
+fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
@@ -52885,7 +52925,7 @@ fn commit_inherited_search_delivery(
             || shuffle_read.actor.announced_slot != owner.actor.announced_slot
             || put.boundary != Some(ClauseBoundary::Then)
             || ![&*search, &*put, &*shuffle].into_iter().all(|clause| {
-                clause.placement == ClausePlacement::Sibling && plain_search_delivery_clause(clause)
+                clause.placement == ClausePlacement::Sibling && is_plain_effect_clause(clause)
             })
             || !matches!(
                 put.disposition,
@@ -53247,6 +53287,7 @@ fn parse_effect_chain_ir_with_damage_context_and_tracked_set(
     // chain's tracked exile binding. Keep that context scoped to this call.
     ctx.chain_prior_publishers = enclosing_chain_prior_publishers;
     per_opponent_choice::enforce_per_opponent_choice_tail(&mut ir);
+    per_opponent_choice::enforce_local_pairs(&mut ir);
     ir
 }
 
@@ -53832,6 +53873,20 @@ fn parse_effect_chain_ir_body(
                 None => (normalized_text, pending_starting_with.take()),
             }
         };
+
+        if let Some(next) = chunks.get(chunk_idx + 1) {
+            if per_opponent_choice::push_local_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                chunk_idx + 2 == chunks.len(),
+                ctx,
+            ) {
+                swallowed_chunk_indices.push(chunk_idx + 1);
+                continue;
+            }
+        }
 
         // CR 614.1 + CR 614.12 + CR 303.4 + CR 613.1d + CR 613.1f + CR 113.10 +
         // CR 604.1: Return-as-Aura sub-effect (Old-Growth Troll [KHM],
@@ -61615,7 +61670,10 @@ fn parse_unless_mana_or_energy_payment(cost_str: &str) -> Option<AbilityCost> {
             .is_err()
         {
             if let Some(quantity) = parse_where_x_is(after_cost) {
-                return Some(AbilityCost::ManaDynamic { quantity });
+                return Some(AbilityCost::ManaDynamic {
+                    quantity,
+                    printed: None,
+                });
             }
             if tag::<_, _, OracleError<'_>>("where x is ")
                 .parse(after_cost.trim().trim_start_matches(',').trim())
@@ -61626,6 +61684,7 @@ fn parse_unless_mana_or_energy_payment(cost_str: &str) -> Option<AbilityCost> {
             // CR 107.3a + CR 118.12: bare {X} unless-cost references the announced X
             // of the spell carrying this counter.
             return Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),
@@ -62350,6 +62409,7 @@ fn parse_resolution_unless_cost(cost_text: &str) -> Option<AbilityCost> {
             .is_err()
         {
             return Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),
@@ -62448,6 +62508,7 @@ pub(crate) fn parse_unless_mana_cost_tail(
                 base: Box::new(AbilityCost::Mana { cost: cost.clone() }),
             }),
             qty => Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: unless_scaled_per_each(unless_generic_only(cost)?, qty)?,
             }),
         },
@@ -62495,6 +62556,7 @@ fn unless_plus_additional_per_each(after: &str, cost: &ManaCost) -> Option<Abili
     let increment = unless_generic_only(&increment)?;
     let qty = parse_for_each_clause(clause.trim())?;
     Some(AbilityCost::ManaDynamic {
+        printed: None,
         quantity: QuantityExpr::Sum {
             exprs: vec![
                 QuantityExpr::Fixed {
