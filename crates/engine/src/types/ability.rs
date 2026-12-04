@@ -482,6 +482,7 @@ mod resolution_cast_face_policy_serde_tests {
             cast_filter: Some(TargetFilter::Typed(
                 TypedFilter::default().with_type(TypeFilter::Creature),
             )),
+            duration: None,
         };
 
         // FreeCastWindow — an empty rider is skipped on the wire and the
@@ -532,6 +533,7 @@ mod resolution_cast_face_policy_serde_tests {
         let unqualified = PendingEntersModifications {
             modifications: rider.modifications.clone(),
             cast_filter: None,
+            duration: None,
         };
         let encoded_unqualified = serde_json::to_value(&unqualified).unwrap();
         assert!(
@@ -2068,10 +2070,28 @@ pub enum DamageBatchSplit {
     Split,
 }
 
+/// CR 120.4b + CR 603.2: which observers to collect when a damage
+/// continuation leaves its action on another choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DamagePauseObservers {
+    #[default]
+    None,
+    Ordinary,
+    All,
+}
+
+impl DamagePauseObservers {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageBatchSchedule {
     pub origin: DamageBatchOrigin,
     pub split: DamageBatchSplit,
+    #[serde(default, skip_serializing_if = "DamagePauseObservers::is_none")]
+    pub pause_observers: DamagePauseObservers,
 }
 
 impl DamageBatchSchedule {
@@ -2619,6 +2639,9 @@ pub struct SpellContext {
     /// batch-run context equality is unaffected. Not redacted from viewer states.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ability_provenance: Option<AbilityProvenance>,
+    /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -3812,6 +3835,14 @@ impl ResolvedCoinBranches {
     }
 }
 
+/// CR 608.2d + CR 614.17b: the requirement an accepted optional counter
+/// placement carries into its resolution-time recipient choice — "a player
+/// can't choose an option that's impossible", so only an object that can
+/// receive the counters is offered. A braced marker so its presence survives
+/// serialization (`{}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCounterPlacement {}
+
 /// Runtime ability data passed to effect handlers at resolution time.
 ///
 /// Serde goes through the derived implementation (`remote = "Self"`) plus the
@@ -3830,6 +3861,9 @@ pub struct ResolvedAbility {
     pub reads_chosen_group: Option<ChosenGroupId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declares_return_result: Option<ReturnResultId>,
+    /// CR 607.2a: the printed role of this particular instruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_exile_role: Option<LinkedExileRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
     /// Attribution only. Triggered abilities additionally carry the exact
@@ -4025,6 +4059,11 @@ pub struct ResolvedAbility {
     /// CR 608.2d: Optional effect — controller prompted before execution.
     #[serde(default)]
     pub optional: bool,
+    /// CR 608.2d + CR 614.17b: set when this instruction's optional counter
+    /// placement was accepted; its recipient must be able to receive the
+    /// counters. Kept on the node so later instructions do not inherit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_counter_placement: Option<AcceptedCounterPlacement>,
     /// CR 608.2d: Event-relative player explicitly named by an optional subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optional_player: Option<TargetFilter>,
@@ -4440,6 +4479,7 @@ impl PartialEq for ResolvedAbility {
             targets: a_targets,
             declares_chosen_group: a_declares_chosen_group,
             reads_chosen_group: a_reads_chosen_group,
+            linked_exile_role: a_linked_exile_role,
             declares_return_result: a_declares_return_result,
             reads_return_result: a_reads_return_result,
             source_id: a_source_id,
@@ -4475,6 +4515,7 @@ impl PartialEq for ResolvedAbility {
             context: a_context,
             optional_targeting: a_optional_targeting,
             optional: a_optional,
+            accepted_counter_placement: a_accepted_counter_placement,
             optional_player: a_optional_player,
             optional_for: a_optional_for,
             multi_target: a_multi_target,
@@ -4526,6 +4567,7 @@ impl PartialEq for ResolvedAbility {
             coin_branches: b_coin_branches,
             declares_chosen_group: b_declares_chosen_group,
             reads_chosen_group: b_reads_chosen_group,
+            linked_exile_role: b_linked_exile_role,
             declares_return_result: b_declares_return_result,
             reads_return_result: b_reads_return_result,
             source_id: b_source_id,
@@ -4560,6 +4602,7 @@ impl PartialEq for ResolvedAbility {
             context: b_context,
             optional_targeting: b_optional_targeting,
             optional: b_optional,
+            accepted_counter_placement: b_accepted_counter_placement,
             optional_player: b_optional_player,
             optional_for: b_optional_for,
             multi_target: b_multi_target,
@@ -4611,6 +4654,7 @@ impl PartialEq for ResolvedAbility {
             && a_targets == b_targets
             && a_declares_chosen_group == b_declares_chosen_group
             && a_reads_chosen_group == b_reads_chosen_group
+            && a_linked_exile_role == b_linked_exile_role
             && a_declares_return_result == b_declares_return_result
             && a_reads_return_result == b_reads_return_result
             && a_source_id == b_source_id
@@ -4644,6 +4688,7 @@ impl PartialEq for ResolvedAbility {
             && a_context == b_context
             && a_optional_targeting == b_optional_targeting
             && a_optional == b_optional
+            && a_accepted_counter_placement == b_accepted_counter_placement
             && a_optional_player == b_optional_player
             && a_optional_for == b_optional_for
             && a_multi_target == b_multi_target
@@ -5207,6 +5252,7 @@ impl ResolvedAbility {
             targets,
             declares_chosen_group: None,
             reads_chosen_group: None,
+            linked_exile_role: None,
             declares_return_result: None,
             reads_return_result: None,
             source_id,
@@ -5224,6 +5270,7 @@ impl ResolvedAbility {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
             multi_target: None,
@@ -5826,6 +5873,12 @@ impl ResolvedAbility {
             .chain(self.context.delayed_watch_incarnation.iter_mut())
             .chain(self.force_block_attacker.iter_mut())
             .chain(self.context.granting_object.iter_mut())
+            .chain(
+                self.context
+                    .linked_exile_reader
+                    .iter_mut()
+                    .map(|reader| &mut reader.pair.creator),
+            )
             .chain(self.context.creation_illegal_referents.iter_mut())
             .chain(self.context.boon_trigger_batch_objects.iter_mut())
             .chain(self.context.exile_until_batch.iter_mut())

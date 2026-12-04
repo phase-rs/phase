@@ -363,17 +363,19 @@ pub fn apnap_order_from(
     starting_with: Option<ControllerRef>,
     controller: PlayerId,
 ) -> Vec<PlayerId> {
-    let seat_order = &state.seat_order;
-    let len = seat_order.len();
-    if len == 0 {
-        return Vec::new();
-    }
+    let anchor = explicit_apnap_anchor(starting_with, controller).unwrap_or(state.active_player);
+    super::topology::apnap_order_from(state, anchor)
+}
 
+pub(crate) fn explicit_apnap_anchor(
+    starting_with: Option<ControllerRef>,
+    controller: PlayerId,
+) -> Option<PlayerId> {
     // CR 101.4 + CR 800.4: Resolve the start anchor. Each `ControllerRef`
     // variant is listed explicitly so introducing a new variant produces a
     // compile error here rather than a silent fall-back to APNAP.
-    let start_player = match starting_with {
-        Some(ControllerRef::You) => controller,
+    match starting_with {
+        Some(ControllerRef::You) => Some(controller),
         // CR 101.4 + CR 109.4: a resolution-time snapshot names the anchor
         // outright, so it anchors AT that id. Folding it into the default arm
         // below would silently order from the active player whenever the
@@ -381,7 +383,7 @@ pub fn apnap_order_from(
         // exists to represent. Unlike its dynamic siblings there is nothing to
         // resolve and no context to be missing, so there is no reason to fail
         // closed here.
-        Some(ControllerRef::SpecificPlayer { id }) => id,
+        Some(ControllerRef::SpecificPlayer { id }) => Some(id),
         None
         | Some(
             ControllerRef::Opponent
@@ -400,16 +402,8 @@ pub fn apnap_order_from(
             | ControllerRef::EnchantedPlayer
             // CR 102.1: the active player is exactly this default anchor.
             | ControllerRef::ActivePlayer,
-        ) => state.active_player,
-    };
-
-    // CR 101.4 + CR 103.1: APNAP follows the current turn-order direction, with
-    // each shared side collapsed to a single choice group and each individual seat
-    // its own group (see `topology::apnap_choice_groups_from`). Flattening that is
-    // the living APNAP order for every side shape — uniform-individual (one group
-    // per seat), uniform-shared, and the mixed Horde game alike — so this is a
-    // single delegation rather than a per-format branch.
-    super::topology::apnap_order_from(state, start_player)
+        ) => None,
+    }
 }
 
 /// CR 603.10a + CR 607.2a: Return the cards linked as "exiled with" `source_id`.
@@ -590,6 +584,52 @@ fn de_duplicated(entries: impl Iterator<Item = LinkedExileSnapshot>) -> Vec<Link
     entries
         .filter(|snap| seen.insert((snap.exiled_id, snap.incarnation)))
         .collect()
+}
+
+/// CR 607.2a + CR 607.3 + CR 608.2h: read this exact producer's current
+/// exiled cards, or its departure record once the source has left.
+pub fn linked_exile_cards_for_supplier(
+    state: &GameState,
+    reader: crate::game::game_object::PairedExileSupplier,
+) -> Vec<LinkedExileSnapshot> {
+    if reader.slot.is_none() {
+        return Vec::new();
+    }
+    let bound = reader.pair.creator;
+    let admits = |entry: &LinkedExileSnapshot| {
+        entry.supplier == Some(ExileSupplier::Paired(reader))
+            && entry.is_still_exiled(state)
+            && state
+                .objects
+                .get(&entry.exiled_id)
+                .is_some_and(|obj| obj.is_represented_by_a_card())
+    };
+    if state
+        .objects
+        .get(&bound.object_id)
+        .is_some_and(|obj| obj.incarnation == bound.incarnation && obj.zone == Zone::Battlefield)
+    {
+        de_duplicated(
+            crate::game::zones::live_linked_exile_snapshots(
+                state,
+                bound.object_id,
+                Zone::Battlefield,
+            )
+            .filter(admits),
+        )
+    } else {
+        de_duplicated(
+            state
+                .linked_exile_lki
+                .get(&bound.object_id)
+                .into_iter()
+                .flatten()
+                .filter(|lki| lki.departed == bound.incarnation)
+                .flat_map(|lki| &lki.snapshot)
+                .filter(|entry| admits(entry))
+                .cloned(),
+        )
+    }
 }
 
 /// CR 607.2a + CR 400.7 + CR 607.5: The cards linked to a trigger bound to
@@ -800,6 +840,17 @@ pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
 /// answers as the exact total does.
 pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
     super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
+}
+
+/// CR 119.3 + CR 810.9a: event-time readback after a settled life change.
+/// Shared seats display the pool; individual seats display their stored life.
+pub fn displayed_life_total(state: &GameState, player: PlayerId) -> Option<i32> {
+    let seat = state.players.iter().find(|p| p.id == player)?;
+    if super::topology::has_shared_life(state, player) {
+        Some(team_life_total(state, player))
+    } else {
+        Some(seat.life)
+    }
 }
 
 /// CR 810.4 + CR 810.9: The stored life fields a life change to `player`
@@ -2230,14 +2281,20 @@ mod tests {
         use ExileSupplier::{Granted, Paired};
 
         let creator = ObjectIncarnationRef::of(ObjectId(1), 1);
-        let own = Paired(LinkedAbilitySource {
-            creator,
-            characteristic_set: Own,
-        });
-        let other = Paired(LinkedAbilitySource {
-            creator,
-            characteristic_set: copied_set(7),
-        });
+        let own = Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set: Own,
+            }
+            .into(),
+        );
+        let other = Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set: copied_set(7),
+            }
+            .into(),
+        );
         let readers = [None, Some(Granted), Some(own)];
         for (supplier, expected) in [
             (None, [true, true, true]),
@@ -2252,6 +2309,93 @@ mod tests {
                     "supplier {supplier:?}, reader {reader:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn definite_exile_reader_requires_the_exact_slot_before_deduplication() {
+        use crate::game::game_object::{
+            CharacteristicTriggerSlot, LinkedAbilitySource, PairedExileSupplier,
+        };
+        use crate::types::ability::{CharacteristicSetRef, TriggerBaseSetInstanceRef};
+        use crate::types::game_state::{ExileLink, ExileLinkKind};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let (mut state, source, donor, decoy) = live_source_with_exiles();
+        let creator = ObjectIncarnationRef::of(source, state.objects[&source].incarnation);
+        let printed = |base, index| CharacteristicTriggerSlot::Printed {
+            base_set: TriggerBaseSetInstanceRef(base),
+            printed_index: index,
+        };
+        for (set, slot, sibling) in [
+            (CharacteristicSetRef::Own, printed(2, 1), printed(2, 0)),
+            (
+                copied_set(9),
+                CharacteristicTriggerSlot::CopiedValue { copied_slot: 2 },
+                CharacteristicTriggerSlot::CopiedValue { copied_slot: 0 },
+            ),
+        ] {
+            let pair = LinkedAbilitySource {
+                creator,
+                characteristic_set: set,
+            };
+            let reader = PairedExileSupplier {
+                pair,
+                slot: Some(slot),
+            };
+            let link = |exiled_id, supplier| ExileLink {
+                source_id: source,
+                exiled_id,
+                supplier,
+                kind: ExileLinkKind::TrackedBySource,
+            };
+            state.exile_links.clear();
+            // One card has multiple records. A foreign writer listed first cannot
+            // hide the correct writer; duplicate exact records still give one token.
+            state.exile_links.push(link(donor, None));
+            for supplier in [
+                None,
+                Some(ExileSupplier::Granted),
+                Some(ExileSupplier::Paired(pair.into())),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    slot: Some(sibling),
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    slot: Some(printed(8, 1)),
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    pair: LinkedAbilitySource {
+                        characteristic_set: copied_set(11),
+                        ..pair
+                    },
+                    ..reader
+                })),
+                Some(ExileSupplier::Paired(PairedExileSupplier {
+                    pair: LinkedAbilitySource {
+                        creator: ObjectIncarnationRef::of(decoy, creator.incarnation),
+                        ..pair
+                    },
+                    ..reader
+                })),
+            ] {
+                state.exile_links.push(link(decoy, supplier));
+            }
+            for _ in 0..2 {
+                state
+                    .exile_links
+                    .push(link(donor, Some(ExileSupplier::Paired(reader))));
+            }
+            resolving_characteristic(&mut state, decoy, copied_set(99));
+            assert_eq!(
+                linked_exile_cards_for_supplier(&state, reader)
+                    .iter()
+                    .map(|entry| entry.exiled_id)
+                    .collect::<Vec<_>>(),
+                vec![donor]
+            );
+            assert!(linked_exile_cards_for_supplier(&state, pair.into()).is_empty());
         }
     }
 
@@ -2280,10 +2424,13 @@ mod tests {
         );
         let incarnation = state.objects[&source].incarnation;
         let pair = |set| {
-            Some(ExileSupplier::Paired(LinkedAbilitySource {
-                creator: ObjectIncarnationRef::of(source, incarnation),
-                characteristic_set: set,
-            }))
+            Some(ExileSupplier::Paired(
+                LinkedAbilitySource {
+                    creator: ObjectIncarnationRef::of(source, incarnation),
+                    characteristic_set: set,
+                }
+                .into(),
+            ))
         };
         let snap = |id, supplier| LinkedExileSnapshot {
             exiled_id: id,
@@ -2566,10 +2713,13 @@ mod tests {
             // A link of this kind, recorded by an ability of the STALE
             // incarnation's own pair, on the card the stale reader could read.
             let pair = |incarnation| {
-                Some(ExileSupplier::Paired(LinkedAbilitySource {
-                    creator: ObjectIncarnationRef::of(source, incarnation),
-                    characteristic_set: Own,
-                }))
+                Some(ExileSupplier::Paired(
+                    LinkedAbilitySource {
+                        creator: ObjectIncarnationRef::of(source, incarnation),
+                        characteristic_set: Own,
+                    }
+                    .into(),
+                ))
             };
             state.exile_links.push(ExileLink {
                 exiled_id: stale_card,

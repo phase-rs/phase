@@ -20052,6 +20052,8 @@ fn hand_cast_free_zaffai_once_per_turn() {
         "expected CastFromHandFree {{ OncePerTurn }}, got: {:?}",
         def.mode
     );
+    // CR 109.5: "your turns" are the turns of the source's controller.
+    assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
     // Affected filter must reject non-instant/sorcery hand spells.
     let filter = def.affected.expect("should have affected filter");
     match filter {
@@ -21162,6 +21164,7 @@ fn dynamic_pt_in_text_x_over_0_without_where_clause_defaults_to_cost_x_paid() {
     let mods = parse_dynamic_pt_in_text(
         "target creature gets +x/+0 and gains trample until end of turn.",
         None,
+        None,
     )
     .expect("dynamic-PT helper must emit modifications without a where-X clause");
 
@@ -21196,8 +21199,9 @@ fn dynamic_pt_in_text_x_over_x_without_where_clause_defaults_both_to_cost_x_paid
     // CR 107.3i: When neither leg has a "where X is …" binding, both
     // AddDynamicPower and AddDynamicToughness must default to
     // `QuantityRef::CostXPaid`. Covers the symmetric +X/+X pump variant.
-    let mods = parse_dynamic_pt_in_text("target creature gets +x/+x until end of turn.", None)
-        .expect("symmetric +X/+X must emit modifications without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets +x/+x until end of turn.", None, None)
+            .expect("symmetric +X/+X must emit modifications without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21244,6 +21248,7 @@ fn dynamic_pt_in_text_x_over_0_with_where_clause_still_uses_where_clause() {
     let mods = parse_dynamic_pt_in_text(
         "target creature gets +x/+0 until end of turn",
         Some("the number of creatures you control"),
+        None,
     )
     .expect("where-X branch must still emit modifications");
 
@@ -21289,8 +21294,9 @@ fn dynamic_pt_in_text_minus_x_over_0_without_where_clause_defaults_to_cost_x_pai
     // `QuantityExpr::Multiply { factor: -1, .. }` per the sign-handling
     // block in `parse_dynamic_pt_in_text`. The `-0` leg must NOT emit an
     // `AddDynamicToughness` modification.
-    let mods = parse_dynamic_pt_in_text("target creature gets -x/-0 until end of turn.", None)
-        .expect("dynamic-PT helper must emit modifications for -X/-0 without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets -x/-0 until end of turn.", None, None)
+            .expect("dynamic-PT helper must emit modifications for -X/-0 without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21334,6 +21340,7 @@ fn dynamic_pt_in_text_mixed_dynamic_power_fixed_toughness() {
     let mods = parse_dynamic_pt_in_text(
         "equipped creature gets +x/+1",
         Some("the number of artifacts you control"),
+        None,
     )
     .expect("mixed +X/+1 grant must emit modifications");
 
@@ -21362,8 +21369,9 @@ fn dynamic_pt_in_text_minus_x_over_minus_x_without_where_clause_defaults_both_to
     // legs to `QuantityRef::CostXPaid` wrapped in
     // `QuantityExpr::Multiply { factor: -1, .. }` per the sign-handling
     // block in `parse_dynamic_pt_in_text`.
-    let mods = parse_dynamic_pt_in_text("target creature gets -x/-x until end of turn.", None)
-        .expect("symmetric -X/-X must emit modifications without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets -x/-x until end of turn.", None, None)
+            .expect("symmetric -X/-X must emit modifications without a where-X clause");
 
     let dyn_pow = mods
         .iter()
@@ -21416,8 +21424,9 @@ fn dynamic_pt_in_text_plus_0_over_plus_x_without_where_clause_defaults_to_cost_x
     // `AddDynamicToughness` carrying `Ref(CostXPaid)` and NOT emit
     // `AddDynamicPower` — the +0 power leg must drop out per the
     // `if p_is_x` guard in `parse_dynamic_pt_in_text`.
-    let mods = parse_dynamic_pt_in_text("target creature gets +0/+x until end of turn.", None)
-        .expect("dynamic-PT helper must emit modifications for +0/+X without a where-X clause");
+    let mods =
+        parse_dynamic_pt_in_text("target creature gets +0/+x until end of turn.", None, None)
+            .expect("dynamic-PT helper must emit modifications for +0/+X without a where-X clause");
 
     let dyn_tou = mods
         .iter()
@@ -37781,6 +37790,7 @@ fn top_of_library_frequency_display_roundtrip() {
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::Unlimited,
         alt_cost: None,
+        enters_modifications: Default::default(),
     };
     let once = StaticMode::TopOfLibraryCastPermission {
         library: crate::types::ability::ControllerRef::You,
@@ -37788,6 +37798,7 @@ fn top_of_library_frequency_display_roundtrip() {
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::OncePerTurn,
         alt_cost: None,
+        enters_modifications: Default::default(),
     };
     // Unlimited keeps the historical compact form (no freq= segment).
     assert_eq!(unlimited.to_string(), "TopOfLibraryCastPermission(Cast)");
@@ -37805,6 +37816,231 @@ fn top_of_library_frequency_display_roundtrip() {
     assert_eq!(
         StaticMode::from_str("TopOfLibraryCastPermission").unwrap(),
         unlimited
+    );
+}
+
+/// The gains rider a top-of-library permission carries, if any.
+fn top_of_library_rider(
+    def: &crate::types::ability::StaticDefinition,
+) -> Option<&crate::types::ability::PendingEntersModifications> {
+    let StaticMode::TopOfLibraryCastPermission {
+        enters_modifications,
+        ..
+    } = &def.mode
+    else {
+        return None;
+    };
+    Some(enters_modifications)
+}
+
+/// CR 611.3d + CR 400.7b + CR 400.7h: the static-route building block — a
+/// top-of-library permission's trailing "If you cast a <quality> spell this
+/// way, it gains …" rider is carried on the permission with its quality gate
+/// and stated duration, on every perimeter form (standard, disjunctive), while
+/// the same permission without the rider carries none.
+#[test]
+fn top_of_library_permission_carries_gains_rider() {
+    let haste_until_eot = crate::types::ability::PendingEntersModifications {
+        modifications: vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Haste,
+        }],
+        cast_filter: Some(TargetFilter::Typed(
+            TypedFilter::default().with_type(TypeFilter::Creature),
+        )),
+        duration: Some(Box::new(Duration::UntilEndOfTurn)),
+    };
+    // Standard form (Thundermane Dragon, verbatim line).
+    let standard = parse_static_line(
+        "You may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
+    )
+    .expect("Thundermane Dragon's permission line must parse");
+    assert_eq!(top_of_library_rider(&standard), Some(&haste_until_eot));
+    // Standard form without a duration: the rider is carried with none stated
+    // (CR 611.3d: until end of game). No printed top-of-library permission
+    // carries a duration-free gains rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn."), and the
+    // duration-free body is Strago and Relm's ("…it gains haste and …").
+    let no_duration = parse_static_line(
+        "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste.",
+    )
+    .expect("the duration-free rider line must parse");
+    assert_eq!(
+        top_of_library_rider(&no_duration).map(|rider| rider.duration.clone()),
+        Some(None)
+    );
+    assert_eq!(
+        top_of_library_rider(&no_duration).map(|rider| rider.modifications.clone()),
+        Some(haste_until_eot.modifications.clone())
+    );
+    // Disjunctive form. No printed disjunctive top-of-library permission carries
+    // a gains rider; the nearest printed card is Thundermane Dragon (standard
+    // form, same rider sentence verbatim).
+    let disjunctive = parse_static_line(
+        "You may play lands and cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
+    )
+    .expect("the disjunctive permission line must parse");
+    assert_eq!(top_of_library_rider(&disjunctive), Some(&haste_until_eot));
+    // Negative — the permission without the rider carries none. Paired with the
+    // positives above (same permission shape).
+    let bare = parse_static_line(
+        "You may cast creature spells with power 4 or greater from the top of your library.",
+    )
+    .expect("the bare permission line must parse");
+    assert!(top_of_library_rider(&bare).is_some_and(|rider| rider.is_empty()));
+    // Negative — a host-bound stated duration declines the rider (the exhaustive
+    // duration gate); the permission itself still parses. No printed card
+    // carries a host-bound duration on this rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn.").
+    let host_bound = parse_static_line(
+        "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.",
+    );
+    assert!(
+        matches!(
+            host_bound.as_ref().map(|def| &def.mode),
+            Some(StaticMode::TopOfLibraryCastPermission { .. })
+        ),
+        "reach guard: the host-bound permission line must still parse, got {host_bound:?}"
+    );
+    assert!(
+        host_bound
+            .as_ref()
+            .and_then(top_of_library_rider)
+            .is_some_and(|rider| rider.is_empty()),
+        "a host-bound duration must not be carried, got {host_bound:?}"
+    );
+}
+
+/// CR 614.1c / CR 601.3b / CR 603.2 + CR 118.9: the class siblings whose
+/// "this way" riders are NOT gains riders keep their current lowering: no gains
+/// rider is attached (Mikey & Don's enters-with counter, Elsha's flash timing,
+/// Galea's cast trigger), and Bolas's Citadel keeps its alternative cost.
+#[test]
+fn top_of_library_non_gains_riders_stay_unclaimed() {
+    use crate::parser::oracle::parse_oracle_text;
+    let cases: [(&str, &str, &[&str], &[&str]); 4] = [
+        (
+            "Mikey & Don, Party Planners",
+            "Ward {2}\nYou may look at the top card of your library any time.\nYou may play lands and cast Mutant, Ninja, or Turtle spells from the top of your library. If you cast a creature spell this way, that creature enters with an additional +1/+1 counter on it.",
+            &["Creature"],
+            &["Mutant", "Ninja", "Turtle"],
+        ),
+        (
+            "Elsha of the Infinite",
+            "Prowess\nYou may look at the top card of your library any time.\nYou may cast noncreature spells from the top of your library. If you cast a spell this way, you may cast it as though it had flash.",
+            &["Creature"],
+            &["Djinn", "Monk"],
+        ),
+        (
+            "Galea, Kindler of Hope",
+            "Vigilance\nYou may look at the top card of your library any time.\nYou may cast Aura and Equipment spells from the top of your library. When you cast an Equipment spell this way, it gains \"When this Equipment enters, attach it to target creature you control.\"",
+            &["Creature"],
+            &["Elf", "Knight"],
+        ),
+        (
+            "Bolas's Citadel",
+            "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library. If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost.\n{T}, Sacrifice ten nonland permanents: Each opponent loses 10 life.",
+            &["Artifact"],
+            &[],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|t| t.to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        let permission = parsed
+            .statics
+            .iter()
+            .find(|def| matches!(def.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: {name}'s permission must parse, got {:?}",
+                    parsed.statics
+                )
+            });
+        assert!(
+            permission.affected.is_some(),
+            "reach guard: {name}'s permission keeps its filter"
+        );
+        assert!(
+            top_of_library_rider(permission).is_some_and(|rider| rider.is_empty()),
+            "{name}'s rider is not a gains rider and must not be attached, got {:?}",
+            permission.mode
+        );
+        let StaticMode::TopOfLibraryCastPermission { alt_cost, .. } = &permission.mode else {
+            unreachable!("matched above");
+        };
+        assert_eq!(
+            alt_cost.is_some(),
+            name == "Bolas's Citadel",
+            "only Bolas's Citadel carries the alternative-cost rider ({name})"
+        );
+        if name == "Mikey & Don, Party Planners" {
+            assert!(
+                parsed.parse_warnings.iter().any(|warning| matches!(
+                    warning,
+                    crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                        detector,
+                        ..
+                    } if detector == "Replacement"
+                )),
+                "Mikey & Don's unrepresented counter rider stays honestly flagged, got {:?}",
+                parsed.parse_warnings
+            );
+        }
+    }
+}
+
+/// CR 611.3d: the gains rider is serde-carried on the static (not the Display
+/// round-trip). A populated rider round-trips; an empty rider omits the key, so
+/// payloads written before the field existed keep deserializing.
+#[test]
+fn top_of_library_gains_rider_serde_round_trip() {
+    let with_rider = StaticMode::TopOfLibraryCastPermission {
+        library: ControllerRef::You,
+        mana_spend_permission: None,
+        play_mode: CardPlayMode::Cast,
+        frequency: CastFrequency::Unlimited,
+        alt_cost: None,
+        enters_modifications: crate::types::ability::PendingEntersModifications {
+            modifications: vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Haste,
+            }],
+            cast_filter: Some(TargetFilter::Typed(
+                TypedFilter::default().with_type(TypeFilter::Creature),
+            )),
+            duration: Some(Box::new(Duration::UntilEndOfTurn)),
+        },
+    };
+    let encoded = serde_json::to_value(&with_rider).unwrap();
+    assert_eq!(
+        serde_json::from_value::<StaticMode>(encoded).unwrap(),
+        with_rider
+    );
+
+    let without_rider = StaticMode::TopOfLibraryCastPermission {
+        library: ControllerRef::You,
+        mana_spend_permission: None,
+        play_mode: CardPlayMode::Cast,
+        frequency: CastFrequency::Unlimited,
+        alt_cost: None,
+        enters_modifications: Default::default(),
+    };
+    let encoded = serde_json::to_value(&without_rider).unwrap();
+    // Reach guard: the variant payload object is where the key would live.
+    let payload = encoded
+        .get("TopOfLibraryCastPermission")
+        .unwrap_or_else(|| panic!("the variant payload must be present, got {encoded}"));
+    assert!(
+        payload.get("play_mode").is_some(),
+        "reach guard: the payload carries its fields, got {payload}"
+    );
+    assert!(
+        payload.get("enters_modifications").is_none(),
+        "an empty rider omits the key, got {payload}"
+    );
+    assert_eq!(
+        serde_json::from_value::<StaticMode>(encoded).unwrap(),
+        without_rider
     );
 }
 

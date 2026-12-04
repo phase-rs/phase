@@ -787,7 +787,12 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
-export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+export type FoilTreatment =
+  | "standard" | "surge" | "fracture" | "galaxy" | "retro" | "ripple" | "rainbow"
+  | "double_rainbow" | "halo" | "confetti" | "oil_slick" | "step_and_compleat"
+  | "mana" | "textured" | "masterpiece" | "first_place" | "chocobo_track";
+
+export type CardFinish = "nonfoil" | "etched" | { foil: FoilTreatment };
 
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
@@ -2021,6 +2026,9 @@ export interface GameObject {
   base_keywords: Keyword[];
   base_color: ManaColor[];
   timestamp: number;
+  /** CR 400.7: engine counter bumped on every zone change, so a card that left
+   *  and came back under the same id is told apart. Omitted while it is 0. */
+  incarnation?: number;
   entered_battlefield_turn: number | null;
   /** CR 111.10: engine-provided printed rules text for predefined tokens
    *  (Lander, etc.). Used as alt-text / aria-label when the Scryfall token
@@ -2691,6 +2699,7 @@ export interface ActivationPhyrexianIntent {
 /// captured once, and whether its total is locked. Engine-authored; the
 /// frontend renders from it and computes nothing.
 export interface ActivationCostSnapshot {
+  defined_x?: number;
   base_cost: SerializedAbilityCost;
   raise_total?: number;
   reductions?: CostReductionEntry[];
@@ -2968,6 +2977,8 @@ export type SpellStackToGraveyardReplacement =
 export type PendingEntersModifications = {
   modifications?: ContinuousModification[];
   cast_filter?: TargetFilter;
+  /** The rider's stated duration; omitted when none is stated. */
+  duration?: string | Record<string, unknown>;
 };
 
 export type CastOfferKind =
@@ -3153,6 +3164,11 @@ export type HeroEventAnswer = { hero: PlayerId; cards: ObjectId[] };
  */
 export type UntapStepProgress = "BeforeTurnBasedActions" | "AfterTurnBasedActions";
 
+export interface PublicZoneChoice {
+  player: PlayerId;
+  chosen: { id: ObjectId; public_name: string | null } | null;
+}
+
 export type WaitingFor =
   | { type: "Priority"; data: { player: PlayerId } }
   | { type: "ResolveAllConsent"; data: { epoch: number; representative: PlayerId } }
@@ -3321,7 +3337,7 @@ export type WaitingFor =
   // to pay (or declines all). Drives Tergrid's Lantern and the broader
   // "unless they X or Y" punisher class.
   | { type: "UnlessPaymentChooseCost"; data: { player: PlayerId; costs: UnlessCost[]; pending_effect: unknown; trigger_event?: unknown; effect_description?: string; affected_object?: ObjectId } }
-  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown } }
+  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown; trigger_event?: unknown } }
   | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
   | { type: "UnlessBounceChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number } }
   | { type: "UnlessBlightChoice"; data: { player: PlayerId; counters: number; creatures: ObjectId[]; pending_effect: unknown; cost: SerializedAbilityCost; trigger_event?: unknown; effect_description?: string | null; remaining: PlayerId[]; affected_object?: ObjectId | null } }
@@ -3350,7 +3366,7 @@ export type WaitingFor =
   | { type: "DistributeAmong"; data: { player: PlayerId; total: number; targets: TargetRef[]; unit: DistributionUnit; scope?: DistributionScope } }
   | { type: "MoveCountersDistribution"; data: { player: PlayerId; source_id: ObjectId; counter_type?: CounterType | null; available: [CounterType, number][]; destinations: ObjectId[]; pending_effect: unknown } }
   | { type: "RemoveCountersChoice"; data: { player: PlayerId; source_id: ObjectId; counter_type?: CounterType | null; available: [CounterType, number][]; max_total?: number | null; pending_effect: unknown } }
-  | { type: "ChooseFromZoneChoice"; data: { player: PlayerId; cards: ObjectId[]; count: number; up_to?: boolean; constraint?: ChooseFromZoneConstraint | null; source_id: ObjectId; reciprocal_role?: "Produce" | "Consume" | null } }
+  | { type: "ChooseFromZoneChoice"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; cards: ObjectId[]; count: number; up_to?: boolean; constraint?: ChooseFromZoneConstraint | null; source_id: ObjectId; reciprocal_role?: "Produce" | "Consume" | null } }
   | { type: "BeholdChoice"; data: { player: PlayerId; choices: ObjectId[] } }
   | { type: "EmpowerJaceChoice"; data: { player: PlayerId; source_id: ObjectId; choices: ObjectId[]; count: number } }
   | { type: "MemberOrderChoice"; data: { player: PlayerId; source_id: ObjectId; choices: ObjectId[]; purpose: "SpellCopies" | "InstructionLoop" } }
@@ -3393,7 +3409,7 @@ export type WaitingFor =
   | { type: "ClashChooseOpponent"; data: { player: PlayerId; candidates: PlayerId[]; ability: unknown } }
   // CR 608.2d: "an opponent chooses" from a zone (multiplayer) — the controller
   // picks WHICH opponent makes the choice before the zone choice is presented.
-  | { type: "ChooseFromZoneOpponentChooser"; data: { player: PlayerId; candidates: PlayerId[]; ability: unknown; purpose?: "Ordinary" | "BindReciprocalConsume" | "PerPlayerChoiceOrder" | "SubstituteChooser" | "SubstituteArranger" } }
+  | { type: "ChooseFromZoneOpponentChooser"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; candidates: PlayerId[]; ability: unknown; purpose?: "Ordinary" | "BindReciprocalConsume" | "PerPlayerChoiceOrder" | "SubstituteChooser" | "SubstituteArranger" } }
   | { type: "ChooseAnnouncingOpponent"; data: { player: PlayerId; candidates: PlayerId[]; choice_index: number; choice_count: number; target_type?: CoreType; pending_cast: unknown } }
   | { type: "ChooseGiftRecipient"; data: { player: PlayerId; candidates: PlayerId[]; gift_kind?: { type: string }; purpose?: CastOpponentChoicePurpose; pending_cast: unknown } }
   | { type: "ClashCardPlacement"; data: { player: PlayerId; card: ObjectId; remaining: [PlayerId, ObjectId][]; bottom_cards?: ObjectId[] } }
@@ -4071,6 +4087,13 @@ export type LossReason =
   | "EffectStatedLoss"
   | "OpponentWon";
 
+export type StackResolutionOutcome =
+  | "Resolved"
+  | "AllTargetsIllegal"
+  | "InterveningIfFalse"
+  | "NoLegalTarget"
+  | "Countered";
+
 export type GameEvent =
   | { type: "GameStarted" }
   | {
@@ -4092,10 +4115,9 @@ export type GameEvent =
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
   | { type: "ZoneChanged"; data: { object_id: ObjectId; from: Zone | null; to: Zone; record?: { library_pile_seat?: PlayerId } } }
-  // `new_total` is the player's life total once this change is applied, supplied
-  // by the engine (`LifeTotalReading`, serialized transparently) so a mid-animation
-  // display can show intermediate totals. Absent on an event from a peer older than
-  // the field; fall back to the state snapshot.
+  // `new_total` is the settled displayed total: shared-side life for a pooled
+  // seat, otherwise individual life. `player_id`/`amount` remain individual.
+  // Supplied by the engine; absent on old events, which retain snapshot fallback.
   | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: number } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
@@ -4119,7 +4141,7 @@ export type GameEvent =
         causes: GameEvent[];
       };
     }
-  | { type: "StackResolved"; data: { object_id: ObjectId } }
+  | { type: "StackResolved"; data: { object_id: ObjectId; outcome?: StackResolutionOutcome } }
   // CR 714.2: a Saga's chapter ability finished resolving. Bookkeeping the
   // engine publishes for meta-triggers (Narci, Fable Singer); non-visual, since
   // the chapter ability's own effects already animate.
@@ -4752,6 +4774,26 @@ export interface DecisionBinding {
   authorized_actor: PlayerId;
 }
 
+/** One engine-published shared reading; clients never reconstruct membership. */
+export interface SharedLifeView {
+  current: number;
+  /**
+   * The side's whole configured starting life total (`GameState::starting_life_total`).
+   * A game dealt before the exact odd split can start one below it.
+   */
+  starting: number;
+  members: PlayerId[];
+}
+
+export type TurnOwner =
+  | { type: "Individual"; data: PlayerId }
+  | { type: "Team"; data: PlayerId[] };
+
+export interface TurnView {
+  /** Present null means an established ownerless turn, not an absent channel. */
+  owner: TurnOwner | null;
+}
+
 export interface DerivedViews {
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
@@ -5044,8 +5086,20 @@ export interface DerivedViews {
   /**
    * Per-player life-readout magnitude, keyed by player id; an absent seat is `"Finite"`. Read
    * it through `lifeReadout`. Mirrors `engine::game::derived_views::DerivedViews::life_magnitude`.
+   * A rising shared-life side marks every living member, since all read one pool.
    */
   life_magnitude?: Record<string, DisplayMagnitude>;
+  /**
+   * The starting total the engine publishes for each individual seat —
+   * GameState::starting_life_total (config/roster plus the optional dealt-remainder
+   * receipt; absence of the receipt means the configured deal carried no nonzero
+   * remainder — a fresh even deal or a historical floor deal — so the published
+   * baseline is the floor value the seats actually received). Pooled and no-life
+   * seats are omitted.
+   */
+  starting_life?: Record<string, number>;
+  shared_life?: SharedLifeView[];
+  turn?: TurnView;
   /**
    * CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked damage,
    * published only while the attack declaration prompt is open; keyed by attacker id. Display-only;

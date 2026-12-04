@@ -328,3 +328,104 @@ fn swift_silence_countered_copy_is_counted_cr_608_2c() {
          ZoneChanged — copies were already counted by the old path"
     );
 }
+
+/// CR 701.6a + CR 113.9: the noncard activation has no zone delivery. Its
+/// own stack ID settles at removal while the countered spell waits to move.
+#[test]
+fn glen_retires_a_looter_activation_and_delivers_a_bolt_before_creating_faeries() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::actions::GameAction;
+    use engine::types::events::StackResolutionOutcome::{Countered, Resolved};
+    use engine::types::game_state::{CastPaymentMode, WaitingFor};
+    use engine::types::mana::{ManaType, ManaUnit};
+
+    let cards = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, cards);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, cards);
+    let shock = s.add_real_card(P1, "Shock", Zone::Hand, cards);
+    let glen = s.add_real_card(P1, "Glen Elendra's Answer", Zone::Hand, cards);
+    for _ in 0..2 {
+        s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, cards);
+    }
+    let unit = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    s.with_mana_pool(P0, vec![unit(ManaType::Red)]);
+    s.with_mana_pool(
+        P1,
+        vec![
+            unit(ManaType::Red),
+            unit(ManaType::Blue),
+            unit(ManaType::Blue),
+            unit(ManaType::Blue),
+            unit(ManaType::Blue),
+        ],
+    );
+    let mut r = s.build();
+    r.cast(bolt).target_player(P1).commit();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let activation = r.state().stack.back().unwrap().id;
+    assert_ne!(activation, looter);
+    assert_eq!(r.state().stack.back().unwrap().source_id, looter);
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(shock).target_player(P0).commit();
+    r.cast(glen).commit();
+    assert_eq!(
+        r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [bolt, activation, shock, glen]
+    );
+    let mut events = r.act(GameAction::PassPriority).unwrap().events;
+    events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    let receipts = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    assert_eq!(
+        r.state().stack.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [shock]
+    );
+    let mut victim_ids = spell_countered_ids(&events);
+    victim_ids.sort();
+    let mut expected = [bolt, activation];
+    expected.sort();
+    assert_eq!(victim_ids, expected);
+    assert_eq!(receipts(&events), [(activation, Countered)]);
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Stack);
+    assert!(r.state().objects[&looter].tapped);
+    assert_eq!(count_faeries(r.state(), P1), 0);
+    let victim = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Exile);
+    assert_eq!(receipts(&victim.events), [(bolt, Countered)]);
+    assert_eq!(count_faeries(r.state(), P1), 2);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P1,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    let parent = r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert_eq!(receipts(&parent.events), [(glen, Resolved)]);
+    assert_eq!(r.state().objects[&glen].zone, Zone::Exile);
+    assert_eq!(r.state().stack.back().unwrap().id, shock);
+    assert_eq!(count_faeries(r.state(), P1), 2);
+}

@@ -10,7 +10,9 @@
 //!
 //! Scope: these rows cover a specified host that is bound at the entry and that
 //! the Aura can't legally enchant. The rule's undefined host (the named object
-//! is gone, or is now a new object, CR 400.7) is not covered here: #11713.
+//! is gone, or is now a new object, CR 400.7) is not covered here: #11713. The
+//! targeted "attached to that creature" / "attached to enchanted creature"
+//! returns detect it; their rows are in `unfinished_business_attach_host.rs`.
 //! The rows also pin that the Aura is judged as it would exist on the
 //! battlefield (CR 614.12), with a specified host or with a chosen one.
 //!
@@ -812,6 +814,7 @@ fn parked_hosts(runner: &GameRunner) -> Vec<AttachTarget> {
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::PostReplacement(_) => None,
         })
         .collect()
@@ -1143,6 +1146,7 @@ fn pick_frame_host(runner: &GameRunner, source: ObjectId) -> Option<Option<Attac
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::PostReplacement(_) => None,
         })
 }

@@ -51,7 +51,13 @@ function connectPair(accept: (connection: TransportConnection) => void) {
   return { host, guest: guest as unknown as TransportConnection };
 }
 
+let cardDatabaseJson: string;
+
 beforeAll(async () => {
+  const fixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/i.jsonl"), "utf8");
+  const island = fixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "island")?.card;
+  expect(island?.oracle_text).toBe("({T}: Add {U}.)");
+  cardDatabaseJson = JSON.stringify({ forest, control, island });
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   const module = await WebAssembly.compile(bytes);
   expect((await init({ module_or_path: module })).memory).toBeInstanceOf(WebAssembly.Memory);
@@ -69,7 +75,7 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
   });
   const fetcher = vi.fn(async (input: RequestInfo | URL) =>
     String(input) === "/card-data.json"
-      ? new Response(JSON.stringify({ forest, control }))
+      ? new Response(cardDatabaseJson)
       : new Response(null, { status: 404 }),
   );
   vi.stubGlobal("fetch", fetcher);
@@ -207,17 +213,23 @@ const guestPrintingCases = ([
   { shape: "named outer and positional inner", positionalRow: false, positionalPrinting: true },
   { shape: "named outer and inner", positionalRow: false, positionalPrinting: false },
 ] as const).flatMap((encoding) => [
-  { ...encoding, admission: "fresh join", rejectFirst: false },
-  { ...encoding, admission: "replacement after refusal", rejectFirst: true },
-]);
+  { set_code: "fic", collector_number: "479", submitted: "chocobo_track", expected: "chocobo_track" },
+  { set_code: "fin", collector_number: "573", submitted: "surge", expected: "surge" },
+  { set_code: "m21", collector_number: "265", submitted: "future-treatment", expected: "standard" },
+].flatMap((printing) => [
+  { ...encoding, ...printing, admission: "fresh join", rejectFirst: false },
+  { ...encoding, ...printing, admission: "replacement after refusal", rejectFirst: true },
+]));
 
-it.each(guestPrintingCases)("checks $shape guest printings on $admission", async ({ positionalRow, positionalPrinting, rejectFirst }) => {
+it.each(guestPrintingCases)("admits $submitted in $shape guest printings on $admission", async ({
+  positionalRow, positionalPrinting, rejectFirst, set_code, collector_number, submitted, expected,
+}) => {
   vi.stubGlobal("Worker", class {
     constructor() { throw new Error("force the production main-thread fallback"); }
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
     String(input) === "/card-data.json"
-      ? new Response(JSON.stringify({ forest, control }))
+      ? new Response(cardDatabaseJson)
       : new Response(null, { status: 404 }),
   ));
   const initHost = vi.spyOn(WasmAdapter.prototype, "initializeMultiplayerHostGame");
@@ -225,7 +237,8 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
     on() { return this; }, off() { return this; }, destroy() {},
   } as unknown as TransportPeer;
   let accept!: (connection: TransportConnection) => void;
-  const host = new P2PHostAdapter({ player: deck, opponent }, peer, (handler) => {
+  const islandDeck = { main_deck: Array<string>(7).fill("Island"), sideboard: [], commander: [] };
+  const host = new P2PHostAdapter({ player: islandDeck, opponent: islandDeck }, peer, (handler) => {
     accept = handler;
     return () => {};
   }, 2, FORMAT_DEFAULTS.Freeform);
@@ -234,13 +247,13 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
   let refusedGuest: P2PGuestAdapter | undefined;
   let validGuest: P2PGuestAdapter | undefined;
   const guestDeck = (finish: unknown) => {
-    const pair = ["m21", "273", finish];
-    const named = { set_code: "m21", collector_number: "273", finish };
+    const pair = [set_code, collector_number, finish];
+    const named = { set_code, collector_number, finish };
     const printing = positionalPrinting ? pair : named;
     const row = positionalRow
-      ? ["main_deck", "Forest", 7, printing]
-      : { section: "main_deck", name: "Forest", count: 7, printing };
-    return { player: { ...opponent, main_deck: Array<string>(7).fill("Forest"), printings: [row] } };
+      ? ["main_deck", "Island", 7, printing]
+      : { section: "main_deck", name: "Island", count: 7, printing };
+    return { player: { ...islandDeck, printings: [row] } };
   };
   try {
     await host.initialize();
@@ -261,16 +274,16 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
     }
 
     const accepted = connectPair(accept);
-    const finish = { foil: "standard" };
-    const admitted = { set_code: "m21", collector_number: "273", finish };
-    validGuest = new P2PGuestAdapter(guestDeck({ foil: "future-treatment" }), peer, peer.id, accepted.guest);
+    const finish = { foil: expected };
+    const admitted = { set_code, collector_number, finish };
+    validGuest = new P2PGuestAdapter(guestDeck({ foil: submitted }), peer, peer.id, accepted.guest);
     await validGuest.initialize();
     await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
     await host.initializeGame();
     await validGuest.initializeGame();
     expect(initHost).toHaveBeenCalledOnce();
     expect(initHost.mock.calls[0][0]).toMatchObject({
-      opponent: { printings: [expect.objectContaining({ printing: admitted })] },
+      opponent: { printings: [{ section: "main_deck", name: "Island", count: 7, printing: admitted }] },
     });
     const setup = (await accepted.host.getSentMessages() as P2PMessage[])
       .find((frame) => frame.type === "game_setup");
@@ -285,7 +298,9 @@ it.each(guestPrintingCases)("checks $shape guest printings on $admission", async
       const state = await validGuest!.getState();
       const cards = state.players[1].hand.map((id) => state.objects[id]);
       expect(cards).toHaveLength(7);
-      expect(cards[0]).toMatchObject({ owner: 1, name: "Forest", printing: { ...admitted, resolved_finish: finish } });
+      for (const card of cards) {
+        expect(card).toMatchObject({ owner: 1, name: "Island", printing: { ...admitted, resolved_finish: finish } });
+      }
     });
   } finally {
     validGuest?.dispose();
@@ -330,7 +345,7 @@ it.each([
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
     String(input) === "/card-data.json"
-      ? new Response(JSON.stringify({ forest, control }))
+      ? new Response(cardDatabaseJson)
       : new Response(null, { status: 404 }),
   ));
   const peer = { id: "phase-sleeve-host", destroyed: false, disconnected: false,

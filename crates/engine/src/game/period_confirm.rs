@@ -2976,12 +2976,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // self-copying tokens each trigger again, grows past the last repetition every time, so only
     // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
     // is.
-    let resolutions = |events: &[GameEvent]| {
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-            .count()
-    };
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
             if second == CycleEnd::CameRound
@@ -2989,8 +2983,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     != ObjectGrowthVerdict::ResourceRecurrence(Some(
                         RecurrenceCover::GrowthRead,
                     ))
-                && resolutions(&events[second_from..])
-                    > resolutions(&events[first_from..second_from]) =>
+                && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
+                    > super::engine_resolve_batch::stack_resolved_count(
+                        &events[first_from..second_from],
+                    ) =>
         {
             Ok(PeriodSign::Spend)
         }
