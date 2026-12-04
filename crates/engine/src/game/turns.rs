@@ -4729,11 +4729,11 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
             HandSizeEffect::Adjustment(_) => None,
         })
         .max_by_key(|(key, _, _)| *key);
-    // CR 613.7m: permanents that enter simultaneously are timestamped in an order
-    // their controller chooses, and the engine does not yet offer that choice. A
-    // setter that entered together with a "no maximum" setter therefore has no
-    // known order against it; keep the pre-timestamp result, where "no maximum"
-    // wins, instead of a forced discard from the engine's own entry order.
+    // CR 613.7m: simultaneous entrants are timestamped in APNAP order, each player ordering
+    // their own. The engine does neither yet, so a setter that entered together with a "no
+    // maximum" setter has no reliable order against it. Keep the pre-timestamp result, where
+    // "no maximum" wins, instead of a forced discard from the engine's own move order. For two
+    // players' permanents this can keep a hand that APNAP order would reduce.
     if let Some((_, winner, HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))) = setter {
         if definitions.iter().any(|(_, other, effect)| {
             matches!(effect, HandSizeEffect::Setter(HandSizeSetter::Unlimited))

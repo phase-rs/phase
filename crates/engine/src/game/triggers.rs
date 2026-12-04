@@ -7201,9 +7201,9 @@ pub(crate) fn complete_logical_zone_trigger_collection(
 }
 
 /// CR 613.7m: name the simultaneous battlefield entry on its permanents. Permanents that entered
-/// together are timestamped in an order their controller chooses, which the engine does not yet
-/// offer, so a later hand-size decision must know the pair entered at one moment even on a later
-/// turn, after the ledger's `co_entered` stamp is gone. Every entrant that is still on the
+/// together are timestamped in APNAP order, each player ordering their own, which the engine does
+/// not yet do, so a later hand-size decision must know the pair entered at one moment even on a
+/// later turn, after the ledger's `co_entered` stamp is gone. Every entrant that is still on the
 /// battlefield records the group's lowest timestamp as its `entry_group`; a permanent whose entry
 /// had no co-entrants records nothing. A co-entrant that left before the group completed is not
 /// stamped.
