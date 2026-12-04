@@ -6045,7 +6045,7 @@ impl BattlefieldEntrantProjection {
     /// origin zone (guarded by a `debug_assert!`); the caller then keeps the read without the
     /// carried effect. That case is not expected: every battlefield delivery records its
     /// entered incarnation, and a member is a card moved from a zone.
-    fn pre_event_board<'a>(
+    pub(crate) fn pre_event_board<'a>(
         state: &'a GameState,
         co_entrants: Option<&CoEntrants>,
     ) -> Option<Cow<'a, GameState>> {

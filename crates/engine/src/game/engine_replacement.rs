@@ -1264,6 +1264,15 @@ struct ReplacementExecuteEpilogue {
     boundary: ReplacementEpilogueBoundary,
 }
 
+/// CR 608.3c: whether `object_id` is the spell whose resolution is active, so
+/// its zone change is that spell resolving (an Aura spell is attached by the
+/// resolution's epilogue) rather than an effect putting it somewhere.
+fn is_resolving_spell(state: &GameState, object_id: ObjectId) -> bool {
+    state
+        .active_spell_resolution()
+        .is_some_and(|ctx| ctx.object_id == object_id)
+}
+
 /// CR 616.1 + CR 608.2c: settle a delivered replacement or a whole staged batch
 /// through the same ordered drains before resuming its producer.
 fn finish_replacement_execute_epilogue(
@@ -1297,11 +1306,7 @@ fn finish_replacement_execute_epilogue(
     }
 
     let mut replacement_ctx = None;
-    if zone_change_object_id.is_some_and(|object_id| {
-        state
-            .active_spell_resolution()
-            .is_some_and(|ctx| object_id == ctx.object_id)
-    }) {
+    if zone_change_object_id.is_some_and(|object_id| is_resolving_spell(state, object_id)) {
         let ctx = state
             .take_active_spell_resolution()
             .expect("matching spell-resolution context was checked above");
@@ -2351,8 +2356,12 @@ fn handle_replacement_choice_inner(
                     else {
                         unreachable!("arm pattern guarantees a ZoneChange payload");
                     };
+                    // CR 303.4f + CR 608.3c: read before delivery; an Aura put
+                    // onto the battlefield other than by resolving as an Aura
+                    // spell gets its host consult in the delivery.
+                    let resolving_spell = is_resolving_spell(state, object_id);
                     let delivery_start = events.len();
-                    let delivery = crate::game::zone_pipeline::deliver_batch_member(
+                    let delivery = crate::game::zone_pipeline::deliver_resumed_zone_change(
                         state,
                         approved,
                         crate::game::zone_pipeline::DeliveryCtx {
@@ -2366,6 +2375,7 @@ fn handle_replacement_choice_inner(
                                 crate::types::game_state::PostReplacementDrainOwner::CallerEpilogue,
                         },
                         parked_member_owner,
+                        resolving_spell,
                         events,
                     );
                     // CR 616.1 + CR 614.1c + CR 400.7: the resumed segment IS the
@@ -2406,7 +2416,7 @@ fn handle_replacement_choice_inner(
                         if matched
                             && matches!(
                                 &delivery,
-                                crate::game::zone_pipeline::ZoneDeliveryResult::NeedsChoice(_)
+                                crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsChoice(_)
                             )
                         {
                             // CR 614.6: the replaced move's terminal `ZoneChanged` is
@@ -2419,8 +2429,13 @@ fn handle_replacement_choice_inner(
                             );
                         }
                     }
-                    match delivery {
-                        crate::game::zone_pipeline::ZoneDeliveryResult::Done => {}
+                    let host_choice = match delivery {
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::Completed(_) => false,
+                        // CR 303.4f: the entry was delivered and its host choice
+                        // is parked; the per-member steps below still run.
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsAuraHostChoice => {
+                            true
+                        }
                         // CR 614.1c / CR 614.12a: the delivery tail parked a
                         // counter-replacement or devour prompt and stashed the
                         // remaining tail as a `ContinueZoneDeliveryTail` record
@@ -2429,7 +2444,7 @@ fn handle_replacement_choice_inner(
                         // the parked prompt; the epilogue must not run yet. A
                         // paused frameless discard delivered by this move is
                         // settled first.
-                        crate::game::zone_pipeline::ZoneDeliveryResult::NeedsChoice(_) => {
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsChoice(_) => {
                             // CR 701.9a + CR 614.6: the paused discard's move was
                             // delivered in this action (its hand departure is in
                             // `events`) before the delivery tail parked this
@@ -2472,7 +2487,7 @@ fn handle_replacement_choice_inner(
                             }
                             return Ok(state.waiting_for.clone());
                         }
-                    }
+                    };
                     if let Some(paused) = parked_zone_change_delivery.as_ref() {
                         effects::settle_replaced_forwarded_zone_delivery(
                             state,
@@ -2527,6 +2542,14 @@ fn handle_replacement_choice_inner(
                         flush_deferred_entry_events_into_priority_scan(state, object_id, events);
                     }
                     record_parked_land_play_completion(state, object_id);
+                    // CR 303.4f: the delivered entry waits on its host choice. Its
+                    // delivery tail drained the post-replacement continuation, and
+                    // the `ReturnAsAuraTarget` answer runs the batch tail, the
+                    // parked continuation and the entry observers, so the
+                    // epilogue does not run here.
+                    if host_choice {
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 event @ ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => {
                     state.waiting_for = WaitingFor::Priority {

@@ -7122,21 +7122,28 @@ mod tests {
             creature_ids.push(id);
         }
 
-        // A creature host on the battlefield for the Aura to attach to.
-        let host = create_object(
-            &mut state,
-            CardId(30),
-            PlayerId(0),
-            "Host".to_string(),
-            Zone::Battlefield,
-        );
-        state
-            .objects
-            .get_mut(&host)
-            .unwrap()
-            .card_types
-            .core_types
-            .push(CoreType::Creature);
+        // Two creatures on the battlefield before the move, so the Aura's host is
+        // a choice: CR 303.4f + CR 614.12, the creatures entering with it are
+        // never hosts, so only these two are offered.
+        let board_creature = |state: &mut GameState, card: u64, name: &str| {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Creature);
+            id
+        };
+        let host = board_creature(&mut state, 30, "Host");
+        let other_host = board_creature(&mut state, 31, "Other Host");
 
         let ability = ResolvedAbility::new(
             Effect::ChangeZoneAll {
@@ -7164,10 +7171,14 @@ mod tests {
 
         // The mass move paused on the Aura's host choice and stashed the
         // unprocessed members for resume (pre-fix this stash never happened).
-        assert!(matches!(
-            state.waiting_for,
-            WaitingFor::ReturnAsAuraTarget { .. }
-        ));
+        let WaitingFor::ReturnAsAuraTarget { legal_targets, .. } = &state.waiting_for else {
+            panic!("the Aura's host is a choice, got {:?}", state.waiting_for);
+        };
+        assert_eq!(
+            legal_targets,
+            &vec![TargetRef::Object(host), TargetRef::Object(other_host)],
+            "only the creatures on the battlefield before the move are hosts"
+        );
         assert!(
             staged_change_zone(&state).is_some(),
             "remaining members must be stashed so the mass move can resume"

@@ -31132,8 +31132,14 @@ impl ResolvingTriggerContext {
 /// attachment CR 303.4f had legally offered, and CR 701.3b would turn the attach
 /// into a silent no-op, leaving the token for the CR 704.5m sweep.
 ///
-/// `None` for every seam whose stored object already IS the entrant, so the
-/// shared resume path is unchanged for them.
+/// Also parked when the hosts were judged on a board other than the live state
+/// (CR 614.12: a permanent entering at the same time had already entered, card
+/// or token): the resume then rebuilds that board from the paused entry's
+/// carriers and gates the chosen host on it, so nothing a co-entrant did vetoes
+/// it.
+///
+/// `None` for every other seam whose stored object already IS the entrant, so
+/// the shared resume path is unchanged for them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnteringAuraAuthority {
     /// The Aura the parked entrant belongs to. The `ReturnAsAuraTarget` resume
@@ -32508,11 +32514,13 @@ declare_game_state! {
     pub liminal_entries: HashMap<ObjectId, LiminalEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_liminal_entry_resume: Option<PendingLiminalEntryResume>,
-    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only by
-    /// `zone_pipeline::apply_entering_aura_hosts` when it hands an entering
-    /// Aura's host choice to a player and the deciding seam judged legality
-    /// against a projection the stored object does not match yet; taken by the
-    /// `WaitingFor::ReturnAsAuraTarget` resume arm.
+    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only when
+    /// an entering Aura's host choice is handed to a player and the deciding
+    /// seam judged legality against a projection the stored object does not
+    /// match yet, or on a board other than the live state (a co-entrant had
+    /// already entered): by `zone_pipeline::apply_entering_aura_hosts` (tokens)
+    /// and `zone_pipeline::deliver_replaced_zone_change_with_aura_host` (cards);
+    /// taken by the `WaitingFor::ReturnAsAuraTarget` resume arm.
     ///
     /// Pause-scoped, and therefore INTENTIONALLY omitted from
     /// `impl PartialEq for GameState` (same treatment as
@@ -32522,8 +32530,8 @@ declare_game_state! {
     ///
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
-    /// may see): this entrant is a token that is already on the battlefield, so
-    /// its characteristics are public information.
+    /// may see): this entrant is a token or card that is already on the
+    /// battlefield, so its characteristics are public information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`
