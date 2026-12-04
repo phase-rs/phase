@@ -187,6 +187,46 @@ describe("LifeTotal", () => {
     expect(screen.getByText("20")).toBeInTheDocument();
   });
 
+  it("renders the engine's shared team total and marks the seat as sharing life", () => {
+    // CR 810.9a: the header must show the team's total (60), not the seat's
+    // stored shard (the factory's 20). The engine lists the seat in
+    // `shared_life`, which is also the shared-team indicator.
+    useGameStore.setState({
+      gameState: buildGameState({
+        derived: { shared_life: [{ current: 60, starting: 60, members: [0, 1] }] },
+      }),
+    });
+    render(<LifeTotal playerId={0} />);
+
+    expect(screen.getByText("60")).toBeInTheDocument();
+    expect(screen.queryByText("20")).not.toBeInTheDocument();
+    expect(screen.getByTitle("Shared team life")).toBeInTheDocument();
+  });
+
+  it("marks only the seats inside the pool when another seat has its own life", () => {
+    // CR 904.13b: the archenemy (seat 0) has its own life total; the opposing team shares one.
+    useGameStore.setState({
+      gameState: buildGameState({
+        derived: { shared_life: [{ current: 60, starting: 60, members: [1, 2, 3] }] },
+      }),
+    });
+
+    const { unmount } = render(<LifeTotal playerId={1} />);
+    expect(screen.getByTitle("Shared team life")).toBeInTheDocument();
+    unmount();
+
+    render(<LifeTotal playerId={0} />);
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(screen.queryByTitle("Shared team life")).not.toBeInTheDocument();
+  });
+
+  it("leaves a seat without a shared total unmarked", () => {
+    render(<LifeTotal playerId={0} />);
+
+    expect(screen.getByText("20")).toBeInTheDocument();
+    expect(screen.queryByTitle("Shared team life")).not.toBeInTheDocument();
+  });
+
   describe("a seat with no life total (the Horde)", () => {
     function setHordeSeat(playerId: number, libraryLength: number) {
       useGameStore.setState((s) => {
