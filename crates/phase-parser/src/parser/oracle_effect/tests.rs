@@ -84182,8 +84182,8 @@ fn rite_of_the_serpent_chain_shape() {
 /// ACTIVATED ability whose "it" is the SOURCE (exiled as a cost), not a spell
 /// target. The leading demonstrative `alt` carries only the four explicit
 /// "if that <permanent> had " forms, never a bare "if it had ", so this
-/// sentence must stay exactly as swallowed as it is today: no
-/// `ChainRootTarget` anywhere, condition still absent on the extra-turn sub.
+/// sentence must never bind to `ChainRootTarget`. Its extra-turn condition
+/// reads the exiled source's last-known verse counters.
 #[test]
 fn lost_isle_calling_second_sentence_stays_swallowed() {
     let parsed = parse_oracle_text(
