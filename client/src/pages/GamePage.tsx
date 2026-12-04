@@ -4355,9 +4355,17 @@ function SayPhrasePanel({
   // expire before that saying is made. Once said >= required the payment is
   // complete and no timer runs.
   useEffect(() => {
-    // No saying made yet and no local click: no pause to time, don't run.
-    // Also don't run if the payment is already complete (said >= required).
-    if ((said === 0 && lastSaidAt.current === null) || said >= required) {
+    // CR 702.24a + CR 118.12a: the "quickly" pace times the pause BETWEEN
+    // sayings. If only one saying is required (required === 1), there is no
+    // gap to measure — the timer must NEVER start, even if the engine has
+    // already accepted a saying (said > 0) from a restored payment, because
+    // the payment completes on that single saying and there is no subsequent
+    // gap to time. The timer only runs when required > 1 AND we have a gap
+    // to measure (said > 0 or a local click).
+    const hasGapToMeasure = required > 1 && (said > 0 || lastSaidAt.current !== null);
+    const isComplete = said >= required;
+
+    if (!hasGapToMeasure || isComplete) {
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = undefined;
