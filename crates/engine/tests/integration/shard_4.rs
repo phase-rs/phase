@@ -547,6 +547,7 @@ mod p3_referent_predicates;
 mod pact_of_negation_upkeep_payment;
 mod padeem_consul_of_innovation;
 mod painters_servant_multi_zone_additive_color;
+mod pako_fetch_counters;
 mod palace_jailer;
 mod palantir_of_orthanc;
 mod panther_habit_equipped_prevention_scope;
