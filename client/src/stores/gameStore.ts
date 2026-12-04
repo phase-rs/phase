@@ -1042,16 +1042,32 @@ export function claimLocalImport(adapter: EngineAdapter) {
     useGameStore.setState({});
   };
 
+  let predecessorFailure: unknown;
   async function observePredecessor(): Promise<LocalGamePosition | undefined> {
-    if (!inherited || !admit()) return undefined;
-    // Earlier restores that passed admission are ahead of this read on the same backend.
-    const snapshot = await adapter.getSnapshot().catch(() => undefined);
-    if (!admit()) return undefined;
-    const position = snapshot?.localPosition;
-    if (position?.installation && position.position && position.installation !== inherited.installation) {
-      return position;
+    if (!inherited) return undefined;
+    // Earlier restores that passed admission are ahead of these reads on the same backend.
+    for (let read = 0; read < 2; read++) {
+      if (!admit()) return undefined;
+      let snapshot: EngineSnapshot;
+      try {
+        snapshot = await adapter.getSnapshot();
+      } catch (error) {
+        if (!admit()) return undefined;
+        if (!isEnginePanic(predecessorFailure)) predecessorFailure = error;
+        continue;
+      }
+      if (!admit()) return undefined;
+      const position = snapshot.localPosition;
+      if (!position?.installation || !position.position) continue;
+      return position.installation === inherited.installation ? undefined : position;
     }
   }
+
+  const unverified = (error: unknown): RejectedLocalImport => {
+    attempt.origin = undefined;
+    accept();
+    return { kind: "unverified", error: error ?? new Error("Rejected import snapshot has no verified local position") };
+  };
 
   return {
     admit,
@@ -1060,7 +1076,9 @@ export function claimLocalImport(adapter: EngineAdapter) {
     async reject(predecessor: LocalGamePosition | undefined): Promise<RejectedLocalImport> {
       if (!admit()) return { kind: "superseded" };
       const binding = attempt.retained;
-      if (!binding && !predecessor) return { kind: "validation-only" };
+      if (!binding && !predecessor) {
+        return inherited ? unverified(predecessorFailure) : { kind: "validation-only" };
+      }
 
       let failure: unknown = new Error("Rejected import snapshot has no verified local position");
       for (let read = 0; read < 2; read++) {
@@ -1096,9 +1114,7 @@ export function claimLocalImport(adapter: EngineAdapter) {
           return { kind: "surviving", snapshot };
         }
       }
-      attempt.origin = undefined;
-      accept();
-      return { kind: "unverified", error: failure };
+      return unverified(failure);
     },
   };
 }

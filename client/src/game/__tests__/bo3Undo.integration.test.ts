@@ -981,13 +981,15 @@ it("ignores a mounted Debug Panel file that finishes reading after a newer text 
 }, 30_000);
 
 it.each([
-  { delivery: "restore result", advance: false },
-  { delivery: "installed pair", advance: false },
-  { delivery: "installed pair", advance: true },
+  { delivery: "restore result", advance: false, readFailures: 0 },
+  { delivery: "installed pair", advance: false, readFailures: 0 },
+  { delivery: "installed pair", advance: true, readFailures: 0 },
+  { delivery: "installed pair", advance: false, readFailures: 1 },
+  { delivery: "installed pair", advance: false, readFailures: 2 },
 ])(
-  "reconciles a surviving physical import after newer Rust rejection ($delivery held, position advanced $advance)",
-  async ({ delivery, advance }) => {
-    const gameId = `bo3-surviving-import-${delivery}-${advance}`;
+  "resolves a newer Rust rejection ($delivery held, position advanced $advance, predecessor read failures $readFailures)",
+  async ({ delivery, advance, readFailures }) => {
+    const gameId = `bo3-surviving-import-${delivery}-${advance}-${readFailures}`;
     startMatch();
     const replacement = trusted();
     const raw = await seedGameOneSave(gameId);
@@ -1055,12 +1057,24 @@ it.each([
       expect(useGameStore.getState().gameState).toBe(originalDisplay.gameState);
       const firstBRead = snapshots.mock.calls.length;
       const installedBytes = export_game_state_json();
+      const readError = new Error("Predecessor snapshot unavailable");
+      for (let failure = 0; failure < readFailures; failure++) {
+        snapshots.mockRejectedValueOnce(readError);
+      }
       b = restoreGameState(invalidImport(replacement), { source: "external" });
       const refusal = await rejectB.reached.promise;
       expect(refusal).toMatch(decoderMessage);
       expect(restore).toHaveBeenCalledTimes(2);
-      const sampled = await snapshots.mock.results[firstBRead].value;
-      expect(sampled.localPosition).toEqual(installedA.localPosition);
+      const readExhausted = readFailures === 2;
+      const preReadCount = readExhausted ? 2 : readFailures + 1;
+      expect(snapshots).toHaveBeenCalledTimes(firstBRead + preReadCount);
+      for (const result of snapshots.mock.results.slice(firstBRead, firstBRead + readFailures)) {
+        await expect(result.value).rejects.toBe(readError);
+      }
+      if (!readExhausted) {
+        const sampled = await snapshots.mock.results[firstBRead + readFailures].value;
+        expect(sampled.localPosition).toEqual(installedA.localPosition);
+      }
       expect(export_game_state_json()).toBe(installedBytes);
 
       releaseLookup.resolve();
@@ -1074,25 +1088,32 @@ it.each([
       expect(puts).not.toHaveBeenCalled();
       expect(await rawLocalSave(gameId)).toEqual(raw);
 
-      if (advance) {
-        apply(0, pass);
-        const changed = await read();
-        expect(changed.localPosition?.installation).toBe(sampled.localPosition?.installation);
-        expect(changed.localPosition?.position).not.toBe(sampled.localPosition?.position);
-        expect(changed.state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
-        rejectB.release.resolve();
-        await expect(b).resolves.toBe(refusal);
-        expect(snapshots).toHaveBeenCalledTimes(firstBRead + 3);
-        for (const entry of snapshots.mock.results.slice(firstBRead + 1)) {
-          const observed = await entry.value;
-          expect(observed.localPosition).toEqual(changed.localPosition);
+      if (advance) apply(0, pass);
+      rejectB.release.resolve();
+      await expect(b).resolves.toBe(refusal);
+      const firstPostRead = firstBRead + preReadCount;
+      if (advance || readExhausted) {
+        const survivor = await read();
+        expect(survivor.localPosition?.installation).toBe(installedA.localPosition?.installation);
+        if (advance) {
+          expect(survivor.localPosition?.position).not.toBe(installedA.localPosition?.position);
+          expect(survivor.state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+          expect(snapshots).toHaveBeenCalledTimes(firstPostRead + 2);
+          for (const entry of snapshots.mock.results.slice(firstPostRead)) {
+            const observed = await entry.value;
+            expect(observed.localPosition).toEqual(survivor.localPosition);
+          }
+        } else {
+          expect(survivor.localPosition).toEqual(installedA.localPosition);
+          expect(export_game_state_json()).toBe(installedBytes);
+          expect(snapshots).toHaveBeenCalledTimes(firstPostRead);
         }
         expect(published).toEqual([]);
         expect(getLocalGameBinding()).toBeUndefined();
         expect(original.writing).toBeUndefined();
         expect(useGameStore.getState().gameState).toBe(originalDisplay.gameState);
-        expect(useGameStore.getState().commitEngineSnapshot(changed)).toBe(false);
-        await dispatchAction(pass, 1);
+        expect(useGameStore.getState().commitEngineSnapshot(survivor)).toBe(false);
+        await dispatchAction(pass, advance ? 1 : 0);
         expect(mutate).toHaveBeenCalledOnce();
         releaseA.resolve();
         await expect(a).resolves.toBeNull();
@@ -1103,11 +1124,9 @@ it.each([
         return;
       }
 
-      rejectB.release.resolve();
-      await expect(b).resolves.toBe(refusal);
-      expect(snapshots).toHaveBeenCalledTimes(firstBRead + 2);
-      const adopted = await snapshots.mock.results[firstBRead + 1].value;
-      expect(adopted.localPosition).toEqual(sampled.localPosition);
+      expect(snapshots).toHaveBeenCalledTimes(firstPostRead + 1);
+      const adopted = await snapshots.mock.results[firstPostRead].value;
+      expect(adopted.localPosition).toEqual(installedA.localPosition);
       expect(published).toEqual([adopted.seq]);
       const owner = getLocalGameBinding()!;
       const live = useGameStore.getState();
