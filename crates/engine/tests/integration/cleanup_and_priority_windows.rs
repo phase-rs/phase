@@ -3736,73 +3736,130 @@ fn simultaneous_entry_keeps_no_maximum_whichever_hand_size_card_the_engine_moves
     }
 }
 
+/// P1 casts Open the Vaults on their own turn, returning P0's Spellbook ("You have no maximum
+/// hand size.") and Null Profusion ("Your maximum hand size is two.") from P0's graveyard in the
+/// given order; P0 holds nine Islands.
+fn vaults_returned_on_the_opponents_turn(profusion_first: bool) -> GameRunner {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    if profusion_first {
+        sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+        sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+    } else {
+        sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+        sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+    }
+    let vaults = sc.add_real_card(P1, "Open the Vaults", Zone::Hand, db);
+    islands(&mut sc, P0, 9);
+    sc.with_library_top(P0, &["Island"; 4]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P1,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::White, vaults, false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = full_control(sc.build());
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(vaults).resolve();
+    runner
+}
+
+fn battlefield_id(state: &GameState, name: &str) -> ObjectId {
+    *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[*id].name == name)
+        .unwrap_or_else(|| panic!("{name} is on the battlefield"))
+}
+
+/// Pass through the rest of P1's turn and all of P0's. Returns the size of the first
+/// hand-size discard P0 is asked for, if any.
+fn first_discard_through_the_owners_turn(mut state: GameState) -> Option<usize> {
+    let start_turn = state.turn_number;
+    for _ in 0..120 {
+        if state.turn_number >= start_turn + 2 {
+            return None;
+        }
+        if let WaitingFor::DiscardToHandSize { count, .. } = state.waiting_for {
+            return Some(count);
+        }
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            panic!("unexpected stop: {:?}", state.waiting_for);
+        };
+        apply(&mut state, player, GameAction::PassPriority).unwrap();
+    }
+    panic!("P0's turn was not played through");
+}
+
+fn without_key(value: &mut Value, key: &str) {
+    match value {
+        Value::Object(map) => {
+            map.remove(key);
+            map.values_mut().for_each(|inner| without_key(inner, key));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|inner| without_key(inner, key)),
+        _ => {}
+    }
+}
+
 #[test]
 fn a_simultaneous_return_on_the_opponents_turn_keeps_the_hand_at_the_owners_cleanup() {
-    // Open the Vaults: "Return all artifact and enchantment cards from all graveyards to the
-    // battlefield under their owners' control." P1 casts it on their own turn, returning P0's
-    // Spellbook ("You have no maximum hand size.") and Null Profusion ("Your maximum hand size
-    // is two."). CR 613.7m: P0 would order the timestamps, which the engine does not offer, so
-    // the pair keeps "no maximum" at P0's own next cleanup, whichever card the engine moved
-    // last. Fails on the previous code, which read this turn's zone-change ledger, cleared at
-    // the turn boundary, when Null Profusion was moved last.
-    let db = crate::support::shared_card_db().unwrap();
+    // CR 613.7m: P0 would order the timestamps, which the engine does not offer, so the pair
+    // keeps "no maximum" at P0's own next cleanup, whichever card the engine moved last. Fails
+    // on the previous code, which read this turn's zone-change ledger, cleared at the turn
+    // boundary, when Null Profusion was moved last.
     for profusion_first in [false, true] {
-        let mut sc = GameScenario::new();
-        sc.at_phase(Phase::PostCombatMain);
-        if profusion_first {
-            sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
-            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
-        } else {
-            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
-            sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
-        }
-        let vaults = sc.add_real_card(P1, "Open the Vaults", Zone::Hand, db);
-        islands(&mut sc, P0, 9);
-        sc.with_library_top(P0, &["Island"; 4]);
-        sc.with_library_top(P1, &["Island"; 4]);
-        sc.with_mana_pool(
-            P1,
-            (0..6)
-                .map(|_| ManaUnit::new(ManaType::White, vaults, false, Vec::new()))
-                .collect(),
-        );
-        let mut runner = full_control(sc.build());
-        let state = runner.state_mut();
-        state.active_player = P1;
-        state.priority_player = P1;
-        state.waiting_for = WaitingFor::Priority { player: P1 };
-        runner.cast(vaults).resolve();
-        let on_battlefield = |name: &str| {
-            runner
-                .state()
-                .battlefield
-                .iter()
-                .any(|id| runner.state().objects[id].name == name)
-        };
-        assert!(on_battlefield("Spellbook") && on_battlefield("Null Profusion"));
-        let mut state = runner.state().clone();
-        let start_turn = state.turn_number;
+        let runner = vaults_returned_on_the_opponents_turn(profusion_first);
+        let state = runner.state();
+        battlefield_id(state, "Spellbook");
+        battlefield_id(state, "Null Profusion");
         assert!(state.players[0].hand.len() > 2);
-        // Pass through the rest of P1's turn and all of P0's: no discard is ever asked.
-        for _ in 0..120 {
-            if state.turn_number >= start_turn + 2 {
-                break;
-            }
-            assert!(
-                !matches!(state.waiting_for, WaitingFor::DiscardToHandSize { .. }),
-                "no discard with the full hand kept: {:?}",
-                state.waiting_for
-            );
-            let WaitingFor::Priority { player } = state.waiting_for else {
-                panic!("unexpected stop: {:?}", state.waiting_for);
-            };
-            apply(&mut state, player, GameAction::PassPriority).unwrap();
-        }
-        assert!(
-            state.turn_number >= start_turn + 2,
-            "P0's turn was played through"
+        assert_eq!(
+            first_discard_through_the_owners_turn(state.clone()),
+            None,
+            "no discard with the full hand kept (Profusion first: {profusion_first})"
         );
-        assert!(state.players[0].hand.len() > 2);
+    }
+}
+
+#[test]
+fn a_saved_simultaneous_return_keeps_its_pairing_and_an_older_save_follows_timestamps() {
+    // Across a save and load the pairing survives, so the hand is still kept at the owner's
+    // next cleanup. A save written before the field existed carries no pairing: both cards
+    // load with no group and the later timestamp wins (CR 613.7a + CR 613.11), the same answer
+    // the engine gave before the field existed. Expected values here are the rule's, not read
+    // back from the engine: a discard is owed exactly when Null Profusion is the later one.
+    for profusion_first in [false, true] {
+        let runner = vaults_returned_on_the_opponents_turn(profusion_first);
+        let wired = wire(runner.state());
+        let kept = decode(wired.clone()).unwrap();
+        let (book, profusion) = (
+            battlefield_id(&kept, "Spellbook"),
+            battlefield_id(&kept, "Null Profusion"),
+        );
+        assert!(kept.objects[&book].entry_group.is_some());
+        assert_eq!(
+            kept.objects[&book].entry_group,
+            kept.objects[&profusion].entry_group
+        );
+        assert_eq!(first_discard_through_the_owners_turn(kept), None);
+
+        let mut old = wired;
+        without_key(&mut old, "entry_group");
+        let old = decode(old).unwrap();
+        assert_eq!(old.objects[&book].entry_group, None);
+        assert_eq!(old.objects[&profusion].entry_group, None);
+        let profusion_is_later = old.objects[&profusion].timestamp > old.objects[&book].timestamp;
+        assert_eq!(
+            first_discard_through_the_owners_turn(old).is_some(),
+            profusion_is_later,
+            "older save, Profusion first: {profusion_first}"
+        );
     }
 }
 
