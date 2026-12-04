@@ -813,6 +813,11 @@ export type P2PMessage = P2PAuthorityWire & (
       seq: number;
       accepted: boolean;
       message?: string;
+      /** The engine's structured verdict when it refused the saying itself.
+       *  Present only on a definitive refusal (nothing was applied); its
+       *  absence on a negative result means an operational fault (game
+       *  paused, departure in progress) that the payer may retry. */
+      rejection?: ActionRejection;
     }
   | { type: "action_noop" }
   | { type: "mana_payment_preview"; requestId: number; sourceIds: ObjectId[] }

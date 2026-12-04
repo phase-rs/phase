@@ -4583,10 +4583,13 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   private async expireSayPhrase(paymentId: number, timerGen = this.sayExpiryTimerGeneration): Promise<void> {
     if (!this.ownsSayExpiry(timerGen)) return;
-    // Defer expiry while the game is paused: the AI loop does not run while
-    // paused, so an expiry that creates an AI continuation would leave it
-    // unwoken on resume. Retry after resume instead.
-    if (this.gameRunState !== "running") {
+    // A manual pause owns the table: defer the lapse and retry after resume.
+    // A disconnect pause does NOT — the host's clock keeps running while the
+    // payer is away, so an overdue payment must still be submitted (and its
+    // AI continuation, if any, is owed on resume). Retrying through a
+    // disconnect pause would freeze a timed cost for as long as the payer
+    // stayed disconnected.
+    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
       this.retrySayPhraseExpiry(timerGen);
       return;
     }
@@ -4643,11 +4646,25 @@ export class P2PHostAdapter implements EngineAdapter {
       type: "SayPhrase",
       data: { payment: paymentId, seq: 0, at_ms: now, report: "Expiry" },
     };
+    // The reads and drains above awaited: a manual pause may have started
+    // since the entry guard. Recheck immediately before mutating so a paused
+    // table never takes the lapse mid-pause.
+    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+      this.retrySayPhraseExpiry(timerGen);
+      return;
+    }
     try {
       const transition = await this.applyBrowserMutation(() => this.wasm.submitAction(action, target.submitter));
       await this.publishHostSnapshot(transition.result);
       await this.broadcastStateUpdate(transition, undefined, true);
-      await this.runAiLoop(true);
+      if (this.gameRunState === "running") {
+        await this.runAiLoop(true);
+      } else {
+        // The lapse committed while the game was paused (a disconnect
+        // expiry). The AI continuation it may have created is owed: resume
+        // drives it through the shared owed-publication settlement.
+        this.aiFollowUpOwedAfterPublication = true;
+      }
       void this.persistAuthoritativeState();
     } catch (err) {
       // Refused — e.g. while a takeback vote is pending. The payment stays
@@ -4673,10 +4690,12 @@ export class P2PHostAdapter implements EngineAdapter {
     timerGen: number,
   ): Promise<void> {
     if (!this.ownsSayExpiry(timerGen)) return;
-    // Defer expiry while the game is paused: the AI loop does not run while
-    // paused, so an expiry that creates an AI continuation would leave it
-    // unwoken on resume. Retry after resume instead.
-    if (this.gameRunState !== "running") {
+    // A manual pause owns the table: defer the lapse and retry after resume.
+    // A disconnect pause does NOT — the host's clock keeps running while the
+    // payer is away, so an overdue payment must still be reported to the
+    // sidecar (which publishes through the ordinary revision barrier and
+    // owes any AI continuation to resume).
+    if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
       this.retrySayPhraseExpiry(timerGen);
       return;
     }
@@ -4719,6 +4738,13 @@ export class P2PHostAdapter implements EngineAdapter {
           this.armSayPhraseExpiry(target);
           return;
         }
+      }
+      // The reads and drains above awaited: a manual pause may have started
+      // since the entry guard. Recheck immediately before asking the sidecar
+      // to lapse so a paused table never takes the lapse mid-pause.
+      if (this.gameRunState === "paused-manual" || this.gameRunState === "terminal") {
+        this.retrySayPhraseExpiry(timerGen);
+        return;
       }
       target = await bridge.sayPhraseExpiry(paymentId);
     } catch (err) {
@@ -5282,11 +5308,20 @@ export class P2PHostAdapter implements EngineAdapter {
     error: unknown,
   ): void {
     if (action.type === "SayPhrase") {
+      // Mirror the ordinary lane's split: a structured engine rejection is
+      // definitive (nothing was applied, the authoritative state the guest
+      // already holds describes the prompt), while every other fault is
+      // operational and may clear on retry. The guest keeps a speculative
+      // deadline only for the ambiguous kind.
+      const rejection = error instanceof AdapterError && isActionRejection(error.rejection)
+        ? error.rejection
+        : undefined;
       void this.send(session, {
         type: "saying_result",
         payment: action.data.payment,
         seq: action.data.seq,
         accepted: false,
+        ...(rejection ? { rejection } : {}),
         message: error instanceof Error ? error.message : String(error),
       });
       return;
@@ -6002,6 +6037,22 @@ export class P2PHostAdapter implements EngineAdapter {
       void this.send(session, { type: "game_resumed" });
     }
     this.emit({ type: "gameResumed" });
+    this.wakeOwedWorkAfterResume();
+  }
+
+  /**
+   * Re-drive what a pause deferred, in resume order: the expiry observation a
+   * parked read or drain left untimed, then an AI continuation a committed
+   * lapse (or any applied action) owed while the loop could not run. Without
+   * this a payment lapsed during a disconnect pause — or an action applied
+   * just before a manual pause — strands the next engine decision forever.
+   */
+  private wakeOwedWorkAfterResume(): void {
+    if (!this.ownsAuthority()) return;
+    this.scheduleSayPhraseExpiry();
+    if (this.aiFollowUpOwedAfterPublication) {
+      void this.settleOwedHostPublication();
+    }
   }
 
   /**
@@ -6333,6 +6384,7 @@ export class P2PHostAdapter implements EngineAdapter {
         void this.send(s, { type: "game_resumed" });
       }
       this.emit({ type: "gameResumed" });
+      this.wakeOwedWorkAfterResume();
     }
   }
 }
@@ -6683,10 +6735,15 @@ export class P2PGuestAdapter implements EngineAdapter {
     const pending = this.pendingSayings.get(key);
     if (!pending) return;
     if (!result.accepted) {
-      this.rejectSaying(
-        key,
-        new AdapterError("P2P_ERROR", result.message ?? "The host rejected this saying", true),
-      );
+      // A structured engine rejection is definitive: the saying was refused,
+      // nothing was applied, and the prompt the guest already holds is the
+      // authority — so a speculative deadline may be retired and the saying
+      // retried. Without one the fault is operational (game paused, departure
+      // in progress); the saying stays counted until its fate is known.
+      const error = result.rejection && isActionRejection(result.rejection)
+        ? actionRejectionError(result.rejection)
+        : new AdapterError("P2P_ERROR", result.message ?? "The host rejected this saying", true);
+      this.rejectSaying(key, error);
       return;
     }
     this.pendingSayings.delete(key);

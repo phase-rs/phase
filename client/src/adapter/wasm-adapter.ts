@@ -1761,7 +1761,11 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         const r = unwrapActionOutcome<{ events?: SubmitResult["events"]; log_entries?: SubmitResult["log_entries"] }>(
           wasm.submit_interaction_js(actor, submission, atMs),
         );
-        return { events: r.events ?? [], log_entries: r.log_entries ?? [], is_saying: r.is_saying };
+        return {
+          events: r.events ?? [],
+          log_entries: r.log_entries ?? [],
+          ...(r.is_saying === true ? { is_saying: true } : {}),
+        };
       }),
 
     previewManaPayment: (action: GameAction, actor: PlayerId) =>

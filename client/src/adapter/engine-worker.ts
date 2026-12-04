@@ -510,6 +510,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         result(msg.id, {
           events: actionResult.events ?? [],
           log_entries: actionResult.log_entries ?? [],
+          // The saying classification rides the same decoded outcome so the
+          // worker path and the main-thread fallback publish one contract. It
+          // is asserted only when true, so the two-key legacy shape stays
+          // byte-identical for ordinary actions.
+          ...(outcome.is_saying === true ? { is_saying: true } : {}),
         });
         break;
       }

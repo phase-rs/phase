@@ -3320,7 +3320,7 @@ export class WebSocketAdapter implements EngineAdapter {
 
       case "ActionNoOp": {
         const commandId = typeof msg.command_id === "number" ? msg.command_id : undefined;
-        const pending = commandId !== undefined ? this.submission.take(commandId) : null;
+        const pending = this.submission.take(msg.command_id);
         if (pending) {
           // Check if this was a saying command (direct SayPhrase action or SayPhrase interaction)
           const sayingPending = commandId !== undefined ? this.pendingSayingCommands.get(commandId) : undefined;
@@ -3332,7 +3332,14 @@ export class WebSocketAdapter implements EngineAdapter {
           if (isSayingInteraction) {
             this.sayingInteractionCommandIds.delete(commandId!);
           }
-          pending.resolve({ events: [], log_entries: [], is_saying: isSaying });
+          // A generic no-op stays neutral: the classification is only asserted
+          // when this command was actually a saying, so an ordinary no-op can
+          // never be misread as a spoken payment.
+          pending.resolve({
+            events: [],
+            log_entries: [],
+            ...(isSaying ? { is_saying: true } : {}),
+          });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
           // Legacy servers always released the pending indicator here.
