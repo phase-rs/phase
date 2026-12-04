@@ -547,6 +547,7 @@ mod painters_servant_multi_zone_additive_color;
 mod palace_jailer;
 mod palantir_of_orthanc;
 mod panther_habit_equipped_prevention_scope;
+mod parapet_thrasher;
 mod park_heights_pegasus_draw_condition_runtime;
 mod parked_draw_payment_and_staged_population_concessions;
 mod parker_luck;

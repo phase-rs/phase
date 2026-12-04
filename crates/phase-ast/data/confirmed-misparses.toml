@@ -1611,7 +1611,6 @@ face = [
   { key = "parallectric feedback", class = "target_wrong", clauses = ["Parallectric Feedback deals damage to target spell's controller equal to that spell's mana value."] },
   { key = "parallel thoughts", class = "wrong_object", clauses = ["When this enchantment enters, search your library for seven cards, exile them in a face-down pile, and shuffle that pile.", "If you would draw a card, you may instead put the top card of the pile you exiled into your hand."] },
   { key = "paranormal analyst", class = "dropped_qualifier", clauses = ["put a card you put into your graveyard this way into your hand."] },
-  { key = "parapet thrasher", class = "target_wrong", clauses = ["Destroy target artifact that opponent controls."] },
   { key = "parasitic implant", class = "wrong_object", clauses = ["At the beginning of your upkeep, enchanted creature's controller sacrifices it and you create a 1/1 colorless Phyrexian Myr artifact creature token."] },
   { key = "pardic dragon", class = "wrong_player", clauses = ["Whenever an opponent casts a spell, if this card is suspended, that player may put a time counter on this card."] },
   { key = "park re-entry", class = "dropped_qualifier", clauses = ["Return up to two target creature cards that each have a hat and/or mana value 3 or less from your graveyard to the battlefield."] },
