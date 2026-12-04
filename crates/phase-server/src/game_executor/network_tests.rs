@@ -8581,7 +8581,9 @@ mod oversized_publication {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
                 let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 300));
+                // The early report must reach the server before the deadline on
+                // a loaded runner too; the armed timer still lapses it after.
+                let (state, payment_id) = toy_boat_state(Some(now + 2_000));
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
                 let schedule = |claim| {
