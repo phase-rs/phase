@@ -4706,24 +4706,16 @@ pub(crate) fn validate_legacy_hand_size_order(
     }
 }
 
-/// CR 613.7m + CR 603.6a: whether two permanents entered the battlefield in one
-/// simultaneous move. The authority is the zone-change ledger's `co_entered`
-/// stamp on each object's latest battlefield entry this turn (it lasts through
-/// the turn's cleanup); two separate resolutions of one source stamp nothing.
-/// Entries of an earlier turn are no longer on the ledger and answer `false`.
+/// CR 613.7m + CR 603.6a: whether two permanents entered the battlefield in one simultaneous
+/// move. The authority is the `entry_group` each permanent records when its logical zone-change
+/// group completes (`triggers::stamp_entry_groups`); it lives on the permanent, so the answer
+/// holds at a later turn's cleanup too. Two separate resolutions of one source record different
+/// groups, and a lone entry records none.
 fn entered_together(
-    state: &GameState,
     first: &crate::game::game_object::GameObject,
     second: &crate::game::game_object::GameObject,
 ) -> bool {
-    let entry_of = |id: ObjectId| {
-        state.zone_changes_this_turn.iter().rfind(|change| {
-            change.object_id == id && change.to_zone == crate::types::zones::Zone::Battlefield
-        })
-    };
-    first.id != second.id
-        && entry_of(first.id).is_some_and(|row| row.co_entered.contains(&second.id))
-        && entry_of(second.id).is_some_and(|row| row.co_entered.contains(&first.id))
+    first.id != second.id && first.entry_group.is_some() && first.entry_group == second.entry_group
 }
 
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
@@ -4745,7 +4737,7 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
     if let Some((_, winner, HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))) = setter {
         if definitions.iter().any(|(_, other, effect)| {
             matches!(effect, HandSizeEffect::Setter(HandSizeSetter::Unlimited))
-                && entered_together(state, winner, other)
+                && entered_together(winner, other)
         }) {
             return None;
         }

@@ -1421,6 +1421,17 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entered_via_ability_source: Option<ObjectId>,
 
+    /// CR 613.7m: the simultaneous battlefield entry this permanent took part in, named by the
+    /// lowest timestamp among the permanents that entered together. Written only when the
+    /// entry's logical zone-change group completes with two or more entrants
+    /// (`triggers::stamp_entry_groups`); `None` for a lone entry. Two permanents with the same
+    /// `Some` value entered at one moment, whose relative timestamp order the engine invented
+    /// rather than the controller chose (it does not yet offer that choice). Read by the
+    /// hand-size composition (`turns::entered_together`), on any later turn too. Cleared on
+    /// battlefield entry and exit per CR 400.7: a re-entering permanent is a new object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_group: Option<u64>,
+
     /// CR 601.3b + CR 702.8a: Which cast-timing permission was used to cast
     /// the spell that became this permanent, and on which turn. Used by trigger
     /// conditions that care whether normal sorcery timing was bypassed.
@@ -2244,6 +2255,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         cast_variant_paid: _,
         cast_cost_paid_object: _,
         entered_via_ability_source: _,
+        entry_group: _,
         cast_timing_permission: _,
         cost_x_paid: _,
         fused_split_spell: _,
@@ -3621,6 +3633,7 @@ impl GameObject {
             cast_variant_paid: None,
             cast_cost_paid_object: None,
             entered_via_ability_source: None,
+            entry_group: None,
             cast_timing_permission: None,
             cost_x_paid: None,
             fused_split_spell: false,
@@ -3979,6 +3992,7 @@ impl GameObject {
         // it here so the set-block in `deliver_replaced_zone_change` repopulates
         // it only for ability-effect-driven entries (Kodama anti-recursion guard).
         self.entered_via_ability_source = None;
+        self.entry_group = None;
         self.cast_timing_permission = None;
         // CR 400.7d + CR 702.33d: cast provenance and kicker payments are
         // bound to the casting event that produced this object. A re-entering
@@ -4457,6 +4471,7 @@ impl GameObject {
         // scoped — a permanent that leaves the battlefield is a new object on any
         // re-entry. Clear conservatively on exit, mirroring `cast_from_zone`.
         self.entered_via_ability_source = None;
+        self.entry_group = None;
         // CR 305.1 + CR 603.4: Land-play provenance is likewise battlefield-
         // entry scoped and must not survive a later zone change.
         self.played_from_zone = None;

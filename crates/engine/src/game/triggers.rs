@@ -7200,6 +7200,49 @@ pub(crate) fn complete_logical_zone_trigger_collection(
     )
 }
 
+/// CR 613.7m: name the simultaneous battlefield entry on its permanents. Permanents that entered
+/// together are timestamped in an order their controller chooses, which the engine does not yet
+/// offer, so a later hand-size decision must know the pair entered at one moment even on a later
+/// turn, after the ledger's `co_entered` stamp is gone. Every entrant that is still on the
+/// battlefield records the group's lowest timestamp as its `entry_group`; a lone entry records
+/// nothing.
+fn stamp_entry_groups(state: &mut GameState, group: &LogicalZoneChangeGroup) {
+    let members: Vec<ObjectId> = group
+        .all_origin_occurrences
+        .iter()
+        .filter_map(|occurrence| match &occurrence.event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(_),
+                to: Zone::Battlefield,
+                record,
+            } if !record.co_entered.is_empty() => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    let on_battlefield = |state: &GameState, id: &ObjectId| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone == Zone::Battlefield)
+    };
+    let Some(first) = members
+        .iter()
+        .filter(|id| on_battlefield(state, id))
+        .map(|id| state.objects[id].timestamp)
+        .min()
+    else {
+        return;
+    };
+    for id in members {
+        if on_battlefield(state, &id) {
+            if let Some(object) = state.objects.get_mut(&id) {
+                object.entry_group = Some(first);
+            }
+        }
+    }
+}
+
 /// `complete_logical_zone_trigger_collection` with an explicit entry-occurrence collector.
 ///
 /// CR 603.10 + CR 603.6a + CR 611.2e: under
@@ -7224,6 +7267,7 @@ pub(crate) fn complete_logical_zone_trigger_collection_for(
     // equal the stamped buffer (CR 603.2c).
     append_logical_zone_trigger_segment(state, group, final_events)?;
     group.stamp_battlefield_entries();
+    stamp_entry_groups(state, group);
     sync_logical_zone_change_simultaneity_stamps(group, final_events);
     for parked in &mut state.deferred_entry_events {
         sync_logical_zone_change_simultaneity_stamps(

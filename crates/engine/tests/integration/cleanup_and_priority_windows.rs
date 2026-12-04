@@ -3732,6 +3732,112 @@ fn simultaneous_entry_keeps_no_maximum_whichever_hand_size_card_the_engine_moves
 }
 
 #[test]
+fn a_simultaneous_return_on_the_opponents_turn_keeps_the_hand_at_the_owners_cleanup() {
+    // Open the Vaults: "Return all artifact and enchantment cards from all graveyards to the
+    // battlefield under their owners' control." P1 casts it on their own turn, returning P0's
+    // Spellbook ("You have no maximum hand size.") and Null Profusion ("Your maximum hand size
+    // is two."). CR 613.7m: P0 would order the timestamps, which the engine does not offer, so
+    // the pair keeps "no maximum" at P0's own next cleanup, whichever card the engine moved
+    // last. Fails on the previous code, which read this turn's zone-change ledger, cleared at
+    // the turn boundary, when Null Profusion was moved last.
+    let db = crate::support::shared_card_db().unwrap();
+    for profusion_first in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PostCombatMain);
+        if profusion_first {
+            sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+        } else {
+            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+            sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+        }
+        let vaults = sc.add_real_card(P1, "Open the Vaults", Zone::Hand, db);
+        islands(&mut sc, P0, 9);
+        sc.with_library_top(P0, &["Island"; 4]);
+        sc.with_library_top(P1, &["Island"; 4]);
+        sc.with_mana_pool(
+            P1,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::White, vaults, false, Vec::new()))
+                .collect(),
+        );
+        let mut runner = full_control(sc.build());
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        runner.cast(vaults).resolve();
+        let on_battlefield = |name: &str| {
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|id| runner.state().objects[id].name == name)
+        };
+        assert!(on_battlefield("Spellbook") && on_battlefield("Null Profusion"));
+        let mut state = runner.state().clone();
+        let start_turn = state.turn_number;
+        assert!(state.players[0].hand.len() > 2);
+        // Pass through the rest of P1's turn and all of P0's: no discard is ever asked.
+        for _ in 0..120 {
+            if state.turn_number >= start_turn + 2 {
+                break;
+            }
+            assert!(
+                !matches!(state.waiting_for, WaitingFor::DiscardToHandSize { .. }),
+                "no discard with the full hand kept: {:?}",
+                state.waiting_for
+            );
+            let WaitingFor::Priority { player } = state.waiting_for else {
+                panic!("unexpected stop: {:?}", state.waiting_for);
+            };
+            apply(&mut state, player, GameAction::PassPriority).unwrap();
+        }
+        assert!(
+            state.turn_number >= start_turn + 2,
+            "P0's turn was played through"
+        );
+        assert!(state.players[0].hand.len() > 2);
+    }
+}
+
+#[test]
+fn a_permanent_that_leaves_and_returns_alone_carries_no_stale_entry_group() {
+    // CR 400.7: a permanent that re-enters is a new object. Both returned cards carry the
+    // group of the mass return; once one leaves, its group is gone, and it does not come back
+    // with it on a lone re-entry.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    let spellbook = sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+    let profusion = sc.add_real_card(P0, "Null Profusion", Zone::Graveyard, db);
+    let vaults = sc.add_real_card(P0, "Open the Vaults", Zone::Hand, db);
+    for _ in 0..6 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut runner = full_control(sc.build());
+    for _ in 0..6 {
+        tap_plains(&mut runner);
+    }
+    runner.cast(vaults).resolve();
+    let group = runner.state().objects[&spellbook].entry_group;
+    assert!(group.is_some());
+    assert_eq!(runner.state().objects[&profusion].entry_group, group);
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), spellbook, Zone::Graveyard, &mut events);
+    assert_eq!(runner.state().objects[&spellbook].entry_group, None);
+    engine::game::zones::move_to_zone(
+        runner.state_mut(),
+        spellbook,
+        Zone::Battlefield,
+        &mut events,
+    );
+    assert_eq!(runner.state().objects[&spellbook].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&spellbook].entry_group, None);
+    assert!(runner.state().objects[&profusion].entry_group.is_some());
+}
+
+#[test]
 fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
     // Tameshi, Reality Architect: "{X}{W}, Return a land you control to its owner's hand:
     // Return target artifact or enchantment card with mana value X or less from your
