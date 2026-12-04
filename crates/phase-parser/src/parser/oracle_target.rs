@@ -1458,14 +1458,27 @@ fn parse_target_with_referent<'a>(
         );
     }
 
-    // "any target" — matches any legal target
-    if let Some((_, rest)) = nom_on_lower(text, &lower, |input| {
-        value(
-            TargetFilter::Any,
-            tag::<_, _, OracleError<'_>>("any target"),
-        )
-        .parse(input)
+    // "any target" — matches any legal target, optionally narrowed by a trailing
+    // "that isn't a <Subtype>" clause (Wrathful Red Dragon, Wrathful Raptors).
+    if let Some((negated_suffix, rest)) = nom_on_lower(text, &lower, |input| {
+        let (rest, _) = tag::<_, _, OracleError<'_>>("any target").parse(input)?;
+        Ok((rest, parse_that_isnt_subtype_suffix(rest)))
     }) {
+        if let Some((negated_types, consumed)) = negated_suffix {
+            // CR 115.4 + CR 205.3: spell "any target" out as a player or a
+            // creature, planeswalker or battle, and exclude the subtype from the
+            // permanents only; a player has no subtypes, so every player stays
+            // legal.
+            let mut permanent = TypedFilter::any_target_permanent();
+            permanent.type_filters.extend(negated_types);
+            return (
+                TargetFilter::Or {
+                    filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+                },
+                &rest[consumed..],
+                syntax,
+            );
+        }
         return (TargetFilter::Any, rest, syntax);
     }
 
@@ -13466,6 +13479,53 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn any_target_subtype_exclusion_consumes_only_the_suffix() {
+        for (text, excluded, remainder) in [
+            ("any target that isn't a Dragon", &["Dragon"][..], ""),
+            (
+                "Any Target that isn't a Kraken, Leviathan, or Serpent. Keep This",
+                &["Kraken", "Leviathan", "Serpent"][..],
+                ". Keep This",
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            let mut permanent = TypedFilter::new(TypeFilter::AnyOf(vec![
+                TypeFilter::Creature,
+                TypeFilter::Planeswalker,
+                TypeFilter::Battle,
+            ]));
+            permanent
+                .type_filters
+                .extend(excluded.iter().map(|subtype| {
+                    TypeFilter::Non(Box::new(TypeFilter::Subtype((*subtype).to_string())))
+                }));
+            assert_eq!(
+                filter,
+                TargetFilter::Or {
+                    filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+                }
+            );
+            assert_eq!(rest, remainder);
+        }
+    }
+
+    #[test]
+    fn unrestricted_any_target_forms_preserve_their_filters_and_remainders() {
+        assert_eq!(parse_target("any target"), (TargetFilter::Any, ""));
+        assert_eq!(
+            parse_target("any target that isn't a commander"),
+            (TargetFilter::Any, " that isn't a commander")
+        );
+        assert_eq!(
+            parse_target("any other target"),
+            (
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another])),
+                "",
+            )
+        );
+    }
 
     #[test]
     fn recipient_graveyard_threshold_is_licensed_at_target_mana_value() {

@@ -8697,6 +8697,14 @@ impl TypedFilter {
             ..Self::default()
         }
     }
+    /// CR 115.4: Permanent targets of "any target" are creatures, planeswalkers, and battles.
+    pub fn any_target_permanent() -> Self {
+        Self::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Creature,
+            TypeFilter::Planeswalker,
+            TypeFilter::Battle,
+        ]))
+    }
     pub fn creature() -> Self {
         Self::new(TypeFilter::Creature)
     }

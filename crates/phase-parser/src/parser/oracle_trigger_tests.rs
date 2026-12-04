@@ -51712,3 +51712,56 @@ fn cz309_death_phrase_and_parsed_departure_agree_on_pure_death_heads() {
         assert_eq!(battlefield_to_graveyard_pair(&definition), phrase, "{head}");
     }
 }
+
+#[test]
+fn wrathful_triggers_parse_subtype_exclusion_and_damage_source() {
+    for (name, subtype, oracle) in [
+        (
+            "Wrathful Red Dragon",
+            "Dragon",
+            "Flying\nWhenever a Dragon you control is dealt damage, it deals that much damage to any target that isn't a Dragon.",
+        ),
+        (
+            "Wrathful Raptors",
+            "Dinosaur",
+            "Trample\nWhenever a Dinosaur you control is dealt damage, it deals that much damage to any target that isn't a Dinosaur.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(oracle, name, &[], &["Creature".into()], &[subtype.into()]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert_eq!(trigger.mode, TriggerMode::DamageReceived);
+        assert_eq!(
+            trigger.valid_card,
+            Some(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Subtype(subtype.into())).controller(ControllerRef::You)
+            )),
+            "{name}"
+        );
+        let body = trigger.execute.as_deref().expect("damage trigger body");
+        assert_no_unimplemented(body);
+        let Effect::DealDamage { amount, target, damage_source, .. } = body.effect.as_ref() else {
+            panic!("{name}: expected DealDamage, got {:?}", body.effect);
+        };
+        assert_eq!(*amount, QuantityExpr::Ref { qty: QuantityRef::EventContextAmount });
+        assert_eq!(*damage_source, Some(DamageSource::EventTarget));
+        assert_eq!(
+            *target,
+            TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::any_target_permanent().with_type(
+                        TypeFilter::Non(Box::new(TypeFilter::Subtype(subtype.into())))
+                    )),
+                ],
+            },
+            "{name}"
+        );
+        assert!(
+            parsed.parse_warnings.iter().all(|warning| warning.category_name() != "ignored-remainder"),
+            "{name}: {:?}",
+            parsed.parse_warnings
+        );
+    }
+}

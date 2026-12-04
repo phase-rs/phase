@@ -2584,8 +2584,6 @@ face = [
   { key = "world war hulk", class = "wrong_duration", clauses = ["I — The next red or green creature spell you cast this turn can be cast without paying its mana cost.", "and it gains trample."] },
   { key = "wormfang crab", class = "missing_effect", clauses = ["When this creature enters, an opponent chooses a permanent you control other than this creature and exiles it."] },
   { key = "wrath of oko", class = "missing_effect", clauses = ["All creatures lose all abilities and become green Elk creatures with base power and toughness 3/3."] },
-  { key = "wrathful raptors", class = "target_wrong", clauses = ["it deals that much damage to any target that isn't a Dinosaur."] },
-  { key = "wrathful red dragon", class = "target_wrong", clauses = ["Whenever a Dragon you control is dealt damage, it deals that much damage to any target that isn't a Dragon."] },
   { key = "wrexial, the risen deep", class = "condition_wrong", clauses = ["If that spell would be put into a graveyard, exile it instead."] },
   { key = "wu spy", class = "wrong_object", clauses = ["Put one of them into their graveyard."] },
   { key = "wulfgar of icewind dale", class = "dropped_qualifier", clauses = ["Melee", "If a creature you control attacking causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."] },
