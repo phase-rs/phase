@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import * as idb from "idb-keyval";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createElement } from "react";
@@ -11,21 +12,27 @@ import init, {
 import { formatMetadata } from "../../data/formatRegistry";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
-import type { ActionResult, GameAction, GameState, LocalMutationResult, LocalResumeInstall, TrustedGameStateEnvelope } from "../../adapter/types";
+import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { BetweenGamesSideboardModal } from "../../components/multiplayer/BetweenGamesSideboardModal";
 import { useDebugHandReveal } from "../../hooks/useDebugHandReveal";
+import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { waitingPlayer } from "../../hooks/usePlayerId";
 import { loadGameStrict } from "../../services/gamePersistence";
+import { gameStateFromImportText } from "../../services/gameStateImport";
 import i18n from "../../i18n";
 import { useAppNotificationStore } from "../../stores/appToastStore";
-import { GAME_KEY_PREFIX } from "../../constants/storage";
+import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { useContestStore } from "../../stores/contestStore";
 import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchAction, restoreGameState, undoLastAction } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
+
+// Keep all storage real, including the cleanup lookup held by the writer test.
+vi.mock("idb-keyval", async (original) => ({ ...await original<typeof import("idb-keyval")>() }));
 
 const pass: GameAction = { type: "PassPriority" };
 const keep: GameAction = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
@@ -35,6 +42,10 @@ const sideboard: GameAction = {
 };
 let adapter: WasmAdapter;
 let beforeLoss: TrustedGameStateEnvelope;
+
+const rawGameStore = idb.createStore("phase-game-state", "phase-game-state");
+const decoderMessage = /^Failed to deserialize GameState: .*unknown variant `InvalidBo3WaitingTag`/;
+type CompletedMutation = Extract<LocalMutationResult, { kind: "completed" }>;
 
 function trusted(): TrustedGameStateEnvelope {
   return JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
@@ -159,6 +170,72 @@ function defer<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
+}
+
+async function rawLocalSave(gameId: string) {
+  return {
+    game: await idb.get<PersistedGameState>(GAME_KEY_PREFIX + gameId, rawGameStore),
+    ring: await idb.get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, rawGameStore),
+  };
+}
+
+async function seedGameOneSave(gameId: string) {
+  await seed(gameId, beforeLoss);
+  await idb.set(GAME_CHECKPOINTS_PREFIX + gameId, [beforeLoss], rawGameStore);
+  const prior = await rawLocalSave(gameId);
+  if (!prior.game) throw new Error("Expected an actual game-one save");
+  const saved = persistedGameStateView(prior.game);
+  expect(saved.game_number ?? 1).toBe(1);
+  expect(saved.waiting_for.type).toBe("Priority");
+  expect(prior.ring).toEqual([beforeLoss]);
+  return prior;
+}
+
+function invalidImport(exported: TrustedGameStateEnvelope): PersistedGameState {
+  const invalid = {
+    ...exported,
+    state: { ...exported.state, waiting_for: { ...exported.state.waiting_for, type: "InvalidBo3WaitingTag" } },
+  };
+  const parsed = gameStateFromImportText(JSON.stringify(invalid));
+  expect(parsed).toEqual(invalid);
+  if (typeof parsed === "string") throw new Error(parsed);
+  return parsed;
+}
+
+function holdDecoderRejection() {
+  const restore = adapter.restoreState.bind(adapter);
+  const reached = defer<unknown>();
+  const release = defer<void>();
+  vi.spyOn(adapter, "restoreState").mockImplementationOnce(async (...args) => {
+    try {
+      await restore(...args);
+    } catch (error) {
+      reached.resolve(error);
+      await release.promise;
+      throw error;
+    }
+    throw new Error("Expected Rust to reject the import");
+  });
+  return { reached, release };
+}
+
+function forwardReceipt(receipt: LocalMutationResult): CompletedMutation {
+  expect(receipt).toMatchObject({ kind: "completed", outcome: { status: "applied" } });
+  if (receipt.kind !== "completed" || receipt.outcome.status !== "applied" || !receipt.after) {
+    throw new Error("Expected the applied game-one final pass");
+  }
+  expect(receipt.after).toMatchObject({ gameNumber: 2, installation: receipt.before.installation, scope: null });
+  expect(receipt.after.position).not.toBe(receipt.before.position);
+  expect(receipt.outcome.result.events).toContainEqual(expect.objectContaining({ type: "GameOver" }));
+  expect(receipt.outcome.result.log_entries?.length).toBeGreaterThan(0);
+  return receipt;
+}
+
+function expectReceiptSidecars(receipt: CompletedMutation) {
+  if (receipt.outcome.status !== "applied") throw new Error("Expected applied receipt sidecars");
+  const store = useGameStore.getState();
+  expect(store.eventHistory).toEqual(receipt.outcome.result.events);
+  expect(store.logHistory).toEqual(receipt.outcome.result.log_entries?.map((entry, seq) => ({ ...entry, seq })));
 }
 
 /** Apply the final pass in the real reducer then hold its dispatch before any save. */
@@ -643,4 +720,470 @@ it("an old state-loss recovery waiting on preparation cannot post after a succes
   await expect(restore.mock.results[0].value).resolves.toEqual({ kind: "superseded" });
   expect((await adapter.getSnapshot()).localPosition).toEqual(before.localPosition);
   expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+}, 30_000);
+
+it("keeps the live binding and stored state when Rust rejects an otherwise valid import envelope", async () => {
+  startMatch();
+  const gameId = "bo3-invalid-import";
+  await seed(gameId, trusted());
+  const live = trusted();
+  const invalid = invalidImport(live);
+  const binding = getLocalGameBinding()!;
+  const store = useGameStore.getState();
+  const raw = await rawLocalSave(gameId);
+  expect(raw.game).toBeDefined();
+
+  await expect(restoreGameState(invalid, { source: "external" })).resolves.toMatch(decoderMessage);
+  expect(trusted()).toEqual(live);
+  expect(getLocalGameBinding()).toBe(binding);
+  expect(useGameStore.getState()).toMatchObject({
+    adapter, gameId, gameSessionGeneration: store.gameSessionGeneration, rewindCount: store.rewindCount,
+    gameState: store.gameState, stateHistory: store.stateHistory, turnCheckpoints: store.turnCheckpoints,
+    eventHistory: store.eventHistory, logHistory: store.logHistory,
+  });
+  expect(await rawLocalSave(gameId)).toEqual(raw);
+  const mutation = vi.spyOn(adapter, "mutateLocal");
+  await dispatchAction(pass, 0);
+  expect(mutation).toHaveBeenCalledOnce();
+  expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+  expect(binding.position?.installation).toBe(binding.installation);
+  expect(binding.position?.position).not.toBe(store.localPosition?.position);
+}, 30_000);
+
+it.each(["rejected", "superseded", "installed-pair-fault"] as const)(
+  "a %s explicit import resolves the old exact writer at the real IndexedDB gate",
+  async (disposition) => {
+    startMatch();
+    const successor = trusted();
+    const gameId = `bo3-import-writer-${disposition}`;
+    const raw = await seedGameOneSave(gameId);
+    const binding = getLocalGameBinding()!;
+    const realGet = idb.get;
+    const lookupReached = defer<void>();
+    const releaseLookup = defer<void>();
+    vi.spyOn(idb, "get").mockImplementation(async (key, store) => {
+      const value = await realGet(key, store);
+      if (key === "phase-full-terminal-cleanup:" + gameId) {
+        lookupReached.resolve();
+        await releaseLookup.promise;
+      }
+      return value;
+    });
+    const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+    const targetPuts = () => puts.mock.calls.filter(([, key]) =>
+      key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId,
+    );
+    const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+    const submit = vi.spyOn(adapter, "mutateLocal");
+    await dispatchAction(pass, 0);
+    await lookupReached.promise;
+    const receipt = forwardReceipt(await submit.mock.results[0].value);
+    const writer = binding.writing;
+    const captured = await capture.mock.results[0].value;
+    expect(writer).toMatchObject({ position: receipt.after?.position, waiting: false });
+    expect(captured).toMatchObject({
+      kind: "captured", context: receipt.after,
+      state: { state: { game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "BetweenGamesSideboard" } } },
+    });
+    if (captured.kind !== "captured") throw new Error("Expected captured game-two bytes");
+
+    if (disposition === "installed-pair-fault") {
+      const read = adapter.getSnapshot.bind(adapter);
+      const installed = defer<EngineSnapshot>();
+      const releasePair = defer<void>();
+      vi.spyOn(adapter, "getSnapshot").mockImplementationOnce(async () => {
+        installed.resolve(await read());
+        await releasePair.promise;
+        throw new Error("pair unavailable after real import");
+      });
+      const importing = restoreGameState(successor, { source: "external" });
+      try {
+        expect((await installed.promise).localPosition?.installation).not.toBe(binding.installation);
+        expect(getLocalGameBinding()).toBeUndefined();
+        releaseLookup.resolve();
+        await waitFor(() => expect(binding.writing).toBeUndefined());
+        expect(targetPuts()).toEqual([]);
+      } finally {
+        releaseLookup.resolve();
+        releasePair.resolve();
+      }
+      await expect(importing).rejects.toThrow("pair unavailable after real import");
+      expect(await rawLocalSave(gameId)).toEqual(raw);
+      return;
+    }
+
+    const rejection = holdDecoderRejection();
+    const importing = restoreGameState(invalidImport(trusted()), { source: "external" });
+    try {
+      expect(await rejection.reached.promise).toMatch(decoderMessage);
+      expect(getLocalGameBinding()).toBeUndefined();
+      releaseLookup.resolve();
+      await waitFor(() => expect(writer?.waiting).toBe(true));
+      expect(binding.writing).toBe(writer);
+      expect(targetPuts()).toEqual([]);
+      expect(await rawLocalSave(gameId)).toEqual(raw);
+
+      if (disposition === "superseded") {
+        await expect(useGameStore.getState().resumeGame(gameId + "-successor", adapter, successor)).resolves.toBe("installed");
+        const installed = getLocalGameBinding();
+        expect(installed?.installation).not.toBe(binding.installation);
+        rejection.release.resolve();
+        await expect(importing).resolves.toBeNull();
+        expect(getLocalGameBinding()).toBe(installed);
+        expect(await rawLocalSave(gameId)).toEqual(raw);
+        expect(targetPuts()).toEqual([]);
+        await dispatchAction(pass, 0);
+        expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+        return;
+      }
+
+      rejection.release.resolve();
+      await expect(importing).resolves.toMatch(decoderMessage);
+      expect(getLocalGameBinding()).toBe(binding);
+      expect(binding.producer).toBe(receipt);
+      expect(binding.position).toEqual(receipt.after);
+      await waitFor(async () => {
+        expect(await rawLocalSave(gameId)).toEqual({ game: captured.state, ring: [] });
+      });
+      expect(targetPuts()).toEqual([[captured.state, GAME_KEY_PREFIX + gameId], [[], GAME_CHECKPOINTS_PREFIX + gameId]]);
+      await useGameStore.getState().dispatch(sideboard);
+      expect(binding.position?.installation).toBe(binding.installation);
+      expect(binding.position?.position).not.toBe(receipt.after?.position);
+    } finally {
+      releaseLookup.resolve();
+      rejection.release.resolve();
+    }
+  },
+  30_000,
+);
+
+it("lets a posted final pass settle during provisional import and releases its exact receipt on rejection", async () => {
+  const gameId = "bo3-import-posted-receipt";
+  const raw = await seedGameOneSave(gameId);
+  const binding = getLocalGameBinding()!;
+  const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+  const realMutate = adapter.mutateLocal.bind(adapter);
+  const accepted = defer<LocalMutationResult>();
+  const releaseSettlement = defer<void>();
+  const settled = defer<void>();
+  const submit = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await realMutate(request, { ...admission, settled: accepted.resolve });
+    await releaseSettlement.promise;
+    admission.settled(result);
+    settled.resolve();
+    return result;
+  });
+  const pending = dispatchAction(pass, 0);
+  const receipt = forwardReceipt(await accepted.promise);
+  expect(binding.submitted.size).toBe(1);
+  expect(trusted().state.waiting_for.type).toBe("BetweenGamesSideboard");
+  const rejection = holdDecoderRejection();
+  const importing = restoreGameState(invalidImport(trusted()), { source: "external" });
+  try {
+    expect(await rejection.reached.promise).toMatch(decoderMessage);
+    releaseSettlement.resolve();
+    await settled.promise;
+    expect(binding.submitted.size).toBe(0);
+    expect(binding.producer).toBe(receipt);
+    expect(binding.position).toEqual(receipt.after);
+    expect(getLocalGameBinding()).toBeUndefined();
+    expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
+    expect(useGameStore.getState().eventHistory).toEqual([]);
+    expect(capture).not.toHaveBeenCalled();
+    expect(await rawLocalSave(gameId)).toEqual(raw);
+    rejection.release.resolve();
+    await expect(importing).resolves.toMatch(decoderMessage);
+    await pending;
+    expectReceiptSidecars(receipt);
+    expect(getLocalGameBinding()).toBe(binding);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after?.position);
+    await waitFor(async () => {
+      expect(await rawLocalSave(gameId)).toMatchObject({
+        game: { state: { game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "BetweenGamesSideboard" } } },
+        ring: [],
+      });
+    });
+  } finally {
+    releaseSettlement.resolve();
+    rejection.release.resolve();
+  }
+}, 30_000);
+
+it.each(["save", "storage-failure", "later-position"] as const)(
+  "keeps the failed pair's exact capture after Show AI Hand delivers the sidecars (%s)",
+  async (result) => {
+    const gameId = `bo3-failed-pair-projection-${result}`;
+    const raw = await seedGameOneSave(gameId);
+    const binding = getLocalGameBinding()!;
+    const retryRead = defer<EngineSnapshot>();
+    const releaseRetry = defer<void>();
+    const getSnapshot = adapter.getSnapshot.bind(adapter);
+    vi.spyOn(adapter, "getSnapshot").mockImplementationOnce(async () => {
+      const snapshot = await getSnapshot();
+      retryRead.resolve(snapshot);
+      await releaseRetry.promise;
+      return snapshot;
+    });
+    const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+    const realMutate = adapter.mutateLocal.bind(adapter);
+    const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+      let failedPair: CompletedMutation | undefined;
+      await realMutate(request, {
+        ...admission,
+        settled(receipt) {
+          expect(receipt).toMatchObject({ kind: "completed", pair: { kind: "read" } });
+          failedPair = { ...forwardReceipt(receipt), pair: { kind: "failed", message: "one injected pair fault" } };
+          admission.settled(failedPair);
+        },
+      });
+      if (!failedPair) throw new Error("Expected one normalized failed pair");
+      return failedPair;
+    });
+    useAppNotificationStore.getState().clearNotification();
+    const notifications = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
+    const actualPut = IDBObjectStore.prototype.put;
+    const writes: { transaction: IDBTransaction; key: IDBValidKey; value: unknown }[] = [];
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+      if (key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId) {
+        writes.push({ transaction: this.transaction, key, value });
+        if (key === GAME_KEY_PREFIX + gameId) {
+          expect(value).toMatchObject({
+            state: { game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "BetweenGamesSideboard" } },
+          });
+          if (result === "storage-failure") throw new Error("targeted game-two put rejection");
+        }
+      }
+      return actualPut.call(this, value, key);
+    });
+
+    try {
+      await dispatchAction(pass, 0);
+      expect(mutate).toHaveBeenCalledOnce();
+      const receipt = forwardReceipt(await mutate.mock.results[0].value);
+      expect(receipt.pair?.kind).toBe("failed");
+      const reading = await retryRead.promise;
+      expect(reading.localPosition).toEqual(receipt.after);
+      expect(trusted().state.waiting_for.type).toBe("BetweenGamesSideboard");
+      expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
+      const reveal = vi.spyOn(adapter, "setDebugHandReveal");
+      renderHook(() => useDebugHandReveal(true));
+      await waitFor(() => expect(useGameStore.getState().lastCommittedSeq).toBeGreaterThan(reading.seq));
+      expect(reveal).toHaveBeenCalledExactlyOnceWith(true);
+      expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+      expectReceiptSidecars(receipt);
+      expect(await rawLocalSave(gameId)).toEqual(raw);
+      expect(capture).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+
+      if (result === "later-position") {
+        const later = await submitLocalMutation(binding, { kind: "action", actor: 0, action: sideboard });
+        expect(later).toMatchObject({
+          kind: "completed", after: { installation: receipt.after?.installation }, outcome: { status: "applied" },
+        });
+        expect(binding.position?.position).not.toBe(receipt.after?.position);
+        releaseRetry.resolve();
+        await waitFor(() => expect(binding.retrying).toBe(false));
+        expect(capture).not.toHaveBeenCalled();
+        expect(writes).toEqual([]);
+        expect(await rawLocalSave(gameId)).toEqual(raw);
+        expectReceiptSidecars(receipt);
+        return;
+      }
+
+      releaseRetry.resolve();
+      if (result === "storage-failure") {
+        await waitFor(() => expect(notifications).toHaveBeenCalledExactlyOnceWith({
+          title: i18n.t("game:gameProvider.toasts.localSaveFailed"), description: "",
+        }));
+        expect(writes).toHaveLength(1);
+        expect(await rawLocalSave(gameId)).toEqual(raw);
+        expect(useGameStore.getState().gameState).toMatchObject({
+          game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "BetweenGamesSideboard" },
+        });
+      } else {
+        await waitFor(() => expect(writes).toHaveLength(2));
+        expect(writes[1]).toMatchObject({ key: GAME_CHECKPOINTS_PREFIX + gameId, value: [] });
+        expect(writes[1].transaction).toBe(writes[0].transaction);
+        await waitFor(async () => {
+          expect(await rawLocalSave(gameId)).toEqual({ game: writes[0].value, ring: [] });
+        });
+        expect(notifications).not.toHaveBeenCalled();
+      }
+      expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after?.position);
+      await expect(capture.mock.results[0].value).resolves.toMatchObject({
+        kind: "captured", context: receipt.after, state: writes[0].value,
+      });
+      expect(writes[0].key).toBe(GAME_KEY_PREFIX + gameId);
+      expect(mutate).toHaveBeenCalledOnce();
+      expectReceiptSidecars(receipt);
+      if (result === "save") await expectSideboard(gameId);
+    } finally {
+      releaseRetry.resolve();
+    }
+  },
+  30_000,
+);
+
+const endStop = { phase: "End", scope: "AllTurns" } as const;
+
+it.each(["fresh", "resumed"] as const)(
+  "a hook mounted before %s publication delivers phase stops to the local engine",
+  async (route) => {
+    useGameStore.setState({ gameMode: "local" });
+    usePreferencesStore.setState({ phaseStops: [endStop] });
+    useUiStore.setState({ fullControl: false });
+    const mutation = vi.spyOn(adapter, "mutateLocal");
+    renderHook(() => useGameplayPreferencesSync());
+    if (route === "fresh") {
+      const deck = { main_deck: Array<string>(60).fill("Forest"), sideboard: ["Island"], commander: [] };
+      await expect(useGameStore.getState().initGame(
+        "bo3-preferences-fresh", adapter, { player: deck, opponent: deck, ai_decks: [] },
+        undefined, 2, { match_type: "Bo3" }, 0,
+      )).resolves.toBe("installed");
+    } else {
+      startMatch();
+      const saved = trusted();
+      expect(saved.state.phase_stops?.[0]).not.toEqual([endStop]);
+      await expect(useGameStore.getState().resumeGame("bo3-preferences-resume", adapter, saved)).resolves.toBe("installed");
+    }
+    await waitFor(() => expect(trusted().state.phase_stops?.[0]).toEqual([endStop]));
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+    const stopCall = mutation.mock.calls.findIndex(([{ command }]) =>
+      command.kind === "action" && command.action.type === "SetPhaseStops",
+    );
+    expect(stopCall).toBeGreaterThanOrEqual(0);
+    const binding = getLocalGameBinding()!;
+    await expect(mutation.mock.results[stopCall].value).resolves.toMatchObject({
+      kind: "completed", after: { installation: binding.installation }, outcome: { status: "applied" },
+    });
+  },
+  30_000,
+);
+
+it.each(["undo", "debug"] as const)(
+  "sends Full Control after the real %s pair commits and the local input fence clears",
+  async (origin) => {
+    startMatch();
+    await seed(`bo3-preferences-rewind-${origin}`, trusted());
+    usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
+    useUiStore.setState({ fullControl: false });
+    renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(trusted().state.phase_stops?.[0]).toEqual([endStop]));
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await dispatchAction(pass, 0);
+    const before = useGameStore.getState();
+    const checkpoint = before.stateHistory.at(-1);
+    if (!checkpoint) throw new Error("Expected the real pass to have captured its pre-action state");
+    expect(persistedGameStateView(checkpoint.state).priority_passing_modes?.[0]).not.toBe("FullControl");
+    expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 1 } });
+    act(() => useUiStore.setState({ fullControl: true }));
+    await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+
+    const restored = defer<EngineSnapshot>();
+    const releasePair = defer<void>();
+    const getSnapshot = adapter.getSnapshot.bind(adapter);
+    vi.spyOn(adapter, "getSnapshot").mockImplementationOnce(async () => {
+      const snapshot = await getSnapshot();
+      restored.resolve(snapshot);
+      await releasePair.promise;
+      return snapshot;
+    });
+    const mutation = vi.spyOn(adapter, "mutateLocal");
+    const rewinding = origin === "debug"
+      ? restoreGameState(checkpoint, { preserveCheckpoints: true })
+      : undoLastAction();
+    try {
+      const read = await restored.promise;
+      expect(read.state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
+      expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
+      expect(get_legal_actions_for_viewer_js(0).actions).toContainEqual(pass);
+      expect(useGameStore.getState().rewindCount).toBe(before.rewindCount);
+      expect(useGameStore.getState().pendingUndoId).not.toBeNull();
+      await dispatchAction(pass, 0);
+      expect(mutation).not.toHaveBeenCalled();
+      expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
+
+      const publications: { owned: boolean; fenced: boolean; waiting: string | undefined }[] = [];
+      const unsubscribe = useGameStore.subscribe((state) => {
+        if (state.rewindCount !== before.rewindCount + 1) return;
+        publications.push({
+          owned: !!getLocalGameBinding(), fenced: state.pendingUndoId !== null, waiting: state.waitingFor?.type,
+        });
+      });
+      try {
+        releasePair.resolve();
+        await rewinding;
+        expect(publications[0]).toEqual({ owned: true, fenced: true, waiting: "Priority" });
+      } finally {
+        unsubscribe();
+      }
+      expect(useGameStore.getState().pendingUndoId).toBeNull();
+      await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
+      await waitFor(() => expect(isDispatchIdle()).toBe(true));
+      const modeCall = mutation.mock.calls.findIndex(([{ command }]) => command.kind === "action"
+        && command.action.type === "SetPriorityPassingMode" && command.action.data.mode === "FullControl");
+      expect(modeCall).toBeGreaterThanOrEqual(0);
+      const binding = getLocalGameBinding()!;
+      expect(binding.rewindCount).toBe(before.rewindCount + 1);
+      await expect(mutation.mock.results[modeCall].value).resolves.toMatchObject({
+        kind: "completed", after: { installation: binding.installation }, outcome: { status: "applied" },
+      });
+    } finally {
+      releasePair.resolve();
+      act(() => useUiStore.setState({ fullControl: false }));
+      await rewinding;
+      await waitFor(() => expect(isDispatchIdle()).toBe(true));
+    }
+  },
+  30_000,
+);
+
+it("retries a held WASM refusal on the next notification without caching it", async () => {
+  startMatch();
+  await seed("bo3-preferences-unapplied", trusted());
+  usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard" });
+  useUiStore.setState({ fullControl: false });
+  renderHook(() => useGameplayPreferencesSync());
+  await waitFor(() => expect(isDispatchIdle()).toBe(true));
+  const realMutate = adapter.mutateLocal.bind(adapter);
+  const refused = defer<LocalMutationResult>();
+  const deliver = defer<void>();
+  const refresh = defer<EngineSnapshot>();
+  const releaseRefresh = defer<void>();
+  const read = adapter.getSnapshot.bind(adapter);
+  vi.spyOn(adapter, "getSnapshot").mockImplementationOnce(async () => {
+    const snapshot = await read();
+    refresh.resolve(snapshot);
+    await releaseRefresh.promise;
+    return snapshot;
+  });
+  const mutation = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await realMutate({ ...request, expectedPosition: "prior preference position" }, admission);
+    refused.resolve(result);
+    await deliver.promise;
+    return result;
+  });
+  try {
+    act(() => useUiStore.setState({ fullControl: true }));
+    expect(await refused.promise).toMatchObject({ kind: "notApplied", disposition: "stale" });
+    expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
+    deliver.resolve();
+    const snapshot = await refresh.promise;
+    expect(mutation).toHaveBeenCalledOnce();
+    expect(snapshot.state.priority_passing_modes?.[0]).not.toBe("FullControl");
+    expect(useGameStore.getState().lastCommittedSeq).toBeLessThan(snapshot.seq);
+    releaseRefresh.resolve();
+    await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
+    expect(mutation).toHaveBeenCalledTimes(2);
+    await expect(mutation.mock.results[1].value).resolves.toMatchObject({
+      kind: "completed", outcome: { status: "applied" },
+    });
+  } finally {
+    deliver.resolve();
+    releaseRefresh.resolve();
+    act(() => useUiStore.setState({ fullControl: false }));
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+  }
 }, 30_000);

@@ -449,6 +449,8 @@ interface GameStoreActions {
        * fields alongside their pair.
        */
       extraState?: CommitExtraState;
+      /** Prepared by commitLocalGameSnapshot for the accepted pair. */
+      localInstall?: LocalGameBinding;
     },
   ) => boolean;
   setGameMode: (mode: GameMode) => void;
@@ -475,6 +477,8 @@ export type LocalInstallOutcome = "installed" | "superseded";
 interface LocalInstallAttempt {
   adapter: EngineAdapter;
   setup: object;
+  importing?: boolean;
+  retained?: LocalGameBinding;
 }
 
 let currentLocalInstall: LocalInstallAttempt | null = null;
@@ -492,6 +496,7 @@ export interface LocalGameBinding {
   position: LocalGamePosition | null;
   trusted?: TrustedLocalCapture;
   producer?: OwnedLocalReceipt;
+  pendingCapture?: OwnedLocalReceipt;
   submitted: Set<object>;
   owed: Map<OwnedLocalReceipt, { events: GameEvent[]; logEntries: GameLogEntry[] }>;
   retrying: boolean;
@@ -503,13 +508,18 @@ export interface LocalGameBinding {
 
 let localBinding: LocalGameBinding | undefined;
 
-export function isLocalGameBindingCurrent(binding: LocalGameBinding): boolean {
+function retainsLocalGameBinding(binding: LocalGameBinding): boolean {
   const current = useGameStore.getState();
-  return localBinding === binding && currentLocalInstall === binding.claim
+  return localBinding === binding
+    && (currentLocalInstall === binding.claim || currentLocalInstall?.retained === binding)
     && current.adapter === binding.adapter && current.gameId === binding.gameId
     && current.gameSessionGeneration === binding.generation
     && current.rewindCount === binding.rewindCount
     && !isAuthorityRemote(current.gameMode);
+}
+
+export function isLocalGameBindingCurrent(binding: LocalGameBinding): boolean {
+  return currentLocalInstall === binding.claim && retainsLocalGameBinding(binding);
 }
 
 export function getLocalGameBinding(): LocalGameBinding | undefined {
@@ -525,17 +535,48 @@ export function bindLocalGame(
   const claim = currentLocalInstall;
   if (!position || !claim || claim.adapter !== adapter || current.adapter !== adapter
     || !adapter.mutateLocal || isAuthorityRemote(current.gameMode)) return undefined;
-  localBinding = {
-    claim, adapter, gameId: current.gameId, generation: current.gameSessionGeneration,
-    rewindCount: current.rewindCount, installation: position.installation, position,
-    trusted: trusted?.context.position === position.position ? trusted : undefined,
-    submitted: new Set(), owed: new Map(), retrying: false, readingForward: false,
-  };
+  localBinding = createLocalGameBinding(claim, position, current, trusted);
   return localBinding;
 }
 
+function createLocalGameBinding(
+  claim: LocalInstallAttempt,
+  position: LocalGamePosition,
+  target: Pick<GameStoreState, "gameId" | "gameSessionGeneration" | "rewindCount">,
+  trusted?: TrustedLocalCapture,
+): LocalGameBinding {
+  return {
+    claim, adapter: claim.adapter, gameId: target.gameId, generation: target.gameSessionGeneration,
+    rewindCount: target.rewindCount, installation: position.installation, position,
+    trusted: trusted?.context.position === position.position ? trusted : undefined,
+    submitted: new Set(), owed: new Map(), retrying: false, readingForward: false,
+  };
+}
+
+export function commitLocalGameSnapshot(
+  adapter: EngineAdapter,
+  snapshot: EngineSnapshot,
+  opts: NonNullable<Parameters<GameStoreActions["commitEngineSnapshot"]>[1]>,
+  admit?: () => boolean,
+  trusted?: TrustedLocalCapture,
+): { accepted: boolean; binding?: LocalGameBinding } {
+  const current = useGameStore.getState();
+  if (admit && !admit()) return { accepted: false };
+  const claim = currentLocalInstall;
+  const target = { ...current, ...opts.extraState };
+  const binding = snapshot.localPosition && claim?.adapter === adapter && target.adapter === adapter
+    && adapter.mutateLocal && !isAuthorityRemote(target.gameMode)
+    ? createLocalGameBinding(claim, snapshot.localPosition, target, trusted)
+    : undefined;
+  const accepted = current.commitEngineSnapshot(snapshot, binding ? { ...opts, localInstall: binding } : opts);
+  return { accepted, binding: accepted && binding && isLocalGameBindingCurrent(binding) ? binding : undefined };
+}
+
 export function retireLocalGameBinding(binding = localBinding): void {
-  if (binding && localBinding === binding) localBinding = undefined;
+  if (!binding || localBinding !== binding) return;
+  binding.writing = undefined;
+  binding.pendingCapture = undefined;
+  localBinding = undefined;
 }
 
 function observeLocalPosition(binding: LocalGameBinding, position: LocalGamePosition | null): void {
@@ -543,6 +584,7 @@ function observeLocalPosition(binding: LocalGameBinding, position: LocalGamePosi
   if (!own || own.position !== binding.position?.position) {
     binding.trusted = undefined;
     binding.producer = undefined;
+    binding.pendingCapture = undefined;
     binding.writing = undefined;
     binding.forwardSavedPosition = undefined;
   }
@@ -558,8 +600,8 @@ function releaseLocalAttempt(binding: LocalGameBinding): void {
 export function releaseLocalUndoFence(binding: LocalGameBinding | undefined): void {
   if (!binding) return;
   releaseLocalAttempt(binding);
-  const owed = binding.owed.keys().next().value;
-  if (owed) retryLocalMutationRead(binding, owed);
+  const receipt = binding.pendingCapture ?? binding.owed.keys().next().value;
+  if (receipt) retryLocalMutationRead(binding, receipt);
 }
 
 function localPublicationAllowed(binding: LocalGameBinding): boolean {
@@ -567,11 +609,11 @@ function localPublicationAllowed(binding: LocalGameBinding): boolean {
 }
 
 export async function waitForLocalPublication(binding: LocalGameBinding): Promise<boolean> {
-  if (!isLocalGameBindingCurrent(binding)) return false;
-  if (useGameStore.getState().pendingUndoId === null) return true;
+  if (!retainsLocalGameBinding(binding)) return false;
+  if (localPublicationAllowed(binding)) return true;
   await new Promise<void>((resolve) => {
     const unsubscribe = useGameStore.subscribe(() => {
-      if (isLocalGameBindingCurrent(binding) && useGameStore.getState().pendingUndoId !== null) return;
+      if (retainsLocalGameBinding(binding) && !localPublicationAllowed(binding)) return;
       unsubscribe();
       resolve();
     });
@@ -602,8 +644,7 @@ export async function submitLocalMutation(
     admit,
     posted() { binding.submitted.add(attempt); },
     settled(receipt) {
-      binding.submitted.delete(attempt);
-      if (!isLocalGameBindingCurrent(binding)) return;
+      if (!binding.submitted.delete(attempt) || !retainsLocalGameBinding(binding)) return;
       if (receipt.kind === "completed") {
         // The physical before is meaningful even if an earlier app reply is parked.
         const changed = receipt.after?.position !== receipt.before.position;
@@ -612,16 +653,24 @@ export async function submitLocalMutation(
           binding.trusted = { kind: "captured", context: receipt.after, state: receipt.checkpoint.state };
         }
         const sidecars = localMutationSidecars(receipt);
-        if (sidecars && changed && binding.position) binding.producer = receipt;
+        if (sidecars && changed && binding.position) {
+          binding.producer = receipt;
+          if (receipt.pair?.kind === "failed") binding.pendingCapture = receipt;
+        }
         if (sidecars && receipt.pair?.kind === "failed") binding.owed.set(receipt, sidecars);
       } else if (receipt.disposition === "stale") {
         observeLocalPosition(binding, receipt.before);
+      } else {
+        // Retain the last trusted recovery seed, while the live position can
+        // no longer authorize an exact capture or write.
+        const trusted = binding.trusted;
+        observeLocalPosition(binding, null);
+        binding.trusted = trusted;
       }
       releaseLocalAttempt(binding);
     },
     failed(mayHaveApplied) {
-      binding.submitted.delete(attempt);
-      if (!isLocalGameBindingCurrent(binding)) return;
+      if (!binding.submitted.delete(attempt) || !retainsLocalGameBinding(binding)) return;
       if (mayHaveApplied) observeLocalPosition(binding, null);
       releaseLocalAttempt(binding);
     },
@@ -703,7 +752,7 @@ export async function captureOwnedLocalPosition(
   existing?: TrustedLocalCapture,
   awaitWrite = false,
 ): Promise<TrustedLocalCapture | undefined> {
-  const ownsPosition = () => isLocalGameBindingCurrent(binding)
+  const ownsPosition = () => retainsLocalGameBinding(binding)
     && binding.position?.position === position.position;
   if (!ownsPosition() || !position.resumable) return undefined;
   let captured: LocalCaptureResult | undefined;
@@ -725,7 +774,7 @@ export async function captureOwnedLocalPosition(
       const checkpoints = typeof pruned === "function" ? pruned(captured) : pruned;
       const writer = { position: position.position, waiting: false, resume };
       const canWrite = () => ownsPosition() && binding.writing === writer
-        && !binding.submitted.size && useGameStore.getState().pendingUndoId === null;
+        && !binding.submitted.size && localPublicationAllowed(binding);
       function resume() {
         if (!writer.waiting || !canWrite()) return;
         writer.waiting = false;
@@ -804,26 +853,43 @@ export function publishLocalMutation(
 }
 
 export function retryLocalMutationRead(binding: LocalGameBinding, receipt: OwnedLocalReceipt): void {
-  if (binding.retrying || !binding.owed.has(receipt) || !localPublicationAllowed(binding)) return;
+  const owesWork = () => binding.owed.has(receipt) || binding.pendingCapture === receipt;
+  if (binding.retrying || !owesWork() || !localPublicationAllowed(binding)) return;
   binding.retrying = true;
   const expected = binding.position;
   void (async () => {
     try {
       const snapshot = await binding.adapter.getSnapshot();
-      if (!localPublicationAllowed(binding) || !binding.owed.has(receipt)
-        || snapshot.localPosition?.installation !== binding.installation) return;
-      if (binding.position !== expected && binding.position?.position !== snapshot.localPosition.position) return;
-      observeLocalPosition(binding, snapshot.localPosition);
-      const captured = snapshot.localPosition.position === receipt.after?.position
-        ? await captureLocalMutation(binding, receipt)
-        : undefined;
+      if (!await waitForLocalPublication(binding) || !localPublicationAllowed(binding) || !owesWork()) return;
+      const position = snapshot.localPosition;
+      if (binding.position !== expected && binding.position?.position !== position?.position) return;
+      const published = useGameStore.getState();
+      if (published.lastCommittedSeq > snapshot.seq && published.localPosition?.position !== position?.position) {
+        observeLocalPosition(binding, published.localPosition ?? null);
+        return;
+      }
+      observeLocalPosition(binding, position ?? null);
+      if (position?.installation !== binding.installation) return;
+      let captured: TrustedLocalCapture | undefined;
+      if (binding.pendingCapture === receipt && position.position === receipt.after?.position) {
+        binding.pendingCapture = undefined;
+        captured = await captureLocalMutation(binding, receipt);
+        if (!await waitForLocalPublication(binding) || !localPublicationAllowed(binding)) return;
+      }
       if (binding.owed.has(receipt)) publishLocalMutation(binding, receipt, snapshot, captured);
+      else if (captured && binding.producer === receipt && binding.position?.position === position.position) {
+        // An equal-position projection may already have appended the sidecars.
+        // Keep its newer pair while installing the exact turn checkpoint.
+        useGameStore.getState().commitEngineSnapshot(snapshot, { turnCheckpoint: captured });
+      }
     } catch (error) {
-      if (!isLocalGameBindingCurrent(binding)) return;
+      if (!await waitForLocalPublication(binding) || !owesWork()) return;
       console.warn("[local game] Could not refresh the accepted mutation", error);
       await handleOwnedLocalEngineFailure(error, binding, "mutation-readback");
     } finally {
       binding.retrying = false;
+      const next = binding.pendingCapture ?? binding.owed.keys().next().value;
+      if (next && next !== receipt) retryLocalMutationRead(binding, next);
     }
   })();
 }
@@ -849,7 +915,8 @@ export async function recoverLocalGame(binding: LocalGameBinding): Promise<Local
   if (!localPublicationAllowed(binding) || !binding.adapter.resumeLocalGame) return { kind: "failed" };
   const source = useGameStore.getState();
   const trusted = !binding.submitted.size && binding.trusted
-    && binding.trusted.context.position === binding.position?.position ? binding.trusted : undefined;
+    && (!binding.position || binding.trusted.context.position === binding.position.position)
+    ? binding.trusted : undefined;
   const ring = source.turnCheckpoints.filter(({ scope }) => scope === trusted?.context.scope);
   const claim = { adapter: binding.adapter, setup: binding.claim.setup };
   currentLocalInstall = claim;
@@ -882,20 +949,20 @@ export async function recoverLocalGame(binding: LocalGameBinding): Promise<Local
     const checkpoints = position.scope
       ? eligible.map((index) => ({ state: ring[index].state, scope: position.scope! }))
       : [];
-    retireLocalGameBinding(binding);
-    const accepted = useGameStore.getState().commitEngineSnapshot(snapshot, {
+    const captured = persistence.kind === "captured"
+      ? { kind: "captured" as const, state: persistence.captured, context: position }
+      : undefined;
+    const { binding: successor } = commitLocalGameSnapshot(binding.adapter, snapshot, {
       logEntries: presentation.logEntries,
       extraState: {
         gameSessionGeneration: nextGameSessionGeneration(), stateHistory: [], turnCheckpoints: checkpoints,
         rewindTargets: [], restoredStackAutomation: presentation,
       },
-    });
-    if (!accepted || currentLocalInstall !== claim) return { kind: "superseded" };
-    const captured = persistence.kind === "captured"
-      ? { kind: "captured" as const, state: persistence.captured, context: position }
-      : undefined;
-    const successor = bindLocalGame(binding.adapter, position, captured);
-    if (!successor) return { kind: "superseded" };
+    }, admit, captured);
+    if (!successor) {
+      retireLocalGameBinding(binding);
+      return { kind: "superseded" };
+    }
     if (captured) {
       const pruned = checkpoints.length !== source.turnCheckpoints.length
         ? checkpoints.map(({ state }) => state)
@@ -926,6 +993,51 @@ export function claimLocalInstallation(adapter: EngineAdapter, setup?: object): 
   retireLocalGameBinding();
   currentLocalInstall = attempt;
   return () => currentLocalInstall === attempt;
+}
+
+/** Keep the published owner suspended until the incoming restore has a disposition. */
+export function claimLocalImport(binding: LocalGameBinding) {
+  const attempt: LocalInstallAttempt = {
+    adapter: binding.adapter, setup: binding.claim.setup, importing: true, retained: binding,
+  };
+  currentLocalInstall = attempt;
+  const admit = () => currentLocalInstall === attempt
+    && (attempt.retained === undefined || retainsLocalGameBinding(binding));
+  const accept = () => {
+    if (!admit()) return;
+    attempt.retained = undefined;
+    retireLocalGameBinding(binding);
+    // Wake continuations even if the accepted installation's pair cannot be read.
+    useGameStore.setState({});
+  };
+  return {
+    admit,
+    accept,
+    async reject(): Promise<boolean> {
+      if (!admit()) return false;
+      const expected = binding.position;
+      const snapshot = await binding.adapter.getSnapshot().catch(() => undefined);
+      if (!admit()) return false;
+      const position = snapshot?.localPosition;
+      if (!snapshot || position?.installation !== binding.installation) {
+        accept();
+        return true;
+      }
+
+      const isLaterReceipt = binding.position !== expected && binding.position?.position !== position.position;
+      const advanced = !isLaterReceipt && useGameStore.getState().localPosition?.position !== position.position;
+      if (!isLaterReceipt) observeLocalPosition(binding, position);
+      attempt.retained = undefined;
+      currentLocalInstall = binding.claim;
+      if (!isLaterReceipt && localPublicationAllowed(binding) && (advanced || binding.owed.size)) {
+        useGameStore.getState().commitEngineSnapshot(snapshot);
+      } else {
+        useGameStore.setState({});
+      }
+      releaseLocalUndoFence(binding);
+      return true;
+    },
+  };
 }
 
 /** Invalidate only this setup, including a command waiting before publication. */
@@ -1060,6 +1172,9 @@ export const useGameStore = create<GameStore>()(
       // Safe: `get()` → `set()` runs synchronously with no `await` between, so
       // no other commit can land in the window.
       const previous = get();
+      const installation = opts?.localInstall;
+      if (installation && installation.claim !== currentLocalInstall) return false;
+      if (currentLocalInstall?.importing && currentLocalInstall.adapter === previous.adapter && !installation) return false;
       const accepted = snapshot.seq >= previous.lastCommittedSeq;
       const binding = getLocalGameBinding();
       const delivered = accepted && binding && localPublicationAllowed(binding)
@@ -1082,11 +1197,17 @@ export const useGameStore = create<GameStore>()(
       const turnScope = turnCheckpoint?.context.scope;
       const addTurn = !!turnScope && turnScope === live?.scope
         && turnScope === snapshot.localPosition?.scope
-        && turnCheckpoint.context.position === snapshot.localPosition.position;
+        && turnCheckpoint.context.position === live.position
+        && live.position === snapshot.localPosition.position;
       const nextTurnCheckpoints = addTurn
         ? [...(retired ? [] : previous.turnCheckpoints), { state: turnCheckpoint.state, scope: turnScope }].slice(-MAX_UNDO_HISTORY)
         : retired ? [] : previous.turnCheckpoints;
 
+      if (accepted && installation) {
+        retireLocalGameBinding();
+        installation.claim.importing = false;
+        localBinding = installation;
+      }
       set((prev) => {
         // Seq-stamp incoming log entries against the CURRENT counter.
         let nextLogSeq = prev.nextLogSeq;
@@ -1139,7 +1260,7 @@ export const useGameStore = create<GameStore>()(
         };
       });
       const current = get();
-      if (!binding && (addTurn || retired)
+      if (!binding && !installation && (addTurn || retired)
         && !(accepted && opts?.extraState?.turnCheckpoints !== undefined)
         && current.gameId !== null
         && current.gameId === previous.gameId
@@ -1204,7 +1325,7 @@ export const useGameStore = create<GameStore>()(
       // (random starter); absent for an explicit play/draw choice.
       const rolledStart = initEvents[0]?.type === "StartingPlayerContest";
       const startingContest = rolledStart ? { events: initEvents } : null;
-      const accepted = get().commitEngineSnapshot(snapshot, {
+      const { accepted, binding } = commitLocalGameSnapshot(adapter, snapshot, {
         extraState: {
           gameId,
           adapter,
@@ -1219,9 +1340,8 @@ export const useGameStore = create<GameStore>()(
           startingContest,
           restoredStackAutomation: null,
         },
-      });
-      if (!accepted) return "superseded";
-      const binding = bindLocalGame(adapter, snapshot.localPosition, trusted);
+      }, admit, trusted);
+      if (!accepted || (admit && !admit())) return "superseded";
       if (initialSave === "best-effort") {
         if (binding && snapshot.localPosition) {
           void captureOwnedLocalPosition(binding, snapshot.localPosition, true);
@@ -1252,19 +1372,18 @@ export const useGameStore = create<GameStore>()(
           ? eligible.map((index) => ({ state: savedCheckpoints[index], scope }))
           : [];
         const generation = nextGameSessionGeneration();
-        const accepted = get().commitEngineSnapshot(snapshot, {
+        const captured = persistence.kind === "captured"
+          ? { kind: "captured" as const, state: persistence.captured, context: position }
+          : undefined;
+        const { accepted, binding } = commitLocalGameSnapshot(adapter, snapshot, {
           extraState: {
             gameId, adapter, gameSessionGeneration: generation,
             events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,
             stateHistory: [], turnCheckpoints, rewindTargets: [],
             restoredStackAutomation: presentation,
           },
-        });
+        }, admit, captured);
         if (!accepted || !admit()) return "superseded";
-        const captured = persistence.kind === "captured"
-          ? { kind: "captured" as const, state: persistence.captured, context: position }
-          : undefined;
-        const binding = bindLocalGame(adapter, position, captured);
         if (captured && binding) {
           const pruned = turnCheckpoints.length !== savedCheckpoints.length
             ? turnCheckpoints.map(({ state }) => state)

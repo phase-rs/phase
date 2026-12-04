@@ -18,7 +18,7 @@ const gameState = {} as GameState;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
-    vi.mocked(dispatchActionForGameSession).mockClear();
+    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue("applied");
     usePreferencesStore.setState({
       phaseStops: [],
       priorityPassingMode: "Standard",
@@ -113,7 +113,7 @@ describe("useGameplayPreferencesSync", () => {
     // A mode change is still being sent when the game is rewound.
     let finishSend!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finishSend = resolve; }),
+      () => new Promise<"applied">((resolve) => { finishSend = () => resolve("applied"); }),
     );
     act(() => usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows"));
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
@@ -134,7 +134,7 @@ describe("useGameplayPreferencesSync", () => {
   it("retries rejected sends without duplicating successful preferences", async () => {
     vi.mocked(dispatchActionForGameSession)
       .mockRejectedValueOnce(new Error("transient"))
-      .mockResolvedValue(undefined);
+      .mockResolvedValue("applied");
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
 
@@ -163,6 +163,24 @@ describe("useGameplayPreferencesSync", () => {
 
     act(() => usePreferencesStore.getState().setPhaseStops([]));
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+  });
+
+  it("retries an unavailable preference on the next notification, keeping applied values cached", async () => {
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
+    vi.mocked(dispatchActionForGameSession)
+      .mockResolvedValueOnce("applied")
+      .mockResolvedValueOnce("unavailable");
+    renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(dispatchActionForGameSession).toHaveBeenCalledTimes(2);
+
+    act(() => useGameStore.setState({ engineCommitEpoch: 2 }));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(dispatchActionForGameSession).mock.calls.slice(2).map(([action]) => action)).toEqual([
+      { type: "SetPriorityPassingMode", data: { mode: "Standard" } },
+      { type: "UnAction", data: { action: { type: "SetEnabled", data: { enabled: false } } } },
+    ]);
   });
 
   it("holds preferences while the engine freezes them, and sends them once it stops", async () => {

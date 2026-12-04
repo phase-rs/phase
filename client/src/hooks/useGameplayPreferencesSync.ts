@@ -6,7 +6,7 @@ import type {
   PriorityPassingMode,
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
-import { useGameStore } from "../stores/gameStore";
+import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 
@@ -59,11 +59,12 @@ function phaseStopsEqual(a: readonly PhaseStop[], b: readonly PhaseStop[]): bool
     );
 }
 
-function isCurrentSession(adapter: EngineAdapter, generation: number): boolean {
+function isCurrentSession(adapter: EngineAdapter, generation: number, rewind: number): boolean {
   const game = useGameStore.getState();
   return (
     game.adapter === adapter
     && game.gameSessionGeneration === generation
+    && game.rewindCount === rewind
     && game.gameState !== null
   );
 }
@@ -90,9 +91,12 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // recorded under the count from before that restore, and sent again.
         rewindCount: rewind,
         gameState,
+        gameMode,
+        pendingUndoId,
         viewerInteraction,
       } = useGameStore.getState();
       if (!adapter || !gameState) continue;
+      if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) continue;
       // The engine refuses preference changes while a shortcut offer is open; the commit that
       // closes it re-runs this sync.
       if (viewerInteraction?.waitingForKind.preferencesFrozen) continue;
@@ -103,11 +107,12 @@ async function drainGameplayPreferenceSync(): Promise<void> {
 
       if (!sent.stops || !phaseStopsEqual(sent.stops, stops)) {
         try {
-          await dispatchActionForGameSession(
+          const outcome = await dispatchActionForGameSession(
             { type: "SetPhaseStops", data: { stops: [...stops] } },
             adapter,
             generation,
           );
+          if (outcome !== "applied") continue;
         } catch {
           // dispatchAction reports engine failures. Leave this value unsent so
           // the next store notification can retry it.
@@ -115,7 +120,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         }
 
         const currentStops = usePreferencesStore.getState().phaseStops;
-        if (isCurrentSession(adapter, generation) && phaseStopsEqual(currentStops, stops)) {
+        if (isCurrentSession(adapter, generation, rewind) && phaseStopsEqual(currentStops, stops)) {
           lastSent = {
             ...successfulSendFor(adapter, generation, rewind),
             stops: stops.slice(),
@@ -126,7 +131,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         }
       }
 
-      if (!isCurrentSession(adapter, generation)) {
+      if (!isCurrentSession(adapter, generation, rewind)) {
         syncRequested = true;
         continue;
       }
@@ -140,23 +145,25 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       const modeSent = successfulSendFor(adapter, generation, rewind);
       if (modeSent.mode !== mode) {
         try {
-          await dispatchActionForGameSession(
+          const outcome = await dispatchActionForGameSession(
             { type: "SetPriorityPassingMode", data: { mode } },
             adapter,
             generation,
           );
+          if (outcome !== "applied") continue;
         } catch {
           // As above, a rejected dispatch must remain retryable.
           continue;
         }
 
         if (
-          isCurrentSession(adapter, generation)
+          isCurrentSession(adapter, generation, rewind)
           && effectivePriorityPassingMode() === mode
         ) {
           lastSent = { ...successfulSendFor(adapter, generation, rewind), mode };
         } else {
           syncRequested = true;
+          continue;
         }
       }
 
@@ -168,18 +175,19 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       const unCardActions = usePreferencesStore.getState().unCardActionsEnabled;
       if (unCardActions !== successfulSendFor(adapter, generation, rewind).unCardActions) {
         try {
-          await dispatchActionForGameSession(
+          const outcome = await dispatchActionForGameSession(
             { type: "UnAction", data: { action: { type: "SetEnabled", data: { enabled: unCardActions } } } },
             adapter,
             generation,
           );
+          if (outcome !== "applied") continue;
         } catch {
           // As above, a rejected dispatch must remain retryable.
           continue;
         }
 
         if (
-          isCurrentSession(adapter, generation)
+          isCurrentSession(adapter, generation, rewind)
           && usePreferencesStore.getState().unCardActionsEnabled === unCardActions
         ) {
           lastSent = { ...successfulSendFor(adapter, generation, rewind), unCardActions };
@@ -212,6 +220,7 @@ export function useGameplayPreferencesSync(): void {
         state.gameState !== null,
         state.engineCommitEpoch,
         state.rewindCount,
+        state.pendingUndoId,
       ] as const,
       sendGameplayPreferences,
       { fireImmediately: true },
