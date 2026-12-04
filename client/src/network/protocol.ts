@@ -814,7 +814,7 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "state_ack"; revision: number; completedRequestId?: number }
   /** Host → guest: the host applied this revision for the recipient but could
    * not send it; it answers a pending action as applied. */
-  | { type: "state_withheld"; revision: number; requestId?: number; completedRequestId?: number }
+  | { type: "state_withheld"; revision: number; requestId?: number; completedRequestId?: number; saying?: boolean }
   | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
   | { type: "action_failed"; message: string; requestId?: number }
   /** Host → guest: the outcome of one spoken-payment observation, correlated by
