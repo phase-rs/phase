@@ -975,13 +975,14 @@ fn name_scores_prefer_a_hit_when_the_payoff_will_not_win() {
 const SPOILS: &str = "Spoils of the Vault";
 
 /// Copies of Spoils of the Vault that each deck-knowledge loop leaves in P0's
-/// library: `(known remaining counts, unknown hidden pool)`.
-fn spoils_left_by_both_loops(state: &GameState) -> (u32, usize) {
+/// library: `(known remaining counts, unknown hidden pool)`. The hidden pool is
+/// counted by identity with the decklist's own Spoils face, `spoils_face`.
+fn spoils_left_by_both_loops(state: &GameState, spoils_face: &CardFace) -> (u32, usize) {
     let known = crate::policies::reveal_until_name_choice::remaining_copies(state, P0, SPOILS);
     let hidden =
         crate::deck_knowledge::unknown_hidden_pool(state, P0, &std::collections::HashSet::new())
             .iter()
-            .filter(|face| face.name == SPOILS)
+            .filter(|face| *face == spoils_face)
             .count();
     (known, hidden)
 }
@@ -996,6 +997,7 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
     // the deck. Both loops must still count the library copy, while the copy
     // waits on the stack and while it resolves at its card-name prompt.
     let db = integration_card_db();
+    let spoils_entry = deck_entry(&db, SPOILS, 2);
     let mut scenario = GameScenario::new_n_player(2, 0x15_0c4);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &[SPOILS, "Swamp", "Swamp", "Swamp"]);
@@ -1025,10 +1027,7 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
         state.waiting_for = WaitingFor::Priority { player: P0 };
         state.deck_pools.push(PlayerDeckPool {
             player: P0,
-            current_main: Arc::new(vec![
-                deck_entry(&db, SPOILS, 2),
-                deck_entry(&db, "Swamp", 3),
-            ]),
+            current_main: Arc::new(vec![spoils_entry.clone(), deck_entry(&db, "Swamp", 3)]),
             ..Default::default()
         });
         state.all_card_names = [SPOILS, "Swamp"]
@@ -1042,7 +1041,7 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
     // public and the library Spoils is hidden, so both loops leave exactly one.
     // This proves the graveyard card keys match the deck entry.
     assert_eq!(
-        spoils_left_by_both_loops(runner.state()),
+        spoils_left_by_both_loops(runner.state(), &spoils_entry.card),
         (1, 1),
         "reach: before the cast, both loops subtract the graveyard Spoils from the deck's two"
     );
@@ -1108,7 +1107,7 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
         "reach: the graveyard Spoils is exiled and its nontoken copy is on the stack"
     );
     assert_eq!(
-        spoils_left_by_both_loops(runner.state()),
+        spoils_left_by_both_loops(runner.state(), &spoils_entry.card),
         (1, 1),
         "the copy waiting on the stack must not use up the library copy's slot"
     );
@@ -1136,7 +1135,7 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
         state.waiting_for
     );
     assert_eq!(
-        spoils_left_by_both_loops(state),
+        spoils_left_by_both_loops(state, &spoils_entry.card),
         (1, 1),
         "the resolving copy must not use up the library copy's slot"
     );
