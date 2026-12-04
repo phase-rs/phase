@@ -7,13 +7,14 @@ import {
   type EngineAdapter,
   type EngineSnapshot,
   type GameAction,
+  type GameEvent,
   type GameState,
   type LegalActionsResult,
   type RestoredGameStateResult,
   type SubmitResult,
 } from "../../adapter/types";
 import { GAME_KEY_PREFIX } from "../../constants/storage";
-import { claimEngine, isEngineRecovering } from "../../stores/engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -23,8 +24,8 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { attemptStateRehydrate, onEngineLost, releaseEngineOnLeave, routePanic } from "../engineRecovery";
-import { dispatchAction, dispatchInteraction, restoreGameState } from "../dispatch";
+import { RECOVERY_DEADLINE_MS, attemptStateRehydrate, onEngineLost, releaseEngineOnLeave, routePanic } from "../engineRecovery";
+import { dispatchAction, dispatchInteraction, processRemoteUpdate, restoreGameState } from "../dispatch";
 import { WATCHDOG_ARM_DELAY_MS, createStaleStateWatchdog, resyncFromAdapter } from "../staleStateWatchdog";
 
 const idb = vi.hoisted(() => ({
@@ -568,5 +569,226 @@ describe("a recovery overlapping a restore, an import or leaving the game", () =
     off();
 
     expect(reasons).toEqual(["restore"]);
+  });
+});
+
+describe("a request, a takeover and a recovery that overlap", () => {
+  const lost = () => new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true);
+  function controlled<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+  const SENTINEL_EVENT = { type: "PriorityPassed", data: { player_id: 0 } } as unknown as GameEvent;
+
+  /** Starts a recovery and holds it inside its save read. */
+  async function holdRecovery(adapter: EngineAdapter, gameId: string) {
+    save(gameId, board(3));
+    seat(adapter, gameId, board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    return { recovery, release: hold.resolve };
+  }
+
+  it("publishes nothing from a direct dispatch that spans a checkpoint restore", async () => {
+    const checkpoint = board(7);
+    const result = deferred<SubmitResult>();
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      submitAction: vi.fn(() => result.promise),
+    });
+    seat(adapter, "spans", board(5));
+    const dispatching = useGameStore.getState().dispatch(pass);
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+
+    // The debug panel's restore keeps the adapter and the generation.
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    result.resolve({ events: [SENTINEL_EVENT] });
+
+    await expect(dispatching).resolves.toEqual([]);
+    const after = useGameStore.getState();
+    expect(after.events).toEqual([]);
+    expect(after.stateHistory).toEqual([]);
+    expect(after.gameState?.turn_number).toBe(7);
+  });
+
+  it("drops a lost-state error from a direct dispatch whose session moved on, instead of throwing it", async () => {
+    const failRead = controlled<EngineSnapshot>();
+    let reads = 0;
+    const adapter = buildEngineAdapterMock(board(5), {
+      submitAction: vi.fn().mockResolvedValue({ events: [] }),
+      getSnapshot: vi.fn(() => (++reads === 1 ? failRead.promise : Promise.resolve({
+        state: board(5), legalResult: LEGAL, seq: nextSnapshotSeq(),
+      }))),
+    });
+    seat(adapter, "moved", board(5), 130);
+    const dispatching = useGameStore.getState().dispatch(pass);
+    await vi.waitFor(() => expect(adapter.getSnapshot).toHaveBeenCalledOnce());
+
+    useGameStore.setState({ gameSessionGeneration: 131 });
+    failRead.reject(lost());
+    await expect(dispatching).resolves.toEqual([]);
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("ends a recovery that was reading its save when a saved game is loaded", async () => {
+    const starting = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), { initialize: vi.fn(() => starting.promise) });
+    const { recovery, release } = await holdRecovery(adapter, "resume-old");
+
+    // The load has begun (and still waits for the engine) when the save read ends.
+    const resuming = useGameStore.getState().resumeGame("resumed", adapter, board(9) as never);
+    release();
+    await recovery;
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+
+    starting.resolve();
+    await resuming;
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(board(9));
+  });
+
+  it("ends a recovery that was reading its save when a resumed server game is seeded", async () => {
+    const starting = deferred<void>();
+    const adapter = buildEngineAdapterMock(board(9), { initialize: vi.fn(() => starting.promise) });
+    const { recovery, release } = await holdRecovery(adapter, "seed-old");
+
+    const seeding = useGameStore.getState().resumeP2PHost("seeded", adapter);
+    release();
+    await recovery;
+    starting.resolve();
+    await seeding;
+
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("takes the engine when the store is reset", () => {
+    const before = currentEngineClaim();
+    useGameStore.getState().reset();
+    expect(currentEngineClaim()).toBeGreaterThan(before);
+  });
+
+  it("starts no recovery for an interaction response that outlived the start of a new game", async () => {
+    save("old", board(3));
+    const setup = deferred<{ events: never[] }>();
+    const response = controlled<never>();
+    const submitInteraction = vi.fn(() => response.promise);
+    const adapter = buildEngineAdapterMock(board(1), {
+      initializeGame: vi.fn(() => setup.promise),
+    });
+    Object.assign(adapter, { submitInteraction });
+    seat(adapter, "old", board(5));
+
+    const responding = dispatchInteraction({} as never);
+    await vi.waitFor(() => expect(submitInteraction).toHaveBeenCalledOnce());
+    const init = useGameStore.getState().initGame("new", adapter, {} as never, {} as never, 2, undefined as never);
+    await vi.waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+    response.reject(lost());
+
+    await expect(responding).resolves.toEqual({ status: "stale" });
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    setup.resolve({ events: [] });
+    await init;
+  });
+
+  it("starts no recovery for a pipeline submission that outlived the start of a new game", async () => {
+    save("old", board(3));
+    const setup = deferred<{ events: never[] }>();
+    let failSubmit!: (err: unknown) => void;
+    const adapter = buildEngineAdapterMock(board(1), {
+      initializeGame: vi.fn(() => setup.promise),
+      submitAction: vi.fn(() => new Promise<SubmitResult>((_, reject) => { failSubmit = reject; })),
+    });
+    seat(adapter, "old", board(5));
+
+    const submitting = dispatchAction(pass, 0);
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+    const init = useGameStore.getState().initGame("new", adapter, {} as never, {} as never, 2, undefined as never);
+    await vi.waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+    failSubmit(lost());
+    await submitting.catch(() => undefined);
+
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    setup.resolve({ events: [] });
+    await init;
+  });
+
+  it("starts nothing for a panic from a request sent before a takeover", async () => {
+    const adapter = buildEngineAdapterMock(board(5));
+    seat(adapter, "panic", board(5));
+    const sent = currentEngineClaim();
+    claimEngine();
+
+    await routePanic("submitAction-panic", "boom", undefined, sent);
+
+    expect(adapter.getSnapshot).not.toHaveBeenCalled();
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("does not let a failed import restore the save over the import that replaced it", async () => {
+    const trusted = board(3);
+    save("two-imports", trusted);
+    const firstFails = controlled<void>();
+    let restores = 0;
+    let reads = 0;
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(() => (++restores === 1 ? firstFails.promise : Promise.resolve())),
+      getSnapshot: vi.fn(async () => {
+        // The second import's own snapshot read succeeds; the first one's probe finds the engine lost.
+        if (++reads === 1) return { state: board(8), legalResult: LEGAL, seq: nextSnapshotSeq() };
+        throw lost();
+      }),
+    });
+    seat(adapter, "two-imports", board(5));
+
+    const first = restoreGameState(board(7), { preserveCheckpoints: true });
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+    await expect(restoreGameState(board(8), { preserveCheckpoints: true })).resolves.toBeNull();
+    // The first import fails only now.
+    firstFails.reject(new Error("not a game file"));
+    await expect(first).resolves.toBe("not a game file");
+
+    expect(adapter.restoreState).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes no queued remote update while a recovery restores a save", async () => {
+    const adapter = buildEngineAdapterMock(board(5));
+    seat(adapter, "remote", board(5));
+    useGameStore.setState({ engineRecoverySession: 1, engineRecoveryClaim: currentEngineClaim() });
+
+    await processRemoteUpdate({ state: board(9), legalResult: LEGAL, seq: nextSnapshotSeq() }, [SENTINEL_EVENT]);
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+    expect(useGameStore.getState().events).toEqual([]);
+  });
+
+  it("gives up a recovery that never settles and shows the reload prompt", async () => {
+    vi.useFakeTimers();
+    try {
+      save("hung", board(3));
+      const adapter = buildEngineAdapterMock(board(3), {
+        restoreState: vi.fn(() => new Promise<void>(() => undefined)),
+      });
+      seat(adapter, "hung", board(5));
+
+      const reasons: string[] = [];
+      const off = onEngineLost((event) => reasons.push(event.reason));
+      const recovery = attemptStateRehydrate();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+      await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS);
+      off();
+
+      await expect(recovery).resolves.toBe(false);
+      expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+      expect(reasons).toEqual(["recovery-timeout"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

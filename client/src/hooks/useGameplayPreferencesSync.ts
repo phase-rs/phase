@@ -7,6 +7,7 @@ import type {
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
+import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import { useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
@@ -14,6 +15,7 @@ import { useUiStore } from "../stores/uiStore";
 type LastSent = {
   adapter: EngineAdapter;
   generation: number;
+  claim: number;
   stops?: readonly PhaseStop[];
   mode?: PriorityPassingMode;
   /** Un-card actions opt-in last sent; absent means the engine default (off). */
@@ -23,7 +25,9 @@ type LastSent = {
 // Module-scoped so React StrictMode remounts cannot resend preferences for the
 // same live engine lifecycle. `gameSessionGeneration` is monotonically unique,
 // so a genuine init/resume/reset always invalidates this cache even when both
-// the adapter object and game id are reused.
+// the adapter object and game id are reused. A restore of a checkpoint keeps
+// the generation but replaces the engine's state with a saved one whose
+// preferences may differ, so the engine claim is part of the key too.
 let lastSent: LastSent | null = null;
 let syncRequested = false;
 let syncInFlight = false;
@@ -35,20 +39,21 @@ function phaseStopsEqual(a: readonly PhaseStop[], b: readonly PhaseStop[]): bool
     );
 }
 
-function isCurrentSession(adapter: EngineAdapter, generation: number): boolean {
+function isCurrentSession(adapter: EngineAdapter, generation: number, claim: number): boolean {
   const game = useGameStore.getState();
   return (
     game.adapter === adapter
     && game.gameSessionGeneration === generation
+    && currentEngineClaim() === claim
     && game.gameState !== null
   );
 }
 
-function successfulSendFor(adapter: EngineAdapter, generation: number): LastSent {
-  if (lastSent?.adapter === adapter && lastSent.generation === generation) {
+function successfulSendFor(adapter: EngineAdapter, generation: number, claim: number): LastSent {
+  if (lastSent?.adapter === adapter && lastSent.generation === generation && lastSent.claim === claim) {
     return lastSent;
   }
-  return { adapter, generation };
+  return { adapter, generation, claim };
 }
 
 async function drainGameplayPreferenceSync(): Promise<void> {
@@ -70,9 +75,13 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       // closes it re-runs this sync.
       if (viewerInteraction?.waitingForKind.preferencesFrozen) continue;
 
+      // What this pass sends is recorded against the claim it began under: a
+      // takeover while it awaits leaves the record unmatched, and the next
+      // commit sends again.
+      const claim = currentEngineClaim();
       const stops = usePreferencesStore.getState().phaseStops;
       const mode = effectivePriorityPassingMode();
-      const sent = successfulSendFor(adapter, generation);
+      const sent = successfulSendFor(adapter, generation, claim);
 
       if (!sent.stops || !phaseStopsEqual(sent.stops, stops)) {
         let applied: boolean;
@@ -92,9 +101,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         if (!applied) continue;
 
         const currentStops = usePreferencesStore.getState().phaseStops;
-        if (isCurrentSession(adapter, generation) && phaseStopsEqual(currentStops, stops)) {
+        if (isCurrentSession(adapter, generation, claim) && phaseStopsEqual(currentStops, stops)) {
           lastSent = {
-            ...successfulSendFor(adapter, generation),
+            ...successfulSendFor(adapter, generation, claim),
             stops: stops.slice(),
           };
         } else {
@@ -103,7 +112,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         }
       }
 
-      if (!isCurrentSession(adapter, generation)) {
+      if (!isCurrentSession(adapter, generation, claim)) {
         syncRequested = true;
         continue;
       }
@@ -114,7 +123,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         continue;
       }
 
-      const modeSent = successfulSendFor(adapter, generation);
+      const modeSent = successfulSendFor(adapter, generation, claim);
       if (modeSent.mode !== mode) {
         let applied: boolean;
         try {
@@ -130,10 +139,10 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         if (!applied) continue;
 
         if (
-          isCurrentSession(adapter, generation)
+          isCurrentSession(adapter, generation, claim)
           && effectivePriorityPassingMode() === mode
         ) {
-          lastSent = { ...successfulSendFor(adapter, generation), mode };
+          lastSent = { ...successfulSendFor(adapter, generation, claim), mode };
         } else {
           syncRequested = true;
         }
@@ -145,7 +154,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       // for this session, ensuring a resumed session with un-card actions enabled
       // honors an off preference.
       const unCardActions = usePreferencesStore.getState().unCardActionsEnabled;
-      if (unCardActions !== successfulSendFor(adapter, generation).unCardActions) {
+      if (unCardActions !== successfulSendFor(adapter, generation, claim).unCardActions) {
         let applied: boolean;
         try {
           applied = await dispatchActionForGameSession(
@@ -160,10 +169,10 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         if (!applied) continue;
 
         if (
-          isCurrentSession(adapter, generation)
+          isCurrentSession(adapter, generation, claim)
           && usePreferencesStore.getState().unCardActionsEnabled === unCardActions
         ) {
-          lastSent = { ...successfulSendFor(adapter, generation), unCardActions };
+          lastSent = { ...successfulSendFor(adapter, generation, claim), unCardActions };
         } else {
           syncRequested = true;
         }

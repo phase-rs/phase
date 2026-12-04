@@ -29,7 +29,7 @@ import { getPlayerId } from "../hooks/usePlayerId";
 import { usePreferencesStore } from "./preferencesStore";
 import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
 import { effectivePriorityPassingMode } from "./effectivePriorityPassingMode";
-import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost } from "./engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -822,9 +822,16 @@ export const useGameStore = create<GameStore>()(
         console.info(`[recovery] dispatch refused during engine recovery: ${submittedAction.type}`);
         return [];
       }
+      // The engine claim this request is SENT under (the capture and the
+      // submit below follow without an await). A takeover that keeps the
+      // adapter and the generation (a checkpoint restore) moves the claim, and
+      // ends this dispatch: it commits, saves and reports nothing.
+      const sentClaim = currentEngineClaim();
       const sessionCurrent = () => {
         const current = get();
-        return current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
+        return current.adapter === adapter
+          && current.gameSessionGeneration === gameSessionGeneration
+          && currentEngineClaim() === sentClaim;
       };
 
       // Save current state for undo. Three conditions must hold:
@@ -858,22 +865,25 @@ export const useGameStore = create<GameStore>()(
       // itself reports a restore that fails. The snapshot reads await the
       // adapter directly: an extra wrapper would add microtask ticks and move
       // this commit behind an undo's.
-      // Each request records the engine claim it was SENT under: a lost-state
-      // report that comes back after a restore or an import took the engine
-      // over belongs to the old owner and starts no recovery.
+      // A lost-state report is handed to recovery only while this dispatch's
+      // claim is current; one that comes back after a restore or an import took
+      // the engine over belongs to the old owner and starts nothing.
       let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
-      const submitClaim = currentEngineClaim();
       try {
         result = await adapter.submitAction(submittedAction, getPlayerId());
       } catch (err) {
         if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
           let snapshot: EngineSnapshot;
-          const refreshClaim = currentEngineClaim();
           try {
             snapshot = await adapter.getSnapshot();
           } catch (snapshotErr) {
-            if (sessionCurrent() && await recoverIfStateLost(snapshotErr, "dispatch", refreshClaim)) return [];
+            // A lost-state error for a session that moved on is dropped.
+            if (!sessionCurrent()) {
+              if (isStateLostError(snapshotErr)) return [];
+              throw snapshotErr;
+            }
+            if (await recoverIfStateLost(snapshotErr, "dispatch", sentClaim)) return [];
             throw snapshotErr;
           }
           if (!sessionCurrent() || isEngineRecovering(get())) return [];
@@ -881,17 +891,20 @@ export const useGameStore = create<GameStore>()(
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
         }
-        if (await recoverIfStateLost(err, "dispatch", submitClaim)) return [];
+        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
       // ONE atomic pair — a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
-      const readClaim = currentEngineClaim();
       try {
         snapshot = await adapter.getSnapshot();
       } catch (err) {
-        if (sessionCurrent() && await recoverIfStateLost(err, "dispatch", readClaim)) return [];
+        if (!sessionCurrent()) {
+          if (isStateLostError(err)) return [];
+          throw err;
+        }
+        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
 

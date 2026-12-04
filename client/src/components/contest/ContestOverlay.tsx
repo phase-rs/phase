@@ -12,6 +12,7 @@ import type {
 import { playContestCue } from "../../game/contestAudio.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { CONTEST_RESULT_BANNER_MS, useContestStore } from "../../stores/contestStore.ts";
+import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { StaringStage } from "./StaringStage.tsx";
@@ -399,17 +400,25 @@ function useLocalContestHost(active: boolean) {
     // next drive reports NotInContest), so nothing can recreate their events: they are
     // kept until a commit lands, in order and exactly once, and delivered before the
     // engine is driven any further.
-    let owed: { generation: number; events: GameEvent[]; logEntries: GameLogEntry[] } | null = null;
+    let owed: { generation: number; claim: number; events: GameEvent[]; logEntries: GameLogEntry[] } | null = null;
     const commitOwed = async (): Promise<boolean> => {
       if (!owed) return true;
       const snapshot = await adapter.getSnapshot();
       const current = useGameStore.getState();
-      if (stopped || current.adapter !== adapter || current.gameSessionGeneration !== owed.generation) {
-        // A reset or new game replaced this session: the transition belongs to a game
-        // that is gone, and committing it would overwrite the new one.
+      if (
+        stopped
+        || current.adapter !== adapter
+        || current.gameSessionGeneration !== owed.generation
+        || currentEngineClaim() !== owed.claim
+      ) {
+        // A reset, new game, restore or import replaced this session: the transition
+        // belongs to a game that is gone, and committing it would overwrite the new one.
         owed = null;
         return false;
       }
+      // A recovery is replacing the board: keep the transition until its commit
+      // settles which game it belongs to.
+      if (isEngineRecovering(current)) return false;
       current.commitEngineSnapshot(snapshot, { events: owed.events, logEntries: owed.logEntries });
       owed = null;
       return true;
@@ -420,8 +429,12 @@ function useLocalContestHost(active: boolean) {
       try {
         // The session this tick belongs to: a reset or new game while the engine call
         // is in flight must not have this tick's snapshot committed over it.
-        const { gameSessionGeneration: generation, aiSeatIds } = useGameStore.getState();
-        if (owed && owed.generation !== generation) owed = null;
+        const tickStore = useGameStore.getState();
+        const { gameSessionGeneration: generation, aiSeatIds } = tickStore;
+        // The engine is being refilled from a save: drive nothing until it ends.
+        if (isEngineRecovering(tickStore)) return;
+        const claim = currentEngineClaim();
+        if (owed && (owed.generation !== generation || owed.claim !== claim)) owed = null;
         if (owed && !(await commitOwed())) return;
         const clicks = useContestStore.getState().drainClicks();
         // The seats the engine clicks for are the established AI seat bindings
@@ -445,6 +458,7 @@ function useLocalContestHost(active: boolean) {
         }
         owed = {
           generation,
+          claim,
           events: [...(owed?.events ?? []), ...result.events],
           logEntries: [...(owed?.logEntries ?? []), ...result.log_entries],
         };

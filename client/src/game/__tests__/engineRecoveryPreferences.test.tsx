@@ -76,3 +76,42 @@ describe("a preference changed while a recovery runs", () => {
     await recovery;
   });
 });
+
+describe("a preference the engine already holds before a checkpoint restore", () => {
+  beforeEach(() => {
+    idb.records.clear();
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [], unCardActionsEnabled: false });
+    useUiStore.setState({ fullControl: false });
+  });
+
+  afterEach(() => cleanup());
+
+  it("is sent again when the restored checkpoint was saved without it", async () => {
+    const sent: GameAction[] = [];
+    const adapter = buildEngineAdapterMock(board(7), {
+      submitAction: vi.fn(async (action: GameAction) => {
+        sent.push(action);
+        return { events: [] };
+      }),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: board(5),
+      waitingFor: PRIORITY,
+      gameId: "already-sent",
+      gameSessionGeneration: 7101,
+    });
+    useUiStore.setState({ fullControl: true });
+    renderHook(() => useGameplayPreferencesSync());
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }));
+    sent.length = 0;
+
+    // The restore keeps the adapter and the generation; the checkpoint's engine
+    // state holds the Standard mode it was saved with.
+    await expect(restoreGameState(board(7), { preserveCheckpoints: true })).resolves.toBeNull();
+
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }));
+  });
+});

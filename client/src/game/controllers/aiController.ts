@@ -24,7 +24,7 @@ import { debugLog } from "../debugLog";
 import { abandonPendingDispatches, dispatchAiActionProposal, isDispatchIdle, processRemoteUpdate } from "../dispatch";
 import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "../engineRecovery";
 import { stateFingerprint } from "../staleStateWatchdog";
-import { isEngineRecovering } from "../../stores/engineRecoveryGate";
+import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import type { OpponentController } from "./types";
 
 const beforeRestoreCommit = () => abandonPendingDispatches();
@@ -331,6 +331,8 @@ export function createAIController(config: AIControllerConfig): AIController {
   interface AIAttempt {
     generation: number;
     gameSessionGeneration: number;
+    /** The engine claim the decision was asked under; a takeover ends it. */
+    claim: number;
     prompt: AttemptPrompt;
     playerId: number;
   }
@@ -490,6 +492,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     const attempt: AIAttempt = {
       generation: ++attemptGeneration,
       gameSessionGeneration: store.gameSessionGeneration,
+      claim: currentEngineClaim(),
       prompt: { fence: enginePromptFence(state), waitingFor: state.waiting_for },
       playerId,
     };
@@ -501,6 +504,9 @@ export function createAIController(config: AIControllerConfig): AIController {
     if (!active || attempt.generation !== attemptGeneration) return false;
     const store = useGameStore.getState();
     if (store.gameSessionGeneration !== attempt.gameSessionGeneration) return false;
+    // A restore or an import that kept the generation and left the prompt
+    // identical still took the engine over.
+    if (attempt.claim !== currentEngineClaim()) return false;
     // Recovery is replacing the game this decision was made for. Its work (a
     // provider request included) stops here; the subscription decides again
     // when recovery ends.
@@ -707,7 +713,7 @@ export function createAIController(config: AIControllerConfig): AIController {
           // user-reported AI retry came from — short-circuit
           // with the captured panic so the modal can show the real cause.
           if (isEnginePanic(err)) {
-            await routePanic("ai-getAction-panic", err.panic, beforeRestoreCommit);
+            await routePanic("ai-getAction-panic", err.panic, beforeRestoreCommit, attempt.claim);
             if (!isAttemptCurrent(attempt)) return;
             throw err;
           }
@@ -717,7 +723,7 @@ export function createAIController(config: AIControllerConfig): AIController {
           // attempt's proposal to the restored prompt.
           debugLog("AI proposal lookup hit STATE_LOST; attempting rehydrate", "warn");
           if (!isAttemptCurrent(attempt)) return;
-          const recovered = await attemptStateRehydrate(beforeRestoreCommit);
+          const recovered = await attemptStateRehydrate(beforeRestoreCommit, attempt.claim);
           if (!isAttemptCurrent(attempt)) return;
           if (!recovered) {
             notifyEngineLost("ai-getAction");

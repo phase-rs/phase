@@ -59,6 +59,7 @@ vi.mock("../../../stores/gameStore", () => ({
   },
 }));
 
+import { claimEngine } from "../../../stores/engineRecoveryGate";
 import { createAIController } from "../aiController";
 
 const PASS = { type: "PassPriority" } as GameAction;
@@ -693,6 +694,31 @@ describe("AI proposal controller", () => {
     expect(attemptStateRehydrate).not.toHaveBeenCalled();
     expect(notifyEngineLost).not.toHaveBeenCalled();
     expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("starts no recovery for a lookup error that outlived a restore or import of the same prompt", async () => {
+    const pendingFailure = deferred<AiActionProposal | null>();
+    const getAiActionProposal = vi
+      .fn<() => Promise<AiActionProposal | null>>()
+      .mockReturnValueOnce(pendingFailure.promise)
+      .mockResolvedValueOnce(null);
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    vi.advanceTimersByTime(5_000);
+    await Promise.resolve();
+    expect(getAiActionProposal).toHaveBeenCalledOnce();
+
+    // A checkpoint restore keeps the session generation and, for a checkpoint
+    // saved at this very prompt, the prompt itself.
+    claimEngine();
+    pendingFailure.reject(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await runOnce();
+
+    expect(attemptStateRehydrate).not.toHaveBeenCalled();
+    expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();
   });
 });

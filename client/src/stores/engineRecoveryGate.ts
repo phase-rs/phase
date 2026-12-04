@@ -54,6 +54,11 @@ export function setLostStateHandler(handler: LostStateHandler | null): void {
   lostStateHandler = handler;
 }
 
+/** Whether `err` is the engine reporting that its game state is gone. */
+export function isStateLostError(err: unknown): boolean {
+  return err instanceof AdapterError && err.code === AdapterErrorCode.STATE_LOST;
+}
+
 /**
  * True when `err` was handed to recovery or belongs to an owner that has since
  * been replaced: the caller drops its response either way. `claim` is the
@@ -62,7 +67,7 @@ export function setLostStateHandler(handler: LostStateHandler | null): void {
  */
 export async function recoverIfStateLost(err: unknown, reason: string, claim: number): Promise<boolean> {
   if (!lostStateHandler) return false;
-  if (!(err instanceof AdapterError) || err.code !== AdapterErrorCode.STATE_LOST) return false;
+  if (!isStateLostError(err)) return false;
   if (claim !== engineClaim) return true;
   await lostStateHandler(reason);
   return true;

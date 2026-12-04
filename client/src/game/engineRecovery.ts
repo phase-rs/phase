@@ -39,8 +39,15 @@ import { AdapterError, AdapterErrorCode, type EngineAdapter, type PersistedGameS
  * Repopulate the lost worker, fencing abandoned decisions and undo history
  * before publishing the restored board. Callers must not replay old actions.
  * A caller with a dispatch queue fences it synchronously at the commit boundary.
+ *
+ * `true` means there is nothing left for the caller to do: the game was
+ * restored, or `sentClaim` shows the request belonged to an owner a takeover
+ * replaced and nothing was touched. `false` means escalate to the reload prompt.
  */
-export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise<boolean> {
+export function attemptStateRehydrate(beforeRestoreCommit?: () => void, sentClaim?: number): Promise<boolean> {
+  // A caller whose request was SENT under an older claim reports for an owner a
+  // takeover has since replaced: nothing is restored and nothing is shown.
+  if (sentClaim !== undefined && sentClaim !== currentEngineClaim()) return Promise.resolve(true);
   const { adapter, pendingUndoId } = useGameStore.getState();
   // An undo owns the engine until it commits; recovery must not clobber it.
   if (pendingUndoId !== null) {
@@ -55,7 +62,7 @@ export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise
     && inFlightRecovery.generation === generation && inFlightRecovery.claim === claim) {
     return inFlightRecovery.promise;
   }
-  const promise = recoverFromTrustedSave(claim, beforeRestoreCommit).finally(() => {
+  const promise = withRecoveryDeadline(recoverFromTrustedSave(claim, beforeRestoreCommit), claim).finally(() => {
     if (inFlightRecovery?.promise === promise) inFlightRecovery = null;
     // A recovery clears only its own marker: one that a restore or a newer
     // recovery replaced while this one was still reading its save leaves the
@@ -68,6 +75,32 @@ export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise
   });
   inFlightRecovery = { adapter, generation, claim, promise };
   return promise;
+}
+
+/** How long a recovery may run before it is given up and the reload prompt shows. */
+export const RECOVERY_DEADLINE_MS = 60_000;
+
+/**
+ * A restore that never settles would hold the recovery marker forever: clicks,
+ * undo and the AI refused, and no prompt shown. At the deadline the recovery's
+ * claim ends (a late finish writes nothing) and the caller sees a failed
+ * recovery, which shows the reload prompt.
+ */
+function withRecoveryDeadline(work: Promise<boolean>, claim: number): Promise<boolean> {
+  return new Promise<boolean>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      debugLog("engine-recovery: gave up after the deadline", "warn");
+      if (currentEngineClaim() === claim) claimEngine();
+      // Shown here, not left to the caller: ending the claim also ends the
+      // caller's own attempt (the AI's), which then never reaches its prompt.
+      notifyEngineLost("recovery-timeout");
+      resolve(false);
+    }, RECOVERY_DEADLINE_MS);
+    work.then(
+      (recovered) => { clearTimeout(timer); resolve(recovered); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
 }
 
 let inFlightRecovery: {
@@ -270,7 +303,15 @@ export function notifyEngineSlow(reason: string): void {
  * even though nothing was actually broken. This keeps the modal reserved
  * for genuinely unrecoverable crashes.
  */
-export async function routePanic(reason: string, panic?: string, beforeRestoreCommit?: () => void): Promise<void> {
+export async function routePanic(
+  reason: string,
+  panic?: string,
+  beforeRestoreCommit?: () => void,
+  /** The claim the request that panicked was sent under; default: now. */
+  panicClaim?: number,
+): Promise<void> {
+  // A panic from a request sent before a takeover belongs to the replaced owner.
+  if (panicClaim !== undefined && panicClaim !== currentEngineClaim()) return;
   const { adapter, gameMode: mode, pendingUndoId, gameSessionGeneration } = useGameStore.getState();
   // The probe is a request SENT now: a takeover before its answer ends it.
   const sentClaim = currentEngineClaim();

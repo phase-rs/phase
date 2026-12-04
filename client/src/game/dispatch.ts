@@ -219,11 +219,15 @@ setLostStateHandler(recoverLostChoice);
  * engine is still lost, restore the game from the save or show the reload
  * prompt, as for any other lost choice.
  */
-async function recoverIfStillLost(adapter: EngineAdapter): Promise<void> {
+async function recoverIfStillLost(adapter: EngineAdapter, claim: number): Promise<void> {
   try {
     await adapter.getSnapshot();
   } catch (err) {
-    if (isStateLost(err) && useGameStore.getState().adapter === adapter) await recoverLostChoice("restore");
+    // The claim is the failed takeover's own: a later import or restore that
+    // took the engine over while this probe ran owns the recovery, not this.
+    if (isStateLost(err) && useGameStore.getState().adapter === adapter && claim === currentEngineClaim()) {
+      await recoverLostChoice("restore");
+    }
   }
 }
 
@@ -506,6 +510,9 @@ async function processAction(
     if (outcome.status === "rejected") throw actionRejectionError(outcome.rejection);
     return outcome.result;
   };
+  // The claim this submission is SENT under: a lost-state or panic report that
+  // comes back after a takeover belongs to the owner that was replaced.
+  const sentClaim = currentEngineClaim();
   let result;
   try {
     result = await submit();
@@ -533,7 +540,7 @@ async function processAction(
       // Try rehydrate — if the panic was in a side path and engine state
       // survived, downgrade to a non-fatal toast and let the user keep
       // playing. Only the true state-loss path triggers the blocking modal.
-      await routePanic("submitAction-panic", err.panic, abandonPendingDispatches);
+      await routePanic("submitAction-panic", err.panic, abandonPendingDispatches, sentClaim);
       throw err;
     }
     // Worker wedged on submitAction: surface recovery and rethrow so the
@@ -545,7 +552,7 @@ async function processAction(
     }
     if (!isStateLost(err)) throw err;
     debugLog(`processAction: STATE_LOST on ${action.type}; attempting rehydrate`, "warn");
-    const recovered = await attemptStateRehydrate(abandonPendingDispatches);
+    const recovered = await attemptStateRehydrate(abandonPendingDispatches, sentClaim);
     if (!isDispatchContextCurrent(generation, session)) return;
     if (!recovered) {
       notifyEngineLost("submitAction");
@@ -573,12 +580,13 @@ async function processAction(
   // saveGame — earlier revisions silently wrote a default empty GameState to
   // IDB on null, corrupting the checkpoint we now rely on for Layer 3 reload.
   let snapshotResult: EngineSnapshot;
+  const readClaim = currentEngineClaim();
   try {
     snapshotResult = await adapter.getSnapshot();
   } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return;
     if (isEnginePanic(err)) {
-      await routePanic("getSnapshot-panic", err.panic, abandonPendingDispatches);
+      await routePanic("getSnapshot-panic", err.panic, abandonPendingDispatches, readClaim);
       throw err;
     }
     if (isEngineUnresponsive(err)) {
@@ -587,7 +595,7 @@ async function processAction(
     }
     if (!isStateLost(err)) throw err;
     debugLog("processAction: STATE_LOST on getSnapshot; attempting rehydrate", "warn");
-    const recovered = await attemptStateRehydrate(abandonPendingDispatches);
+    const recovered = await attemptStateRehydrate(abandonPendingDispatches, readClaim);
     if (!isDispatchContextCurrent(generation, session)) return;
     if (!recovered) {
       notifyEngineLost("getSnapshot");
@@ -1092,7 +1100,9 @@ async function processRemoteUpdateInner(
   // 5. Commit the pair after animations complete — revision-gated, so a remote
   //    update that was superseded while its animation played is dropped rather
   //    than clobbering the newer state.
-  if (!isCurrentDispatchGeneration(generation)) return;
+  // A recovery restoring a save owns the board: this update was queued or
+  // animated for the one it is replacing.
+  if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     logEntries,
@@ -1224,7 +1234,7 @@ export async function restoreGameState(
   abandonPendingDispatches();
   // The engine changes hands: a recovery still reading its save must not
   // restore the old game over this one.
-  claimEngine();
+  const restoreClaim = claimEngine();
   // The claim also ends the marker of any recovery it replaced
   // (`isEngineRecovering` compares claims), so clicks on the restored board do
   // not wait for that recovery's save read.
@@ -1233,7 +1243,7 @@ export async function restoreGameState(
     if (options.source === "external") await adapter.restoreState(state, options.source);
     else await adapter.restoreState(state);
   } catch (err) {
-    await recoverIfStillLost(adapter);
+    await recoverIfStillLost(adapter, restoreClaim);
     if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
