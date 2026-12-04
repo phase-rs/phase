@@ -14,6 +14,7 @@
 //! second member of the "<mass clause>. Put N counters on each of them."
 //! class, Summon: Knights of Round chapter V ("Other creatures you control get
 //! +2/+2 until end of turn. Put an indestructible counter on each of them.").
+//! Both chapters' counters read the set the first sentence recorded.
 //!
 //! Every test drives the lore-counter chapter triggers (CR 714.2b,
 //! CR 714.3c) and asserts the completion boundary (`Priority` with an empty
@@ -22,12 +23,12 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::targeting::player_is_legal_target;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -77,6 +78,41 @@ impl ChapterOutcome {
             .filter(|target| matches!(target, TargetRef::Player(_)))
             .cloned()
             .collect()
+    }
+
+    /// Whether the chapter's mass counter instruction resolved: the
+    /// `PutCounterAll` resolver's terminal event for this source. It is emitted
+    /// even when the recorded set is empty, so it proves the instruction ran.
+    fn put_counter_all_resolved(&self, source: ObjectId) -> bool {
+        self.events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::PutCounterAll,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )
+        })
+    }
+
+    /// The objects that received a counter of `counter_type`, sorted.
+    fn counter_recipients(&self, counter_type: &CounterType) -> Vec<ObjectId> {
+        let mut ids: Vec<ObjectId> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type: added,
+                    ..
+                } if added == counter_type => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// The targets announced while firing the chapter (CR 115.1 +
@@ -171,6 +207,31 @@ fn fire_chapter(
         runner.state().waiting_for
     );
     outcome
+}
+
+/// The most recently recorded tracked set, sorted: the set the chapter's
+/// first sentence recorded for its "each of them" to read.
+fn newest_tracked_set(runner: &GameRunner) -> Vec<ObjectId> {
+    let mut ids = runner
+        .state()
+        .tracked_object_sets
+        .iter()
+        .max_by_key(|(id, _)| id.0)
+        .map(|(_, members)| members.clone())
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// Leave a non-empty set from an earlier resolution behind, as any resolved
+/// "those creatures" spell would, so a counter step that failed to read its
+/// own chapter's set would fall back to this one.
+fn seed_stale_tracked_set(runner: &mut GameRunner, members: Vec<ObjectId>) {
+    let state = runner.state_mut();
+    let id = TrackedSetId(state.next_tracked_set_id);
+    state.next_tracked_set_id += 1;
+    state.tracked_object_sets.insert(id, members);
+    state.chain_tracked_set_id = None;
 }
 
 fn object_ids(refs: &[TargetRef]) -> Vec<ObjectId> {
@@ -460,6 +521,17 @@ fn chapter_one_skips_an_opponent_with_no_creatures() {
         "CR 115.10a: no player may be offered as a target; visits: {:?}",
         outcome.visits
     );
+    assert_eq!(
+        outcome.visits.len(),
+        1,
+        "exactly one prompt: P2 controls no creature, so P2's slot raises none; visits: {:?}",
+        outcome.visits
+    );
+    assert_eq!(
+        object_ids(&outcome.visits[0].legal),
+        sorted_pair(bear1a, bear1b),
+        "the one prompt is P1's and offers exactly P1's creatures"
+    );
     let state = runner.state();
     assert_eq!(
         state.objects[&bear1a].zone,
@@ -528,10 +600,25 @@ fn chapter_three_counters_land_exactly_on_the_pump_set() {
             "{label} is outside the pump set and must not gain deathtouch"
         );
     }
+    // CR 608.2c + CR 611.2c: "each of them" is the set the grant recorded when
+    // it began, and the counters go to exactly that set.
+    let pump_set = sorted_pair(robo1, robo2);
+    assert_eq!(
+        newest_tracked_set(&runner),
+        pump_set,
+        "the grant records the artifact creatures it affected"
+    );
+    assert_eq!(
+        outcome.counter_recipients(&CounterType::Plus1Plus1),
+        pump_set,
+        "the counters land on the recorded set"
+    );
 }
 
-/// CR 608.2c: with no artifact creatures, chapter III is a clean no-op — no
-/// counters anywhere, no prompts, clean completion.
+/// CR 608.2c + CR 611.2c: with no artifact creatures, the grant records an
+/// empty set, and chapter III's counter instruction still resolves and places
+/// no counters. A set left by an earlier resolution holds the bear, so a
+/// counter step that missed its own chapter's set would put a counter on it.
 #[test]
 fn chapter_three_with_no_artifacts_is_a_clean_noop() {
     let mut scenario = three_seat_table();
@@ -539,6 +626,7 @@ fn chapter_three_with_no_artifacts_is_a_clean_noop() {
     let bear = scenario.add_creature(P0, "P0 Bear", 2, 2).id();
     top_libraries(&mut scenario);
     let mut runner = scenario.build();
+    seed_stale_tracked_set(&mut runner, vec![bear]);
 
     let outcome = fire_chapter(&mut runner, saga, 2, |_, _| None);
 
@@ -547,7 +635,21 @@ fn chapter_three_with_no_artifacts_is_a_clean_noop() {
         "no target prompt may be raised; visits: {:?}",
         outcome.visits
     );
-    assert_eq!(plus_one_counters(&runner, bear), 0);
+    assert!(
+        outcome.put_counter_all_resolved(saga),
+        "reach: chapter III's counter instruction resolved; events: {:?}",
+        outcome.events
+    );
+    assert_eq!(
+        newest_tracked_set(&runner),
+        Vec::<ObjectId>::new(),
+        "the grant affected nothing and records an empty set"
+    );
+    assert_eq!(
+        plus_one_counters(&runner, bear),
+        0,
+        "the earlier resolution's set is not chapter III's"
+    );
     assert!(!has_deathtouch(&runner, bear));
     assert_eq!(plus_one_counters(&runner, saga), 0);
 }
@@ -640,4 +742,61 @@ fn knights_of_round_chapter_five_counters_land_on_other_creatures_you_control() 
         saga_counter_events, 0,
         "the Saga is not an \"other\" creature and must receive no indestructible counter"
     );
+    // CR 608.2c + CR 611.2c: "each of them" is the set the pump recorded when
+    // it began, and the counters go to exactly that set.
+    let pump_set = sorted_pair(bear_a, bear_b);
+    assert_eq!(
+        newest_tracked_set(&runner),
+        pump_set,
+        "the pump records the other creatures you control"
+    );
+    assert_eq!(
+        outcome.counter_recipients(&CounterType::Keyword(KeywordKind::Indestructible)),
+        pump_set,
+        "the counters land on the recorded set"
+    );
+}
+
+/// CR 608.2c + CR 611.2c: with no other creature, the pump records an empty
+/// set and chapter V places no counter. A set left by an earlier resolution
+/// holds the Saga itself, so a counter step that missed its own chapter's set
+/// would put an indestructible counter on it.
+#[test]
+fn knights_of_round_chapter_five_with_no_other_creature_places_no_counter() {
+    let mut scenario = three_seat_table();
+    let saga = scenario
+        .add_creature(P0, "Summon: Knights of Round", 3, 3)
+        .as_enchantment()
+        .as_creature()
+        .with_subtypes(vec!["Saga", "Knight"])
+        .from_oracle_text_with_keywords(&["Indestructible"], KNIGHTS_OF_ROUND)
+        .id();
+    let enemy_bear = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
+    top_libraries(&mut scenario);
+    let mut runner = scenario.build();
+    seed_stale_tracked_set(&mut runner, vec![saga]);
+
+    let outcome = fire_chapter(&mut runner, saga, 4, |_, _| None);
+
+    assert!(
+        outcome.visits.is_empty(),
+        "chapter V is untargeted and must raise no target prompt; visits: {:?}",
+        outcome.visits
+    );
+    assert!(
+        outcome.put_counter_all_resolved(saga),
+        "reach: chapter V's counter instruction resolved; events: {:?}",
+        outcome.events
+    );
+    assert_eq!(
+        newest_tracked_set(&runner),
+        Vec::<ObjectId>::new(),
+        "the pump affected nothing and records an empty set"
+    );
+    assert_eq!(
+        outcome.counter_recipients(&CounterType::Keyword(KeywordKind::Indestructible)),
+        Vec::<ObjectId>::new(),
+        "no indestructible counter is placed, on the Saga or anywhere else"
+    );
+    assert_eq!(indestructible_counters(&runner, enemy_bear), 0);
 }

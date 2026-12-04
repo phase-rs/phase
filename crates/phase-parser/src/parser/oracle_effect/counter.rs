@@ -461,28 +461,34 @@ fn resolve_counter_placement_target<'a>(
     // (Heroic Feast), just-created tokens (Recursive Recruitment, caught
     // above), and tracked-set populations (a zone-crossing set keeps its
     // tracked identity) all keep their existing routes: only a non-tracked-set
-    // broadcast population rebinds, and the `PutCounterAll` fork below takes
-    // the `Typed` filter without further change. The rebind is a LIVE filter,
-    // correct only when membership cannot change between the two instructions
-    // (CR 608.2c reads "them" as the same objects; CR 611.2c locks a resolved
-    // grant's affected set): `chain_nearest_mass_population` admits only
-    // P/T-change, counter, mass tap/untap and continuous-grant producers,
-    // never control, zone, damage or counter-spell ones; a population filter
-    // that tests the very property its producer changes is assumed absent,
-    // not checked (see `mass_effect_preserves_population_membership`).
+    // broadcast population rebinds. "Them" is the set of objects that clause
+    // affected, fixed when its effect began (CR 611.2c), so the recipient is
+    // the chain's recorded set (`TrackedSet(0)`, the sentinel the bare "they"
+    // route in `subject.rs` emits), never the clause's filter searched again.
+    // `chain_nearest_mass_population` admits only the producers whose
+    // resolution records that whole set (see
+    // `mass_effect_records_its_population`); an empty recorded set places no
+    // counters.
     if anaphor_is_distributive_them(on_rest)
         && !ctx.parent_target_available
         && ctx.declared_target_slots.is_empty()
         && ctx.chain_prior_chosen_target.is_none()
         && !ctx.token_created_in_chain
+        && ctx
+            .chain_nearest_mass_population
+            .as_ref()
+            .is_some_and(|population| {
+                !population.is_tracked_set_population()
+                    && super::is_broadcast_population_filter(population)
+            })
     {
-        if let Some(population) = ctx.chain_nearest_mass_population.clone() {
-            if !population.is_tracked_set_population()
-                && super::is_broadcast_population_filter(&population)
-            {
-                return (population, parsed_remainder, None);
-            }
-        }
+        return (
+            TargetFilter::TrackedSet {
+                id: crate::types::identifiers::TrackedSetId(0),
+            },
+            parsed_remainder,
+            None,
+        );
     }
     // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
     // to N target …", "each of N target …", "[each of ]one or two target …",

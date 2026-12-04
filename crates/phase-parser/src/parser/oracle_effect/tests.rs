@@ -50521,12 +50521,12 @@ fn trigger_with_put_counter(parsed: &crate::parser::oracle::ParsedAbilities) -> 
 }
 
 /// CR 608.2c + CR 611.2c + CR 122.1 (Age of Ultron III shape): chapter III of
-/// the verbatim saga rebinds "each of them" to the pump's population —
-/// `PutCounterAll` over artifact creatures you control — while the pump
+/// the verbatim saga binds "each of them" to the set the first sentence
+/// recorded (`TrackedSet(0)`) — `PutCounterAll` over that set — while the pump
 /// `GenericEffect` head is unchanged. SHAPE: counter placement is witnessed by
 /// the integration suite.
 #[test]
-fn ultron_chapter_three_rebinds_counter_to_pump_population() {
+fn ultron_chapter_three_binds_counter_to_recorded_set() {
     let parsed = parse_oracle_text(
         AGE_OF_ULTRON_ORACLE,
         "Age of Ultron",
@@ -50560,19 +50560,23 @@ fn ultron_chapter_three_rebinds_counter_to_pump_population() {
         } => {
             assert_eq!(*counter_type, CounterType::Plus1Plus1);
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            let tf = typed_leg(target).expect("the pump population filter");
-            assert!(has_type(tf, TypeFilter::Artifact));
-            assert!(has_type(tf, TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
+            assert_eq!(
+                *target,
+                TargetFilter::TrackedSet {
+                    id: crate::types::identifiers::TrackedSetId(0)
+                },
+                "each of them reads the set the first sentence recorded"
+            );
         }
         other => panic!("expected PutCounterAll, got {other:?}"),
     }
 }
 
-/// Sentence-level unit for the same rebind: a pump sentence followed by "Put
-/// a +1/+1 counter on each of them." binds the pump's population.
+/// Sentence-level unit for the same binding: a pump sentence followed by "Put
+/// a +1/+1 counter on each of them." binds "each of them" to the set the
+/// first sentence recorded (`TrackedSet(0)`).
 #[test]
-fn counter_each_of_them_after_pump_binds_pump_population() {
+fn counter_each_of_them_after_pump_binds_counter_to_recorded_set() {
     let def = parse_effect_chain(
         "Artifact creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on each of them.",
         AbilityKind::Spell,
@@ -50591,10 +50595,13 @@ fn counter_each_of_them_after_pump_binds_pump_population() {
         } => {
             assert_eq!(*counter_type, CounterType::Plus1Plus1);
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            let tf = typed_leg(target).expect("the pump population filter");
-            assert!(has_type(tf, TypeFilter::Artifact));
-            assert!(has_type(tf, TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
+            assert_eq!(
+                *target,
+                TargetFilter::TrackedSet {
+                    id: crate::types::identifiers::TrackedSetId(0)
+                },
+                "each of them reads the set the first sentence recorded"
+            );
         }
         other => panic!("expected PutCounterAll, got {other:?}"),
     }
@@ -50701,12 +50708,12 @@ fn vrestin_counter_keeps_parent_target() {
 
 /// CR 608.2c + CR 611.2c + CR 122.1b (Summon: Knights of Round V): the second
 /// member of the "<mass clause>. Put N counters on each of them." class. The
-/// pump's population (other creatures you control) is the antecedent of
-/// "each of them", so the keyword counter becomes `PutCounterAll` over that
-/// population, the `Another` exclusion included. SHAPE: counter placement is
-/// witnessed by the integration suite.
+/// pump (other creatures you control) is the antecedent of "each of them", so
+/// the keyword counter binds the set the first sentence recorded
+/// (`TrackedSet(0)`): `PutCounterAll` over that set. SHAPE: counter placement
+/// is witnessed by the integration suite.
 #[test]
-fn knights_of_round_chapter_five_rebinds_counter_to_pump_population() {
+fn knights_of_round_chapter_five_binds_counter_to_recorded_set() {
     let parsed = parse_oracle_text(
         "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after V.)\nI, II, III, IV \u{2014} Create three 2/2 white Knight creature tokens.\nV \u{2014} Ultimate End \u{2014} Other creatures you control get +2/+2 until end of turn. Put an indestructible counter on each of them.\nIndestructible",
         "Summon: Knights of Round",
@@ -50740,10 +50747,13 @@ fn knights_of_round_chapter_five_rebinds_counter_to_pump_population() {
                 CounterType::Keyword(crate::types::keywords::KeywordKind::Indestructible)
             );
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            let tf = typed_leg(target).expect("the pump population filter");
-            assert!(has_type(tf, TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(tf.properties.contains(&FilterProp::Another));
+            assert_eq!(
+                *target,
+                TargetFilter::TrackedSet {
+                    id: crate::types::identifiers::TrackedSetId(0)
+                },
+                "each of them reads the set the first sentence recorded"
+            );
         }
         other => panic!("expected PutCounterAll, got {other:?}"),
     }

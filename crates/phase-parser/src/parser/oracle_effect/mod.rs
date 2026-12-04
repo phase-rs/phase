@@ -33166,37 +33166,32 @@ fn chain_prior_mass_tap_selection(clauses: &[ClauseIr]) -> Option<TargetFilter> 
 
 /// CR 608.2c: the nearest ungated clause's mass or continuous-grant population,
 /// the antecedent of a following distributive "each of them". A pronoun takes
-/// its nearest antecedent, so an intervening clause blocks the read. Only a P/T-change,
-/// counter or mass tap/untap producer, or a continuous grant, qualifies (see
-/// [`mass_effect_preserves_population_membership`]).
+/// its nearest antecedent, so an intervening clause blocks the read. Only a
+/// producer whose resolution records the whole set it affected qualifies: a
+/// mass effect admitted by [`mass_effect_records_its_population`], or a
+/// continuous grant.
 fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     let prev = nearest_ungated_clause(clauses)?;
-    if mass_effect_preserves_population_membership(&prev.parsed.effect) {
+    if mass_effect_records_its_population(&prev.parsed.effect) {
         return clause_ir_mass_population(prev);
     }
     clause_ir_continuous_grant_population(prev)
 }
 
-/// CR 608.2c + CR 611.2c: is this mass effect one that moves no member out of
-/// its zone or out of its controller's control, so a live filter can still name
-/// the same objects at the next instruction? Only P/T changes, counters and
-/// mass tap/untap are admitted. Every other mass effect is refused: control,
-/// zone and countering can move members across the filter boundary; damage
-/// and explore are refused conservatively (lethal damage destroys only as a
-/// state-based action, CR 704.3, after the spell or ability finishes
-/// resolving).
-/// The producer alone does not guarantee membership: a filter that tests the
-/// very property its producer changes ("Tap all untapped creatures ...",
-/// "Creatures with power 2 or less get +2/+2 ...") would still drift. That
-/// case is assumed absent, not checked: among printed "counter(s) on each of
-/// them" cards, only Age of Ultron III and Summon: Knights of Round V have a
-/// mass antecedent, and neither filter tests what its producer changes.
-fn mass_effect_preserves_population_membership(effect: &Effect) -> bool {
+/// CR 608.2c + CR 611.2c: does this mass effect record, as the chain's tracked
+/// set, every object it applied to? A following "each of them" reads that set,
+/// so only these producers can be its antecedent. A P/T change records the
+/// objects it modifies when it begins, and a mass tap or untap records every
+/// object it selected, including one already in that state. Every other mass
+/// effect records only the objects its action succeeded on (a destroyed
+/// creature, a creature dealt nonzero damage, a counter actually placed, a
+/// controller actually changed) or the new objects a zone change created, which
+/// is not the set the clause named.
+fn mass_effect_records_its_population(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::PumpAll { .. }
             | Effect::DoublePTAll { .. }
-            | Effect::PutCounterAll { .. }
             | Effect::SetTapState {
                 scope: EffectScope::All,
                 ..
@@ -65278,132 +65273,76 @@ mod chain_declared_object_target_tests {
     }
 
     /// CR 608.2c: `chain_nearest_mass_population` reads only the NEAREST
-    /// ungated clause, and only a mass or continuous-grant population. (a)/(b)
-    /// are the paired positives; (c) pairs the nearest-only `None` with the
-    /// far-reaching `.rev().find_map` scan that still finds the population.
+    /// ungated clause, and only a producer that records the whole set it
+    /// affected. Every clause below is printed text from the named card, and
+    /// its effect and condition are the parser's own lowering of that clause.
     #[test]
     fn chain_nearest_mass_population_reads_only_the_nearest_clause() {
-        use crate::types::ability::{ContinuousModification, Duration, StaticDefinition};
-        use crate::types::keywords::Keyword;
+        use super::parse_effect_chain;
+        use crate::types::ability::AbilityKind;
 
-        let population = creature_filter();
-
-        // (a) [creatures get +2/+2] → the PumpAll population.
-        let mut builder = ClauseIrBuilder::new("creatures get +2/+2 until end of turn");
-        builder
-            .clause(
-                "creatures get +2/+2 until end of turn",
-                parsed_clause(Effect::PumpAll {
-                    power: PtValue::Fixed(2),
-                    toughness: PtValue::Fixed(2),
-                    target: creature_filter(),
-                }),
-                None,
-                emit(),
-            )
-            .push();
-        assert_eq!(
-            chain_nearest_mass_population(builder.clauses()),
-            Some(population.clone()),
-        );
-
-        // (b) [creatures gain deathtouch] → the continuous grant's affected
-        // population.
-        let mut builder = ClauseIrBuilder::new("creatures gain deathtouch until end of turn");
-        builder
-            .clause(
-                "creatures gain deathtouch until end of turn",
-                parsed_clause(Effect::GenericEffect {
-                    static_abilities: vec![StaticDefinition::continuous()
-                        .affected(creature_filter())
-                        .modifications(vec![ContinuousModification::AddKeyword {
-                            keyword: Keyword::Deathtouch,
-                        }])],
-                    duration: Some(Duration::UntilEndOfTurn),
-                    target: None,
-                    end_cost: None,
-                }),
-                None,
-                emit(),
-            )
-            .push();
-        assert_eq!(
-            chain_nearest_mass_population(builder.clauses()),
-            Some(population.clone()),
-        );
-
-        // (c) [tap each creature, draw a card] → None: a nearer clause, while
-        // the far-reaching scan still finds the tap's population.
-        let mut builder = ClauseIrBuilder::new("tap each creature. draw a card");
-        builder
-            .clause(
-                "tap each creature",
-                parsed_clause(mass_tap_state(TapStateChange::Tap)),
-                None,
-                emit(),
-            )
-            .push();
-        builder
-            .clause("draw a card", parsed_clause(draw_a_card()), None, emit())
-            .push();
-        assert_eq!(builder.clauses().len(), 2);
-        assert_eq!(
+        // Push one printed clause, lowered by the production parser.
+        fn push_printed(builder: &mut ClauseIrBuilder, text: &str) {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
             builder
+                .clause(text, parsed_clause((*def.effect).clone()), None, emit())
+                .condition(def.condition.clone())
+                .push();
+        }
+        fn nearest_of(texts: &[&str]) -> (Option<TargetFilter>, Option<TargetFilter>) {
+            let mut builder = ClauseIrBuilder::new(texts[0]);
+            for text in texts {
+                push_printed(&mut builder, text);
+            }
+            let far = builder
                 .clauses()
                 .iter()
                 .rev()
-                .find_map(clause_ir_mass_population),
-            Some(population.clone()),
-            "reach: the far mass tap is in the chain",
+                .find_map(clause_ir_mass_population);
+            (chain_nearest_mass_population(builder.clauses()), far)
+        }
+
+        // (a) Summon: Knights of Round V's first sentence: a P/T change records
+        // the creatures it modifies.
+        let (nearest, _) =
+            nearest_of(&["Other creatures you control get +2/+2 until end of turn."]);
+        assert!(nearest.is_some(), "Knights V's pump is an antecedent");
+
+        // (b) Age of Ultron III's first sentence: a continuous grant.
+        let (nearest, _) =
+            nearest_of(&["Artifact creatures you control gain deathtouch until end of turn."]);
+        assert!(nearest.is_some(), "Ultron III's grant is an antecedent");
+
+        // (c) Suppression Ray: the energy payment intervenes, so the mass tap is
+        // not the nearest clause, while the far-reaching scan still finds it.
+        let (nearest, far) = nearest_of(&[
+            "Tap all creatures target player controls.",
+            "You may pay any amount of {E}.",
+        ]);
+        assert!(
+            far.is_some(),
+            "reach: Suppression Ray's mass tap is in the chain"
         );
+        assert_eq!(nearest, None);
+
+        // (d) No clause yet: the chain every card's first sentence is read
+        // against, so there is no clause text to print. (A gated nearest clause
+        // is `nearest_ungated_clause`'s refusal, pinned by
+        // `chain_prior_mass_tap_selection_reads_only_the_nearest_mass_tap`.)
+        let builder = ClauseIrBuilder::new("");
         assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
 
-        // (d) a non-reflexive state gate on the nearest clause → None.
-        let mut builder = ClauseIrBuilder::new("tap each creature");
-        builder
-            .clause(
-                "tap each creature",
-                parsed_clause(mass_tap_state(TapStateChange::Tap)),
-                None,
-                emit(),
-            )
-            .condition(Some(AbilityCondition::IsMonarch))
-            .push();
-        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
-
-        // (e) no clause yet → None.
-        let builder = ClauseIrBuilder::new("tap each creature");
-        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
-
-        // (f) a membership-changing mass producer → None (CR 611.2c: a live
-        // filter no longer names the moved objects), while the shared
-        // population authority still reports its population; (a) is the
-        // paired membership-preserving positive.
-        for (text, effect) in [
-            (
-                "gain control of all creatures",
-                Effect::GainControlAll {
-                    target: creature_filter(),
-                },
-            ),
-            (
-                "destroy all creatures",
-                Effect::DestroyAll {
-                    target: creature_filter(),
-                    cant_regenerate: false,
-                },
-            ),
+        // (e) Producers that record only the objects their action succeeded on
+        // (Wrath of God, Call for Aid, Basri's Solidarity) are not antecedents,
+        // while the shared population authority still reports a population.
+        for text in [
+            "Destroy all creatures.",
+            "Gain control of all creatures target opponent controls until end of turn.",
+            "Put a +1/+1 counter on each creature you control.",
         ] {
-            let mut builder = ClauseIrBuilder::new(text);
-            builder
-                .clause(text, parsed_clause(effect), None, emit())
-                .push();
-            assert_eq!(
-                builder.clauses().last().and_then(clause_ir_mass_population),
-                Some(population.clone()),
-                "reach: {text} is a mass population",
-            );
-            assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+            let (nearest, far) = nearest_of(&[text]);
+            assert!(far.is_some(), "reach: {text} is a mass population");
+            assert_eq!(nearest, None, "{text}");
         }
     }
 }
