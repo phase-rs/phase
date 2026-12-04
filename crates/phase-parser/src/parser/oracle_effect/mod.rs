@@ -4036,7 +4036,10 @@ fn try_parse_whenever_this_turn_from<'a>(
     // triggering player, not the controller (The Sea Devils III). `condition_text`
     // is already lowercase (`before.lower`).
     inner_ctx.relative_player_scope =
-        crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
+        crate::parser::oracle_trigger::relative_player_scope_for_condition(
+            condition_text,
+            Some(&trigger_def),
+        );
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);

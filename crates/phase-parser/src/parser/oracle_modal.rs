@@ -1338,7 +1338,8 @@ pub(crate) fn lower_oracle_block_ir(
                 }
                 // `body_context` is captured before normal trigger-body parsing.
                 // Clone it per sibling: each mode receives all trigger-established
-                // facts, but no mode can leak chain-local state into another.
+                // facts, including a parsed batched damage recipient, but no
+                // mode can leak chain-local state into another.
                 let mut mode_ctx = trigger.body_context.clone();
                 mode_ctx.diagnostics.clear();
                 // CR 608.2c vs CR 603.12: a NON-reflexive modal mode body is
@@ -1802,6 +1803,7 @@ pub(crate) fn lower_oracle_block(
             // two modal surface forms of Grenzo, Havoc Raiser disagreed (#2346).
             let relative_player_scope = super::oracle_trigger::relative_player_scope_for_condition(
                 &trigger_line.to_lowercase(),
+                triggers.first(),
             );
             let mut modal_ability = build_modal_ability_with_subject(
                 AbilityKind::Spell,
