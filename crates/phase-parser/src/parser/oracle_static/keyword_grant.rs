@@ -1395,6 +1395,13 @@ pub(super) fn split_leading_restriction(text: &str) -> Option<(Vec<StaticMode>, 
 }
 
 pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModification> {
+    parse_continuous_modifications_for(text, None)
+}
+
+pub(super) fn parse_continuous_modifications_for(
+    text: &str,
+    affected: Option<&TargetFilter>,
+) -> Vec<ContinuousModification> {
     // Strip "where X is [quantity]" before parsing modifications,
     // but only if the text doesn't contain quoted abilities (which have their
     // own "where X is" handling inside the quote).
@@ -1634,7 +1641,7 @@ pub(crate) fn parse_continuous_modifications(text: &str) -> Vec<ContinuousModifi
     // CR 613.4c: Scan for "get +X/+X" / "gets +X/+X" anywhere in the text
     // for dynamic P/T modification (e.g., Craterhoof Behemoth)
     if let Some(dynamic_mods) =
-        parse_dynamic_pt_in_text(&unquoted_lower, where_x_expression.as_deref())
+        parse_dynamic_pt_in_text(&unquoted_lower, where_x_expression.as_deref(), affected)
     {
         modifications.extend(dynamic_mods);
     }

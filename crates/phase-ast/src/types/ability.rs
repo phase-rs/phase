@@ -30758,28 +30758,63 @@ pub fn card_type_set_source_recipient_read(source: &CardTypeSetSource) -> Recipi
 
 /// How `expr` reads the recipient binding; see [`RecipientRead`].
 pub fn quantity_expr_recipient_read(expr: &QuantityExpr) -> RecipientRead {
+    quantity_expr_recipient_read_with(expr, QuantityRecipientRead::IncludingFilters)
+}
+
+/// Whether a threshold expression itself reads the recipient. Population
+/// filters that establish their own binding are outside this walk.
+pub fn quantity_expr_reads_direct_recipient(expr: &QuantityExpr) -> bool {
+    quantity_expr_recipient_read_with(expr, QuantityRecipientRead::Direct)
+        == RecipientRead::Characteristics
+}
+
+#[derive(Clone, Copy)]
+enum QuantityRecipientRead {
+    IncludingFilters,
+    Direct,
+}
+
+impl QuantityRecipientRead {
+    fn nested(self, read: impl FnOnce() -> RecipientRead) -> RecipientRead {
+        match self {
+            Self::IncludingFilters => read(),
+            Self::Direct => RecipientRead::Unread,
+        }
+    }
+}
+
+fn quantity_expr_recipient_read_with(
+    expr: &QuantityExpr,
+    mode: QuantityRecipientRead,
+) -> RecipientRead {
     match expr {
         QuantityExpr::Fixed { .. } => RecipientRead::Unread,
-        QuantityExpr::Ref { qty } => quantity_ref_recipient_read(qty),
+        QuantityExpr::Ref { qty } => quantity_ref_recipient_read_with(qty, mode),
         QuantityExpr::DivideRounded { inner, .. }
         | QuantityExpr::Offset { inner, .. }
         | QuantityExpr::ClampMin { inner, .. }
-        | QuantityExpr::Multiply { inner, .. } => quantity_expr_recipient_read(inner),
+        | QuantityExpr::Multiply { inner, .. } => quantity_expr_recipient_read_with(inner, mode),
         QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => exprs
             .iter()
-            .map(quantity_expr_recipient_read)
+            .map(|expr| quantity_expr_recipient_read_with(expr, mode))
             .max()
             .unwrap_or(RecipientRead::Unread),
-        QuantityExpr::UpTo { max } => quantity_expr_recipient_read(max),
-        QuantityExpr::Power { exponent, .. } => quantity_expr_recipient_read(exponent),
-        QuantityExpr::Difference { left, right } => {
-            quantity_expr_recipient_read(left).max(quantity_expr_recipient_read(right))
-        }
+        QuantityExpr::UpTo { max } => quantity_expr_recipient_read_with(max, mode),
+        QuantityExpr::Power { exponent, .. } => quantity_expr_recipient_read_with(exponent, mode),
+        QuantityExpr::Difference { left, right } => quantity_expr_recipient_read_with(left, mode)
+            .max(quantity_expr_recipient_read_with(right, mode)),
     }
 }
 
 /// Classify every reference explicitly so a new variant requires a decision.
 pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
+    quantity_ref_recipient_read_with(qty, QuantityRecipientRead::IncludingFilters)
+}
+
+fn quantity_ref_recipient_read_with(
+    qty: &QuantityRef,
+    mode: QuantityRecipientRead,
+) -> RecipientRead {
     match qty {
         QuantityRef::HandSize { player }
         | QuantityRef::LifeTotal { player }
@@ -30822,26 +30857,24 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::ObjectCountBySharedQuality { filter, .. }
         | QuantityRef::CountersOnObjects { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
-        | QuantityRef::DistinctCounterKindsAmong { filter } => filter_recipient_read(filter),
-        QuantityRef::FilteredTrackedSetSize { filter, .. } => filter_recipient_read(filter),
+        | QuantityRef::DistinctCounterKindsAmong { filter } => mode.nested(|| filter_recipient_read(filter)),
+        QuantityRef::FilteredTrackedSetSize { filter, .. } => mode.nested(|| filter_recipient_read(filter)),
         QuantityRef::ZoneCardCount { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => filter
-            .as_ref()
-            .map_or(RecipientRead::Unread, filter_recipient_read),
-        QuantityRef::CounterAddedThisTurn { target, .. } => filter_recipient_read(target),
+        | QuantityRef::AttackedThisTurn { filter, .. } => mode.nested(|| filter.as_ref().map_or(RecipientRead::Unread, filter_recipient_read)),
+        QuantityRef::CounterAddedThisTurn { target, .. } => mode.nested(|| filter_recipient_read(target)),
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
-            filter_recipient_read(source).max(filter_recipient_read(target))
+            mode.nested(|| filter_recipient_read(source).max(filter_recipient_read(target)))
         }
         QuantityRef::PropertyAggregate(aggregate) => {
-            card_type_set_source_recipient_read(aggregate.source())
+            mode.nested(|| card_type_set_source_recipient_read(aggregate.source()))
         }
         QuantityRef::DistinctCardTypes { source }
         | QuantityRef::SharedCardTypes { source }
         | QuantityRef::DistinctSubtypes { source, .. }
-        | QuantityRef::DistinctColorsAmong { source } => card_type_set_source_recipient_read(source),
+        | QuantityRef::DistinctColorsAmong { source } => mode.nested(|| card_type_set_source_recipient_read(source)),
         QuantityRef::PlayerCount { filter } => match filter {
             // Only this top-level player filter preserves the quantity context.
-            PlayerFilter::PlayerAttribute { value, .. } => quantity_expr_recipient_read(value),
+            PlayerFilter::PlayerAttribute { value, .. } => quantity_expr_recipient_read_with(value, mode),
             PlayerFilter::Controller
             | PlayerFilter::Opponent
             | PlayerFilter::DefendingPlayer

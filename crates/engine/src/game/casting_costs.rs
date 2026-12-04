@@ -19104,14 +19104,7 @@ fn handle_resolution_cast_rejection(
     // CR 601.2a: Remove the announcement-time stack entry. The spell never
     // finishes entering the stack because we abort before the Hand→Stack
     // zone move in `finalize_cast_with_phyrexian_choices`.
-    if let Some(pos) = state.stack.iter().rposition(|entry| entry.id == object_id) {
-        super::stack::remove_nonresolving_stack_entry_at(
-            state,
-            pos,
-            super::lifecycle::DelayedTerminalDisposition::Removed,
-        )
-        .expect("rposition yielded a live stack index");
-    }
+    super::casting::remove_announced_spell_from_stack(state, object_id);
 
     let needs_choice = match reject_action {
         // CR 702.85a: Cascade — misses + the hit (declined at cast time) all

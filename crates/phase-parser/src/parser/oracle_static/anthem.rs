@@ -1255,7 +1255,8 @@ pub(crate) fn parse_continuous_gets_has(
         }
     }
 
-    let modifications = parse_continuous_modifications(text);
+    let modifications =
+        super::keyword_grant::parse_continuous_modifications_for(text, Some(&affected));
 
     if modifications.is_empty() {
         return None;
@@ -1465,6 +1466,7 @@ fn split_x_and_y_where_clause(wx: &str) -> Option<(String, String)> {
 pub(crate) fn parse_dynamic_pt_in_text(
     lower: &str,
     where_x_expression: Option<&str>,
+    affected: Option<&TargetFilter>,
 ) -> Option<Vec<ContinuousModification>> {
     // Find "get " or "gets " followed by a variable P/T pattern via nom combinator
     let gets_pos = lower.find("gets ").or_else(|| lower.find("get "))?; // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
@@ -1522,7 +1524,21 @@ pub(crate) fn parse_dynamic_pt_in_text(
     // clause is split on " and y is " and each half is parsed independently.
     // CR 107.1b: X is clamped at 0 before the sign applies, so -X never adds.
     let resolve_quantity = |wx: &str| {
-        parse_cda_quantity(wx)
+        // CR 301.5f + CR 303.4m + CR 613.4c: The attachment's host supplies the
+        // recipient when its controller is named in the P/T binding.
+        let attachment_quantity = affected
+            .filter(|filter| filter.contains_source_attachment_host())
+            .and_then(|_| {
+                let lower = wx.trim().to_lowercase();
+                crate::parser::oracle_nom::quantity::parse_recipient_controller_graveyard_count(
+                    &lower,
+                )
+                .ok()
+                .filter(|(after, _)| after.is_empty())
+                .map(|(_, qty)| QuantityExpr::Ref { qty })
+            });
+        attachment_quantity
+            .or_else(|| parse_cda_quantity(wx))
             .or_else(|| parse_event_context_quantity(wx))
             .map(|x| super::oracle_effect::WhereXSlot::PtAdjustment.bind(x))
     };
