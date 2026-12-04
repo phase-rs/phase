@@ -279,3 +279,35 @@ fn myojin_return_arrivals_from_any_origin_this_turn() {
         assert_finished(&runner);
     }
 }
+
+#[test]
+fn myojin_discards_and_returns_creatures_from_both_opponents() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::End);
+    let myojin = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Myojin of Night's Reach and Grim Betrayal",
+            10,
+            4,
+            NIGHTS_REACH,
+        )
+        .id();
+    scenario.with_counter(myojin, parse_counter_type("indestructible"), 1);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Hand);
+    let lions = printed(&mut scenario, p2, "Savannah Lions", Zone::Hand);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(myojin, 0).resolve();
+    outcome.assert_zone(&[bears, lions], Zone::Battlefield);
+    for card in [bears, lions] {
+        assert!(outcome.events().iter().any(|event| {
+            matches!(event, GameEvent::ZoneChanged {
+                object_id, from: Some(Zone::Hand), to: Zone::Graveyard, ..
+            } if *object_id == card)
+        }));
+        assert_eq!(outcome.controller(card), P0);
+    }
+    assert_finished(&runner);
+}

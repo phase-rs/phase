@@ -41473,3 +41473,41 @@ fn mass_reanimation_riders_printed_returns_keep_history_without_duration() {
         assert!(found_return, "{name}: missing mass return in {parsed:#?}");
     }
 }
+
+#[test]
+fn grave_expectations_exile_mode_reads_your_opponents_graveyards() {
+    use crate::types::ability::{filter_grammar_any, FilterGrammarNode};
+    use crate::types::ability_visit::ability_tree_any;
+
+    // Full Oracle text from data/mtgjson/AtomicCards.json.
+    let oracle = "Choose one —\n• Heist target opponent's library.\n• Exile up to three target cards from your opponents' graveyards. You gain 3 life.";
+    let parsed = parse(oracle, "Grave Expectations", &[], &["Sorcery"], &[]);
+    let found = parsed.abilities.iter().any(|root| {
+        ability_tree_any(root, &|ability| {
+            let Effect::ChangeZone {
+                target,
+                destination: Zone::Exile,
+                ..
+            } = ability.effect.as_ref()
+            else {
+                return false;
+            };
+            filter_grammar_any(target, &|node| {
+                matches!(
+                    node,
+                    FilterGrammarNode::Prop(FilterProp::Owned {
+                        controller: ControllerRef::Opponent
+                    })
+                )
+            }) && filter_grammar_any(target, &|node| {
+                matches!(
+                    node,
+                    FilterGrammarNode::Prop(FilterProp::InZone {
+                        zone: Zone::Graveyard
+                    })
+                )
+            })
+        })
+    });
+    assert!(found, "opponent-owned graveyard target in {parsed:#?}");
+}

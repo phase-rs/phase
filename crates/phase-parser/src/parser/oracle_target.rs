@@ -3679,6 +3679,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     referent: ThresholdReferent,
 ) -> (TargetFilter, &'a str) {
     let lower = text.to_lowercase();
+    let pair = TextPair {
+        original: text,
+        lower: &lower,
+    };
     let mut pos = 0;
     let mut properties = Vec::new();
     let mut property_disjunction_ranges: Vec<(usize, usize)> = Vec::new();
@@ -4485,8 +4489,11 @@ fn parse_type_phrase_folding_unbound<'a>(
                         && !is_article_led_bare_card(after_trimmed)
                         && starts_with_or_article_type_segment(after_trimmed))
             };
-            if can_recurse {
-                let sep_text = &text[pos + rest_offset + separator.len()..];
+            if let Some(original_rest) = can_recurse
+                .then(|| pair.original_remainder(&lower[pos + rest_offset + separator.len()..]))
+                .flatten()
+            {
+                let sep_text = &text[text.len() - original_rest.len()..];
                 let (other_filter, final_rest) = parse_type_phrase_folding_with_ctx(sep_text, ctx);
                 if *separator == "or "
                     && card_type.is_none()
@@ -4993,30 +5000,7 @@ fn parse_type_phrase_folding_unbound<'a>(
         pos += consumed;
     }
 
-    // Check zone suffix: "card from a graveyard", "card in your graveyard", "from exile", etc.
-    if let Some((zone_props, zone_ctrl, consumed)) =
-        parse_zone_suffix_with_ownership(&lower[pos..], noun_phrase_ownership(&properties))
-    {
-        extend_zone_properties(&mut properties, zone_props);
-        pos += consumed;
-        // Apply zone-derived controller if we don't already have one
-        if controller.is_none() {
-            controller = zone_ctrl;
-        }
-    }
-
-    if let Some((prop, consumed)) =
-        parse_zone_changed_this_turn_suffix(&lower[pos..], zone_for_scope(&properties))
-    {
-        properties.push(prop);
-        pos += consumed;
-    }
-
-    // CR 608.2c: "that weren't put there this way" names the complement of the objects the preceding instruction in the same ability moved (Bringer of the Last Gift: "…returns all creature cards from their graveyard that weren't put there this way…"). Lowered to Not(InTrackedSet(0)); the sentinel binds at resolution to the chain set the sacrifice published.
-    if let Some((prop, consumed)) = parse_not_put_there_this_way_suffix(&lower[pos..]) {
-        properties.push(prop);
-        pos += consumed;
-    }
+    pos += fold_type_phrase_zone(&lower[pos..], &mut properties, &mut controller);
 
     // Check "of the chosen type" / "of that type" suffix (Cavern of Souls,
     // Metallic Mimic; Selfless Safewright). CR 205.3m + CR 608.2c: "of that
@@ -5395,8 +5379,13 @@ fn parse_type_phrase_folding_unbound<'a>(
         let raw_name = name_text[..name_end].trim();
         if !raw_name.is_empty() {
             // Reconstruct original-case name from the same position in `text`
-            let orig_offset = pos + named_offset + "named ".len();
-            let orig_name = text[orig_offset..orig_offset + raw_name.len()].trim();
+            let Some(original_name) = pair.original_remainder(name_text) else {
+                return (TargetFilter::None, text);
+            };
+            let Some(after_name) = pair.original_remainder(&name_text[name_end..]) else {
+                return (TargetFilter::None, text);
+            };
+            let orig_name = original_name[..original_name.len() - after_name.len()].trim();
             properties.push(FilterProp::Named {
                 name: orig_name.to_string(),
             });
@@ -5620,7 +5609,10 @@ fn parse_type_phrase_folding_unbound<'a>(
         filter
     };
 
-    (filter, &text[pos..])
+    match pair.original_remainder(&lower[pos..]) {
+        Some(rest) => (filter, &text[text.len() - rest.len()..]),
+        None => (TargetFilter::None, text),
+    }
 }
 
 /// Result of classifying a negated word — routes to `type_filters` or `properties`.
@@ -10509,93 +10501,61 @@ pub(crate) fn parse_exile_cost_paid_object<'a>(
     parse_cost_paid_object_noun(rest)
 }
 
+fn fold_type_phrase_zone(
+    input: &str,
+    properties: &mut Vec<FilterProp>,
+    controller: &mut Option<ControllerRef>,
+) -> usize {
+    let mut pos = 0;
+    // Check zone suffix: "card from a graveyard", "card in your graveyard", "from exile", etc.
+    if let Some((zone_props, zone_ctrl, consumed)) =
+        parse_zone_suffix_with_ownership(&input[pos..], noun_phrase_ownership(properties))
+    {
+        extend_zone_properties(properties, zone_props);
+        pos += consumed;
+        // Apply zone-derived controller if we don't already have one
+        if controller.is_none() {
+            *controller = zone_ctrl;
+        }
+    }
+
+    let zone = zone_for_scope(properties);
+    if let Some((provenance, consumed)) = (zone == Some(Zone::Graveyard))
+        .then(|| parse_graveyard_pool_provenance_suffix(&input[pos..], zone))
+        .flatten()
+    {
+        properties.extend(provenance);
+        pos += consumed;
+    } else if let Some((prop, consumed)) = parse_zone_changed_this_turn_suffix(&input[pos..], zone)
+    {
+        properties.push(prop);
+        pos += consumed;
+    }
+
+    // CR 608.2c: "that weren't put there this way" names the complement of the objects the preceding instruction in the same ability moved (Bringer of the Last Gift: "…returns all creature cards from their graveyard that weren't put there this way…"). Lowered to Not(InTrackedSet(0)); the sentinel binds at resolution to the chain set the sacrifice published.
+    if let Some((prop, consumed)) = parse_not_put_there_this_way_suffix(&input[pos..]) {
+        properties.push(prop);
+        pos += consumed;
+    }
+
+    pos
+}
+
 /// CR 404.1: a mass move out of graveyards applies to a noun phrase qualified
 /// by graveyard ownership and, optionally, the provenance of its occupants.
 pub(crate) fn parse_mass_graveyard_population(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<TargetFilter> {
-    let lower = text.to_lowercase();
-    let (zone_suffix, (mut properties, controller, _), after_zone) =
-        nom_primitives::scan_at_word_boundaries(&lower, |input| {
-            let (rest, zone) = alt((parse_opponents_graveyard_pool, |i| {
-                parse_zone_suffix_nom(i, NounPhraseOwnership::Unestablished)
-            }))
-            .parse(input)?;
-            Ok((rest, (input, zone, rest)))
-        })?;
-    if !properties.contains(&FilterProp::InZone {
-        zone: Zone::Graveyard,
-    }) {
-        return None;
-    }
-    let after_provenance = if let Some((provenance, consumed)) =
-        parse_graveyard_pool_provenance_suffix(after_zone, Some(Zone::Graveyard))
-    {
-        properties.extend(provenance);
-        &after_zone[consumed..]
-    } else {
-        after_zone
-    };
+    let (filter, rest) = parse_type_phrase_folding_with_ctx(text, ctx);
     all_consuming((
         multispace0,
         opt(tag::<_, _, OracleError<'_>>(".")),
         multispace0,
     ))
-    .parse(after_provenance)
+    .parse(rest)
     .ok()?;
-    let pair = TextPair {
-        original: text,
-        lower: &lower,
-    };
-    let original_suffix = pair.original_remainder(zone_suffix)?;
-    let noun_text = &text[..text.len() - original_suffix.len()];
-    let (noun, remainder) = parse_type_phrase_folding_with_ctx(noun_text.trim_end(), ctx);
-    if !remainder.trim().is_empty() || matches!(noun, TargetFilter::Any | TargetFilter::None) {
-        return None;
-    }
-    Some(
-        TargetFilter::And {
-            filters: vec![
-                noun,
-                TargetFilter::Typed(TypedFilter {
-                    type_filters: vec![],
-                    controller,
-                    properties,
-                }),
-            ],
-        }
-        .normalized(),
-    )
-}
-
-fn parse_opponents_graveyard_pool(
-    input: &str,
-) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>, ZoneQual)> {
-    let (input, _) = (
-        alt((tag("from "), tag("in "))),
-        tag("your opponents"),
-        parse_apostrophe,
-        tag(" "),
-    )
-        .parse(input)?;
-    let (input, _) = verify(parse_zone_word, |zone| *zone == Zone::Graveyard).parse(input)?;
-    let (input, _) = peek_zone_boundary(input)?;
-    Ok((
-        input,
-        (
-            vec![
-                FilterProp::Owned {
-                    controller: ControllerRef::Opponent,
-                },
-                FilterProp::InZone {
-                    zone: Zone::Graveyard,
-                },
-            ],
-            None,
-            ZoneQual::Owner(ControllerRef::Opponent),
-        ),
-    ))
+    (filter.population_zones() == [Zone::Graveyard]).then_some(filter)
 }
 
 /// CR 400.7: The origin zone named by a "put there from <zone>" provenance
@@ -13444,7 +13404,11 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
     alt((
         value(
             ZoneQual::Owner(ControllerRef::Opponent),
-            alt((tag("an opponent's "), tag("each opponent's "))),
+            alt((
+                value((), (tag("your opponents"), parse_apostrophe, tag(" "))),
+                value((), tag("an opponent's ")),
+                value((), tag("each opponent's ")),
+            )),
         ),
         value(ZoneQual::You, tag("your ")),
         // Must precede the `Plain` "the " arm so "the chosen player's " isn't
@@ -13574,6 +13538,22 @@ mod tests {
                 None,
                 "{descriptor}"
             );
+        }
+    }
+
+    #[test]
+    fn opponents_graveyard_zone_qualifier_binds_opponent_ownership() {
+        for apostrophe in ["'", "’"] {
+            let text = format!("target cards from your opponents{apostrophe} graveyards");
+            let (filter, rest) = parse_target(&text);
+            assert!(rest.is_empty(), "{rest:?}");
+            assert_eq!(filter.extract_in_zone(), Some(Zone::Graveyard));
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("expected typed cards, got {filter:?}");
+            };
+            assert!(typed.properties.contains(&FilterProp::Owned {
+                controller: ControllerRef::Opponent,
+            }));
         }
     }
 

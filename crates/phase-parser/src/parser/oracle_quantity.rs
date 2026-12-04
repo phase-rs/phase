@@ -741,6 +741,7 @@ pub(crate) fn parse_quantity_ref_with_context(
         if remainder.trim().is_empty()
             && !matches!(filter, TargetFilter::Any)
             && !is_empty_typed_filter(&filter)
+            && !nom_quantity::has_opponents_zone_card_count_scope(rest)
         {
             return Some(QuantityRef::ObjectCount { filter });
         }

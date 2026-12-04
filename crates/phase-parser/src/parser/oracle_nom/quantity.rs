@@ -3806,6 +3806,23 @@ fn add_zone_card_count_property(
     }
 }
 
+/// Keep the scoped zone-card grammar authoritative even when it declines a
+/// noun qualifier or leaves a trailing clause. A general object-count retry
+/// would otherwise bypass its admissibility and full-consumption checks.
+pub(crate) fn has_opponents_zone_card_count_scope(input: &str) -> bool {
+    scan_at_word_boundaries(input, |word| {
+        (
+            parse_card_word,
+            tag(" in "),
+            nom::combinator::verify(parse_scoped_zone_ref, |(_, scope)| {
+                *scope == CountScope::Opponents
+            }),
+        )
+            .parse(word)
+    })
+    .is_some()
+}
+
 fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     // CR 205.4a: a supertype-qualified type phrase is not a type list.
     // Keep the folded qualifier on ZoneCardCount::filter, which

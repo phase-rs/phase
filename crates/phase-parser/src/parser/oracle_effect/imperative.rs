@@ -25504,18 +25504,26 @@ mod tests {
     fn graveyard_provenance_keeps_this_turn_inside_the_filter() {
         use crate::types::ability::AbilityKind;
 
-        for (text, from) in [
+        for (text, from, opponent_owned) in [
+            (
+                "Put onto the battlefield under your control all creature cards in your opponents' graveyards that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                true,
+            ),
             (
                 "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield this turn.",
                 Some(Zone::Battlefield),
+                false,
             ),
             (
                 "Put onto the battlefield under your control all creature cards in all graveyards that were put there from anywhere this turn.",
                 None,
+                false,
             ),
             (
                 "Return to the battlefield all permanent cards in your graveyard that were put there from the battlefield this turn.",
                 Some(Zone::Battlefield),
+                false,
             ),
         ] {
             let ability = super::super::parse_effect_chain(text, AbilityKind::Spell);
@@ -25524,6 +25532,13 @@ mod tests {
             else {
                 panic!("unexpected move: {ability:?}");
             };
+            assert_eq!(
+                target.properties.contains(&FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                }),
+                opponent_owned,
+                "{text}"
+            );
             assert_eq!(ability.duration, None, "{text}");
             assert!(target.properties.contains(&FilterProp::ZoneChangedThisTurn {
                 from,
