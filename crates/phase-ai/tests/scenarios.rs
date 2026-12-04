@@ -383,6 +383,7 @@ fn scenario_prefers_opponent_target_over_self() {
             current_slot: 0,
             selected_slots: Vec::new(),
             current_legal_targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+            repair: None,
         },
         source_id: None,
         description: None,

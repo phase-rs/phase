@@ -10,6 +10,8 @@ import type { GameFormat } from "../../../adapter/types";
 import { getSharedAdapter } from "../../../adapter/wasm-adapter";
 import { loadPreconDeckMap } from "../../../hooks/useDecks";
 import { canonicalizeSavedDeckNames } from "../../../services/deckMigrations";
+import * as engineRuntime from "../../../services/engineRuntime";
+import { buildLocalSearchCard } from "../../../services/scryfall";
 import { resolveCommander } from "../../../services/commanderResolution";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
@@ -567,22 +569,38 @@ describe("DeckBuilder", () => {
       },
     );
 
-    it("exports a reopened foil commander and imports the emitted .dck bytes", async () => {
-      const mounted = await open("List", [{ name: gandalf.name, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } }]);
+    it.each([
+      { format: ".dck", heading: "[Commander]" }, { format: "MTGA", heading: "Commander" },
+    ])("round-trips a reopened foil commander and supplementary registration through $format", async ({ format, heading }) => {
+      const sheet = "Playable Delusionary Hydra";
+      const registration = {
+        attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"], sticker_sheets: [sheet],
+      };
+      localStorage.setItem(key, JSON.stringify({
+        main: lands, sideboard: [], format: "Commander", ...registration,
+        commander: [{ name: gandalf.name, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } }],
+      }));
+      const mounted = mount();
+      await screen.findByText("LTR 322");
       await finish(rows()[0], gandalf.name, "Foil");
       const saved = await save();
       expect(saved.commander).toEqual([{ ...gandalf, sourcePrinting: { setCode: "ltr", collectorNumber: "322" } }]);
+      expect(saved).toMatchObject(registration);
       mounted.unmount();
       mount();
       expect(await screen.findByText("LTR 322 · Foil")).toBeVisible();
 
       fireEvent.click(screen.getByRole("button", { name: "Export deck" }));
       const exporter = await screen.findByRole("dialog", { name: "Export Deck" });
+      fireEvent.click(within(exporter).getByRole("button", { name: format }));
       const text = (within(exporter).getByRole("textbox") as HTMLTextAreaElement).value;
       fireEvent.click(within(exporter).getAllByRole("button", { name: "Close" }).at(-1)!);
       await waitFor(() => expect(exporter).not.toBeInTheDocument());
       await finish(rows()[0], gandalf.name, "Normal");
       expect(within(rows()[0]).queryByText("LTR 322 · Foil")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Supplementary decks" }));
+      fireEvent.change(screen.getByRole("combobox", { name: "Section" }), { target: { value: "sticker_sheets" } });
+      fireEvent.click(screen.getByRole("button", { name: `Remove one ${sheet}` }));
 
       fireEvent.click(screen.getByRole("button", { name: "Import" }));
       fireEvent.change(screen.getByPlaceholderText(/paste deck list/i), { target: { value: text } });
@@ -590,10 +608,12 @@ describe("DeckBuilder", () => {
       // The button becomes "Parsing…" before the import applies.
       await waitFor(() => expect(screen.queryByPlaceholderText(/paste deck list/i)).not.toBeInTheDocument());
       expect(within(rows()[0]).getByText("LTR 322 · Foil")).toBeVisible();
+      expect(screen.getByRole("button", { name: `Remove one ${sheet}` })).toBeEnabled();
       const reimported = await save();
       expect(reimported.commander?.map((entry) => typeof entry === "string" ? entry : entry.name)).toEqual([gandalf.name]);
-      expect.soft(text, "literal Commander foil marker").toContain("[Commander]\n1 Gandalf the Grey (LTR) 322 *F*\n");
+      expect.soft(text, "literal Commander foil marker").toContain(`${heading}\n1 Gandalf the Grey (LTR) 322 *F*\n`);
       expect(reimported.commander, "re-imported Commander finish").toEqual(saved.commander);
+      expect(reimported).toMatchObject(registration);
     });
 
     it.each(["Normal", "Remove", "Direct picker", "Menu picker"])("targets the saved second slot from the first Stack row for %s", async (action) => {
@@ -1364,6 +1384,231 @@ describe("DeckBuilder", () => {
       );
       expect(persisted.planar_deck).toEqual(["The Aether Flues", "Spatial Merging"]);
     });
+  });
+
+  describe("supplementary deck editor", () => {
+    const ordinary = { main: [{ name: "Island", count: 1 }], sideboard: [{ name: "Forest", count: 2 }] };
+    const seed = (name: string, registration: Partial<ParsedDeck> = {}) =>
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ ...ordinary, ...registration }));
+    const stored = (name: string): ParsedDeck => JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    const catalogue = (...names: string[]) => ({
+      total: names.length,
+      cards: names.map((name) => buildLocalSearchCard({ name, cmc: 0, colorIdentity: [], legalities: {} })),
+    });
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    type User = ReturnType<typeof userEvent.setup>;
+    const open = async (user: User, name: string) => {
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue(name));
+      await user.click(screen.getByRole("button", { name: "Supplementary decks" }));
+    };
+    const section = () => screen.getByRole("combobox", { name: "Section" });
+    const add = () => screen.getByRole("button", { name: "Add" });
+    const choose = async (user: User, name: string) => {
+      const option = await screen.findByRole("option", { name });
+      await user.selectOptions(screen.getByRole("combobox", { name: "Choose an entry" }), option);
+      await user.click(add());
+    };
+    const save = async (user: User) => {
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+    };
+
+    afterEach(() => {
+      const { searchCards } = engineRuntime;
+      if (vi.isMockFunction(searchCards)) searchCards.mockRestore();
+    });
+
+    it("validates a sheet-only edit, ignores a late verdict and saves the partial registration", async () => {
+      const user = userEvent.setup();
+      const name = "Sheet-only eligibility";
+      localStorage.setItem(STORAGE_KEY_PREFIX + name, JSON.stringify({ main: [], sideboard: [] }));
+      const verdict = (reason: string) => ({
+        selected_format_compatible: false, selected_format_reasons: [reason],
+        color_distribution: [], color_identity: [], unknown_cards: [],
+        standard: { compatible: false, reasons: [] }, commander: { compatible: false, reasons: [] }, bo3_ready: false,
+      });
+      let finish!: (value: ReturnType<typeof verdict>) => void;
+      const first = new Promise<ReturnType<typeof verdict>>((resolve) => { finish = resolve; });
+      const check = vi.spyOn(getSharedAdapter(), "checkDeckCompatibility")
+        .mockReturnValueOnce(first).mockResolvedValue(verdict("Latest sheet verdict"));
+      try {
+        render(builder(name));
+        await open(user, name);
+        await user.selectOptions(section(), "sticker_sheets");
+        await choose(user, "Playable Delusionary Hydra");
+        await waitFor(() => expect(check).toHaveBeenCalledWith(expect.objectContaining({
+          main_deck: [], sticker_sheets: ["Playable Delusionary Hydra"], selected_format: "Standard",
+        })));
+        await choose(user, "Notorious Sliver War");
+        expect(await screen.findByText("Latest sheet verdict")).toBeInTheDocument();
+        await act(async () => { finish(verdict("Obsolete sheet verdict")); await first; });
+        expect(screen.getByText("Latest sheet verdict")).toBeInTheDocument();
+        expect(screen.queryByText("Obsolete sheet verdict")).not.toBeInTheDocument();
+        await save(user);
+        await waitFor(() => expect(stored(name).sticker_sheets).toEqual(["Playable Delusionary Hydra", "Notorious Sliver War"]));
+      } finally {
+        check.mockRestore();
+      }
+    });
+
+    it("edits all three sections in Standard, guards the dirty draft, saves and reopens four sheets", async () => {
+      const user = userEvent.setup();
+      seed("Standard deck");
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockImplementation(async ({ type }) =>
+        type === "Attraction" ? catalogue("Clown Extruder") : catalogue("Arms Depot"));
+      const view = render(builder("Standard deck"));
+      expect(lookup).not.toHaveBeenCalled();
+      await open(user, "Standard deck");
+      await choose(user, "Clown Extruder");
+      await user.click(screen.getByRole("button", { name: /Menu/ }));
+      expect(await screen.findByRole("button", { name: "Discard" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.selectOptions(section(), "contraption_deck");
+      expect(add()).toBeDisabled();
+      await choose(user, "Arms Depot");
+      await user.selectOptions(section(), "sticker_sheets");
+      const sheets = ["Playable Delusionary Hydra", "Notorious Sliver War", "Demonic Tourist Laser", "Night Brushwagg Ringmaster"];
+      for (const sheet of sheets) await choose(user, sheet);
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Standard deck")).toMatchObject({
+        ...ordinary, attraction_deck: ["Clown Extruder"], contraption_deck: ["Arms Depot"], sticker_sheets: sheets,
+      }));
+      view.unmount();
+      render(builder("Standard deck"));
+      await open(user, "Standard deck");
+      expect(screen.getByRole("button", { name: "Remove one Clown Extruder" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "sticker_sheets");
+      expect(within(screen.getByRole("list", { name: "Sticker sheets" })).getAllByRole("listitem")).toHaveLength(4);
+      expect(screen.getByRole("button", { name: "Remove one Night Brushwagg Ringmaster" })).toBeEnabled();
+    });
+
+    it("removes the selected imported occurrence even when its catalogue fails, then refills an empty section", async () => {
+      const user = userEvent.setup();
+      seed("Imported", {
+        attraction_deck: ["Clown Extruder", "Balloon Stand", "Clown Extruder", "Unknown attraction"],
+        contraption_deck: ["Arms Depot"],
+      });
+      const lookup = vi.spyOn(engineRuntime, "searchCards").mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(catalogue()).mockResolvedValue(catalogue("Clown Extruder"));
+      render(builder("Imported"));
+      await open(user, "Imported");
+      await screen.findByText("Search failed");
+      expect(add()).toBeDisabled();
+      const duplicates = screen.getAllByRole("button", { name: "Remove one Clown Extruder" });
+      expect(duplicates).toHaveLength(2);
+      await user.click(duplicates[1]);
+      await user.click(screen.getByRole("button", { name: "Remove one Unknown attraction" }));
+      await save(user);
+      await waitFor(() => expect(stored("Imported")).toMatchObject({
+        attraction_deck: ["Clown Extruder", "Balloon Stand"], contraption_deck: ["Arms Depot"],
+      }));
+      await user.click(screen.getByRole("button", { name: "Remove one Clown Extruder" }));
+      await user.click(screen.getByRole("button", { name: "Remove one Balloon Stand" }));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await user.selectOptions(section(), "contraption_deck");
+      expect(lookup).toHaveBeenCalledWith({ type: "Contraption" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove one Arms Depot" })).toBeEnabled();
+      await user.selectOptions(section(), "attraction_deck");
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Imported").attraction_deck).toEqual(["Clown Extruder"]));
+    });
+
+    it("ignores a late subtype result and offers the entire active catalogue on the mobile stack", async () => {
+      const user = userEvent.setup();
+      vi.mocked(useIsMobile).mockReturnValue(true);
+      seed("Mobile", { attraction_deck: ["Balloon Stand"], sticker_sheets: ["Notorious Sliver War"] });
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      const lookup = vi.spyOn(engineRuntime, "searchCards")
+        .mockReturnValueOnce(new Promise((resolve) => { release = resolve; }))
+        .mockResolvedValueOnce({ ...catalogue("Accessories to Murder"), total: 2 })
+        .mockResolvedValueOnce(catalogue("Accessories to Murder", "Arms Depot"));
+      render(builder("Mobile"));
+      await user.click(screen.getByRole("tab", { name: /deck/i }));
+      await user.click(screen.getByRole("button", { name: "Stack view" }));
+      await open(user, "Mobile");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      await user.selectOptions(section(), "contraption_deck");
+      await screen.findByRole("option", { name: "Arms Depot" });
+      await act(async () => release(catalogue("Clown Extruder")));
+      expect(screen.queryByRole("option", { name: "Clown Extruder" })).not.toBeInTheDocument();
+      await choose(user, "Arms Depot");
+      expect(lookup.mock.calls).toEqual([[{ type: "Attraction" }], [{ type: "Contraption" }], [{ type: "Contraption", limit: 2 }]]);
+      await save(user);
+      await waitFor(() => expect(stored("Mobile")).toMatchObject({
+        attraction_deck: ["Balloon Stand"], contraption_deck: ["Arms Depot"], sticker_sheets: ["Notorious Sliver War"],
+      }));
+    });
+
+    it("shows the newly loaded deck during a pending lookup and edits it only on Add", async () => {
+      const user = userEvent.setup();
+      seed("First", { attraction_deck: ["Balloon Stand"] });
+      seed("Legacy");
+      let release!: (result: ReturnType<typeof catalogue>) => void;
+      vi.spyOn(engineRuntime, "searchCards").mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+      const view = render(builder("First"));
+      await open(user, "First");
+      expect(screen.getByRole("button", { name: "Remove one Balloon Stand" })).toBeEnabled();
+      view.rerender(builder("Legacy"));
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Deck name" })).toHaveValue("Legacy"));
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      await act(async () => release(catalogue("Clown Extruder")));
+      await screen.findByRole("option", { name: "Clown Extruder" });
+      expect(add()).toBeDisabled();
+      expect(screen.getByText("Empty")).toBeInTheDocument();
+      expect(stored("Legacy")).toEqual(ordinary);
+      await choose(user, "Clown Extruder");
+      await save(user);
+      await waitFor(() => expect(stored("Legacy").attraction_deck).toEqual(["Clown Extruder"]));
+      expect(stored("First").attraction_deck).toEqual(["Balloon Stand"]);
+    });
+  });
+
+  it("saves and reopens a partial supplementary registration and clears it when loading a legacy deck", async () => {
+    const user = userEvent.setup();
+    const registration = {
+      attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
+      sticker_sheets: ["Playable Delusionary Hydra", "Notorious Sliver War"],
+    };
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Registered", JSON.stringify({
+      main: [{ name: "Island", count: 1 }], sideboard: [], ...registration,
+    }));
+    localStorage.setItem(STORAGE_KEY_PREFIX + "Legacy", JSON.stringify({
+      main: [{ name: "Forest", count: 1 }], sideboard: [],
+    }));
+    const builder = (name: string) => <DeckBuilder
+      format="Standard" onFormatChange={vi.fn()} initialDeckName={name}
+      searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+      onSearchFiltersChange={vi.fn()} onResetSearch={vi.fn()}
+    />;
+    const { rerender } = render(builder("Registered"));
+    const input = await screen.findByRole("textbox", { name: "Deck name" });
+    const saveAs = async (name: string) => {
+      await user.clear(input);
+      await user.type(input, name);
+      await user.click(screen.getByRole("button", { name: /^(Save|Saved ✓)$/ }));
+      await waitFor(() => expect(localStorage.getItem(STORAGE_KEY_PREFIX + name)).not.toBeNull());
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_PREFIX + name)!);
+    };
+    await waitFor(() => expect(input).toHaveValue("Registered"));
+    expect(await saveAs("Saved registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    rerender(builder("Saved registration"));
+    await waitFor(() => expect(input).toHaveValue("Saved registration"));
+    expect(await saveAs("Reopened registration")).toMatchObject(registration);
+    rerender(builder("Legacy"));
+    await waitFor(() => expect(input).toHaveValue("Legacy"));
+    const legacy = await saveAs("Saved legacy");
+    expect(legacy.main).toEqual([{ name: "Forest", count: 1 }]);
+    for (const key of Object.keys(registration)) expect(legacy[key] ?? []).toEqual([]);
   });
 
   it("persists a signature spell only when saving as Oathbreaker", async () => {

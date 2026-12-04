@@ -18,7 +18,8 @@ use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -27,6 +28,7 @@ use super::engine::{
     start_game, start_game_winner_plays_first, start_game_with_starting_player,
     ResolveAllReadyAccess,
 };
+use super::match_flow::game_on_board;
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -135,6 +137,28 @@ fn reconstruct_initial_state_for_version(
         (None, _) => {}
     }
 
+    if format_version < STICKER_SELECTION_FORMAT_VERSION {
+        let limited = state.format_config.format.uses_limited_construction();
+        for pool in &state.deck_pools {
+            if !super::players::is_alive(&state, pool.player) {
+                continue;
+            }
+            let Some(names) = &pool.registered_sticker_sheets else {
+                continue;
+            };
+            let selected = super::stickers::normalize_selected_sheets(names);
+            // Older Limited lists discarded duplicate inserts before truncation.
+            if (!limited && !selected.is_empty())
+                || selected
+                    .iter()
+                    .enumerate()
+                    .any(|(i, name)| selected[..i].contains(name))
+            {
+                return Err(legacy_sticker_desync(0));
+            }
+        }
+    }
+
     match (header.first_player, format_version) {
         (Some(0), _) => start_game_with_starting_player(&mut state, PlayerId(0)),
         (Some(1), _) => start_game_with_starting_player(&mut state, PlayerId(1)),
@@ -143,7 +167,46 @@ fn reconstruct_initial_state_for_version(
         (_, 2 | 3) => start_game_winner_plays_first(&mut state),
         _ => start_game(&mut state),
     };
+    reject_legacy_unrevealed_sheets(Some(format_version), &state, 0)?;
     Ok(state)
+}
+
+fn legacy_sticker_desync(index: u32) -> ReplayError {
+    ReplayError::Desync {
+        index,
+        message: format!("recording predates version {STICKER_SELECTION_FORMAT_VERSION} pregame sticker sheet selection"),
+    }
+}
+
+fn reject_legacy_unrevealed_sheets(
+    version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if version.is_some_and(|v| v < STICKER_SELECTION_FORMAT_VERSION)
+        && state.format_config.format.uses_limited_construction()
+        && matches!(
+            state.waiting_for,
+            WaitingFor::ChooseStartingPlayer { .. } | WaitingFor::CompanionReveal { .. }
+        )
+        && state.deck_pools.iter().any(|pool| {
+            state
+                .players
+                .iter()
+                .any(|p| p.id == pool.player && !p.is_eliminated && p.sticker_sheets.is_empty())
+                && pool
+                    .registered_sticker_sheets
+                    .as_ref()
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| super::stickers::canonical_sheet_name(name).is_some())
+                    })
+        })
+    {
+        return Err(legacy_sticker_desync(index));
+    }
+    Ok(())
 }
 
 /// Deterministic playback over a `ReplayLog`. Holds sparse cached
@@ -229,10 +292,15 @@ impl ReplayPlayer {
             .next_back()
             .expect("index 0 checkpoint is always present");
         let mut state = base.clone();
+        let recorded_without_supplementary_restart = self
+            .log
+            .format_version
+            .is_some_and(|version| version < SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION);
         for (offset, recorded) in self.log.actions[start_idx as usize..target as usize]
             .iter()
             .enumerate()
         {
+            let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
                 .as_ref()
@@ -256,6 +324,23 @@ impl ReplayPlayer {
                 index: recorded.seq,
                 message: e.to_string(),
             })?;
+            // Earlier recordings dropped these decks at restart, which also
+            // changed the starting object IDs and RNG position for that game.
+            if recorded_without_supplementary_restart
+                && game_on_board(&state) != game_before
+                && state.players.iter().any(|player| {
+                    !player.attraction_deck.is_empty() || !player.contraption_deck.is_empty()
+                })
+            {
+                return Err(ReplayError::Desync {
+                    index: recorded.seq,
+                    message: format!(
+                        "recording predates version {SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION}: \
+                         Attraction and Contraption decks were not rebuilt between games"
+                    ),
+                });
+            }
+            reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
             reject_pre_window_combat_recording(
                 self.log.format_version,
                 first_strike_done_before,
@@ -372,7 +457,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use crate::game::deck_loading::{DeckList, PlayerDeckList};
+    use crate::game::stickers::sticker_registration;
     use crate::game::zones::create_object;
+    use crate::test_support::shared_card_db;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
         TriggerBaseSetInstanceRef, TriggerDefinitionOccurrenceRef,
@@ -382,14 +470,14 @@ mod tests {
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        AutoPassMode, ProductionOverride, StackEntry, StackEntryKind, StackResolutionPolicy,
-        TurnBoundary, WaitingFor,
+        AutoPassMode, CompanionDeclaration, ProductionOverride, StackEntry, StackEntryKind,
+        StackResolutionPolicy, TurnBoundary, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
         ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
     };
-    use crate::types::match_config::MatchConfig;
+    use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
     use crate::types::phase::Phase;
     use crate::types::replay::RecordedResolveAll;
     use crate::types::zones::Zone;
@@ -597,6 +685,426 @@ mod tests {
         let mut log = ReplayLog::new(header.clone());
         log.format_version = Some(format_version);
         ReplayPlayer::load(log, None, &ComboTable::default()).expect("a supported version loads")
+    }
+
+    fn sticker_replay_db() -> Arc<CardDatabase> {
+        let names = [
+            "Plains",
+            "Island",
+            "Lurrus of the Dream-Den",
+            "Clown Extruder",
+            "Hard Hat Area",
+            "Snow-Covered Plains",
+            "Snow-Covered Island",
+            "Snow-Covered Swamp",
+            "Snow-Covered Mountain",
+            "Snow-Covered Forest",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+        Arc::new(CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names)).unwrap())
+    }
+
+    fn sticker_header(format: FormatConfig) -> ReplayHeader {
+        let count = if format.format.uses_limited_construction() {
+            40
+        } else {
+            60
+        };
+        let deck = |land: &str| PlayerDeckList {
+            main_deck: vec![land.to_owned(); count],
+            ..Default::default()
+        };
+        ReplayHeader {
+            deck_data: Some(DeckList {
+                player: deck("Plains"),
+                opponent: deck("Island"),
+                ..Default::default()
+            }),
+            format_config: format,
+            ..two_player_header(31)
+        }
+    }
+
+    fn record_choice(
+        state: &mut GameState,
+        log: &mut ReplayLog,
+        actor: PlayerId,
+        action: GameAction,
+    ) {
+        apply(state, actor, action.clone()).unwrap();
+        log.push_action(actor, action);
+    }
+
+    fn assert_sticker_desync(error: ReplayError, expected: u32) {
+        assert!(
+            matches!(error, ReplayError::Desync { index, message } if index==expected && message.contains("sticker sheet selection"))
+        );
+    }
+
+    #[test]
+    fn sticker_replay_round_trip_seeks_across_the_companion_handoff() {
+        let db = sticker_replay_db();
+        let combos = ComboTable::default();
+        let mut header = sticker_header(FormatConfig::standard());
+        header.first_player = None;
+        let player = &mut header.deck_data.as_mut().unwrap().player;
+        player.sticker_sheets = sticker_registration(0, 12);
+        player.sideboard.push("Lurrus of the Dream-Den".into());
+        let mut live = GameState::new(header.format_config.clone(), 2, header.seed);
+        let payload = resolve_deck_list(&db, &combos, header.deck_data.as_ref().unwrap());
+        load_and_hydrate_decks(&mut live, &payload, Some(&db));
+        start_game(&mut live);
+        let snapshot = |s: &GameState| {
+            (
+                s.current_starting_player,
+                s.waiting_for.clone(),
+                s.players[0].sticker_sheets.clone(),
+                s.deck_pools[0].registered_sticker_sheets.clone(),
+                s.rng.get_word_pos(),
+            )
+        };
+        let initial = snapshot(&live);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::ChooseStartingPlayer { .. }
+        ));
+        let chooser = live.waiting_for.acting_player().unwrap();
+        let mut log = ReplayLog::new(header);
+        record_choice(
+            &mut live,
+            &mut log,
+            chooser,
+            GameAction::ChooseStartingPlayer {
+                player: PlayerId(1 - chooser.0),
+            },
+        );
+        let offered = snapshot(&live);
+        let WaitingFor::CompanionReveal {
+            player,
+            ref eligible_companions,
+        } = live.waiting_for
+        else {
+            panic!("expected real companion offer")
+        };
+        let choice = CompanionDeclaration::Reveal(eligible_companions[0].clone());
+        record_choice(
+            &mut live,
+            &mut log,
+            player,
+            GameAction::DeclareCompanion { choice },
+        );
+        let selected = snapshot(&live);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        assert_eq!(live.players[0].sticker_sheets.len(), 3);
+        let decoded = serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut replay = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+        for (index, expected) in [
+            (0, &initial),
+            (1, &offered),
+            (2, &selected),
+            (0, &initial),
+            (2, &selected),
+        ] {
+            assert_eq!(&snapshot(replay.seek(index).unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn legacy_sticker_replays_reject_only_changed_effective_registrations() {
+        let db = sticker_replay_db();
+        let combos = ComboTable::default();
+        let load = |header: &ReplayHeader, version| {
+            let mut log = ReplayLog::new(header.clone());
+            log.format_version = Some(version);
+            ReplayPlayer::load(log, Some(&db), &combos)
+        };
+        let sheet = "Playable Delusionary Hydra".to_string();
+        for version in 2..STICKER_SELECTION_FORMAT_VERSION {
+            for extra_seat in [false, true] {
+                let mut header = sticker_header(FormatConfig::standard());
+                let decks = header.deck_data.as_mut().unwrap();
+                let deck = if extra_seat {
+                    header.player_count = 3;
+                    decks.ai_decks.push(decks.opponent.clone());
+                    &mut decks.ai_decks[0]
+                } else {
+                    &mut decks.player
+                };
+                deck.sticker_sheets = sticker_registration(0, 12);
+                let mut current = load(&header, REPLAY_FORMAT_VERSION).unwrap();
+                assert_eq!(
+                    current.seek(0).unwrap().players[if extra_seat { 2 } else { 0 }]
+                        .sticker_sheets
+                        .len(),
+                    3
+                );
+                assert_sticker_desync(load(&header, version).unwrap_err(), 0);
+            }
+            let mut limited = sticker_header(FormatConfig::limited());
+            limited.deck_data.as_mut().unwrap().player.sticker_sheets =
+                vec![sheet.clone(), sheet.to_lowercase()];
+            assert_eq!(
+                load(&limited, REPLAY_FORMAT_VERSION)
+                    .unwrap()
+                    .seek(0)
+                    .unwrap()
+                    .players[0]
+                    .sticker_sheets
+                    .len(),
+                2
+            );
+            assert_sticker_desync(load(&limited, version).unwrap_err(), 0);
+            limited
+                .deck_data
+                .as_mut()
+                .unwrap()
+                .player
+                .sticker_sheets
+                .pop();
+            let mut legacy = load(&limited, version).unwrap();
+            let state = legacy.seek(0).unwrap();
+            assert_eq!(
+                state.players[0].sticker_sheets.as_slice(),
+                std::slice::from_ref(&sheet)
+            );
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::MulliganDecision { .. }
+            ));
+            limited.first_player = None;
+            if version >= 4 {
+                assert!(matches!(
+                    load(&limited, REPLAY_FORMAT_VERSION)
+                        .unwrap()
+                        .seek(0)
+                        .unwrap()
+                        .waiting_for,
+                    WaitingFor::ChooseStartingPlayer { .. }
+                ));
+                assert_sticker_desync(load(&limited, version).unwrap_err(), 0);
+            } else {
+                assert_eq!(
+                    load(&limited, version).unwrap().seek(0).unwrap().players[0]
+                        .sticker_sheets
+                        .len(),
+                    1
+                );
+            }
+            limited.first_player = Some(0);
+            limited
+                .deck_data
+                .as_mut()
+                .unwrap()
+                .opponent
+                .sideboard
+                .push("Lurrus of the Dream-Den".into());
+            assert!(matches!(
+                load(&limited, REPLAY_FORMAT_VERSION)
+                    .unwrap()
+                    .seek(0)
+                    .unwrap()
+                    .waiting_for,
+                WaitingFor::CompanionReveal { .. }
+            ));
+            assert_sticker_desync(load(&limited, version).unwrap_err(), 0);
+
+            for format in [FormatConfig::dandan(), FormatConfig::momir()] {
+                let mut header = sticker_header(format);
+                header.deck_data.as_mut().unwrap().player.sticker_sheets = vec![sheet.clone()];
+                let mut replay = load(&header, version).unwrap();
+                let state = replay.seek(0).unwrap();
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::MulliganDecision { .. }
+                ));
+                assert!(state.players.iter().all(|p| p.sticker_sheets.is_empty()));
+            }
+            let mut header = sticker_header(FormatConfig::standard());
+            let decks = header.deck_data.as_mut().unwrap();
+            decks.player.sticker_sheets = vec!["unknown insert".into()];
+            decks.ai_decks.push(PlayerDeckList {
+                sticker_sheets: vec![sheet.clone()],
+                ..Default::default()
+            });
+            let mut replay = load(&header, version).unwrap();
+            assert!(matches!(
+                replay.seek(0).unwrap().waiting_for,
+                WaitingFor::MulliganDecision { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn old_limited_replay_desyncs_at_game_two_companion_offer() {
+        let db = sticker_replay_db();
+        let combos = ComboTable::default();
+        let mut header = sticker_header(FormatConfig::limited());
+        header.match_config.match_type = MatchType::Bo3;
+        let player = &mut header.deck_data.as_mut().unwrap().player;
+        player
+            .sticker_sheets
+            .push("Playable Delusionary Hydra".into());
+        player.main_deck.push("Lurrus of the Dream-Den".into());
+        let mut live = reconstruct_initial_state(&header, Some(&db), &combos).unwrap();
+        assert_eq!(live.players[0].sticker_sheets.len(), 1);
+        let mut log = ReplayLog::new(header);
+        record_choice(
+            &mut live,
+            &mut log,
+            PlayerId(1),
+            GameAction::Concede {
+                player_id: PlayerId(1),
+            },
+        );
+        for _ in 0..2 {
+            let seat = live.waiting_for.acting_player().unwrap();
+            let action = GameAction::SubmitSideboard {
+                main: vec![DeckCardCount {
+                    name: if seat == PlayerId(0) {
+                        "Plains"
+                    } else {
+                        "Island"
+                    }
+                    .into(),
+                    count: 40,
+                }],
+                sideboard: if seat == PlayerId(0) {
+                    vec![DeckCardCount {
+                        name: "Lurrus of the Dream-Den".into(),
+                        count: 1,
+                    }]
+                } else {
+                    vec![]
+                },
+            };
+            record_choice(&mut live, &mut log, seat, action);
+        }
+        let chooser = live.waiting_for.acting_player().unwrap();
+        record_choice(
+            &mut live,
+            &mut log,
+            chooser,
+            GameAction::ChoosePlayDraw { play_first: true },
+        );
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::CompanionReveal {
+                player: PlayerId(0),
+                ..
+            }
+        ));
+        let seq = log.actions.last().unwrap().seq;
+        let mut current = ReplayPlayer::load(log.clone(), Some(&db), &combos).unwrap();
+        assert_eq!(current.seek(seq + 1).unwrap().waiting_for, live.waiting_for);
+        log.format_version = Some(5);
+        let mut old = ReplayPlayer::load(log, Some(&db), &combos).unwrap();
+        assert!(matches!(
+            old.seek(seq).unwrap().waiting_for,
+            WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        ));
+        assert_sticker_desync(old.seek(seq + 1).unwrap_err(), seq);
+    }
+
+    #[test]
+    fn legacy_replay_seeks_until_the_restart_of_a_registered_side_deck() {
+        let db = sticker_replay_db();
+        let combos = ComboTable::default();
+        let seats = |state: &GameState| {
+            state
+                .players
+                .iter()
+                .map(|player| (player.attraction_deck.len(), player.contraption_deck.len()))
+                .collect::<Vec<_>>()
+        };
+        let snapshot = |state: &GameState| {
+            (
+                game_on_board(state),
+                state.waiting_for.clone(),
+                seats(state),
+                state.rng.get_word_pos(),
+            )
+        };
+
+        for (attractions, contraptions, expected) in [
+            (vec!["Clown Extruder"; 3], vec![], vec![(3, 0), (0, 0)]),
+            (vec![], vec!["Hard Hat Area"; 3], vec![(0, 0), (0, 3)]),
+            (vec!["Unresolved Attraction"], vec![], vec![(0, 0), (0, 0)]),
+        ] {
+            let mut header = sticker_header(FormatConfig::limited());
+            header.first_player = Some(0);
+            header.match_config.match_type = MatchType::Bo3;
+            let decks = header.deck_data.as_mut().unwrap();
+            decks.player.attraction_deck = attractions.into_iter().map(str::to_owned).collect();
+            decks.opponent.contraption_deck = contraptions.into_iter().map(str::to_owned).collect();
+            let mut live = reconstruct_initial_state(&header, Some(&db), &combos).unwrap();
+            assert_eq!(seats(&live), expected);
+            let initial = snapshot(&live);
+            let mut log = ReplayLog::new(header);
+            record_choice(
+                &mut live,
+                &mut log,
+                PlayerId(1),
+                GameAction::Concede {
+                    player_id: PlayerId(1),
+                },
+            );
+            for (seat, land) in [(PlayerId(0), "Plains"), (PlayerId(1), "Island")] {
+                assert_eq!(live.waiting_for.acting_player(), Some(seat));
+                record_choice(
+                    &mut live,
+                    &mut log,
+                    seat,
+                    GameAction::SubmitSideboard {
+                        main: vec![DeckCardCount {
+                            name: land.into(),
+                            count: 40,
+                        }],
+                        sideboard: vec![],
+                    },
+                );
+            }
+            assert!(matches!(
+                live.waiting_for,
+                WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            ));
+            let before_restart = snapshot(&live);
+            let chooser = live.waiting_for.acting_player().unwrap();
+            record_choice(
+                &mut live,
+                &mut log,
+                chooser,
+                GameAction::ChoosePlayDraw { play_first: true },
+            );
+            assert_eq!(game_on_board(&live), 2);
+            assert_eq!(seats(&live), expected);
+            let restart = log.actions.last().unwrap().seq;
+
+            for version in 2..=REPLAY_FORMAT_VERSION {
+                log.format_version = Some(version);
+                let mut replay = ReplayPlayer::load(log.clone(), Some(&db), &combos).unwrap();
+                assert_eq!(snapshot(replay.seek(0).unwrap()), initial);
+                assert_eq!(snapshot(replay.seek(restart).unwrap()), before_restart);
+                let rebuilt = replay.seek(restart + 1);
+                if version < SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION
+                    && expected
+                        .iter()
+                        .any(|&(attractions, contraptions)| attractions + contraptions > 0)
+                {
+                    assert!(matches!(
+                        rebuilt.unwrap_err(),
+                        ReplayError::Desync { index, message }
+                            if index == restart && message.contains("Attraction and Contraption decks")
+                    ));
+                } else {
+                    assert_eq!(snapshot(rebuilt.unwrap()), snapshot(&live));
+                }
+            }
+        }
     }
 
     /// CR 103.1: a version-4 recording starts at the prompt and replays the

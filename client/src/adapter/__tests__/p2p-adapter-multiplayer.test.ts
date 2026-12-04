@@ -22,6 +22,7 @@ import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supports
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
+import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { PEER_CONNECT_OPTIONS } from "../../network/connection";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
@@ -3433,6 +3434,87 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(messages.some((message) => (message as { type?: string }).type === "kick")).toBe(false);
   });
 
+  it.each(["browser", "native guest attachment fallback"])(
+    "keeps saved AI deck registrations private in %s lobbies",
+    async (mode) => {
+      const usesNative = mode === "native guest attachment fallback";
+      const { adapter, emitConnection } = usesNative ? makeNativeHost(3) : makeHost(3);
+      if (usesNative) {
+        nativeWebSocketMocks.waitForPlayerSlots.mockResolvedValue([]);
+        nativeWebSocketMocks.initializePregame
+          .mockResolvedValueOnce(NATIVE_HOST_ATTACHMENT)
+          .mockRejectedValueOnce(new Error("native guest unavailable"));
+      }
+
+      const savedDeck = {
+        main_deck: ["Forest"], sideboard: ["Negate"], commander: [],
+        attraction_deck: ["Clown Extruder"],
+        contraption_deck: ["Arms Depot"],
+        sticker_sheets: ["Playable Delusionary Hydra"],
+        planar_deck: ["Academy at Tolaria West"],
+        scheme_deck: ["A Display of My Dark Power"],
+      };
+      const savedAi: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "DeckList", data: savedDeck } } };
+      const updatedAi: SeatKind = { type: "Ai", data: { ...savedAi.data, difficulty: "Hard" } };
+      const publicAi: SeatKind = { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } };
+      const publicUpdatedAi: SeatKind = { type: "Ai", data: { ...publicAi.data, difficulty: "Hard" } };
+      for (const kind of [savedAi, updatedAi]) {
+        mocks.applySeatMutation.mockImplementationOnce(async (stateJson) => {
+          const state = JSON.parse(stateJson) as SeatState;
+          state.seats[1] = kind;
+          return {
+            state,
+            delta: {
+              mutatedSeats: [1], invalidatedTokens: [], removedAi: [],
+              newAi: [[1, kind.data.difficulty, savedDeck]], renumbering: null, nowStarted: false,
+            },
+          } as never;
+        });
+      }
+
+      try {
+        await adapter.initialize();
+        expect(adapter.usesNativeEngine()).toBe(usesNative);
+        await adapter.applySeatMutation({ type: "SetKind", data: { seatIndex: 1, kind: savedAi } });
+        const guest = await joinGuest(emitConnection, {
+          type: "guest_deck",
+          deckData: { player: { main_deck: ["Plains"], sideboard: [] } },
+        });
+        await vi.waitFor(async () => {
+          expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "seat_snapshot", view: expect.objectContaining({
+              seats: [{ type: "HostHuman" }, publicAi, { type: "JoinedHuman" }],
+            }),
+          }));
+        });
+        expect(adapter.usesNativeEngine()).toBe(false);
+        expect(adapter.getPlayerSlots()[1].kind).toEqual(savedAi);
+
+        await adapter.applySeatMutation({
+          type: "SetKind", data: { seatIndex: 1, kind: updatedAi, expectedKind: savedAi },
+        });
+        await vi.waitFor(async () => {
+          const messages = await guest.getSentMessages() as P2PMessage[];
+          const mutationIndex = messages.findIndex((message) => message.type === "seat_mutate");
+          expect(messages[mutationIndex]).toMatchObject({
+            type: "seat_mutate", mutation: {
+              type: "SetKind", data: { seatIndex: 1, kind: publicUpdatedAi, expectedKind: publicAi },
+            },
+          });
+          expect(messages.slice(mutationIndex + 1).find((message) => message.type === "seat_snapshot")?.view.seats)
+            .toEqual([{ type: "HostHuman" }, publicUpdatedAi, { type: "JoinedHuman" }]);
+          const wire = JSON.stringify(messages);
+          for (const section of Object.keys(savedDeck)) {
+            expect(wire).not.toContain(`"${section}"`);
+          }
+        });
+        expect(adapter.getPlayerSlots()[1].kind).toEqual(updatedAi);
+      } finally {
+        adapter.dispose();
+      }
+    },
+  );
+
   it("rejects a non-Oathbreaker guest signature spell before game setup", async () => {
     mockEvaluateDeckFormatGate.mockResolvedValueOnce({
       compatible: false,
@@ -3456,6 +3538,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: ["Legal Commander"],
@@ -3506,6 +3591,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     // The gate — NOT the shared UI-hint function — is what ran.
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: ["Legal Commander"],
@@ -3887,11 +3975,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
    * `commander_draft_partner_grant` never runs and the verdict here is
    * whatever the mock was told to return.
    *
-   * `objectContaining` on this NEW case only — the exact `toHaveBeenCalledWith`
-   * rows above stay exact. Their `makeHost` deck has no `draft_set_codes`, and
-   * `toHaveBeenCalledWith` compares with `toEqual` semantics, which ignores an
-   * `undefined` key; they would go red only if the host normalised the absent
-   * value to `null` or `[]`, which the passthrough deliberately does not do.
    */
   it("sends the host's draft set codes on the guest deck gate request", async () => {
     mockEvaluateDeckFormatGate.mockResolvedValueOnce({ compatible: true, reasons: [] });
@@ -3917,6 +4000,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           main_deck: ["Plains"],
           sideboard: [],
           commander: ["Mono Red Legend", "Mono Blue Legend"],
+          attraction_deck: ["Clown Extruder"],
+          contraption_deck: ["Arms Depot"],
+          sticker_sheets: ["Playable Delusionary Hydra"],
           companion: [],
           signature_spell: [],
         },
@@ -3924,13 +4010,19 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     });
     await flushPromises(20);
 
-    expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        commander: ["Mono Red Legend", "Mono Blue Legend"],
-        selected_format: "CommanderDraft",
-        draft_set_codes: ["CMM"],
-      }),
-    );
+    expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      main_deck: ["Plains"],
+      sideboard: [],
+      commander: ["Mono Red Legend", "Mono Blue Legend"],
+      companion: [],
+      signature_spell: [],
+      attraction_deck: ["Clown Extruder"],
+      contraption_deck: ["Arms Depot"],
+      sticker_sheets: ["Playable Delusionary Hydra"],
+      selected_format: "CommanderDraft",
+      draft_set_codes: ["CMM"],
+      min_deck_size: 60,
+    });
     // Reach guard: the guest survived the gate, so the assertion above read a
     // real request rather than one built on a path that then kicked.
     expect(guest.open).toBe(true);
@@ -3959,6 +4051,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await flushPromises(20);
 
     expect(mockEvaluateDeckFormatGate).toHaveBeenCalledWith({
+      attraction_deck: [],
+      contraption_deck: [],
+      sticker_sheets: [],
       main_deck: ["Plains"],
       sideboard: [],
       commander: [],
@@ -6444,6 +6539,37 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate).toBeDefined();
     expect(stateUpdate!.logEntries).toEqual(logEntries);
   });
+
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+    "guest forwards StackResolved outcome %s unchanged", async (outcome) => {
+      const { peer } = createFakePeer();
+      const conn = new FakeDataConnection();
+      const adapter = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } }, peer as unknown as Peer,
+        "host-peer", conn as unknown as DataConnection,
+      );
+      await adapter.initialize();
+      await conn.simulateData({
+        type: "game_setup", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        assignedPlayerId: 1, playerToken: "seat-token", state: remoteState("setup"),
+        events: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      await adapter.initializeGame();
+      const events: GameEvent[] = [{
+        type: "StackResolved",
+        data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+      }];
+      const pending = adapter.submitAction({ type: "PassPriority" }, 1);
+      const requestId = await lastRequestId(conn, "action");
+      await conn.simulateData({
+        type: "state_update", requestId, state: remoteState("completed"), events,
+        logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      const result = await pending;
+      expect(result.events).toEqual(events);
+      adapter.dispose();
+    },
+  );
 
   it("guest receive path exposes state_update log entries for pending and unsolicited updates", async () => {
     const { peer } = createFakePeer();

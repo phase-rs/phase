@@ -79,6 +79,13 @@ export function useKeyboardShortcuts({
   }, []);
 
   useEffect(() => {
+    // `e.code`s of Space/Enter presses the ability chooser swallowed while it
+    // was open. The player may still be holding the key when the chooser
+    // closes (the press confirmed the choice), so the key's auto-repeats must
+    // not fall through to the game shortcuts. Cleared only by that key's
+    // keyup or by window blur.
+    const suppressedKeys = new Set<string>();
+
     const handler = (e: KeyboardEvent) => {
       // Don't fire shortcuts when typing in input fields
       const target = e.target as HTMLElement;
@@ -90,6 +97,9 @@ export function useKeyboardShortcuts({
       ) {
         return;
       }
+
+      // Capture already cancelled any native activation of a held key.
+      if (suppressedKeys.has(e.code || e.key)) return;
 
       // Nested dialog/stack controls must not also invoke global game shortcuts.
       if (
@@ -117,6 +127,24 @@ export function useKeyboardShortcuts({
       // so Enter belongs to the focused control: the results screen's buttons,
       // View Board and Show Results, and the game menu's entries activate natively.
       if (waitingFor?.type === "GameOver" && e.key === "Enter") return;
+
+      // An open ability chooser owns Space / Enter: the focused option button
+      // must activate natively (a fresh press confirms the choice), so these
+      // keys must neither pass priority nor toggle auto-pass behind it.
+      // Escape still falls through to its own handling below. The capture-phase
+      // recorder below already marks these keys, so this branch is the second
+      // line of defence if that recorder is bypassed. A peeked chooser is slid
+      // off-screen and owns nothing: the page behind it keeps its keys.
+      if (
+        uiState.pendingAbilityChoice != null
+        && !uiState.abilityChoicePeeked
+        && (e.key === " " || e.key === "Enter")
+      ) {
+        // Remember the physical key: if it is still down when the chooser
+        // closes, its repeats must stay inert.
+        suppressedKeys.add(e.code || e.key);
+        return;
+      }
 
       // Flex Layout edit mode owns Escape while active so it can't fall through
       // to game-action cancellation.
@@ -270,9 +298,68 @@ export function useKeyboardShortcuts({
       }
     };
 
+    // Capture held activation keys before native button activation.
+    const captureHeldKeyHandler = (e: KeyboardEvent) => {
+      const ui = useUiStore.getState();
+      // A chooser peeked off-screen is not in front of the player: it owns no
+      // keys, so controls and dialogs on the visible page keep theirs.
+      const choosing = ui.pendingAbilityChoice != null && !ui.abilityChoicePeeked;
+      // Text fields keep their own Space/Enter, and the peek restore tab (which
+      // renders beside the dialog, not inside it) must stay keyboard-activatable.
+      const target = e.target instanceof Element ? e.target : null;
+      const inChooser = target !== null && target.closest("[data-trapped-dialog]") !== null;
+      // Any other dialog (Concede, Takeback, ...) keeps its own Enter/Space.
+      const inDialog = target !== null && target.closest("dialog, [role=dialog]") !== null;
+      const ownsActivationKeys = target !== null && (
+        target.closest("[data-peek-restore]") !== null
+        || target.matches("input, textarea, select")
+        || (target instanceof HTMLElement && target.isContentEditable)
+      );
+      if (!ownsActivationKeys && (e.key === " " || e.key === "Enter" || e.key === "Spacebar")) {
+        const key = e.code || e.key;
+        if (suppressedKeys.has(key)) {
+          // A press the chooser already took, still held. Beyond cancelling its
+          // native activation, keep it from custom key handlers (the control
+          // focus returns to may open the chooser again). Inside the open
+          // chooser the repeat must still reach its own row handler.
+          e.preventDefault();
+          if (!(choosing && inChooser)) e.stopPropagation();
+        } else if (choosing && (e.repeat || !inDialog)) {
+          e.preventDefault();
+        }
+        if (choosing) suppressedKeys.add(key);
+      }
+      if (!choosing || !inChooser) return;
+      // FocusScope owns bubbling keys, but plain Z typed in the chooser must
+      // still reach the existing undo authority (including its input and
+      // remote-mode gates). Z anywhere else (Preferences, say) is not the
+      // chooser's.
+      if ((e.key === "z" || e.key === "Z") && !e.ctrlKey && !e.metaKey) {
+        handler(e);
+        if (e.defaultPrevented) e.stopPropagation();
+      }
+    };
+
+    // A fresh Space must still click its option on keyup. If the chooser has
+    // closed instead, cancel that release before it can click restored focus.
+    // Capture also covers controls that stop bubbling.
+    const keyupHandler = (e: KeyboardEvent) => {
+      if (suppressedKeys.delete(e.code || e.key)
+        && useUiStore.getState().pendingAbilityChoice == null) {
+        e.preventDefault();
+      }
+    };
+    const blurHandler = () => suppressedKeys.clear();
+
+    window.addEventListener("keydown", captureHeldKeyHandler, true);
+    window.addEventListener("keyup", keyupHandler, true);
+    window.addEventListener("blur", blurHandler);
     window.addEventListener("keydown", handler);
     return () => {
+      window.removeEventListener("keydown", captureHeldKeyHandler, true);
       window.removeEventListener("keydown", handler);
+      window.removeEventListener("keyup", keyupHandler, true);
+      window.removeEventListener("blur", blurHandler);
     };
   }, [sandboxToolsAvailable]);
 }

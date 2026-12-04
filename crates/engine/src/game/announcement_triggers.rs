@@ -489,9 +489,9 @@ fn commit_announcement_span(
         .collect();
     // CR 603.7b: delayed triggered abilities whose trigger event is in this
     // announcement (the finishing `SpellCast` included) trigger with the rest
-    // of it. Collected here, before the announcement's settlement can pause on
-    // an ordering or target choice that would end the action before the
-    // priority pipeline's delayed scan.
+    // of it. Collected here, before the announcement's settlement pass can
+    // pause on an ordering or target choice that would end the action before
+    // the priority pipeline's delayed scan.
     let delayed_events: Vec<GameEvent> = triggers::filter_consumed_trigger_events_from(
         events,
         start,
@@ -599,6 +599,7 @@ fn take_completed_cast_prefix(state: &mut GameState, owner: PendingCastOwner) ->
             | PendingCostMoveResume::CounterCostRemovalPayment { .. }
             | PendingCostMoveResume::LoyaltyActivation { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. },

@@ -949,7 +949,28 @@ pub fn resolve(
     // (Mirror March #5966) does not make every per-win delayed exile re-resolve
     // to only the final win's token at end-step. Must run while the effect still
     // reads `LastCreated` and before `targets` is consumed downstream.
-    if !snapshot_targets.is_empty() && effect_references_last_created(&delayed_ability.effect) {
+    if state.last_created_token_ids.is_empty()
+        && matches!(
+            &delayed_ability.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::LastCreated,
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::LastCreated,
+                ..
+            } | Effect::Sacrifice {
+                target: TargetFilter::LastCreated,
+                ..
+            }
+        )
+    {
+        // CR 603.7c + CR 609.3: no object was created for this cleanup.
+        // Keep the trigger and its continuation. Leaving a live LastCreated
+        // operand here could move a token from a later resolution.
+        delayed_ability.effect = Effect::NoOp;
+    } else if !snapshot_targets.is_empty()
+        && effect_references_last_created(&delayed_ability.effect)
+    {
         rebind_last_created_to_parent_target(&mut delayed_ability.effect);
     }
 
@@ -6440,6 +6461,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // Demonstrative "that spell" ref with NO parent target -> event-context path.
@@ -7197,6 +7219,37 @@ mod tests {
             PlayerId(0),
         );
         (state, create, tokens)
+    }
+
+    #[test]
+    fn empty_token_cleanup_keeps_the_independent_delayed_instruction() {
+        let (mut state, mut create, later_tokens) =
+            last_created_sacrifice_fixture(DelayedTriggerCondition::AtNextPhase {
+                phase: Phase::End,
+            });
+        state.last_created_token_ids.clear();
+        let Effect::CreateDelayedTrigger { effect, .. } = &mut create.effect else {
+            unreachable!()
+        };
+        effect.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            },
+        )));
+
+        let mut events = Vec::new();
+        resolve(&mut state, &create, &mut events).unwrap();
+        let [trigger] = state.delayed_triggers.as_slice() else {
+            panic!("the delayed ability must still register");
+        };
+        let fired = trigger.ability.clone();
+        state.last_created_token_ids = later_tokens.clone();
+        let life = state.players[0].life;
+        crate::game::effects::resolve_ability_chain(&mut state, &fired, &mut events, 0).unwrap();
+        assert_eq!(state.players[0].life, life + 3);
+        assert!(later_tokens.iter().all(|id| state.battlefield.contains(id)));
     }
 
     /// CR 603.7c + CR 400.7: the `LastCreated` snapshot records the incarnation of

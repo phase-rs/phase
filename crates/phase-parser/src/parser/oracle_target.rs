@@ -31,8 +31,8 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
-    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, ParseContext,
-    SpellAnaphorBinding, TriggerConditionObjects,
+    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
+    ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
@@ -2519,6 +2519,11 @@ pub fn parse_target_with_syntax<'a>(
     // Handles "other nonland permanents you own and control" after quantifier stripping.
     let (filter, rest) = parse_type_phrase_folding_with_ctx(text, ctx);
     if target_filter_has_meaningful_content(&filter) {
+        // CR 115.1d, CR 115.10a: “other target” declares a target even though
+        // the typed noun reader consumes the qualifier together with the noun.
+        if nom_target::parse_declared_target_prefix(&lower).is_ok() {
+            syntax = TargetSyntax::TargetKeyword;
+        }
         let consumed_end = lower.len() - rest.len();
         (
             scope_target_spell_phrase(filter, &lower[..consumed_end]),
@@ -10180,7 +10185,36 @@ pub(crate) fn parse_shared_quality_reference<'a>(
         // Throwaway (`ChosenColorQualifierScope` rule 1) — only the resolved
         // filter is kept.
         let mut ctx_mut = ctx.clone_throwaway();
-        return Ok((rest, resolve_pronoun_target(&mut ctx_mut, "it")));
+        // CR 608.2k: a self-trigger's shares-"it" names the trigger event's
+        // subject — the source's own firing incarnation — when the body
+        // declares no target for "it" to name instead (Titan of Littjara,
+        // Tajuru Paragon). The event-context branch reads the firing
+        // incarnation live, else its exit LKI (CR 608.2h). CR 608.2c: any
+        // declared-target signal keeps the compound-instruction `ParentTarget`
+        // anaphor (Daring Thief class); a pinned `object_pronoun_ref` likewise
+        // keeps the resolver's existing answer. `Indeterminate` slot
+        // registries fail closed (they record announced slots the walk could
+        // not number, so they still indicate a declared target).
+        let no_declared_slots = matches!(
+            &ctx.chain_declared_slots,
+            DeclaredSlotRegistry::Known(slots) if slots.is_empty()
+        );
+        let filter = match (
+            &ctx.subject,
+            ctx.object_pronoun_ref.is_some(),
+            ctx.parent_target_available,
+            ctx.parent_target_is_chosen,
+            ctx.chain_prior_chosen_target.is_some(),
+            ctx.chain_declared_object_target.is_some(),
+            ctx.declared_target_slots.is_empty(),
+            no_declared_slots,
+        ) {
+            (Some(TargetFilter::SelfRef), false, false, false, false, false, true, true) => {
+                TargetFilter::TriggeringSource
+            }
+            _ => resolve_pronoun_target(&mut ctx_mut, "it"),
+        };
+        return Ok((rest, filter));
     }
 
     // CR 608.2k: a singular demonstrative back-reference ("that creature" /
@@ -13295,6 +13329,110 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn qualified_target_declarations_preserve_filter_and_remainder() {
+        use TargetSyntax::{Descriptor, TargetKeyword};
+        for (phrase, syntax, kind, another, tail) in [
+            (
+                "other target permanent you control",
+                TargetKeyword,
+                TypeFilter::Permanent,
+                true,
+                "",
+            ),
+            (
+                "another target creature you control",
+                TargetKeyword,
+                TypeFilter::Creature,
+                true,
+                "",
+            ),
+            (
+                "target creature you control",
+                TargetKeyword,
+                TypeFilter::Creature,
+                false,
+                "",
+            ),
+            (
+                "another creature you control",
+                Descriptor,
+                TypeFilter::Creature,
+                true,
+                "",
+            ),
+            (
+                "Other Target Creature You Control to Its Owner's Hand",
+                TargetKeyword,
+                TypeFilter::Creature,
+                true,
+                " to Its Owner's Hand",
+            ),
+            (
+                "another creature you control to target player",
+                Descriptor,
+                TypeFilter::Creature,
+                true,
+                " to target player",
+            ),
+        ] {
+            let (filter, rest, actual) =
+                parse_target_with_syntax(phrase, &mut ParseContext::default());
+            assert_eq!(actual, syntax, "{phrase}");
+            assert_eq!(rest, tail, "{phrase}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("expected typed filter for {phrase}")
+            };
+            assert_eq!(typed.type_filters, [kind], "{phrase}");
+            assert_eq!(typed.controller, Some(ControllerRef::You), "{phrase}");
+            assert_eq!(
+                typed.properties.contains(&FilterProp::Another),
+                another,
+                "{phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn mirkwood_nurturer_declares_optional_bounce_and_conditional_self_counter() {
+        use crate::types::ability::{
+            AbilityCondition, BounceSelection, Effect, EffectOutcomeSignal, MultiTargetSpec,
+        };
+        let card = crate::parser::oracle::parse_oracle_text(
+            "When this creature enters, return up to one other target permanent you control to its owner's hand. If you do, put a +1/+1 counter on this creature.",
+            "Mirkwood Nurturer", &[], &[], &[],
+        );
+        let root = card.triggers[0].execute.as_ref().unwrap();
+        assert_eq!(root.multi_target, Some(MultiTargetSpec::fixed(0, 1)));
+        let Effect::Bounce {
+            target: TargetFilter::Typed(typed),
+            selection: BounceSelection::Targeted,
+            ..
+        } = &*root.effect
+        else {
+            panic!("expected a declared bounce, got {:?}", root.effect)
+        };
+        assert_eq!(typed.type_filters, [TypeFilter::Permanent]);
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert_eq!(typed.properties, [FilterProp::Another]);
+        let rider = root.sub_ability.as_ref().unwrap();
+        assert!(matches!(
+            rider.condition,
+            Some(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed
+            })
+        ));
+        assert!(matches!(
+            &*rider.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn pr_a_opponent_ownership_suffix_preserves_zone_and_control_axes() {

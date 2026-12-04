@@ -2357,6 +2357,7 @@ describe("LimitedDeckBuilder — CR 903.3 commander designation", () => {
     const request = {
       main_deck: [name, name], selected_format: "CommanderDraft", draft_set_codes: [],
       sideboard: [], companion: [], signature_spell: [], planar_deck: [], scheme_deck: [], sticker_sheets: [],
+      attraction_deck: [], contraption_deck: [],
     };
     engineCandidates.mockImplementation(async ({ commander }) => commander.length < 2 ? [name] : []);
     enginePartnerCandidates.mockResolvedValue([name]);

@@ -6343,6 +6343,7 @@ mod resolution_cast_face_policy_serde_tests {
                 keyword: Keyword::Haste,
             }],
             cast_filter: None,
+            duration: None,
         };
 
         // Legacy permission: a populated bare array under the field name.
@@ -6380,7 +6381,27 @@ mod resolution_cast_face_policy_serde_tests {
             "a populated legacy effect array must restore as the unconditional rider"
         );
 
-        // The current object shapes still round-trip.
+        // CR 611.2a: an object-shape rider written before `duration` existed
+        // (no `duration` key) restores with no stated duration.
+        let pre_duration_object: PendingEntersModifications =
+            serde_json::from_value(serde_json::json!({
+                "modifications": [ { "type": "AddKeyword", "keyword": "Haste" } ]
+            }))
+            .unwrap();
+        assert_eq!(
+            pre_duration_object, legacy_rider,
+            "an object rider without a duration key must restore with `duration: None`"
+        );
+        assert!(
+            serde_json::to_value(&legacy_rider)
+                .unwrap()
+                .get("duration")
+                .is_none(),
+            "a rider with no stated duration omits the key, keeping the pre-duration wire shape"
+        );
+
+        // The current object shapes still round-trip, including a stated
+        // duration (CR 611.2a: a resolution rider's "until end of turn").
         let current_effect = Effect::AddPendingEntersModifications {
             rider: PendingEntersModifications {
                 modifications: vec![ContinuousModification::AddKeyword {
@@ -6389,6 +6410,7 @@ mod resolution_cast_face_policy_serde_tests {
                 cast_filter: Some(TargetFilter::Typed(
                     TypedFilter::default().with_type(TypeFilter::Creature),
                 )),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
             },
         };
         let encoded = serde_json::to_value(&current_effect).unwrap();
@@ -8788,9 +8810,10 @@ impl TargetSelectionMode {
         matches!(self, TargetSelectionMode::Chosen)
     }
 
-    /// CR 700.2b (override) + CR 701.9b (analogous): The game selects uniformly
-    /// at random instead of the controller choosing (Cult of Skaro "choose one
-    /// at random").
+    /// CR 701.9b (analogous): The game selects uniformly at random how the
+    /// choice is made (Cult of Skaro "choose one at random"). Ruling 2025-06-06
+    /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
+    /// random", so the controller is the mode chooser.
     pub fn is_random(&self) -> bool {
         matches!(self, TargetSelectionMode::Random)
     }
@@ -11685,14 +11708,63 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
 /// Two consumers share it so they cannot drift: the parser's clause-timing
 /// classifier (`oracle_effect::lower::target_choice_timing_for_clause`, deciding
 /// whether a printed described-host Attach chooses its host while resolving) and
-/// the runtime described-host gate
-/// (`effects::attach::prompt_described_host_choice`).
+/// the runtime described-host gates
+/// (`effects::attach::prompt_described_host_choice` and the runtime host
+/// resolver `effects::change_zone::untargeted_pick_attach_host`).
 pub fn attach_host_filter_needs_target_slot(filter: &TargetFilter) -> bool {
     !filter.is_context_ref()
         && !matches!(
             filter,
             TargetFilter::LastCreated | TargetFilter::LastRevealed | TargetFilter::LastZoneChanged
         )
+        // CR 303.4b + CR 301.5f + CR 115.10a: a host named by the source's own
+        // attachment ('enchanted creature', 'equipped creature') is defined by
+        // that relation and is not a target, so it claims no slot. Other
+        // untargeted described hosts ('a creature you control', One Last Job)
+        // still claim a slot here; that is a known gap, not covered here.
+        && !filter.contains_source_attachment_host()
+}
+
+#[cfg(test)]
+mod attach_host_slot_authority_tests {
+    use super::*;
+
+    fn creature_with(properties: Vec<FilterProp>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(properties))
+    }
+
+    /// CR 115.10a: Mantle of the Ancients' "attached to enchanted creature"
+    /// (and the "equipped creature" counterpart) names the source's own host,
+    /// which is not a target, so it claims no slot.
+    #[test]
+    fn source_attachment_host_claims_no_slot() {
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EnchantedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EquippedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&TargetFilter::And {
+            filters: vec![
+                creature_with(vec![]),
+                creature_with(vec![FilterProp::EnchantedBy]),
+            ],
+        }));
+    }
+
+    /// A described host that is not the source's attachment still claims a
+    /// slot: a plain creature host, and Kjeldoran Pride's "{2}{U}: Attach this
+    /// Aura to target creature other than enchanted creature." host
+    /// (`Not { EnchantedBy }`).
+    #[test]
+    fn other_described_hosts_still_claim_a_slot() {
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![])));
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::Not {
+                prop: Box::new(FilterProp::EnchantedBy),
+            }
+        ])));
+    }
 }
 
 /// Which player relation of a `TypedFilter` a player-binding walk reads.
@@ -20931,6 +21003,10 @@ pub enum AbilityCost {
     /// which is fully static.
     ManaDynamic {
         quantity: QuantityExpr,
+        /// Printed mana symbols when the text defines the value of each {X} (CR 107.3c).
+        /// Without a printed cost, the quantity is the entire generic payment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed: Option<ManaCost>,
     },
     Tap,
     Untap,
@@ -21424,7 +21500,7 @@ macro_rules! define_ability_cost_quantity_walk {
     pub fn $name<'a>(&'a $($mut_)? self, f: &mut dyn FnMut(&'a $($mut_)? QuantityExpr)) {
         match self {
             // --- Direct `QuantityExpr` carriers ---
-            AbilityCost::ManaDynamic { quantity } => f(quantity),
+            AbilityCost::ManaDynamic { quantity, .. } => f(quantity),
             AbilityCost::PayLife { amount }
             | AbilityCost::PayEnergy { amount }
             | AbilityCost::PaySpeed { amount } => f(amount),
@@ -22602,7 +22678,10 @@ impl LegacyUnlessCost {
     fn into_ability_cost(self) -> AbilityCost {
         match self {
             LegacyUnlessCost::Fixed { cost } => AbilityCost::Mana { cost },
-            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic { quantity },
+            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic {
+                quantity,
+                printed: None,
+            },
             LegacyUnlessCost::PayLife { amount } => AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: amount },
             },
@@ -23160,6 +23239,15 @@ pub struct DamageContextSnapshot {
     pub lifelink_bonus: u32,
 }
 
+/// CR 120.4b + CR 400.7: the recipient of a split hit that has been dealt,
+/// even if its results still await a choice and the recipient leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommittedDamageRecipient {
+    pub controller: PlayerId,
+    pub incarnation: Option<u64>,
+    pub excess: u32,
+}
+
 /// CR 120.4b + CR 120.4c: a portion of a paused two-phase damage batch that has been through
 /// replacement and prevention and waits for delivery. Internal to `Effect::ResumeDamageBatch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23169,6 +23257,10 @@ pub struct ReplacedDamagePortion {
     pub amount: u32,
     #[serde(default)]
     pub is_combat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_recipient: Option<CommittedDamageRecipient>,
 }
 
 /// CR 120.1 + CR 120.4b: a portion of a paused two-phase damage batch still to go through
@@ -24136,6 +24228,49 @@ impl DigSource {
     }
 }
 
+/// CR 701.20a + CR 701.20e + CR 608.2c: an optional SECOND keep from the same
+/// revealed (Wakanda Forever!) or privately looked-at (Choco, Seeker of
+/// Paradise) set, chosen after the first keep from the remainder and routed to its own
+/// destination ("Reveal the top six cards of your library. You may put a
+/// permanent card from among them onto the battlefield with an indestructible
+/// counter on it. You may put a permanent card from among them into your
+/// hand. Put the rest into your graveyard." — Wakanda Forever!). Instructions
+/// are followed in written order, so the second selection sees only what the
+/// first did not take, and the rest pile is whatever neither kept.
+///
+/// A struct (rather than eight more flat `Dig` fields) so the second keep
+/// stays one coherent, independently-defaulted unit. `None` on the `Dig` =
+/// the long-standing single-keep form, unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigSecondKeep {
+    /// Where the second-kept cards go. `None` keeps the reveal-only meaning
+    /// of the first keep's `destination`: no auto-route.
+    #[serde(default)]
+    pub destination: Option<Zone>,
+    /// How many cards to keep. Same `None`/default meaning as the first
+    /// keep's `keep_count`.
+    #[serde(default)]
+    pub keep_count: Option<u32>,
+    /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
+    #[serde(default)]
+    pub up_to: bool,
+    /// Filter for second-keepable cards (Any = no filter).
+    #[serde(default = "default_target_filter_any")]
+    pub filter: TargetFilter,
+    /// CR 614.1 / CR 110.5b: second-kept cards routed to the battlefield
+    /// enter tapped when true.
+    #[serde(default)]
+    pub enter_tapped: bool,
+    /// CR 508.4: second-kept cards routed to the battlefield enter attacking.
+    #[serde(default)]
+    pub enters_attacking: bool,
+    /// CR 122.6 + CR 614.1c: counters the battlefield-routed second-kept
+    /// cards enter with. Each entry is `(counter_type, count)`. Mirrors
+    /// `Effect::ChangeZone.enter_with_counters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
 /// CR 608.2d + CR 608.2e: what a player other than the controller is asked to
 /// guess during resolution of an `Effect::OpponentGuess`.
 ///
@@ -24425,8 +24560,10 @@ impl ChooseOneOfKind {
 /// apart across routes — the permission is the single application authority.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingEntersModifications {
-    /// The typed continuous modifications applied as a `Duration::Permanent`
-    /// transient continuous effect scoped to the cast object.
+    /// The typed continuous modifications applied as a transient continuous
+    /// effect scoped to the cast object, for the rider's stated duration
+    /// (`Duration::Permanent` when none is stated, CR 611.2a; CR 611.3d for
+    /// static permissions).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifications: Vec<ContinuousModification>,
     /// The printed spell-quality predicate ("a creature spell", "an instant or
@@ -24435,6 +24572,11 @@ pub struct PendingEntersModifications {
     /// phrase, never source-relative).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_filter: Option<TargetFilter>,
+    /// CR 611.2a + CR 611.3d: the rider's stated duration. `None` = no stated
+    /// duration → the grant lasts until the end of the game (installed as
+    /// `Duration::Permanent`). `Some(d)` = "… until end of turn" (Thundermane Dragon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Box<Duration>>,
 }
 
 impl PendingEntersModifications {
@@ -24471,6 +24613,7 @@ where
         RiderCompat::Legacy(modifications) => PendingEntersModifications {
             modifications,
             cast_filter: None,
+            duration: None,
         },
         RiderCompat::Current(rider) => rider,
     })
@@ -25313,6 +25456,18 @@ pub enum Effect {
         /// Determines where the resolver reads the card set from. See [`DigSource`].
         #[serde(default, skip_serializing_if = "DigSource::is_library")]
         source: DigSource,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed kept cards
+        /// enter with ("... onto the battlefield with an indestructible
+        /// counter on it" — Wakanda Forever!; "... with a shield counter on
+        /// it" — Elspeth Resplendent). Each entry is `(counter_type, count)`.
+        /// Mirrors `Effect::ChangeZone.enter_with_counters`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 701.20e + CR 608.2c: an optional second keep from the same
+        /// looked-at set. See [`DigSecondKeep`]. `None` = the single-keep
+        /// form every existing card uses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<DigSecondKeep>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]
@@ -39131,9 +39286,10 @@ pub struct ModalChoice {
     /// controller (CR 700.2a) for all standard modal spells/abilities.
     #[serde(default = "default_player_filter_controller")]
     pub chooser: PlayerFilter,
-    /// CR 700.2b (override) + CR 701.9b (analogous): When `Random`, the game
-    /// selects the mode(s) uniformly at random (Cult of Skaro "choose one at
-    /// random") instead of `chooser` choosing per CR 700.2a/700.2b. Default
+    /// CR 701.9b (analogous): When `Random`, the game draws the
+    /// mode(s) uniformly at random (Cult of Skaro "choose one at random"). Ruling
+    /// 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode
+    /// at random", so the controller is the mode chooser. Default
     /// `Chosen` preserves controller-choice; omitted from card-data when default.
     #[serde(default, skip_serializing_if = "TargetSelectionMode::is_chosen")]
     pub selection: TargetSelectionMode,
@@ -39539,6 +39695,20 @@ pub struct ReturnResultReadSpec {
     pub recipient: ControllerRef,
 }
 
+/// A trigger's ordinal among the characteristic triggers of its printed face.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedTriggerLocator {
+    pub face_name: String,
+    pub printed_index: usize,
+}
+
+/// CR 607.2a: the two ends of a proved printed exile relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkedExileRole {
+    Supplier,
+    Reader { supplier: PrintedTriggerLocator },
+}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39552,6 +39722,7 @@ pub struct ReturnResultReadSpec {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
     pub kind: AbilityKind,
+    pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
     /// Group announced by this clause, including its mutually exclusive cost branch.
     pub declares_chosen_group: Option<ChosenGroupId>,
@@ -40036,6 +40207,8 @@ struct AbilityDefinitionRepr<'a> {
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
     // would silently drop a `null` key the existing JSON / snapshots expect.
     kind: &'a AbilityKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_exile_role: &'a Option<LinkedExileRole>,
     effect: &'a Effect,
     #[serde(skip_serializing_if = "Option::is_none")]
     declares_chosen_group: &'a Option<ChosenGroupId>,
@@ -40139,6 +40312,7 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            linked_exile_role,
             effect,
             declares_chosen_group,
             reads_chosen_group,
@@ -40194,6 +40368,7 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
             declares_chosen_group,
@@ -40282,6 +40457,8 @@ impl Serialize for AbilityDefinition {
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
     kind: AbilityKind,
+    #[serde(default)]
+    linked_exile_role: Option<LinkedExileRole>,
     effect: Box<Effect>,
     #[serde(default)]
     declares_chosen_group: Option<ChosenGroupId>,
@@ -40414,6 +40591,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
             reads_chosen_group: de.reads_chosen_group,
@@ -40854,6 +41032,7 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,
             reads_chosen_group: None,
@@ -42879,24 +43058,32 @@ pub enum TriggerCondition {
     /// CR 702.30a: Echo intervening-if for a permanent that has not yet had
     /// its next-controller-upkeep echo payment handled.
     EchoDue,
-    /// CR 506.5 + CR 508.1m: "Whenever [a creature] attacks alone" /
-    /// "Whenever ~ and at least N other creatures attack". True when combat is
-    /// active and at least `minimum` other creatures controlled by the same
-    /// player are also attacking.
+    /// CR 506.5 + CR 506.6 + CR 508.1m + CR 702.149a: "Whenever [a creature]
+    /// attacks [a player] alone" / "Whenever ~ and at least N other creatures
+    /// attack". True when combat is active and at least `minimum` other
+    /// qualifying creatures are also attacking.
+    ///
+    /// `scope` controls which other attackers qualify:
+    /// - [`CoAttackerScope::Any`] (CR 506.5 + CR 702.83a + CR 702.149a): other
+    ///   attackers controlled by the trigger's controller across combat.
+    /// - [`CoAttackerScope::SameAttackTarget`] (CR 506.6 + CR 508.1b + CR 805.10b):
+    ///   other attackers attacking the exact same `AttackTarget` (player vs
+    ///   planeswalker vs battle), regardless of controller.
     ///
     /// `filter` optionally narrows which co-attackers count toward `minimum`
     /// (the matched attacking creature is excluded; source-creature triggers
     /// fall back to the source when no narrowed attack event is available).
-    /// `None` counts every same-controller co-attacker ("attacks alone" checks);
-    /// `Some(f)` counts only co-attackers matching `f`, resolved via
-    /// `target_filter_matches_object` with the trigger source as the filter's
-    /// source object. CR 702.149a (Training) uses
-    /// `Some(creature with power > source power)` so only a higher-power
-    /// co-attacker satisfies the trigger.
+    /// `None` counts every qualifying co-attacker; `Some(f)` counts only
+    /// co-attackers matching `f`, resolved via `target_filter_matches_object`
+    /// with the trigger source as the filter's source object. CR 702.149a
+    /// (Training) uses `Some(creature with power > source power)` so only a
+    /// higher-power co-attacker satisfies the trigger.
     MinCoAttackers {
         minimum: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<TargetFilter>,
+        #[serde(default, skip_serializing_if = "CoAttackerScope::is_any")]
+        scope: CoAttackerScope,
     },
     /// CR 719.2: Intervening-if for Case auto-solve.
     /// True when the source Case is unsolved AND its solve condition is met.
@@ -43429,6 +43616,30 @@ pub const DEFENDING_PLAYER_SCOPE: PlayerScope = PlayerScope::DefendingPlayer {
     reading: AttackRelationReading::Current,
 };
 
+/// CR 506.5 + CR 506.6: Which other declared attackers count as co-attackers
+/// for [`TriggerCondition::MinCoAttackers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CoAttackerScope {
+    /// CR 506.5 + CR 702.83a + CR 702.149a: Any other declared attacker
+    /// controlled by the trigger's controller across combat ("attacks alone",
+    /// Exalted, Battalion, Training).
+    /// CR 506.5 counts every declared attacker, so in a shared team turn a
+    /// teammate's attacker (CR 805.10b) should count too; this arm does not
+    /// count it.
+    #[default]
+    Any,
+    /// CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+    /// attacking the exact same `AttackTarget` (player vs planeswalker vs
+    /// battle), regardless of controller ("attacks a player alone").
+    SameAttackTarget,
+}
+
+impl CoAttackerScope {
+    pub fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+}
+
 /// CR 603.4: what must resolve before a leaf is answerable at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerConditionAnchor<'a> {
@@ -43444,6 +43655,12 @@ pub enum TriggerConditionAnchor<'a> {
     OwnTriggerDefinition,
     /// CR 603.4: the exact loyalty activation event and its completed payment result.
     LoyaltyActivationEvent,
+    /// CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+    /// requires active combat AND a resolvable `AttackTarget` for the excluded
+    /// attacking creature; without both, the leaf is unanswerable (never false),
+    /// so `TriggerCondition::Not` cannot invert missing combat or target context
+    /// into a firing trigger.
+    SameAttackTargetCoAttacker,
 }
 
 impl TriggerCondition {
@@ -43583,13 +43800,15 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Four anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
     /// history, so it needs the identity of the trigger occurrence it gates.
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
-    /// activation event and its completed payment result.
+    /// activation event and its completed payment result. A same-attack-target
+    /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
+    /// resolvable `AttackTarget` for the excluded attacking creature.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -43616,6 +43835,10 @@ impl TriggerCondition {
             TriggerCondition::LoyaltyCountersRemovedAtLeast { .. } => {
                 Some(TriggerConditionAnchor::LoyaltyActivationEvent)
             }
+            TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::SameAttackTarget,
+                ..
+            } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -43628,7 +43851,10 @@ impl TriggerCondition {
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
             | TriggerCondition::EchoDue
-            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::Any,
+                ..
+            }
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
@@ -44176,6 +44402,12 @@ pub enum TriggerConstraint {
     EventSourceControlledBy { controller: ControllerRef },
 }
 
+/// CR 607.2a: Qualifies the origin of a play by the ability that exiled the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayOriginQualifier {
+    ExiledWithSource,
+}
+
 /// CR 603.6c: source-zone constraint for one clause of a zone-change trigger.
 /// CR 400.1 enumerates the seven zones; a zone-change event's `from` field is
 /// `Some(zone)` for an object that moved between zones and `None` for an object
@@ -44490,6 +44722,9 @@ pub struct TriggerDefinition {
         skip_serializing_if = "OriginConstraint::is_any"
     )]
     pub spell_cast_origin: OriginConstraint,
+    /// CR 607.2a: Additional origin qualification for both halves of PlayCard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_origin_qualifier: Option<PlayOriginQualifier>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -45506,6 +45741,7 @@ impl TriggerDefinition {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: None,
             constraint: None,
             limit_leader_offset: None,
@@ -52725,6 +52961,7 @@ mod tests {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: Some("When ~ dies, draw a card.".to_string()),
             constraint: None,
             limit_leader_offset: std::num::NonZeroUsize::new(1),
@@ -56286,6 +56523,27 @@ mod monarch_subject_axis_tests {
         // CR 725.1: vacancy is a different predicate and carries no subject.
         assert_eq!(TriggerCondition::NoMonarch.evaluation_anchor(), None);
         assert_eq!(StaticCondition::NoMonarch.designation_anchor(), None);
+        // CR 506.6 + CR 508.1b + CR 603.4: SameAttackTarget requires active
+        // combat and a resolvable attack target for the excluded attacker; Any
+        // keeps CR 506.5's unanchored behavior.
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }
+            .evaluation_anchor(),
+            Some(TriggerConditionAnchor::SameAttackTargetCoAttacker)
+        );
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::Any,
+            }
+            .evaluation_anchor(),
+            None
+        );
         // A quantity tests a quantity, not a designation — by definition.
         assert_eq!(
             TriggerCondition::QuantityComparison {

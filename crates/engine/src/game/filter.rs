@@ -7403,6 +7403,21 @@ pub(crate) fn exit_lki_for_incarnation(
         .and_then(|history| history.get(&incarnation))
 }
 
+/// The legacy `ObjectId`-keyed LKI, consulted only for a
+/// save written before incarnation-versioned LKI existed. Once any versioned
+/// history exists for this id, fails closed instead of reading a different
+/// incarnation through the overwritten legacy slot.
+pub(crate) fn legacy_lki_for_unversioned_object(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<&LKISnapshot> {
+    if state.lki_by_incarnation.contains_key(&object_id) {
+        None
+    } else {
+        state.lki_cache.get(&object_id)
+    }
+}
+
 /// CR 400.7 + CR 608.2h: A pinned permanent reads its own battlefield
 /// characteristics or the exit snapshot of that exact incarnation.
 pub(crate) fn read_pinned_permanent<T>(
@@ -14414,22 +14429,61 @@ fn object_shares_quality_with_reference_filter(
                 TargetRef::Player(_) => None,
             })
             .any(|reference_id| {
-                let values = state
-                    .objects
-                    .get(&reference_id)
-                    .map(|reference_obj| {
-                        object_shared_quality_values(
-                            reference_obj,
-                            quality,
-                            &state.all_creature_types,
-                        )
+                // CR 608.2h + CR 400.7: gate the event-context read on the
+                // firing incarnation. The naming event is the resolving
+                // entry's own event when it names this id (per-stack-entry
+                // provenance), else the ambient trigger event naming it. A
+                // pinned reference reads live only while the live object is
+                // still the firing incarnation (every zone change bumps it,
+                // CR 400.7); a departed or
+                // blinked reference answers from its exit LKI, never from a
+                // same-id successor. Unpinned ids keep the live-first ladder.
+                let naming_event = source
+                    .stack_trigger_context
+                    .as_ref()
+                    .and_then(|context| context.event)
+                    .filter(|event| {
+                        crate::game::targeting::extract_source_from_event(event)
+                            == Some(reference_id)
                     })
                     .or_else(|| {
-                        state.lki_cache.get(&reference_id).map(|lki| {
-                            lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                        state.current_trigger_events.iter().find(|event| {
+                            crate::game::targeting::extract_source_from_event(event)
+                                == Some(reference_id)
                         })
-                    })
-                    .unwrap_or_default();
+                    });
+                let pin = naming_event.and_then(|event| {
+                    crate::game::targeting::event_context_incarnation(
+                        reference_filter,
+                        event,
+                        reference_id,
+                    )
+                });
+                let values = match pin {
+                    Some(pin) => incarnation_shared_quality_values(state, pin, quality)
+                        .or_else(|| {
+                            legacy_lki_for_unversioned_object(state, reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
+                        })
+                        .unwrap_or_default(),
+                    None => state
+                        .objects
+                        .get(&reference_id)
+                        .map(|reference_obj| {
+                            object_shared_quality_values(
+                                reference_obj,
+                                quality,
+                                &state.all_creature_types,
+                            )
+                        })
+                        .or_else(|| {
+                            state.lki_cache.get(&reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
+                        })
+                        .unwrap_or_default(),
+                };
                 object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
             });
     }
@@ -19153,6 +19207,7 @@ mod tests {
     #[test]
     fn spell_record_matches_qualified_filter() {
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![Supertype::Legendary],
@@ -19271,6 +19326,7 @@ mod tests {
     #[test]
     fn spell_record_has_x_in_cost_filter() {
         let x_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -19455,6 +19511,7 @@ mod tests {
     #[test]
     fn spell_record_matches_cast_origin_zone_filter() {
         let hand_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -27824,6 +27881,7 @@ mod tests {
                            subtypes: Vec<String>|
          -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types,
                 supertypes,
@@ -28480,6 +28538,7 @@ mod tests {
     fn changeling_spell_record_matches_subtype_filter() {
         let all_creature_types = vec!["Dragon".to_string(), "Goblin".to_string()];
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],

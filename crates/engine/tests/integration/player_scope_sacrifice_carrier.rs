@@ -147,7 +147,7 @@ fn stack_resolved_count(events: &[GameEvent], spell: ObjectId) -> usize {
     events
         .iter()
         .filter(
-            |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == spell),
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell),
         )
         .count()
 }

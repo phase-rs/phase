@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Supplementary decks",
+    "section": "Section",
+    "attraction_deck": "Attractions",
+    "contraption_deck": "Contraptions",
+    "sticker_sheets": "Sticker sheets",
+    "chooseEntry": "Choose an entry",
+    "add": "Add"
+  },
   "search": {
     "title": "Search",
     "subtitle": "Add cards to the current list.",

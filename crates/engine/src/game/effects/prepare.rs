@@ -316,6 +316,7 @@ pub(crate) fn open_copy_target_selection(
         effect_source_id: Some(copy_id),
         paradigm_remaining_offers,
         mode: CopyChoiceMode::Announce,
+        announcement_repair: None,
     };
     match super::copy_choice::walk_step(state, &walk, Vec::new()).map_err(|e| format!("{e:?}"))? {
         Some(super::copy_choice::CopyWalkStep::Prompt(prompt)) => {

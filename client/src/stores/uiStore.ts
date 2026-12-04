@@ -295,6 +295,14 @@ interface UiStoreState {
   scryOutcomeQueue: ScryOutcomePayload[];
   focusedOpponent: number | null;
   pendingAbilityChoice: { objectId: ObjectId; actions: ObjectAction[] } | null;
+  /** Bumped each time a chooser is opened, so a new prompt is told apart from the
+   *  last even when it names the same object. Keys the chooser's remount (fresh
+   *  pointer guard) and resets the dialog host's peek. */
+  abilityChoicePromptSeq: number;
+  /** True while the pending chooser is slid away by the dialog host's peek.
+   *  Mirrored by `DialogHost`; the keyboard hook reads it so a hidden chooser
+   *  does not take keys that belong to the visible page. */
+  abilityChoicePeeked: boolean;
   /** When non-null, the AttachmentsDialog is open showing every Aura
    *  enchanting this player. Lives in uiStore (not local React state inside
    *  the badge) so the dialog can be rendered as a child of `<DialogHost>`
@@ -440,6 +448,7 @@ interface UiStoreActions {
   resetScryOutcome: () => void;
   setFocusedOpponent: (id: number | null) => void;
   setPendingAbilityChoice: (choice: { objectId: ObjectId; actions: ObjectAction[] } | null) => void;
+  setAbilityChoicePeeked: (peeked: boolean) => void;
   setEnchantmentsDialogPlayer: (id: number | null) => void;
   setAttachmentFanHost: (id: ObjectId | null) => void;
   setMobileHandOpen: (open: boolean) => void;
@@ -516,6 +525,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   scryOutcomeQueue: [],
   focusedOpponent: null,
   pendingAbilityChoice: null,
+  abilityChoicePromptSeq: 0,
+  abilityChoicePeeked: false,
   enchantmentsDialogPlayer: null,
   attachmentFanHostId: null,
   mobileHandOpen: false,
@@ -891,7 +902,13 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     set({ scryOutcome: null, scryOutcomeQueue: [] });
   },
   setFocusedOpponent: (id) => set({ focusedOpponent: id }),
-  setPendingAbilityChoice: (choice) => set({ pendingAbilityChoice: choice }),
+  setPendingAbilityChoice: (choice) =>
+    set((state) => ({
+      pendingAbilityChoice: choice,
+      abilityChoicePromptSeq:
+        choice == null ? state.abilityChoicePromptSeq : state.abilityChoicePromptSeq + 1,
+    })),
+  setAbilityChoicePeeked: (peeked) => set({ abilityChoicePeeked: peeked }),
   setEnchantmentsDialogPlayer: (id) => set({ enchantmentsDialogPlayer: id }),
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
