@@ -2348,7 +2348,11 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
     let chieftain = sc.add_real_card(P0, "Goblin Chieftain", Zone::Battlefield, db);
     // Chieftain is the Aura's only legal host on entry.
     // Keep the cleanup chooser alive when inspecting a previously deferred context.
-    let aura_owner = if seed_older { PlayerId(2) } else { P1 };
+    // CR 514.1 + CR 104.3b: P1's cleanup discard comes before the state-based
+    // actions, so another player's loss waits for it (see
+    // `a_player_at_zero_life_stays_in_the_game_until_the_cleanup_discard_is_done`).
+    // This board covers the chooser's own terminal departure at the prompt.
+    let aura_owner = P1;
     let aura = sc.add_real_card(aura_owner, "Holy Strength", Zone::Battlefield, db);
     let goblin = sc.add_real_card(
         P0,
