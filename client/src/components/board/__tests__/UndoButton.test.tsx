@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { UndoButton } from "../UndoButton.tsx";
 
@@ -12,8 +13,11 @@ describe("UndoButton", () => {
   });
 
   it("renders when single-player history exists", () => {
+    const state = buildGameState();
+    const context = mockLocalPosition(state);
     useGameStore.setState({
-      stateHistory: [{ state: buildGameState(), logSeq: 0 }],
+      stateHistory: [{ state, scope: context.scope!, logSeq: 0 }],
+      localPosition: context,
       gameMode: "ai",
     });
 
@@ -33,8 +37,11 @@ describe("UndoButton", () => {
   it("never renders in multiplayer, even with history", () => {
     // Multiplayer state is authoritative and shared — a client-side rewind
     // would desync, so the affordance must stay hidden regardless of history.
+    const state = buildGameState();
+    const context = mockLocalPosition(state);
     useGameStore.setState({
-      stateHistory: [{ state: buildGameState(), logSeq: 0 }],
+      stateHistory: [{ state, scope: context.scope!, logSeq: 0 }],
+      localPosition: context,
       gameMode: "online",
     });
 

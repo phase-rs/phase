@@ -24853,7 +24853,39 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
     }
 }
 
+/// Read-only description of the local checkpoint boundary. This is not saved game data.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalCheckpointBoundary {
+    pub playable: bool,
+    pub resumable: bool,
+    pub game_number: u8,
+    pub turn_number: u32,
+}
+
+impl GameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        let terminal = self.match_phase == MatchPhase::Completed
+            || matches!(self.waiting_for, WaitingFor::GameOver { .. });
+        LocalCheckpointBoundary {
+            playable: !terminal
+                && self.match_phase == MatchPhase::InGame
+                && !matches!(
+                    self.waiting_for,
+                    WaitingFor::BetweenGamesSideboard { .. }
+                        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+                ),
+            resumable: !terminal,
+            game_number: self.game_number,
+            turn_number: self.turn_number,
+        }
+    }
+}
+
 impl PreparedPersistedGameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        self.state.local_checkpoint_boundary()
+    }
+
     /// Rehydrate runtime-only state, then run the single restore finalization
     /// boundary. The closure is intentionally the only mutable access to the
     /// decoded state and is consumed exactly once with this token.

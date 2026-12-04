@@ -3,7 +3,7 @@ import type { ChangeEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { PersistedGameState } from "../../adapter/types";
+import type { LocalCheckpoint } from "../../adapter/types";
 import { persistedGameStateView, supportsTurnRewind } from "../../adapter/types";
 import { audioManager } from "../../audio/AudioManager";
 import { restoreGameState } from "../../game/dispatch";
@@ -110,7 +110,7 @@ export function DebugPanel({
   // wire-authoritative sessions is a separate piece of work.
   const canRestoreCheckpoints = gameMode === "ai" || gameMode === "local";
 
-  const handleRestore = useCallback(async (state: PersistedGameState) => {
+  const handleRestore = useCallback(async (state: LocalCheckpoint) => {
     setStatus(null);
     const err = await restoreGameState(state, { preserveCheckpoints: true });
     if (err) {
@@ -468,7 +468,7 @@ export function DebugPanel({
           ) : (
             <div className="flex flex-col gap-1">
               {turnCheckpoints.map((cp, i) => {
-                const view = persistedGameStateView(cp);
+                const view = persistedGameStateView(cp.state);
                 const activePlayerName = getPlayerDisplayName(view.active_player, localPlayerId);
                 const activePlayerColor = getSeatColor(
                   view.active_player,

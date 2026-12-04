@@ -1,4 +1,4 @@
-import { createStore, del, get, keys, set } from "idb-keyval";
+import { createStore, del, get, keys, set, setMany } from "idb-keyval";
 
 import type {
   EngineAdapter,
@@ -10,6 +10,8 @@ import type {
 } from "../adapter/types";
 import { isCustomGameFormat } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
+import i18n from "../i18n";
+import { useAppNotificationStore } from "../stores/appToastStore";
 import type { SeatState } from "../multiplayer/seatTypes";
 import {
   clearWsSession,
@@ -358,6 +360,37 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
   } catch (err) {
     console.warn("[saveGame] IndexedDB write failed:", err);
   }
+}
+
+/** Write already-captured trusted bytes only while their local session owns the save. */
+export async function saveOwnedLocalGame(
+  gameId: string,
+  state: PersistedGameState,
+  ownsWrite: () => boolean,
+  prunedCheckpoints?: PersistedGameState[],
+): Promise<boolean> {
+  if (isTerminalPersistedState(state)) return false;
+  return withGameWriteLock(gameId, async () => {
+    if (!ownsWrite() || await hasTerminalCleanup(gameId) || !ownsWrite()) return false;
+    const store = getGameStore();
+    if (prunedCheckpoints === undefined) {
+      await set(GAME_KEY_PREFIX + gameId, state, store);
+    } else {
+      await setMany([
+        [GAME_KEY_PREFIX + gameId, state],
+        [GAME_CHECKPOINTS_PREFIX + gameId, prunedCheckpoints],
+      ], store);
+    }
+    return true;
+  });
+}
+
+export function reportLocalSaveFailure(error: unknown): void {
+  console.warn("[local game save] Could not retain the current game", error);
+  useAppNotificationStore.getState().showNotification({
+    title: i18n.t("game:gameProvider.toasts.localSaveFailed"),
+    description: "",
+  });
 }
 
 /**

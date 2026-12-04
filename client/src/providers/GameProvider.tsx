@@ -103,6 +103,8 @@ import {
   loadActiveGame,
   loadGame,
   loadP2PHostSession,
+  hasLocalInstallation,
+  retireLocalInstallation,
   nextGameSessionGeneration,
   saveActiveGame,
   useGameStore,
@@ -1856,6 +1858,7 @@ export function GameProvider({
     // Uses the shared singleton adapter so the WASM worker (and its V8 TurboFan-
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
+    const localSetup = {};
     const setupLocal = async (preparedDeckList?: DeckListPayload) => {
       if (cancelled) return;
       const adapter = getSharedAdapter();
@@ -1895,7 +1898,7 @@ export function GameProvider({
           }
           const submission = await submitLocalHandoff(deckList, presentation);
           if (cancelled) return;
-          await initGame(
+          const outcome = await initGame(
             gameId,
             adapter,
             submission,
@@ -1904,8 +1907,9 @@ export function GameProvider({
             matchConfig,
             firstPlayer,
             soloDraft ? "strict" : "best-effort",
+            localSetup,
           );
-          if (cancelled) return;
+          if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
             aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
@@ -1945,10 +1949,10 @@ export function GameProvider({
           };
           const submission = await submitLocalHandoff(deckList, presentation);
           if (cancelled) return;
-          await initGame(
-            gameId, adapter, submission, draftMatchFormatConfig(run), playerCount, matchConfig, firstPlayer, "strict",
+          const outcome = await initGame(
+            gameId, adapter, submission, draftMatchFormatConfig(run), playerCount, matchConfig, firstPlayer, "strict", localSetup,
           );
-          if (cancelled) return;
+          if (cancelled || outcome !== "installed") return;
           controller = createGameLoopController({
             mode: mode === "local" ? "local" : "ai", difficulty,
             aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty), playerCount,
@@ -2007,7 +2011,8 @@ export function GameProvider({
           return;
         }
         try {
-          await resumeGame(gameId, adapter, savedState);
+          const outcome = await resumeGame(gameId, adapter, savedState, localSetup);
+          if (outcome !== "installed") return;
         } catch (error) {
           if (cancelled) return;
           console.warn("Failed to resume saved draft game:", error);
@@ -2045,8 +2050,8 @@ export function GameProvider({
           // before rehydrating. Do not also initialize the main-thread runtime:
           // that duplicates both the WASM module and full card corpus, which can
           // exceed the WebContent memory budget on iOS.
-          await resumeGame(gameId, adapter, savedState);
-          if (cancelled) return;
+          const outcome = await resumeGame(gameId, adapter, savedState, localSetup);
+          if (cancelled || outcome !== "installed") return;
           // Derive player count from the restored state — the URL param may be
           // absent on resume (e.g. navigating directly to a saved game URL).
           const resumedPlayerCount = persistedGameStateView(savedState).players.length;
@@ -2090,8 +2095,8 @@ export function GameProvider({
           }
           if (cancelled) return;
           try {
-            await initGame(gameId, adapter, deckList, initFormatConfig, playerCount, matchConfig, firstPlayer);
-            if (cancelled) return;
+            const outcome = await initGame(gameId, adapter, deckList, initFormatConfig, playerCount, matchConfig, firstPlayer, "best-effort", localSetup);
+            if (cancelled || outcome !== "installed") return;
             if (!adapter.cardDbLoaded) {
               onCardDataMissingRef.current?.();
             }
@@ -2149,7 +2154,7 @@ export function GameProvider({
       }
       if (cancelled) return;
       try {
-        await initGame(
+        const outcome = await initGame(
           gameId,
           adapter,
           deckList,
@@ -2157,8 +2162,10 @@ export function GameProvider({
           playerCount,
           matchConfig,
           firstPlayer,
+          "best-effort",
+          localSetup,
         );
-        if (cancelled) return;
+        if (cancelled || outcome !== "installed") return;
         if (!adapter.cardDbLoaded) {
           onCardDataMissingRef.current?.();
         }
@@ -2187,7 +2194,9 @@ export function GameProvider({
     const resetLocalStore = () => {
       // Clear store state but keep the shared WASM worker alive — its V8
       // TurboFan-compiled code, card database, and AI pool persist for reuse.
-      const adapter = useGameStore.getState().adapter;
+      const localAdapter = retireLocalInstallation(localSetup);
+      if (!localAdapter && hasLocalInstallation()) return;
+      const adapter = localAdapter ?? useGameStore.getState().adapter;
       if (adapter instanceof WasmAdapter) {
         // Not awaited (cleanup can't be async), but safe: resetGame is posted
         // to the same worker's FIFO message queue, so it executes before any
@@ -2197,6 +2206,7 @@ export function GameProvider({
         // can cancel it before it fires. On real unmount (user navigates
         // away), the timeout fires on the next macrotask and clears the store.
         scheduleStoreReset(() => {
+          if (hasLocalInstallation()) return;
           useGameStore.setState({
             gameId: null,
             gameState: null,
@@ -2214,6 +2224,7 @@ export function GameProvider({
             spellCosts: {},
             stateHistory: [],
             turnCheckpoints: [],
+            localPosition: undefined,
           });
         });
       } else {

@@ -6,7 +6,7 @@ import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/t
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import i18n from "../../i18n";
 import { useGameStore } from "../../stores/gameStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
   buildLegalActionsResult,
@@ -19,9 +19,10 @@ vi.mock("idb-keyval", () => ({
   del: vi.fn().mockResolvedValue(undefined),
   get: vi.fn().mockResolvedValue(undefined),
   set: vi.fn().mockResolvedValue(undefined),
+  setMany: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { set as idbSet } from "idb-keyval";
+import { setMany as idbSetMany } from "idb-keyval";
 
 function createMockState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
@@ -36,6 +37,7 @@ function createMockAdapter(state: GameState): EngineAdapter {
   let currentState = state;
   return buildEngineAdapterMock(state, {
     getState: vi.fn().mockImplementation(() => Promise.resolve(currentState)),
+    exportPersistenceState: vi.fn(async () => JSON.stringify(currentState)),
     restoreState: vi.fn().mockImplementation(async (nextState: GameState) => {
       currentState = nextState;
     }),
@@ -49,6 +51,7 @@ describe("restoreGameState", () => {
       gameId: null,
       gameMode: null,
       gameState: null,
+      localPosition: undefined,
       events: [],
       eventHistory: [],
       logHistory: [],
@@ -67,11 +70,11 @@ describe("restoreGameState", () => {
 
   it("signals a rewind, including one that keeps the game's checkpoints", async () => {
     const state = createMockState();
-    useGameStore.setState({ adapter: createMockAdapter(state), gameState: state });
+    useGameStore.setState({ adapter: createMockAdapter(state), gameState: state, localPosition: mockLocalPosition(state) });
     const before = useGameStore.getState().rewindCount;
 
     await act(async () => {
-      await restoreGameState(state, { preserveCheckpoints: true });
+      await restoreGameState({ state, scope: mockLocalPosition(state).scope! }, { preserveCheckpoints: true });
     });
 
     expect(useGameStore.getState().rewindCount).toBe(before + 1);
@@ -100,8 +103,8 @@ describe("restoreGameState", () => {
         // rows authored before presentation metadata existed.
       }],
       nextLogSeq: 1,
-      stateHistory: [{ state: oldState, logSeq: 1 }],
-      turnCheckpoints: [oldState],
+      stateHistory: [{ state: oldState, scope: mockLocalPosition(oldState).scope!, logSeq: 1 }],
+      turnCheckpoints: [{ state: oldState, scope: mockLocalPosition(oldState).scope! }],
     });
 
     let err: string | null = "not run";
@@ -111,7 +114,7 @@ describe("restoreGameState", () => {
 
     const store = useGameStore.getState();
     expect(err).toBeNull();
-    expect(adapter.restoreState).toHaveBeenCalledWith(importedState);
+    expect(adapter.restoreState).toHaveBeenCalledWith(importedState, undefined, expect.any(Function));
     expect(store.gameState).toEqual(importedState);
     expect(store.waitingFor).toEqual(importedState.waiting_for);
     expect(store.events).toEqual([]);
@@ -120,16 +123,10 @@ describe("restoreGameState", () => {
     expect(store.nextLogSeq).toBe(0);
     expect(store.stateHistory).toEqual([]);
     expect(store.turnCheckpoints).toEqual([]);
-    expect(idbSet).toHaveBeenCalledWith(
-      GAME_KEY_PREFIX + "debug-import",
-      importedState,
-      expect.anything(),
-    );
-    expect(idbSet).toHaveBeenCalledWith(
-      GAME_CHECKPOINTS_PREFIX + "debug-import",
-      [],
-      expect.anything(),
-    );
+    expect(idbSetMany).toHaveBeenCalledWith([
+      [GAME_KEY_PREFIX + "debug-import", importedState],
+      [GAME_CHECKPOINTS_PREFIX + "debug-import", []],
+    ], expect.anything());
   });
 
   it("preserves turn checkpoints when requested", async () => {
@@ -143,23 +140,23 @@ describe("restoreGameState", () => {
       adapter,
       gameState: oldState,
       waitingFor: oldState.waiting_for,
-      turnCheckpoints: [checkpoint],
+      turnCheckpoints: [{ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }],
+      localPosition: mockLocalPosition(oldState),
     });
 
     let err: string | null = "not run";
     await act(async () => {
-      err = await restoreGameState(restoredState, { preserveCheckpoints: true });
+      err = await restoreGameState({ state: restoredState, scope: mockLocalPosition(restoredState).scope! }, { preserveCheckpoints: true });
     });
 
     const store = useGameStore.getState();
     expect(err).toBeNull();
-    expect(adapter.restoreState).toHaveBeenCalledWith(restoredState, "checkpoint");
-    expect(store.turnCheckpoints).toEqual([checkpoint]);
-    expect(idbSet).toHaveBeenCalledWith(
-      GAME_CHECKPOINTS_PREFIX + "debug-checkpoint",
-      [checkpoint],
-      expect.anything(),
-    );
+    expect(adapter.restoreState).toHaveBeenCalledWith(restoredState, { kind: "checkpoint", scope: mockLocalPosition(restoredState).scope });
+    expect(store.turnCheckpoints).toEqual([{ state: checkpoint, scope: mockLocalPosition(checkpoint).scope }]);
+    expect(idbSetMany).toHaveBeenCalledWith([
+      [GAME_KEY_PREFIX + "debug-checkpoint", restoredState],
+      [GAME_CHECKPOINTS_PREFIX + "debug-checkpoint", [checkpoint]],
+    ], expect.anything());
   });
 
   describe("checkpoint refusal messages", () => {
@@ -178,10 +175,10 @@ describe("restoreGameState", () => {
       const checkpoint = createMockState({ game_number: 1 });
       const current = createMockState({ game_number: 2 });
       const adapter = createMockAdapter(current);
-      useGameStore.setState({ adapter, gameState: current });
+      useGameStore.setState({ adapter, gameState: current, localPosition: mockLocalPosition(current) });
       const before = useGameStore.getState().rewindCount;
 
-      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+      await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
 
       expect(adapter.restoreState).not.toHaveBeenCalled();
@@ -199,12 +196,12 @@ describe("restoreGameState", () => {
           false,
         )),
       });
-      useGameStore.setState({ adapter, gameState: checkpoint });
+      useGameStore.setState({ adapter, gameState: checkpoint, localPosition: mockLocalPosition(checkpoint) });
 
-      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+      await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
 
-      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, "checkpoint");
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, { kind: "checkpoint", scope: mockLocalPosition(checkpoint).scope });
       expect(adapter.getSnapshot).toHaveBeenCalledOnce();
       expect(useGameStore.getState().gameState).toBe(current);
     });
@@ -215,12 +212,12 @@ describe("restoreGameState", () => {
       const adapter = buildEngineAdapterMock(checkpoint, {
         restoreState: vi.fn().mockRejectedValue(new Error(message)),
       });
-      useGameStore.setState({ adapter, gameState: checkpoint });
+      useGameStore.setState({ adapter, gameState: checkpoint, localPosition: mockLocalPosition(checkpoint) });
 
-      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+      await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe(message);
 
-      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, "checkpoint");
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, { kind: "checkpoint", scope: mockLocalPosition(checkpoint).scope });
       expect(adapter.getSnapshot).not.toHaveBeenCalled();
     });
   });

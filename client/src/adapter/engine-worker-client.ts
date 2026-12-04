@@ -15,6 +15,9 @@ import type {
   GameEvent,
   GameState,
   GameRestoreSource,
+  LocalCaptureWire,
+  LocalResumeWireResult,
+  LocalSnapshotPair,
   LegalActionsResult,
   LlmClockReading,
   LlmDecisionRequestResult,
@@ -64,7 +67,7 @@ type EngineResponse =
 
 type RestoredWorkerResult = {
   presentation: RestoredStackAutomationPresentation;
-  snapshot: { state: GameState; legalResult: LegalActionsResult };
+  snapshot: LocalSnapshotPair;
 };
 
 /**
@@ -478,8 +481,8 @@ export class EngineWorkerClient {
    * Same timeout class as `getState`. The caller (`WasmAdapter.getSnapshot`)
    * stamps the `seq` on arrival.
    */
-  async getSnapshot(viewerId: number): Promise<{ state: GameState; legalResult: LegalActionsResult }> {
-    return this.request<{ state: GameState; legalResult: LegalActionsResult }>(
+  async getSnapshot(viewerId: number): Promise<LocalSnapshotPair> {
+    return this.request<LocalSnapshotPair>(
       { type: "getSnapshot", viewerId },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
@@ -654,6 +657,14 @@ export class EngineWorkerClient {
 
   async restoreState(stateJson: string, source?: GameRestoreSource): Promise<void> {
     await this.request<null>({ type: "restoreState", stateJson, source });
+  }
+
+  async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire> {
+    return this.request<LocalCaptureWire>({ type: "captureLocalCheckpoint", expectedPosition });
+  }
+
+  async resumeLocalGame(stateJson: string, checkpoints: string[], viewerId: number): Promise<LocalResumeWireResult> {
+    return this.request<LocalResumeWireResult>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

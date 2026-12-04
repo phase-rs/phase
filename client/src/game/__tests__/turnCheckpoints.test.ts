@@ -5,7 +5,7 @@ import type { EngineAdapter, GameEvent, GameState } from "../../adapter/types";
 import { loadCheckpoints, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import { abandonPendingDispatches, dispatchAction } from "../dispatch";
 
@@ -29,6 +29,7 @@ describe("turn checkpoints", () => {
     useGameStore.setState({
       adapter,
       gameState: state,
+      localPosition: mockLocalPosition(state),
       gameMode: "ai",
       aiSeatIds: [],
       stateHistory: [],
@@ -67,8 +68,8 @@ describe("turn checkpoints", () => {
     const [submit] = submitAction.mock.invocationCallOrder;
     expect(undoCapture).toBeLessThan(submit);
     expect(submit).toBeLessThan(turnCapture);
-    expect(useGameStore.getState().stateHistory).toEqual([{ state: undoEnvelope, logSeq: 0 }]);
-    expect(useGameStore.getState().turnCheckpoints).toEqual([turnEnvelope]);
+    expect(useGameStore.getState().stateHistory).toEqual([{ state: undoEnvelope, scope: mockLocalPosition(preState).scope, logSeq: 0 }]);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([{ state: turnEnvelope, scope: mockLocalPosition(postState).scope }]);
   });
 
   it("action without TurnStarted leaves turnCheckpoints untouched", async () => {
@@ -165,7 +166,7 @@ describe("turn checkpoints", () => {
         .mockResolvedValueOnce(gameTwoAfter),
     });
     seedStore(gameOneBefore, adapter);
-    useGameStore.setState({ gameId, turnCheckpoints: [initialCheckpoint] });
+    useGameStore.setState({ gameId, turnCheckpoints: [{ state: initialCheckpoint, scope: mockLocalPosition(gameOneBefore).scope! }] });
     const { gameSessionGeneration } = useGameStore.getState();
     await saveCheckpoints(gameId, [initialCheckpoint]);
     expect(await loadCheckpoints(gameId)).toEqual([initialCheckpoint]);
@@ -209,7 +210,7 @@ describe("turn checkpoints", () => {
     expect(submitAction).toHaveBeenNthCalledWith(2, pass, 0);
     expect(exportPersistenceState).toHaveBeenCalledTimes(6);
     expect(useGameStore.getState().gameState).toBe(gameTwoAfter);
-    expect(useGameStore.getState().turnCheckpoints).toEqual([nextCheckpoint]);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([{ state: nextCheckpoint, scope: mockLocalPosition(gameTwoAfter).scope }]);
     await vi.waitFor(async () => expect(await loadCheckpoints(gameId)).toEqual([nextCheckpoint]));
   });
 });
@@ -230,7 +231,7 @@ it("does not attribute an export from a different turn to TurnStarted", async ()
     submitAction,
     getState: vi.fn().mockResolvedValue(post),
   });
-  useGameStore.setState({ adapter, gameMode: "local", gameState: before, waitingFor: before.waiting_for });
+  useGameStore.setState({ adapter, gameMode: "local", gameState: before, localPosition: mockLocalPosition(before), waitingFor: before.waiting_for });
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
 
   await dispatchAction({ type: "PassPriority" }, 0);
@@ -238,5 +239,30 @@ it("does not attribute an export from a different turn to TurnStarted", async ()
   expect(submitAction).toHaveBeenCalledOnce();
   expect(exportPersistenceState).toHaveBeenCalledTimes(2);
   expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+  expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+});
+
+
+it("skips post-turn capture when the first snapshot already belongs to a later engine turn", async () => {
+  useGameStore.getState().reset();
+  usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+  const before = buildGameState({ turn_number: 4, stack: [] });
+  const later = buildGameState({ turn_number: 6, stack: [] });
+  const event: GameEvent = { type: "TurnStarted", data: { player_id: 0, turn_number: 5 } };
+  const captureLocalCheckpoint = vi.fn<NonNullable<EngineAdapter["captureLocalCheckpoint"]>>()
+    .mockResolvedValueOnce({ kind: "captured", state: { state: before }, context: mockLocalPosition(before) })
+    .mockResolvedValue({ kind: "captured", state: { state: later }, context: mockLocalPosition(later) });
+  const adapter = buildEngineAdapterMock(before, {
+    submitAction: vi.fn().mockResolvedValue({ events: [event] }),
+    getState: vi.fn().mockResolvedValue(later),
+    captureLocalCheckpoint,
+  });
+  useGameStore.setState({ adapter, gameMode: "local", gameState: before, localPosition: mockLocalPosition(before) });
+
+  await dispatchAction({ type: "PassPriority" }, 0);
+
+  expect(captureLocalCheckpoint).toHaveBeenCalledExactlyOnceWith();
+  expect(useGameStore.getState().eventHistory).toContainEqual(event);
+  expect(useGameStore.getState().gameState).toBe(later);
   expect(useGameStore.getState().turnCheckpoints).toEqual([]);
 });

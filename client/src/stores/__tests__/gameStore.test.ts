@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActionRejection, EngineAdapter, GameEvent, PersistedGameState } from "../../adapter/types";
 import { actionRejectionError, persistedGameStateView } from "../../adapter/types";
-import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints } from "../../services/gamePersistence";
+import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveOwnedLocalGame } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
   buildStackEntry,
@@ -25,6 +25,7 @@ vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
   loadCheckpoints: vi.fn().mockResolvedValue([]),
   saveCheckpoints: vi.fn().mockResolvedValue(undefined),
+  saveOwnedLocalGame: vi.fn().mockResolvedValue(undefined),
   saveAuthoritativeGame: vi.fn().mockResolvedValue(undefined),
   saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
 }));
@@ -332,7 +333,7 @@ describe("gameStore", () => {
       adapter.submitAction.mock.invocationCallOrder[0],
     );
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
-    expect(useGameStore.getState().stateHistory[0]).toEqual({ state: envelope, logSeq: 0 });
+    expect(useGameStore.getState().stateHistory[0]).toEqual({ state: envelope, scope: mockLocalPosition(state1).scope, logSeq: 0 });
   });
 
   it("dispatch drops the checkpoint when the session turns over mid-flight", async () => {
@@ -437,7 +438,7 @@ describe("gameStore", () => {
     expect(store.gameState?.turn_number).toBe(1);
     expect(store.stateHistory).toHaveLength(0);
     expect(store.events).toEqual([]);
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, "checkpoint");
+    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, { kind: "checkpoint", scope: mockLocalPosition(state1).scope });
   });
 
   it("undo calls adapter.restoreState with previous state", async () => {
@@ -456,14 +457,14 @@ describe("gameStore", () => {
     act(() => undoLastAction());
 
     expect(adapter.restoreState).toHaveBeenCalledOnce();
-    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, "checkpoint");
+    expect(adapter.restoreState).toHaveBeenCalledWith(envelope, { kind: "checkpoint", scope: mockLocalPosition(state1).scope });
   });
 
   it("undo with no adapter does nothing", () => {
     // Set stateHistory but no adapter
     act(() => {
       useGameStore.setState({
-        stateHistory: [{ state: buildGameState(), logSeq: 0 }],
+        stateHistory: [{ state: buildGameState(), scope: "test-scope", logSeq: 0 }],
         adapter: null,
       });
     });
@@ -530,7 +531,7 @@ describe("gameStore", () => {
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     act(() => {
-      useGameStore.setState({ stateHistory: [{ state: state1, logSeq: 0 }], gameMode: "p2p-host" });
+      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, logSeq: 0 }], gameMode: "p2p-host" });
     });
 
     await act(() => undoLastAction());
@@ -550,7 +551,7 @@ describe("gameStore", () => {
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     act(() => {
-      useGameStore.setState({ stateHistory: [{ state: state1, logSeq: 0 }], gameMode: "native-ai" });
+      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, logSeq: 0 }], gameMode: "native-ai" });
     });
 
     await act(() => undoLastAction());
@@ -583,15 +584,27 @@ describe("resuming local match checkpoints", () => {
     const oldEnvelope = { state: { ...oldRaw } };
     const next = buildGameState({ game_number: 2, match_phase, match_score: { p0_wins: 1, p1_wins: 0, draws: 0 } });
     const current = { state: buildGameState({ game_number: 2, match_phase: "InGame" }) };
-    const adapter = buildEngineAdapterMock(next);
+    const eligible = match_phase === "InGame" ? [2] : [];
+    const adapter = buildEngineAdapterMock(next, {
+      resumeLocalGame: async () => ({
+        kind: "installed",
+        result: {
+          snapshot: await adapter.getSnapshot(),
+          presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+          eligible,
+          persistence: { kind: "captured", captured: { state: next } },
+        },
+      }),
+    });
     vi.mocked(loadCheckpoints).mockResolvedValueOnce([oldRaw, oldEnvelope, current]);
 
     await act(() => useGameStore.getState().resumeGame("match-resume", adapter, { state: next }));
 
-    expect(adapter.restoreState).toHaveBeenCalledWith({ state: next });
     expect(useGameStore.getState().gameState?.match_score?.p0_wins).toBe(1);
-    const eligible = match_phase === "InGame" ? [current] : [];
-    expect(useGameStore.getState().turnCheckpoints).toEqual(eligible);
-    expect(saveCheckpoints).toHaveBeenLastCalledWith("match-resume", eligible);
+    const pruned = match_phase === "InGame" ? [current] : [];
+    expect(useGameStore.getState().turnCheckpoints).toEqual(
+      pruned.map((state) => ({ state, scope: mockLocalPosition(next).scope })),
+    );
+    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
   });
 });

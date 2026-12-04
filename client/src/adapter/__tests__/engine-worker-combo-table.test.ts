@@ -9,6 +9,13 @@ const wasm = vi.hoisted(() => ({
   loadReplayForPlayback: vi.fn(),
   importGameState: vi.fn(),
   restoreGameState: vi.fn(),
+  restoreGameCheckpoint: vi.fn(),
+  resumeRestoredGameState: vi.fn(),
+  gameState: vi.fn(),
+  legalActions: vi.fn(),
+  localPosition: vi.fn(),
+  eligibleCheckpoints: vi.fn(),
+  captureCheckpoint: vi.fn(),
 }));
 
 vi.mock("@wasm/engine", () => {
@@ -18,7 +25,6 @@ vi.mock("@wasm/engine", () => {
     "take_last_panic_message",
     "submit_action",
     "submit_interaction_js",
-    "get_game_state",
     "get_filtered_game_state",
     "get_ai_action_proposal",
     "get_ai_action_proposal_with_diagnostics",
@@ -29,9 +35,7 @@ vi.mock("@wasm/engine", () => {
     "get_ai_scored_candidates",
     "submit_ai_action_proposal",
     "get_legal_actions_js",
-    "get_legal_actions_for_viewer_js",
     "get_viewer_snapshot_js",
-    "resume_restored_game_state",
     "resume_multiplayer_host_state",
     "load_card_database",
     "build_ai_card_subset",
@@ -67,6 +71,13 @@ vi.mock("@wasm/engine", () => {
     load_replay_for_playback: wasm.loadReplayForPlayback,
     import_game_state: wasm.importGameState,
     restore_game_state: wasm.restoreGameState,
+    restore_game_checkpoint: wasm.restoreGameCheckpoint,
+    resume_restored_game_state: wasm.resumeRestoredGameState,
+    get_game_state: wasm.gameState,
+    get_legal_actions_for_viewer_js: wasm.legalActions,
+    local_game_position: wasm.localPosition,
+    eligible_local_checkpoints: wasm.eligibleCheckpoints,
+    capture_local_checkpoint: wasm.captureCheckpoint,
   };
 });
 
@@ -125,6 +136,50 @@ beforeEach(() => {
   wasm.initializeMultiplayerHostGame.mockReturnValue({ events: [], log_entries: [] });
   wasm.estimateBracketForDeck.mockReturnValue(null);
   wasm.loadReplayForPlayback.mockReturnValue(0);
+  wasm.resumeRestoredGameState.mockReturnValue({ outcome: "noop" });
+  wasm.gameState.mockReturnValue({ turn_number: 4 });
+  wasm.legalActions.mockReturnValue({ actions: [] });
+  wasm.localPosition.mockReturnValue(null);
+  wasm.eligibleCheckpoints.mockReturnValue([1]);
+});
+
+describe("engine worker local checkpoints", () => {
+  const context = { installation: "epoch", position: "position", scope: "scope", gameNumber: 2, turnNumber: 4, resumable: true };
+
+  it("returns the installed snapshot and exact trusted capture in the same request", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    wasm.localPosition.mockReturnValue(context);
+    const captured = { kind: "captured", context, json: '{"state":{"turn_number":4}}' };
+    wasm.captureCheckpoint.mockReturnValueOnce(captured);
+    await dispatch(scope, { type: "resumeLocalGame", id: 9, viewerId: 0, stateJson: "{}", checkpoints: ["{}", "{}"] });
+    expect(wasm.restoreGameState).toHaveBeenCalledExactlyOnceWith("{}");
+    expect(wasm.eligibleCheckpoints).toHaveBeenCalledExactlyOnceWith(["{}", "{}"]);
+    expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith("position");
+    const orderedCalls = [wasm.restoreGameState, wasm.resumeRestoredGameState, wasm.gameState,
+      wasm.legalActions, wasm.localPosition, wasm.eligibleCheckpoints, wasm.captureCheckpoint];
+    expect(orderedCalls.map((call) => call.mock.invocationCallOrder[0])).toEqual(
+      orderedCalls.map((call) => call.mock.invocationCallOrder[0]).sort((left, right) => left - right),
+    );
+    expect(scope.postMessage).toHaveBeenCalledWith({
+      type: "result", id: 9,
+      data: {
+        snapshot: { state: { turn_number: 4 }, legalResult: { actions: [] }, localPosition: context },
+        eligible: [1], presentation: { outcome: "noop" }, persistence: { kind: "captured", captured },
+      },
+    });
+  });
+
+  it("forwards typed checkpoint restore and preserves a stale capture", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    wasm.captureCheckpoint.mockReturnValueOnce({ kind: "stale" });
+    await dispatch(scope, { type: "restoreState", id: 10, stateJson: "{}", source: { kind: "checkpoint", scope: "scope" } });
+    await dispatch(scope, { type: "captureLocalCheckpoint", id: 11, expectedPosition: "finished" });
+    expect(wasm.restoreGameCheckpoint).toHaveBeenCalledExactlyOnceWith("{}", "scope");
+    expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith("finished");
+    expect(scope.postMessage).toHaveBeenCalledWith({ type: "result", id: 11, data: { kind: "stale" } });
+  });
 });
 
 describe("engine worker combo-table ordering", () => {

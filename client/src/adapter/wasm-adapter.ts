@@ -21,6 +21,14 @@ import type {
   GameEvent,
   GameState,
   GameRestoreSource,
+  TrustedGameStateEnvelope,
+  LocalCaptureWire,
+  LocalCaptureResult,
+  LocalGamePosition,
+  LocalInstallAdmission,
+  LocalResumeInstall,
+  LocalResumeWireResult,
+  LocalSnapshotPair,
   LegalActionsResult,
   LlmClockReading,
   LlmDecisionRequestResult,
@@ -61,6 +69,7 @@ import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
 import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
+import { LocalInstallationSuperseded, resumeLocalGameInline } from "./types";
 import {
   ENGINE_QUERIES,
   runEngineQuery,
@@ -770,11 +779,7 @@ export class WasmAdapter
       const raw = this.engine
         ? await this.engine.getSnapshot(PLAYER_ID)
         : await this.fallback!.getSnapshot(PLAYER_ID);
-      return {
-        state: unwrapClientGameState(raw.state),
-        legalResult: raw.legalResult,
-        seq: nextSnapshotSeq(),
-      };
+      return normalizeLocalSnapshot(raw);
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
     }
@@ -1151,28 +1156,68 @@ export class WasmAdapter
     }
   }
 
-  async restoreState(state: PersistedGameState, source?: GameRestoreSource): Promise<void> {
+  async restoreState(state: PersistedGameState, source?: GameRestoreSource, admit?: LocalInstallAdmission): Promise<void> {
     this.assertInitialized("restoreState");
-    await this.requireCardDb();
-    const json = JSON.stringify(state);
     try {
+      await this.requireCardDb();
+      const json = JSON.stringify(state);
       const backend = this.engine ?? this.fallback!;
+      if (admit && !admit()) throw new LocalInstallationSuperseded();
       if (source !== undefined) await backend.restoreState(json, source);
       else await backend.restoreState(json);
     } catch (error) {
-      // The restore ingress has a legacy string refusal, unlike init's typed
-      // envelope. Normalize it once for worker and main-thread callers: this
-      // says nothing about the saved data's compatibility.
-      const message = error instanceof Error ? error.message : String(error);
-      if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
-        throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
-      }
-      if (source === "checkpoint" && message === "restore_game_checkpoint refused: checkpoint is outside the active game") {
-        throw new AdapterError(AdapterErrorCode.STALE_ACTION, message, false);
-      }
-      throw error;
+      if (admit && !admit()) throw new LocalInstallationSuperseded();
+      throw normalizeRestoreError(error, source);
     }
     this.invalidateAiDecisionDiagnostics();
+  }
+
+  async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureResult> {
+    this.assertInitialized("captureLocalCheckpoint");
+    const backend = this.engine ?? this.fallback!;
+    let captured: LocalCaptureWire;
+    try {
+      captured = await backend.captureLocalCheckpoint(expectedPosition);
+    } catch (error) {
+      throw await classifyEngineErrorAsync(error, this.takePanic);
+    }
+    return decodeLocalCapture(captured);
+  }
+
+  async resumeLocalGame(
+    saved: PersistedGameState,
+    checkpoints: readonly PersistedGameState[],
+    admit: LocalInstallAdmission,
+  ): Promise<LocalResumeInstall> {
+    this.assertInitialized("resumeLocalGame");
+    try {
+      await this.requireCardDb();
+      const json = JSON.stringify(saved);
+      const stored = checkpoints.map((checkpoint) => JSON.stringify(checkpoint));
+      const backend = this.engine ?? this.fallback!;
+      if (!admit()) return { kind: "superseded" };
+      const resumed = await backend.resumeLocalGame(json, stored, PLAYER_ID);
+      if (!admit()) return { kind: "superseded" };
+      this.invalidateAiDecisionDiagnostics();
+      const { persistence, ...result } = resumed;
+      const snapshot = normalizeLocalSnapshot(result.snapshot);
+      if (persistence.kind === "captured") {
+        try {
+          const captured = decodeLocalCapture(persistence.captured);
+          if (captured.kind !== "captured" || captured.context.position !== snapshot.localPosition?.position) {
+            throw new Error("Resumed save capture does not belong to its installed snapshot");
+          }
+          return { kind: "installed", result: { ...result, snapshot, persistence: { kind: "captured", captured: captured.state } } };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { kind: "installed", result: { ...result, snapshot, persistence: { kind: "failed", message } } };
+        }
+      }
+      return { kind: "installed", result: { ...result, snapshot, persistence } };
+    } catch (error) {
+      if (!admit()) return { kind: "superseded" };
+      throw normalizeRestoreError(await classifyEngineErrorAsync(error, this.takePanic));
+    }
   }
 
   async resumeRestoredGameState(): Promise<RestoredGameStateResult> {
@@ -1184,11 +1229,7 @@ export class WasmAdapter
       this.invalidateAiDecisionDiagnostics();
       return {
         presentation: resumed.presentation,
-        snapshot: {
-          state: unwrapClientGameState(resumed.snapshot.state),
-          legalResult: resumed.snapshot.legalResult,
-          seq: nextSnapshotSeq(),
-        },
+        snapshot: normalizeLocalSnapshot(resumed.snapshot),
       };
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
@@ -1299,8 +1340,8 @@ export class WasmAdapter
     if (this.aiCardDataMode !== "full") this.aiPool?.invalidateCardDb();
     if (this.engine) {
       await this.engine.resetGame();
-    } else {
-      await this.fallback!.resetGameState();
+    } else if (this.fallback) {
+      await this.fallback.resetGameState();
     }
     this.invalidateAiDecisionDiagnostics();
   }
@@ -1671,12 +1712,17 @@ export class WasmAdapter
     playerCount?: number,
     matchConfig?: MatchConfig,
     firstPlayer?: number,
+    admit?: LocalInstallAdmission,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeGame");
-    if (deckData) {
-      await this.requireCardDb();
+    try {
+      if (deckData) await this.requireCardDb();
+    } catch (error) {
+      if (admit && !admit()) throw new LocalInstallationSuperseded();
+      throw error;
     }
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+    if (admit && !admit()) throw new LocalInstallationSuperseded();
     if (this.engine) {
       const result = await this.engine.initializeGame(
         deckData ?? null,
@@ -1804,7 +1850,7 @@ interface MainThreadFallback {
   setDebugHandReveal(enabled: boolean): Promise<void>;
   getFilteredState(viewerId: number): Promise<GameState>;
   getLegalActions(viewerId: number): Promise<LegalActionsResult>;
-  getSnapshot(viewerId: number): Promise<{ state: GameState; legalResult: LegalActionsResult }>;
+  getSnapshot(viewerId: number): Promise<LocalSnapshotPair>;
   getLegalActionsForViewer(viewerId: number): Promise<LegalActionsResult>;
   getViewerSnapshot(viewerId: number): Promise<ViewerSnapshot>;
   getViewerTransitionSnapshot(
@@ -1839,6 +1885,8 @@ interface MainThreadFallback {
   exportState(): Promise<string>;
   restoreState(stateJson: string, source?: GameRestoreSource): Promise<void>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
+  captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire>;
+  resumeLocalGame(stateJson: string, checkpoints: string[], viewerId: number): Promise<LocalResumeWireResult>;
   resumeMultiplayerHostState(
     stateJson: string,
     viewerId: number,
@@ -1890,9 +1938,39 @@ interface MainThreadFallback {
   query<K extends EngineQueryName>(name: K, args: EngineQueryArgs<K>): Promise<EngineQueryResult<K>>;
 }
 
+function normalizeRestoreError(error: unknown, source?: GameRestoreSource): unknown {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
+    return new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+  }
+  if (source !== "external" && source?.kind === "checkpoint"
+    && message === "restore_game_checkpoint refused: checkpoint is outside the active game") {
+    return new AdapterError(AdapterErrorCode.STALE_ACTION, message, false);
+  }
+  return error;
+}
+
+function normalizeLocalSnapshot(raw: LocalSnapshotPair): EngineSnapshot {
+  return {
+    state: unwrapClientGameState(raw.state),
+    legalResult: raw.legalResult,
+    seq: nextSnapshotSeq(),
+    ...(raw.localPosition ? { localPosition: raw.localPosition } : {}),
+  };
+}
+
+function decodeLocalCapture(result: LocalCaptureWire): LocalCaptureResult {
+  if (result.kind === "stale") return result;
+  const saved = JSON.parse(result.json) as TrustedGameStateEnvelope | null;
+  if (!saved?.state || !saved.state.waiting_for) {
+    throw new Error("Local engine returned an invalid trusted checkpoint");
+  }
+  return { kind: "captured", state: saved, context: result.context };
+}
+
 type RestoredFallbackResult = {
   presentation: RestoredStackAutomationPresentation;
-  snapshot: { state: GameState; legalResult: LegalActionsResult };
+  snapshot: LocalSnapshotPair;
 };
 
 /**
@@ -1930,6 +2008,16 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       () => undefined,
     );
     return p;
+  }
+
+  function readLocalSnapshot(viewerId: number): LocalSnapshotPair {
+    const state = wasm.get_game_state() as GameState | null;
+    const legalResult = wasm.get_legal_actions_for_viewer_js(viewerId) as LegalActionsResult | null;
+    if (state === null || legalResult === null) {
+      throw new Error("NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");
+    }
+    const localPosition = wasm.local_game_position() as LocalGamePosition | null;
+    return { state, legalResult, localPosition: localPosition ?? undefined };
   }
 
   return {
@@ -2024,15 +2112,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     // exports are synchronous and run back-to-back inside ONE `enqueue`
     // callback, so no other queued operation (notably `submit_action`) can
     // interleave between them.
-    getSnapshot: (viewerId: number) =>
-      enqueue(() => {
-        const s = wasm.get_game_state();
-        const r = wasm.get_legal_actions_for_viewer_js(viewerId);
-        if (s === null || r === null) {
-          throw new Error("NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");
-        }
-        return { state: s as GameState, legalResult: r as LegalActionsResult };
-      }),
+    getSnapshot: (viewerId: number) => enqueue(() => readLocalSnapshot(viewerId)),
 
     getLegalActionsForViewer: (viewerId: number) =>
       enqueue(() => {
@@ -2127,20 +2207,27 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     restoreState: (stateJson: string, source?: GameRestoreSource) =>
       enqueue(() => {
-        switch (source) {
-          case "external": return wasm.import_game_state(stateJson);
-          case "checkpoint": return wasm.restore_game_checkpoint(stateJson);
-          case undefined: return wasm.restore_game_state(stateJson);
-        }
+        if (source === "external") return wasm.import_game_state(stateJson);
+        if (source?.kind === "checkpoint") return wasm.restore_game_checkpoint(stateJson, source.scope);
+        return wasm.restore_game_state(stateJson);
       }),
+
+    captureLocalCheckpoint: (expectedPosition?: string) =>
+      enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),
+
+    resumeLocalGame: (stateJson: string, checkpoints: string[], viewerId: number) =>
+      enqueue(() => resumeLocalGameInline(
+        () => wasm.restore_game_state(stateJson),
+        () => wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
+        () => readLocalSnapshot(viewerId),
+        () => wasm.eligible_local_checkpoints(checkpoints) as number[],
+        (position) => wasm.capture_local_checkpoint(position) as LocalCaptureWire,
+      )),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({
         presentation: wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
-        snapshot: {
-          state: wasm.get_game_state() as GameState,
-          legalResult: wasm.get_legal_actions_for_viewer_js(viewerId) as LegalActionsResult,
-        },
+        snapshot: readLocalSnapshot(viewerId),
       })),
 
     resumeMultiplayerHostState: (stateJson: string, viewerId: number, owner?: HostSessionOwner) =>

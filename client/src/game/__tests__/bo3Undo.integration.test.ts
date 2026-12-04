@@ -16,6 +16,9 @@ import { useDebugHandReveal } from "../../hooks/useDebugHandReveal";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { waitingPlayer } from "../../hooks/usePlayerId";
 import { loadGameStrict, saveResumableGameStrict } from "../../services/gamePersistence";
+import i18n from "../../i18n";
+import { useAppNotificationStore } from "../../stores/appToastStore";
+import { GAME_KEY_PREFIX } from "../../constants/storage";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
@@ -119,13 +122,16 @@ afterAll(() => {
 
 async function seed(gameId: string, checkpoint: TrustedGameStateEnvelope): Promise<void> {
   await adapter.restoreState(checkpoint);
+  const snapshot = await adapter.getSnapshot();
+  const scope = snapshot.localPosition?.scope;
+  if (!scope) throw new Error("Expected a playable local checkpoint scope");
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.setState({
     adapter, gameId, gameMode: "local",
-    stateHistory: [{ state: checkpoint, logSeq: 0 }],
-    turnCheckpoints: [checkpoint],
+    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    turnCheckpoints: [{ state: checkpoint, scope }],
   });
-  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  useGameStore.getState().commitEngineSnapshot(snapshot);
   await saveResumableGameStrict(gameId, checkpoint);
 }
 
@@ -209,7 +215,7 @@ it("retires finished-game history before Z can rewind, then undoes a real game-t
   await act(async () => { await useGameStore.getState().dispatch(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
   await act(async () => { await undoLastAction(); });
-  expect(restore).toHaveBeenCalledWith(expect.anything(), "checkpoint");
+  expect(restore).toHaveBeenCalledWith(expect.anything(), { kind: "checkpoint", scope: expect.any(String) });
   expect(trusted().state).toMatchObject({
     game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "Priority", data: { player: 0 } },
   });
@@ -232,11 +238,13 @@ it.each(["undo", "debug"] as const)("recovers and reloads the finished match aft
   const gameId = `bo3-before-first-save-${origin}`;
   const releaseDispatch = await parkFinalDispatch(gameId);
   const restore = vi.spyOn(adapter, "restoreState");
+  const scope = useGameStore.getState().localPosition?.scope;
+  if (!scope) throw new Error("Expected rendered game-one scope");
   await act(async () => {
-    if (origin === "debug") await restoreGameState(beforeLoss, { preserveCheckpoints: true });
+    if (origin === "debug") await restoreGameState({ state: beforeLoss, scope }, { preserveCheckpoints: true });
     else await undoLastAction();
   });
-  expect(restore).toHaveBeenCalledWith(beforeLoss, "checkpoint");
+  expect(restore).toHaveBeenCalledWith(beforeLoss, { kind: "checkpoint", scope });
   await expect(restore.mock.results[0].value).rejects.toMatchObject({ code: AdapterErrorCode.STALE_ACTION });
   await releaseDispatch();
   await expectSideboard(gameId);
@@ -246,7 +254,7 @@ it.each(["before-readback", "during-export"] as const)("a Show AI Hand projectio
   const gameId = `bo3-reveal-${order}`;
   const releaseDispatch = await parkFinalDispatch(gameId);
   const getSnapshot = adapter.getSnapshot.bind(adapter);
-  const exportState = adapter.exportPersistenceState.bind(adapter);
+  const exportState = adapter.captureLocalCheckpoint.bind(adapter);
   const readbackReached = defer<number>();
   const releaseReadback = defer<void>();
   const exportReached = defer<void>();
@@ -259,8 +267,8 @@ it.each(["before-readback", "during-export"] as const)("a Show AI Hand projectio
     if (order === "before-readback") await releaseReadback.promise;
     return snapshot;
   });
-  const exportSpy = vi.spyOn(adapter, "exportPersistenceState").mockImplementationOnce(async () => {
-    const saved = await exportState();
+  const exportSpy = vi.spyOn(adapter, "captureLocalCheckpoint").mockImplementationOnce(async (expected) => {
+    const saved = await exportState(expected);
     exportReached.resolve();
     await releaseExport.promise;
     return saved;
@@ -272,7 +280,8 @@ it.each(["before-readback", "during-export"] as const)("a Show AI Hand projectio
   renderHook(() => useDebugHandReveal(true));
   await waitFor(() => expect(useGameStore.getState().lastCommittedSeq).toBeGreaterThan(readbackSeq));
   expect(reveal).toHaveBeenCalledWith(true);
-  expect(useGameStore.getState().gameState?.derived?.state_revision).toBe(baseline.state.derived?.state_revision);
+  expect(useGameStore.getState().localPosition?.position).toBe(baseline.localPosition?.position);
+  expect(useGameStore.getState().localPosition?.installation).toBe(baseline.localPosition?.installation);
   const old = await loadGameStrict(gameId);
   expect(old && (persistedGameStateView(old).game_number ?? 1)).toBe(1);
 
@@ -284,14 +293,47 @@ it.each(["before-readback", "during-export"] as const)("a Show AI Hand projectio
   await expectSideboard(gameId);
 }, 30_000);
 
+it.each(["export refusal", "empty export", "IndexedDB rejection"] as const)("does not rewind or discard the save after %s", async (failure) => {
+  const gameId = "bo3-failed-" + failure;
+  const releaseDispatch = await parkFinalDispatch(gameId);
+  useAppNotificationStore.getState().clearNotification();
+  const notifications = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
+  const existing = await loadGameStrict(gameId);
+  const put = IDBObjectStore.prototype.put;
+  const rejectedWrite = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+    if (failure === "IndexedDB rejection" && key === GAME_KEY_PREFIX + gameId) throw new Error("quota exceeded");
+    return put.call(this, value, key);
+  });
+  if (failure === "export refusal") {
+    vi.spyOn(adapter, "captureLocalCheckpoint").mockRejectedValueOnce(new Error("trusted export refused"));
+  } else if (failure === "empty export") {
+    vi.spyOn(adapter, "captureLocalCheckpoint").mockResolvedValueOnce(undefined as never);
+  }
+  try {
+    await undoLastAction();
+    await releaseDispatch();
+    expect(useGameStore.getState().gameState?.match_score).toMatchObject({ p0_wins: 1, p1_wins: 0 });
+    expect(waitingPlayer(useGameStore.getState().waitingFor)).toBeDefined();
+    expect(trusted().state.match_phase).toBe("BetweenGames");
+    expect(await loadGameStrict(gameId)).toEqual(existing);
+    expect(notifications).toHaveBeenCalledExactlyOnceWith({
+      title: i18n.t("game:gameProvider.toasts.localSaveFailed"),
+      description: "",
+    });
+  } finally {
+    rejectedWrite.mockRestore();
+    notifications.mockRestore();
+  }
+}, 30_000);
+
 it.each(["new-revision", "replacement"] as const)("skips a delayed recovery save after %s", async (advance) => {
   const gameId = `bo3-stale-export-${advance}`;
   const releaseDispatch = await parkFinalDispatch(gameId);
-  const exportState = adapter.exportPersistenceState.bind(adapter);
+  const exportState = adapter.captureLocalCheckpoint.bind(adapter);
   const exportReached = defer<void>();
   const releaseExport = defer<void>();
-  vi.spyOn(adapter, "exportPersistenceState").mockImplementationOnce(async () => {
-    const saved = await exportState();
+  vi.spyOn(adapter, "captureLocalCheckpoint").mockImplementationOnce(async (expected) => {
+    const saved = await exportState(expected);
     exportReached.resolve();
     await releaseExport.promise;
     return saved;
@@ -304,7 +346,9 @@ it.each(["new-revision", "replacement"] as const)("skips a delayed recovery save
     await adapter.submitAction(sideboard, 0);
     const later = await adapter.getSnapshot();
     expect(later.state.game_number).toBe(2);
-    expect(later.state.derived?.state_revision).not.toBe(before.state.derived?.state_revision);
+    expect(later.localPosition?.position).not.toBe(before.localPosition?.position);
+    expect(later.localPosition?.installation).toBe(before.localPosition?.installation);
+    expect(useGameStore.getState().commitEngineSnapshot(later)).toBe(true);
   } else {
     await expect(restoreGameState(beforeLoss, { source: "external" })).resolves.toBeNull();
     expect(trusted().state.game_number ?? 1).toBe(1);

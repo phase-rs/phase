@@ -101,6 +101,9 @@ export function build_ai_card_subset(): string;
  */
 export function cancel_takeback_js(actor: number): any;
 
+/** Capture trusted bytes and the position they describe in one engine call. */
+export function capture_local_checkpoint(expected_position?: string | null): any;
+
 /**
  * The canonical printed name of each of `names`, index-aligned, `null` where
  * `CardDatabase::canonical_name` has none. Errors if the card database is
@@ -242,6 +245,9 @@ export function decodeDeckSleeve(sleeve: any): any;
  * treatment debug actions get).
  */
 export function drive_contest_js(now_ms: number, ai_players: Uint8Array, away_players: Uint8Array, clicks: any): any;
+
+/** Classify stored checkpoints from the resumed game's own persistence key. */
+export function eligible_local_checkpoints(checkpoints: any): any;
 
 /**
  * Estimates a Commander deck's bracket and reconciles an optional declared
@@ -643,6 +649,9 @@ export function load_combo_table(json_str: string): number;
  */
 export function load_replay_for_playback(json_str: string): number;
 
+/** Runtime checkpoint context for the browser-local adapter only. */
+export function local_game_position(): any;
+
 /**
  * CR 100.2a / CR 903.5b: How many copies of the named card a deck built under
  * `format_config` may legally contain across main deck, sideboard, and command
@@ -750,7 +759,7 @@ export function respond_takeback_js(actor: number, approve: boolean, ai_players:
 /**
  * Restore a local checkpoint while its game is still the active playable game.
  */
-export function restore_game_checkpoint(json_str: string): void;
+export function restore_game_checkpoint(json_str: string, expected_scope: string): void;
 
 /**
  * Restore the game state from a JSON string.
@@ -958,6 +967,7 @@ export interface InitOutput {
     readonly buildLlmProbeRequest: (a: number, b: number) => [number, number, number];
     readonly build_ai_card_subset: () => [number, number, number, number];
     readonly cancel_takeback_js: (a: number) => [number, number, number];
+    readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly canonicalCardNames: (a: any) => [number, number, number];
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
@@ -973,6 +983,7 @@ export interface InitOutput {
     readonly deck_signals_for_deck: (a: any) => [number, number, number];
     readonly decodeDeckSleeve: (a: any) => [number, number, number];
     readonly drive_contest_js: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly eligible_local_checkpoints: (a: any) => [number, number, number];
     readonly estimate_bracket_for_deck: (a: any) => [number, number, number];
     readonly evaluateDeckFormatGate: (a: any) => [number, number, number];
     readonly evaluate_deck_compatibility_js: (a: any) => [number, number, number];
@@ -1019,6 +1030,7 @@ export interface InitOutput {
     readonly load_card_database: (a: number, b: number) => [number, number, number];
     readonly load_combo_table: (a: number, b: number) => [number, number, number];
     readonly load_replay_for_playback: (a: number, b: number) => [number, number, number];
+    readonly local_game_position: () => [number, number, number];
     readonly maxDeckCopies: (a: number, b: number, c: any) => any;
     readonly pending_takeback_js: () => any;
     readonly ping: () => [number, number];
@@ -1032,7 +1044,7 @@ export interface InitOutput {
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
     readonly respond_takeback_js: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly restore_game_checkpoint: (a: number, b: number) => [number, number];
+    readonly restore_game_checkpoint: (a: number, b: number, c: number, d: number) => [number, number];
     readonly restore_game_state: (a: number, b: number) => [number, number];
     readonly resume_multiplayer_host_state: (a: number, b: number) => [number, number, number];
     readonly resume_restored_game_state: () => [number, number, number];

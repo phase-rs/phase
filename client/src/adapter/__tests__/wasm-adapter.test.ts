@@ -29,7 +29,8 @@ import {
 } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
 import { PLAYER_ID } from "../../constants/game";
-import { buildGameState, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
+import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
 
 const ensureWasmInit = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const resumeRestoredGameState = vi.hoisted(() => vi.fn());
@@ -43,6 +44,10 @@ const initializeMultiplayerHostGameJs = vi.hoisted(() =>
   vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 );
 const getGameStateJs = vi.hoisted(() => vi.fn());
+const localGamePositionJs = vi.hoisted(() => vi.fn().mockReturnValue(null));
+const captureLocalCheckpointJs = vi.hoisted(() => vi.fn());
+const eligibleLocalCheckpointsJs = vi.hoisted(() => vi.fn());
+const restoreGameStateJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
 const getLegalActionsForViewerJs = vi.hoisted(() => vi.fn());
 const getViewerTransitionSnapshotJs = vi.hoisted(() => vi.fn());
@@ -70,6 +75,10 @@ vi.mock("@wasm/engine", () => ({
   preview_interaction_js: previewInteractionJs,
   initialize_multiplayer_host_game: initializeMultiplayerHostGameJs,
   get_game_state: getGameStateJs,
+  local_game_position: localGamePositionJs,
+  capture_local_checkpoint: captureLocalCheckpointJs,
+  eligible_local_checkpoints: eligibleLocalCheckpointsJs,
+  restore_game_state: restoreGameStateJs,
   get_legal_actions_js: getLegalActionsJs,
   get_legal_actions_for_viewer_js: getLegalActionsForViewerJs,
   get_viewer_transition_snapshot_js: getViewerTransitionSnapshotJs,
@@ -137,6 +146,8 @@ const mockWorkerClient = {
   exportState: vi.fn().mockResolvedValue("{}"),
   restoreState: vi.fn().mockResolvedValue(undefined),
   resumeRestoredGameState: vi.fn(),
+  resumeLocalGame: vi.fn(),
+  captureLocalCheckpoint: vi.fn(),
   resumeMultiplayerHostState: vi.fn(),
   setMultiplayerMode: vi.fn().mockResolvedValue(undefined),
   resetGame: vi.fn().mockResolvedValue(undefined),
@@ -1073,6 +1084,59 @@ describe("WasmAdapter", () => {
       );
       expect(adapter.cardDbLoaded).toBe(false);
       expect(mockWorkerClient.restoreState).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("local installation and capture", () => {
+    const state = buildGameState({ turn_number: 5 });
+    const localPosition = mockLocalPosition(state);
+    const presentation = { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] };
+
+    it("checks ownership after the card DB wait before the actual worker post", async () => {
+      await adapter.initialize();
+      let releaseCardDb!: (count: number) => void;
+      mockWorkerClient.loadCardDbFromUrl.mockReturnValueOnce(new Promise((resolve) => { releaseCardDb = resolve; }));
+      mockWorkerClient.resumeLocalGame.mockResolvedValueOnce({
+        snapshot: { state, legalResult: buildLegalActionsResult(), localPosition },
+        presentation, eligible: [], persistence: { kind: "skipped" },
+      });
+      let firstOwns = true;
+      const first = adapter.resumeLocalGame(buildGameState({ turn_number: 4 }), [], () => firstOwns);
+      await vi.waitFor(() => expect(mockWorkerClient.loadCardDbFromUrl).toHaveBeenCalledOnce());
+      firstOwns = false;
+      const second = adapter.resumeLocalGame(state, [], () => true);
+      releaseCardDb(100);
+
+      await expect(first).resolves.toEqual({ kind: "superseded" });
+      await expect(second).resolves.toMatchObject({ kind: "installed", result: { snapshot: { localPosition } } });
+      expect(mockWorkerClient.resumeLocalGame).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state), [], PLAYER_ID);
+    });
+
+    it("keeps the usable fallback installation visible after the actual export rejects", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      getGameStateJs.mockReturnValueOnce(state);
+      localGamePositionJs.mockReturnValueOnce(localPosition);
+      getLegalActionsForViewerJs.mockReturnValueOnce(buildLegalActionsResult());
+      resumeRestoredGameState.mockReturnValueOnce(presentation);
+      eligibleLocalCheckpointsJs.mockReturnValueOnce([0]);
+      captureLocalCheckpointJs.mockImplementationOnce(() => { throw new Error("serialization refused"); });
+
+      await expect(adapter.resumeLocalGame(state, [state], () => true)).resolves.toMatchObject({
+        kind: "installed",
+        result: { snapshot: { state, localPosition }, eligible: [0], persistence: { kind: "failed", message: "serialization refused" } },
+      });
+      expect(restoreGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
+      expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(localPosition.position);
+    });
+
+    it("classifies loss while capturing separately from a typed stale position", async () => {
+      await adapter.initialize();
+      mockWorkerClient.captureLocalCheckpoint
+        .mockResolvedValueOnce({ kind: "stale" })
+        .mockRejectedValueOnce(new Error("NOT_INITIALIZED: capture_local_checkpoint"));
+      await expect(adapter.captureLocalCheckpoint("old-position")).resolves.toEqual({ kind: "stale" });
+      await expect(adapter.captureLocalCheckpoint("new-position")).rejects.toMatchObject({ code: AdapterErrorCode.STATE_LOST });
     });
   });
 

@@ -5395,7 +5395,81 @@ export interface TrustedGameStateEnvelope {
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
 
-export type GameRestoreSource = "external" | "checkpoint";
+export type GameRestoreSource = "external" | { kind: "checkpoint"; scope: string };
+
+export interface LocalGamePosition {
+  installation: string;
+  position: string;
+  scope: string | null;
+  resumable: boolean;
+  gameNumber: number;
+  turnNumber: number;
+}
+
+export interface LocalCheckpoint {
+  state: PersistedGameState;
+  scope: string;
+}
+
+export type LocalCapture<T> =
+  | { kind: "captured"; context: LocalGamePosition } & T
+  | { kind: "stale" };
+
+export type LocalCaptureWire = LocalCapture<{ json: string }>;
+export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState }>;
+
+export type LocalPersistenceResult<T> =
+  | { kind: "captured"; captured: T }
+  | { kind: "skipped" }
+  | { kind: "failed"; message: string };
+
+export type LocalSnapshotPair = Pick<EngineSnapshot, "state" | "legalResult" | "localPosition">;
+
+export interface LocalResumeResult<S, C> {
+  snapshot: S;
+  presentation: RestoredStackAutomationPresentation;
+  eligible: number[];
+  persistence: LocalPersistenceResult<C>;
+}
+
+export type LocalResumeWireResult = LocalResumeResult<LocalSnapshotPair, LocalCaptureWire>;
+export type LocalResumeInstall =
+  | { kind: "installed"; result: LocalResumeResult<EngineSnapshot, PersistedGameState> }
+  | { kind: "superseded" };
+
+/** Run a queued local resume without yielding between install, readback and capture. */
+export function resumeLocalGameInline(
+  restore: () => void,
+  resume: () => RestoredStackAutomationPresentation,
+  snapshotAfterResume: () => LocalSnapshotPair,
+  eligibleCheckpoints: () => number[],
+  capture: (expectedPosition: string) => LocalCaptureWire,
+): LocalResumeWireResult {
+  restore();
+  const presentation = resume();
+  const snapshot = snapshotAfterResume();
+  const position = snapshot.localPosition;
+  if (!position) throw new Error("Local engine did not publish its installed position");
+  const eligible = eligibleCheckpoints();
+  if (!position.resumable) return { snapshot, presentation, eligible, persistence: { kind: "skipped" } };
+  try {
+    const captured = capture(position.position);
+    if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
+    return { snapshot, presentation, eligible, persistence: { kind: "captured", captured } };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
+    return {
+      snapshot, presentation, eligible,
+      persistence: { kind: "failed", message },
+    };
+  }
+}
+
+export class LocalInstallationSuperseded extends Error {}
+
+export type LocalInstallAdmission = () => boolean;
+
 
 /** Extract the public game state without exposing trusted runtime internals. */
 export function persistedGameStateView(state: PersistedGameState): GameState {
@@ -6006,6 +6080,7 @@ export interface RestoredStackAutomationPresentation {
  * the UI then renders affordances the engine rejects, and the game softlocks.
  */
 export interface EngineSnapshot {
+  localPosition?: LocalGamePosition;
   state: GameState;
   legalResult: LegalActionsResult;
   /**
@@ -6213,6 +6288,7 @@ export interface EngineAdapter {
     playerCount?: number,
     matchConfig?: MatchConfig,
     firstPlayer?: number,
+    admit?: LocalInstallAdmission,
   ): Promise<SubmitResult> | SubmitResult;
   /**
    * Submit a game action on behalf of `actor`. The engine enforces that
@@ -6325,7 +6401,13 @@ export interface EngineAdapter {
   /** The engine-owned LLM provider/model catalog for the settings UI. */
   llmProviderCatalog?(): Promise<unknown>;
   /** External imports validate user-provided saves. Checkpoint restores require the active local game. */
-  restoreState(state: PersistedGameState, source?: GameRestoreSource): void | Promise<void>;
+  restoreState(state: PersistedGameState, source?: GameRestoreSource, admit?: LocalInstallAdmission): void | Promise<void>;
+  captureLocalCheckpoint?(expectedPosition?: string): Promise<LocalCaptureResult>;
+  resumeLocalGame?(
+    saved: PersistedGameState,
+    checkpoints: readonly PersistedGameState[],
+    admit: LocalInstallAdmission,
+  ): Promise<LocalResumeInstall>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

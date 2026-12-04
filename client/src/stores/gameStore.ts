@@ -10,6 +10,9 @@ import type {
   GameLogEntry,
   GameState,
   LegalActionsResult,
+  LocalCaptureResult,
+  LocalCheckpoint,
+  LocalGamePosition,
   ManaCost,
   MatchConfig,
   ObjectAction,
@@ -21,13 +24,13 @@ import type {
   StuckDecisionDiagnostic,
   WaitingFor,
 } from "../adapter/types";
-import { persistedGameStateView } from "../adapter/types";
+import { LocalInstallationSuperseded } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
-import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints } from "../services/gamePersistence";
+import { loadCheckpoints, reportLocalSaveFailure, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -203,9 +206,7 @@ export function seatSource(mode: GameMode | null): SeatSource {
  * undo rewinds it itself. Without the position, the log would keep the plays an
  * undo took back, and so would the history an LLM seat's prompt is built from.
  */
-export interface UndoCheckpoint {
-  /** The engine-authored trusted envelope `undoLastAction` restores. */
-  state: PersistedGameState;
+export interface UndoCheckpoint extends LocalCheckpoint {
   /**
    * The `seq` the action it precedes gave its first log entry when it was
    * committed (the next seq, if it logged none). Undo keeps only the entries
@@ -280,7 +281,8 @@ interface GameStoreState {
    * Transient. */
   rewindCount: number;
   /** Debug rewind targets: trusted envelopes for the same reason. */
-  turnCheckpoints: PersistedGameState[];
+  turnCheckpoints: LocalCheckpoint[];
+  localPosition?: LocalGamePosition;
   /**
    * Server-published turn boundaries offered as rollback targets. Mirrors the
    * server exactly — never appended to client-side, never derived. Empty on
@@ -342,6 +344,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "localPosition"
   | "waitingFor"
   | "legalActions"
   | "autoPassRecommended"
@@ -365,8 +368,9 @@ interface GameStoreActions {
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     initialSave?: "best-effort" | "strict",
-  ) => Promise<void>;
-  resumeGame: (gameId: string, adapter: EngineAdapter, savedState: PersistedGameState) => Promise<void>;
+    setup?: object,
+  ) => Promise<LocalInstallOutcome>;
+  resumeGame: (gameId: string, adapter: EngineAdapter, savedState: PersistedGameState, setup?: object) => Promise<LocalInstallOutcome>;
   /**
    * Resume a P2P host game. Distinct from `resumeGame` because the
    * adapter already loaded engine state internally via
@@ -432,9 +436,9 @@ interface GameStoreActions {
        * log position this commit's own entries start at. Applied even when the
        * pair is dropped if the checkpoint still belongs to the active game.
        */
-      undoCheckpoint?: PersistedGameState;
+      undoCheckpoint?: LocalCheckpoint;
       /** Trusted post-action envelope for the reported TurnStarted event. */
-      turnCheckpoint?: { state: PersistedGameState; turnNumber: number };
+      turnCheckpoint?: Extract<LocalCaptureResult, { kind: "captured" }>;
       /**
        * Site-specific fields applied in the SAME `set()` — but only when the
        * pair commit is accepted, and after the base commit + history handling,
@@ -463,18 +467,39 @@ export function nextGameSessionGeneration(): number {
 
 export type GameStore = GameStoreState & GameStoreActions;
 
-export function isPlayableGame(state: GameState): boolean {
-  const prompt = state.waiting_for.type;
-  return (state.match_phase ?? "InGame") === "InGame"
-    && prompt !== "GameOver"
-    && prompt !== "BetweenGamesSideboard"
-    && prompt !== "BetweenGamesChoosePlayDraw";
+export type LocalInstallOutcome = "installed" | "superseded";
+
+interface LocalInstallAttempt {
+  adapter: EngineAdapter;
+  setup: object;
 }
 
-export function belongsToActiveGame(checkpoint: PersistedGameState, live: GameState | null): boolean {
-  if (!live || !isPlayableGame(live)) return false;
-  const saved = persistedGameStateView(checkpoint);
-  return isPlayableGame(saved) && (saved.game_number ?? 1) === (live.game_number ?? 1);
+let currentLocalInstall: LocalInstallAttempt | null = null;
+
+export function claimLocalInstallation(adapter: EngineAdapter, setup?: object): () => boolean {
+  const previousSetup = currentLocalInstall?.adapter === adapter ? currentLocalInstall.setup : undefined;
+  const attempt = { adapter, setup: setup ?? previousSetup ?? {} };
+  currentLocalInstall = attempt;
+  return () => currentLocalInstall === attempt;
+}
+
+/** Invalidate only this setup, including a command waiting before publication. */
+export function retireLocalInstallation(setup: object): EngineAdapter | undefined {
+  if (currentLocalInstall?.setup !== setup) return undefined;
+  const { adapter } = currentLocalInstall;
+  currentLocalInstall = null;
+  return adapter;
+}
+
+export function hasLocalInstallation(): boolean {
+  return currentLocalInstall !== null;
+}
+
+export async function capturePlayableCheckpoint(adapter: EngineAdapter): Promise<LocalCheckpoint | undefined> {
+  const capture = await adapter.captureLocalCheckpoint?.();
+  if (capture?.kind === "captured" && capture.context.scope) {
+    return { state: capture.state, scope: capture.context.scope };
+  }
 }
 
 /**
@@ -484,13 +509,13 @@ export function belongsToActiveGame(checkpoint: PersistedGameState, live: GameSt
  * nothing to undo leaves that work alone.
  */
 export function canUndo(store: GameStore): store is GameStore & { adapter: EngineAdapter } {
-  const checkpoint = store.stateHistory[store.stateHistory.length - 1]?.state;
+  const checkpoint = store.stateHistory[store.stateHistory.length - 1];
   return (
     store.adapter !== null
     && store.pendingUndoId === null
     && !isAuthorityRemote(store.gameMode)
-    && checkpoint !== undefined
-    && belongsToActiveGame(checkpoint, store.gameState)
+    && !!checkpoint?.scope
+    && checkpoint.scope === store.localPosition?.scope
   );
 }
 
@@ -557,6 +582,7 @@ const initialState: GameStoreState = {
   pendingUndoId: null,
   rewindCount: 0,
   turnCheckpoints: [],
+  localPosition: undefined,
   rewindTargets: [],
   lobbyProgress: null,
   restoredStackAutomation: null,
@@ -577,22 +603,17 @@ export const useGameStore = create<GameStore>()(
       // no other commit can land in the window.
       const previous = get();
       const accepted = snapshot.seq >= previous.lastCommittedSeq;
-      const live = accepted ? snapshot.state : previous.gameState;
-      const retired = accepted && previous.gameState !== null
-        && !belongsToActiveGame(previous.gameState, live)
-        && (isPlayableGame(previous.gameState)
-          || previous.stateHistory.length > 0 || previous.turnCheckpoints.length > 0);
+      const live = accepted ? snapshot.localPosition : previous.localPosition;
+      const retired = accepted && previous.localPosition?.scope !== live?.scope;
       const undoCheckpoint = opts?.undoCheckpoint;
-      const addUndo = undoCheckpoint !== undefined
-        && belongsToActiveGame(undoCheckpoint, live);
+      const addUndo = !!undoCheckpoint?.scope && undoCheckpoint.scope === live?.scope;
       const turnCheckpoint = opts?.turnCheckpoint;
-      const addTurn = turnCheckpoint !== undefined
-        && turnCheckpoint.turnNumber === snapshot.state.turn_number
-        && turnCheckpoint.turnNumber === persistedGameStateView(turnCheckpoint.state).turn_number
-        && belongsToActiveGame(turnCheckpoint.state, snapshot.state)
-        && belongsToActiveGame(turnCheckpoint.state, live);
+      const turnScope = turnCheckpoint?.context.scope;
+      const addTurn = !!turnScope && turnScope === live?.scope
+        && turnScope === snapshot.localPosition?.scope
+        && turnCheckpoint.context.position === snapshot.localPosition.position;
       const nextTurnCheckpoints = addTurn
-        ? [...(retired ? [] : previous.turnCheckpoints), turnCheckpoint.state].slice(-MAX_UNDO_HISTORY)
+        ? [...(retired ? [] : previous.turnCheckpoints), { state: turnCheckpoint.state, scope: turnScope }].slice(-MAX_UNDO_HISTORY)
         : retired ? [] : previous.turnCheckpoints;
 
       set((prev) => {
@@ -608,6 +629,7 @@ export const useGameStore = create<GameStore>()(
           ...(accepted
             ? {
                 gameState: snapshot.state,
+                localPosition: snapshot.localPosition,
                 waitingFor: snapshot.state.waiting_for,
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
@@ -634,7 +656,7 @@ export const useGameStore = create<GameStore>()(
                 stateHistory: addUndo
                   ? [
                       ...(retired ? [] : prev.stateHistory),
-                      { state: undoCheckpoint, logSeq: prev.nextLogSeq },
+                      { ...undoCheckpoint, logSeq: prev.nextLogSeq },
                     ].slice(-MAX_UNDO_HISTORY)
                   : [],
               }
@@ -652,49 +674,47 @@ export const useGameStore = create<GameStore>()(
         && current.gameId === previous.gameId
         && current.gameSessionGeneration === previous.gameSessionGeneration
         && current.turnCheckpoints === nextTurnCheckpoints) {
-        void saveCheckpoints(current.gameId, nextTurnCheckpoints);
+        void saveCheckpoints(current.gameId, nextTurnCheckpoints.map(({ state }) => state));
       }
       return accepted;
     },
 
-    initGame: async (gameId, adapter, deckData, formatConfig, playerCount, matchConfig, firstPlayer, initialSave = "best-effort") => {
+    initGame: async (gameId, adapter, deckData, formatConfig, playerCount, matchConfig, firstPlayer, initialSave = "best-effort", setup) => {
+      const admit = setup || adapter.resumeLocalGame ? claimLocalInstallation(adapter, setup) : undefined;
       // Clear the display-only stack-pacing tracker so a fast-churning end to a
       // prior game can't bleed stale resolution rate into this game's opening
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
-      await adapter.initialize();
-      // Network-backed adapters can publish the initial authoritative snapshot
-      // from inside `initializeGame`. Bind the transport before that happens so
-      // the shared remote-update path never commits a visible game state whose
-      // action dispatcher has no adapter yet.
-      set({ adapter });
-      let initResult;
+      let initResult: Awaited<ReturnType<EngineAdapter["initializeGame"]>>;
+      let snapshot: EngineSnapshot;
       try {
-        initResult = await adapter.initializeGame(
-          deckData,
-          formatConfig,
-          playerCount,
-          matchConfig,
-          firstPlayer,
-        );
-      } catch (error) {
-        // A failed initialization must not leave a transport that never
-        // produced a playable game attached to the store.
-        if (get().adapter === adapter) set({ adapter: null });
-        throw error;
-      }
-      // Fetched AFTER the engine is initialized, so this snapshot is
-      // newest-by-construction under the global counter — it always passes the
-      // gate, and it drops any leftover in-flight commit from a prior match.
-      const snapshot = await adapter.getSnapshot();
-      const state = snapshot.state;
-      if (initialSave === "strict") {
-        try {
-          await saveAuthoritativeGameStrict(gameId, adapter, state);
-        } catch (error) {
-          if (get().adapter === adapter) set({ adapter: null });
-          throw error;
+        await adapter.initialize();
+        if (admit && !admit()) return "superseded";
+        // Network adapters can publish during initializeGame. Local installs
+        // publish their adapter only together with an accepted engine pair.
+        if (!admit) set({ adapter });
+        const args = [deckData, formatConfig, playerCount, matchConfig, firstPlayer] as const;
+        initResult = admit ? await adapter.initializeGame(...args, admit) : await adapter.initializeGame(...args);
+        if (admit && !admit()) return "superseded";
+        snapshot = await adapter.getSnapshot();
+        if (admit && !admit()) return "superseded";
+        if (initialSave === "strict") {
+          if (admit && adapter.captureLocalCheckpoint) {
+            const captured = await adapter.captureLocalCheckpoint(snapshot.localPosition?.position);
+            if (!admit() || captured.kind === "stale") return "superseded";
+            if (!await saveOwnedLocalGame(gameId, captured.state, admit)) {
+              if (!admit()) return "superseded";
+              throw new Error("Fresh local game cannot be retained as resumable state");
+            }
+          } else {
+            await saveAuthoritativeGameStrict(gameId, adapter, snapshot.state);
+          }
+          if (admit && !admit()) return "superseded";
         }
+      } catch (error) {
+        if ((admit && !admit()) || error instanceof LocalInstallationSuperseded) return "superseded";
+        if (!admit && get().adapter === adapter) set({ adapter: null });
+        throw error;
       }
       const initLogEntries = (initResult.log_entries ?? []).map((entry, i) => ({
         ...entry,
@@ -711,7 +731,7 @@ export const useGameStore = create<GameStore>()(
       // (random starter); absent for an explicit play/draw choice.
       const rolledStart = initEvents[0]?.type === "StartingPlayerContest";
       const startingContest = rolledStart ? { events: initEvents } : null;
-      get().commitEngineSnapshot(snapshot, {
+      const accepted = get().commitEngineSnapshot(snapshot, {
         extraState: {
           gameId,
           adapter,
@@ -727,41 +747,63 @@ export const useGameStore = create<GameStore>()(
           restoredStackAutomation: null,
         },
       });
-      if (initialSave === "best-effort") void saveAuthoritativeGame(gameId, adapter, state);
+      if (!accepted) return "superseded";
+      if (initialSave === "best-effort") void saveAuthoritativeGame(gameId, adapter, snapshot.state);
+      return "installed";
     },
 
-    resumeGame: async (gameId, adapter, savedState) => {
-      // Reset stack-pacing throughput — resuming may load a different game than
-      // the one just played; stale churn must not carry across.
+    resumeGame: async (gameId, adapter, savedState, setup) => {
+      const admit = claimLocalInstallation(adapter, setup);
       resetStackThroughput();
-      await adapter.initialize();
-      await adapter.restoreState(savedState);
-      // Saved-game loading is the sole client restore boundary that resumes an
-      // engine-owned stack session. Undo and developer restores stay pure.
-      const resumed = await adapter.resumeRestoredGameState?.() ?? null;
-      const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
-      const savedCheckpoints = await loadCheckpoints(gameId);
-      const currentCheckpoints = savedCheckpoints.filter((saved) => belongsToActiveGame(saved, snapshot.state));
-      const accepted = get().commitEngineSnapshot(snapshot, {
-        extraState: {
-          gameId,
-          adapter,
-          gameSessionGeneration: nextGameSessionGeneration(),
-          events: [],
-          eventHistory: [],
-          logHistory: [],
-          nextLogSeq: 0,
-          stateHistory: [],
-          turnCheckpoints: currentCheckpoints,
-          rewindTargets: [],
-          restoredStackAutomation: resumed?.presentation ?? null,
-        },
-      });
-      if (accepted && currentCheckpoints.length !== savedCheckpoints.length
-        && get().turnCheckpoints === currentCheckpoints) {
-        await saveCheckpoints(gameId, currentCheckpoints);
+      try {
+        await adapter.initialize();
+        if (!admit()) return "superseded";
+        const savedCheckpoints = await loadCheckpoints(gameId);
+        if (!admit()) return "superseded";
+        if (!adapter.resumeLocalGame) throw new Error("The adapter cannot resume a local game");
+        const outcome = await adapter.resumeLocalGame(savedState, savedCheckpoints, admit);
+        if (!admit() || outcome.kind !== "installed") return "superseded";
+
+        const { snapshot, eligible, persistence, presentation } = outcome.result;
+        const position = snapshot.localPosition;
+        if (!position) throw new Error("The resumed local game has no installed position");
+        const scope = position.scope;
+        const turnCheckpoints = scope
+          ? eligible.map((index) => ({ state: savedCheckpoints[index], scope }))
+          : [];
+        const generation = nextGameSessionGeneration();
+        const accepted = get().commitEngineSnapshot(snapshot, {
+          extraState: {
+            gameId, adapter, gameSessionGeneration: generation,
+            events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,
+            stateHistory: [], turnCheckpoints, rewindTargets: [],
+            restoredStackAutomation: presentation,
+          },
+        });
+        if (!accepted || !admit()) return "superseded";
+        const ownsWrite = () => {
+          const current = get();
+          return admit() && current.gameId === gameId && current.adapter === adapter
+            && current.gameSessionGeneration === generation
+            && current.localPosition?.position === position.position;
+        };
+        try {
+          if (persistence.kind === "captured") {
+            const pruned = turnCheckpoints.length !== savedCheckpoints.length
+              ? turnCheckpoints.map(({ state }) => state)
+              : undefined;
+            await saveOwnedLocalGame(gameId, persistence.captured, ownsWrite, pruned);
+          } else if (persistence.kind === "failed" && ownsWrite()) {
+            reportLocalSaveFailure(persistence.message);
+          }
+        } catch (error) {
+          if (ownsWrite()) reportLocalSaveFailure(error);
+        }
+        return admit() ? "installed" : "superseded";
+      } catch (error) {
+        if (!admit()) return "superseded";
+        throw error;
       }
-      await saveAuthoritativeGame(gameId, adapter, snapshot.state);
     },
 
     resumeP2PHost: async (gameId, adapter) => {
@@ -814,7 +856,7 @@ export const useGameStore = create<GameStore>()(
       // itself pays no added latency. Awaited at commit time. A failed capture
       // degrades to no checkpoint for this action rather than failing it.
       const checkpointPromise = shouldSaveHistory
-        ? captureTrustedCheckpoint(adapter).catch(() => null)
+        ? capturePlayableCheckpoint(adapter).catch(() => undefined)
         : null;
 
       // `getPlayerId()` returns the local human's authenticated seat ID.
@@ -864,6 +906,7 @@ export const useGameStore = create<GameStore>()(
     },
 
     reset: () => {
+      currentLocalInstall = null;
       const { adapter } = get();
       if (adapter) {
         adapter.dispose();
