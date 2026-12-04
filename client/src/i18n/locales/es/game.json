@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Elecciones anteriores",
+    "declined": "No eligió ninguno",
+    "object": "Objeto n.º {{id}}"
+  },
   "playerLatency": {
     "host": "Anfitrión",
     "waiting": "Esperando",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Op {{seat}}",
+    "seat": "Asiento {{seat}}",
     "cardsInHand": "Cartas en la mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -1851,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar las copias",
-      "subtitle": "Elige el hechizo cuya copia se pone a continuación en la pila"
+      "subtitle": "Elige el hechizo o la habilidad cuya copia se pone a continuación en la pila",
+      "unknownEntry": "Hechizo o habilidad"
     },
     "memberOrder": {
       "title": "Ordena las cartas",
@@ -2243,7 +2250,7 @@
     "title": "Elegir oponente",
     "subtitle": "Elige qué oponente hace la elección.",
     "orderTitle": "Elegir siguiente jugador",
-    "orderSubtitle": "Elige para quién harás la siguiente selección.",
+    "orderSubtitle": "Elige a quién le corresponde la siguiente selección.",
     "substituteTitle": "Elegir jugador",
     "substituteSubtitle": "Elige quién hace esta elección."
   },

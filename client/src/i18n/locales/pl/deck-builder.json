@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Talie dodatkowe",
+    "section": "Sekcja",
+    "attraction_deck": "Atrakcje",
+    "contraption_deck": "Machiny",
+    "sticker_sheets": "Arkusze naklejek",
+    "chooseEntry": "Wybierz pozycję",
+    "add": "Dodaj"
+  },
   "search": {
     "title": "Szukaj",
     "subtitle": "Dodaj karty do bieżącej listy.",

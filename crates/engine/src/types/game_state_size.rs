@@ -63,7 +63,8 @@
 //! CR 614.12a pre-entry as-enters choice landed: two small boxed fields ? the
 //! entry event's `enter_with_choices` (`Option<Box<EntryChoices>>`, which widens
 //! every inline `ProposedEvent` by one pointer) and
-//! `PendingReplacement::delivery_boundary` (`Option<Box<ProposedEvent>>`). Both
+//! `PendingReplacement::delivery_boundary` (then `Option<Box<ProposedEvent>>`,
+//! now `Option<Box<ReplacementBoundary>>`; no new measurement implied). Both
 //! are already boxed, so nothing large went inline; the ceiling moved to
 //! 14,352.next_multiple_of(256) + 256 = 14,848.
 //!
@@ -243,6 +244,10 @@
 //! x86_64-pc-windows-msvc (`nightly-2026-11-18`) at 16,432 B with a const
 //! `size_of` probe; the rule keeps the ceiling at
 //! 16,432.next_multiple_of(256) + 256 = 16,896.
+//!
+//! With destruction provenance and main's die-roll tracking merged, x86_64 Linux
+//! measured 16,912 B. Boxing the exile duration carried by a paused replacement
+//! brought `PendingReplacement` from 784 to 608 B and `GameState` to 16,736 B.
 //!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.

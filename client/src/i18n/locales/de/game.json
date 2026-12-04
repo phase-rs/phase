@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Bisherige Entscheidungen",
+    "declined": "Verzichtet",
+    "object": "Objekt Nr. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Warten",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Geg {{seat}}",
+    "seat": "Platz {{seat}}",
     "cardsInHand": "Karten auf der Hand",
     "hand": "Hand",
     "creaturesAbbr": "Krt",
@@ -1851,7 +1857,8 @@
     },
     "spellCopyOrder": {
       "title": "Kopien ordnen",
-      "subtitle": "Wähle den Zauberspruch, dessen Kopie als Nächstes auf den Stapel kommt"
+      "subtitle": "Wähle den Zauberspruch oder die Fähigkeit, deren Kopie als Nächstes auf den Stapel kommt",
+      "unknownEntry": "Zauberspruch oder Fähigkeit"
     },
     "memberOrder": {
       "title": "Karten sortieren",
@@ -2243,7 +2250,7 @@
     "title": "Gegner wählen",
     "subtitle": "Wähle, welcher Gegner die Wahl trifft.",
     "orderTitle": "Nächsten Spieler wählen",
-    "orderSubtitle": "Wähle, für wen du als Nächstes auswählst.",
+    "orderSubtitle": "Wähle, wessen Auswahl als Nächstes ansteht.",
     "substituteTitle": "Spieler wählen",
     "substituteSubtitle": "Wähle, wer diese Wahl trifft."
   },

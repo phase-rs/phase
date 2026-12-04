@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Previous choices",
+    "declined": "Declined",
+    "object": "Object #{{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Waiting",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "Opp {{seat}}",
+    "seat": "Seat {{seat}}",
     "cardsInHand": "Cards in hand",
     "hand": "Hand",
     "creaturesAbbr": "Crt",
@@ -1900,7 +1906,8 @@
     },
     "spellCopyOrder": {
       "title": "Order the copies",
-      "subtitle": "Choose the spell whose copy goes on the stack next"
+      "subtitle": "Choose the spell or ability whose copy goes on the stack next",
+      "unknownEntry": "Spell or ability"
     },
     "memberOrder": {
       "title": "Order the cards",
@@ -2284,7 +2291,7 @@
     "title": "Choose Opponent",
     "subtitle": "Choose which opponent makes the choice.",
     "orderTitle": "Choose Next Player",
-    "orderSubtitle": "Choose whose selection to make next.",
+    "orderSubtitle": "Choose whose selection comes next.",
     "substituteTitle": "Choose Player",
     "substituteSubtitle": "Choose who makes this choice."
   },

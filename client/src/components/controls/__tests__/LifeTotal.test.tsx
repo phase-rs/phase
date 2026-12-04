@@ -189,10 +189,12 @@ describe("LifeTotal", () => {
 
   it("renders the engine's shared team total and marks the seat as sharing life", () => {
     // CR 810.9a: the header must show the team's total (60), not the seat's
-    // stored shard (the factory's 20). The engine marks the seat via
-    // `life_totals`, which is also the shared-team indicator.
+    // stored shard (the factory's 20). The engine lists the seat in
+    // `shared_life`, which is also the shared-team indicator.
     useGameStore.setState({
-      gameState: buildGameState({ derived: { life_totals: { 0: 60 } } }),
+      gameState: buildGameState({
+        derived: { shared_life: [{ current: 60, starting: 60, members: [0, 1] }] },
+      }),
     });
     render(<LifeTotal playerId={0} />);
 

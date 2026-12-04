@@ -323,23 +323,39 @@ pub struct PriorZoneChoicePartition {
 /// (a speculative probe, a branch alternative). Both reset this field; a plain
 /// `.clone()` continues the same body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TriggerZoneChangeProvenance(Option<(Zone, Zone)>);
+pub struct TriggerZoneChangeProvenance {
+    head_phrase_pair: Option<(Zone, Zone)>,
+    parsed_pair: Option<(Zone, Zone)>,
+}
 
 impl TriggerZoneChangeProvenance {
     /// No enclosing zone-change authority.
     pub(crate) fn none() -> Self {
-        Self(None)
+        Self::default()
     }
 
-    /// The enclosing trigger head PROVED this origin → destination pair.
+    /// The enclosing trigger head's phrase proves this origin → destination pair.
     pub(crate) fn established(origin: Zone, destination: Zone) -> Self {
-        Self(Some((origin, destination)))
+        Self {
+            head_phrase_pair: Some((origin, destination)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_parsed_pair(mut self, pair: Option<(Zone, Zone)>) -> Self {
+        self.parsed_pair = pair;
+        self
+    }
+
+    /// Pair shared by every event limb in the parsed head.
+    pub(crate) fn parsed_pair(&self) -> Option<(Zone, Zone)> {
+        self.parsed_pair
     }
 
     /// The proven `(origin, destination)` pair, or `None` when this parse has no
     /// enclosing zone-change authority.
     pub(crate) fn as_pair(&self) -> Option<(Zone, Zone)> {
-        self.0
+        self.head_phrase_pair
     }
 }
 
@@ -739,6 +755,15 @@ pub struct ParseContext {
     /// set this to `TriggeringSource` so "Whenever you cast a spell, put it ..."
     /// moves the spell on the stack, not the trigger source or a parent target.
     pub object_pronoun_ref: Option<TargetFilter>,
+    /// CR 608.2c: the member of the per-member iteration ("For each of those
+    /// tokens, …") the clause being parsed runs under — `Some(ParentTarget)`
+    /// only inside a clause peeled by the published-population for-each arm of
+    /// the effect-chain chunk loop, `None` everywhere else. Deliberately NOT
+    /// derived from `object_pronoun_ref` or a chain's prior typed referent: it
+    /// names exactly the iterated member, so a consumer gated on it (the
+    /// put-onto-the-battlefield "attached to it" host) cannot capture a
+    /// self-reference or an earlier chain referent. Never serialized.
+    pub iterated_member_ref: Option<TargetFilter>,
     /// CR 608.2k: Grammatical positions that `object_pronoun_ref` may bind
     /// (`SubjectAndObject` by default; `ObjectOnly` for active-voice damage
     /// triggers so subject-position "it deals ..." still binds to the dealer).
@@ -831,16 +856,11 @@ pub struct ParseContext {
     /// again before every chunk, so a value left by the last chunk is never read;
     /// never serialized.
     pub clause_subject_chooser: Option<ClauseChooser>,
-    /// CR 608.2c + CR 701.16a: Transient per-chunk `repeat_for` lifted from a
-    /// fieldless-effect subject-predicate that carries a "for each <filter> …
-    /// this way" SUFFIX count (Declaration in Stone's "investigate for each
-    /// nontoken creature exiled this way"). `Effect::Investigate` has no count
-    /// slot and the suffix `for each` handler is CopySpell-only, so the count is
-    /// otherwise dropped. `lower_subject_predicate_ast` records it here; the
-    /// effect-chain loop folds it into the chunk's `repeat_for` (→
-    /// `AbilityDefinition.repeat_for`), composing with `player_scope` via the
-    /// resolver's outermost-repeat driver. Set and consumed within a single
-    /// chunk parse; never serialized.
+    /// CR 608.2c + CR 608.2h: Transient repeat count for an instruction whose
+    /// effect has no count field. Includes Investigate's "for each ... this
+    /// way" suffix and CopySpell's "copy all" stack population. The effect-chain
+    /// loop consumes this value into `AbilityDefinition.repeat_for` for the
+    /// current chunk. Never serialized.
     pub pending_repeat_for: Option<QuantityExpr>,
     /// CR 701.38a + CR 608.2c: A count a re-parsing caller already bound for a
     /// count head whose binder it stripped before re-parsing (the vote tally's
@@ -1102,6 +1122,9 @@ pub struct ParseContext {
     pub source_becomes_attachment_in_chain: bool,
     /// CR 400.7j + CR 608.2c: the chain's most recent emitted instruction put a card onto the battlefield, so a following "it" can name that moved card.
     pub prior_clause_moves_to_battlefield: bool,
+    /// CR 608.2c + CR 611.2e: the preceding instruction's battlefield arrivals, which a plural
+    /// "they're … in addition to their other types" rider names as it applies with their entry.
+    pub prior_battlefield_arrivals: Option<TargetFilter>,
     /// CR 608.2c: Full lowercased effect-chain text for cross-clause features
     /// like cultivate/Final-Parting split-destination detection on a search
     /// clause that does not include the put-destination phrase in its chunk.
@@ -1358,6 +1381,9 @@ pub struct ParseContext {
     /// [`Self::clone_for_independent_body`] or [`Self::clone_throwaway`]. See
     /// [`TriggerZoneChangeProvenance`].
     pub trigger_zone_change: TriggerZoneChangeProvenance,
+    /// Comparand for a bare relative mana-value suffix in the return target
+    /// currently being parsed. Only the return grammar establishes it.
+    pub return_mana_value_comparand: Option<ObjectScope>,
     /// CR 603.1 + CR 608.2k: which objects the enclosing trigger's condition
     /// names. Set once, when the trigger body's effect context is built
     /// (`parse_trigger_line_with_index_ir`); `Unestablished` via
@@ -1526,6 +1552,7 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            return_mana_value_comparand: None,
             ..self.clone()
         }
     }

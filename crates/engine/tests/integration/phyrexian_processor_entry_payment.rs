@@ -782,13 +782,13 @@ fn deferred_path_pins_boundary_then_completes() {
         other => panic!("expected the inner ordering prompt, got {other:?}"),
     };
     // V2d boundary assertions: pinned pre-payment; the latched proposal differs.
-    let boundary = stashed
-        .delivery_boundary
-        .as_ref()
-        .expect("boundary was pinned");
+    let Some(engine::types::game_state::ReplacementBoundary::Event(boundary)) =
+        stashed.delivery_boundary.as_deref()
+    else {
+        panic!("entry payment must pin an ordinary delivery boundary");
+    };
     assert_eq!(
-        boundary.as_ref(),
-        &pre_answer,
+        boundary, &pre_answer,
         "delivery boundary is the pre-payment proposal"
     );
     assert!(

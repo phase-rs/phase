@@ -1775,7 +1775,10 @@ fn pay_ability_cost_inner(
         // have been announced/resolved upstream (error). At resolution it
         // resolves the dynamic generic against the payer-adjusted ability and
         // pays it via the effect-context auto-tap path.
-        AbilityCost::ManaDynamic { quantity } => match scope {
+        AbilityCost::ManaDynamic { printed: Some(_), .. } => {
+            return Ok(payment_failed("Defined activation cost must be priced at announcement"));
+        }
+        AbilityCost::ManaDynamic { quantity, printed: None } => match scope {
             PaymentScope::Activation { .. } => {
                 return Ok(payment_failed(
                     "ManaDynamic cost should be resolved upstream",
@@ -4325,7 +4328,8 @@ fn can_pay_resolution(
         // amount, then check mana payability. Dynamic-generic ability costs
         // appear primarily in unless-pay contexts; activation paths normally
         // pre-resolve to `Mana { cost }` upstream.
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic { printed: Some(_), .. } => false,
+        AbilityCost::ManaDynamic { quantity, printed: None } => {
             let amount = resolve_quantity_with_targets(state, quantity, ability);
             let mana = crate::types::mana::ManaCost::generic(amount.max(0) as u32);
             can_pay_effect_mana_cost_after_auto_tap(
@@ -5007,6 +5011,7 @@ mod tests {
                 cost: ManaCost::zero(),
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 2 },
             },
             // CR 701.67a: waterbend pays a mana cost.
@@ -5094,6 +5099,7 @@ mod tests {
                 cost: ManaCost::NoCost,
             },
             AbilityCost::ManaDynamic { .. } => AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: life.clone(),
             },
             AbilityCost::Tap => AbilityCost::Tap,
@@ -5225,6 +5231,7 @@ mod tests {
                 cost: ManaCost::NoCost,
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 0 },
             },
             AbilityCost::Tap,
@@ -5854,6 +5861,7 @@ mod tests {
                 cost: ManaCost::generic(3),
             },
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Fixed { value: 3 },
             },
         ] {

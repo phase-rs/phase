@@ -32,7 +32,7 @@ use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
-use crate::game::topology::Side;
+use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
@@ -47,9 +47,9 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::GameEvent;
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, GameState, PendingManaAbility,
-    StackEntry, StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead,
-    WaitingFor,
+    CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
+    MemberOrderPurpose, PendingManaAbility, StackEntry, StackEntryKind, StackPaidSnapshot,
+    SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::InteractionId;
@@ -143,6 +143,14 @@ pub struct StackEntryDisplay {
     /// renders one engine-provided value and never picks between two.
     #[serde(default)]
     pub controller: PlayerId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartedCopyOrderDisplay {
+    pub source_name: String,
+    pub kind_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ability_description: Option<String>,
 }
 
 /// Presentation-only discriminant for the ability template `kind_label` names,
@@ -722,6 +730,35 @@ pub struct UnblockedAttackPreview {
     pub life_loss: u32,
 }
 
+/// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedLifeView {
+    pub current: i32,
+    /// `GameState::starting_life_total` for a pooled side: the team's whole
+    /// configured total (CR 810.9a), also for a game dealt before the exact odd
+    /// deal. The per-seat dealt share is not what a pooled side reads.
+    pub starting: i32,
+    /// Living seats in seat order. Clients never reconstruct this membership.
+    pub members: Vec<PlayerId>,
+}
+
+/// The semantic owner of an established individual or shared-team turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum TurnOwner {
+    /// CR 102.1: the active player is the player whose turn it is.
+    Individual(PlayerId),
+    /// CR 805.4a: the active team is the team whose turn it is.
+    Team(Vec<PlayerId>),
+}
+
+/// CR 800.4j: a present turn can continue without an active player.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnView {
+    /// Required nullable field; absent pregame turn is a different state.
+    pub owner: Option<TurnOwner>,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -921,6 +958,10 @@ pub struct DerivedViews {
     /// paid cast facts, and public trigger context. Empty when the stack is empty.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub stack_entry_details: HashMap<ObjectId, StackEntryDisplay>,
+
+    /// Display rows for offered copy-order spells that have left the stack.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub departed_copy_order_details: HashMap<ObjectId, DepartedCopyOrderDisplay>,
 
     /// CR 701.20a: the cards each stack entry keeps revealed ("If revealing a
     /// card causes a triggered ability to trigger, the card remains revealed
@@ -1167,22 +1208,29 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub counter_display: HashMap<ObjectId, ObjectCounterDisplay>,
 
-    /// CR 119.3 + CR 732.2a: per-player life-readout magnitude — `Unbounded` while some marked
-    /// `Life` axis for that seat is rising; only non-`Finite` entries are emitted.
+    /// CR 119.3 + CR 732.2a: per-player life-readout magnitude — `Unbounded`
+    /// while some marked `Life` axis for that seat is rising. CR 810.9a: a rising
+    /// shared-life side marks every living member, because every member's plate
+    /// reads the side's total. Only non-`Finite` entries are emitted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub life_magnitude: BTreeMap<PlayerId, DisplayMagnitude>,
 
-    /// CR 810.4 + CR 810.9a: per-seat DISPLAY life total — the number a seat's header renders.
-    /// For a seat whose side pools life (the 2HG family, the Archenemy Commander heroes, the
-    /// Horde survivor side) this is the team's shared total, read from the engine's single
-    /// shared-life authority (`players::team_life_total`); the client must never sum the
-    /// per-seat `Player::life` shards itself. Splitting the pool across those fields is how the
-    /// engine stores it, not a rules concept. Seats that do not share life are omitted, so a
-    /// non-team format's header falls back to `Player::life` and the field stays off the wire;
-    /// the presence of a seat's entry is therefore also the shared-team indicator. Computed for
-    /// every snapshot, viewer-independent.
+    /// The starting total the engine publishes for each individual seat —
+    /// `GameState::starting_life_total` for a seat whose life is its own: the share
+    /// it was dealt (config/roster plus the optional dealt-remainder receipt; no
+    /// receipt means the deal carried no nonzero remainder, so the share is the
+    /// floor value the seat received). Pooled and no-life seats are omitted; a
+    /// pooled side's baseline is `shared_life[..].starting`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub life_totals: BTreeMap<PlayerId, i32>,
+    pub starting_life: BTreeMap<PlayerId, i32>,
+    /// Current exact field sums and `GameState::starting_life_total` baselines. A
+    /// pooled side's baseline is the team's whole configured total (CR 810.9a), also
+    /// for a game dealt before the exact odd deal, which read that same total.
+    /// Members are collected once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_life: Vec<SharedLifeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnView>,
 
     /// CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked
     /// damage, published only while the attack declaration prompt is open; keyed by attacker
@@ -1261,6 +1309,9 @@ impl Serialize for ClientGameStateRef<'_> {
 fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::Value> {
     let mut projected_state = crate::game::visibility::project_paid_cast_cleanup_authority(state);
     crate::game::visibility::redact_waiting_for_iteration_members(&mut projected_state.waiting_for);
+    if let Some(pending) = projected_state.pending_replacement.as_mut() {
+        pending.redact_terminal_spell_report();
+    }
     let mut value = serde_json::to_value(&projected_state)?;
     let Some(root) = value.as_object_mut() else {
         return Ok(value);
@@ -1281,6 +1332,7 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("pending_trigger_firing");
     root.remove("stack_trigger_firings");
     root.remove("resolving_trigger_firing");
+    root.remove("resolving_stack_outcome");
     root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
@@ -1305,6 +1357,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
         serde_json::Value::Object(object) => {
             for key in [
                 "provenance",
+                "linked_exile",
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
@@ -1866,6 +1919,54 @@ fn temporary_cant_be_blocked_source(
     })
 }
 
+/// CR 810.9a: collect living pool members once, sharing the exact-sum authority.
+fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView>) {
+    let mut individual = BTreeMap::new();
+    let mut shared = Vec::<SharedLifeView>::new();
+    for player in &state.players {
+        if player.has_no_life_total {
+            continue;
+        }
+        if !topology::has_shared_life(state, player.id) {
+            individual.insert(player.id, state.starting_life_total(player.id));
+        } else if crate::game::players::is_alive(state, player.id)
+            && !shared.iter().any(|side| side.members.contains(&player.id))
+        {
+            let members = topology::shared_life_members(state, player.id);
+            let current = crate::game::arithmetic::i64_to_i32_saturating(
+                crate::game::players::life_fields_total(state, &members),
+            );
+            shared.push(SharedLifeView {
+                current,
+                starting: state.starting_life_total(player.id),
+                members,
+            });
+        }
+    }
+    (individual, shared)
+}
+
+/// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
+/// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
+/// then individual, shared (even singleton), or explicitly ownerless.
+fn turn_view(state: &GameState) -> Option<TurnView> {
+    determined_starting_player(state)?;
+    // CR 103.5 + CR 103.6 + CR 103.8: the engine begins turn 1 when it assigns the
+    // starter, but the first turn is only taken after the mulligans and opening-hand
+    // actions, so no turn exists to own until the pregame procedure is over.
+    if crate::game::mulligan::pregame_in_progress(state) {
+        return None;
+    }
+    let owner = crate::game::players::active_player(state).map(|active| {
+        if topology::side_takes_shared_turn(state, active) {
+            TurnOwner::Team(crate::game::players::turn_players(state))
+        } else {
+            TurnOwner::Individual(active)
+        }
+    });
+    Some(TurnView { owner })
+}
+
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
 /// targets + damage entries) per call; the JIT short-circuit for non-Commander
 /// formats (where `commander_damage_threshold` is `None`) still keeps the
@@ -1879,7 +1980,11 @@ fn temporary_cant_be_blocked_source(
 /// viewing. Partner commanders under the same controller each get their
 /// own `CommanderDamageView` entry, not a summed total.
 pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews {
+    let (starting_life, shared_life) = life_views(state);
     let mut views = DerivedViews {
+        starting_life,
+        shared_life,
+        turn: turn_view(state),
         unique_authorized_submitter: unique_authorized_submitter(state),
         priority_decision_bindings: priority_decision_bindings(state),
         scry_prompt_id: viewer
@@ -1905,7 +2010,6 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
             _ => None,
         },
         teammates: teammate_seats(state),
-        life_totals: shared_life_totals(state),
         ..DerivedViews::default()
     };
 
@@ -2324,7 +2428,15 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
                     .get(&controller)
                     .is_some_and(|rising| rising.contains(&axis))
                 {
-                    views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
+                    if topology::has_shared_life(state, p) {
+                        for member in topology::shared_life_members(state, p) {
+                            views
+                                .life_magnitude
+                                .insert(member, DisplayMagnitude::Unbounded);
+                        }
+                    } else {
+                        views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
+                    }
                 }
             }
             let player = attribution_player(axis, controller);
@@ -2535,6 +2647,12 @@ pub fn derive_filtered_views(
     viewer: Option<PlayerId>,
 ) -> DerivedViews {
     let mut views = derive_views(filtered_state, viewer);
+    // The viewer filter clears `resolving_begin_game_abilities`, the only signal
+    // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
+    // from the pre-filter state or a viewer would see it before the first turn.
+    views.turn = turn_view(authoritative_state);
+    views.departed_copy_order_details =
+        departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
     // Derive only from authority, and disclose only to the prompt owner while
     // they submit their own choice. CR 723.4: under turn control, information
@@ -2868,23 +2986,6 @@ fn teammate_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
         }
     }
     teammates
-}
-
-/// CR 810.4 + CR 810.9a: the display life total for each seat whose side pools
-/// life. Reads `players::team_life_total` — the engine's single shared-life
-/// authority — so the client never sums the per-seat `Player::life` shards,
-/// which are how the engine stores the pool. Seats that do
-/// not share life are omitted, so their header falls back to `Player::life` and
-/// the field stays off the wire for individual formats; the Horde seat (no life
-/// total) is omitted with them. Viewer-independent, like [`teammate_seats`].
-fn shared_life_totals(state: &GameState) -> BTreeMap<PlayerId, i32> {
-    state
-        .players
-        .iter()
-        .map(|player| player.id)
-        .filter(|&seat| crate::game::topology::has_shared_life(state, seat))
-        .map(|seat| (seat, crate::game::players::team_life_total(state, seat)))
-        .collect()
 }
 
 fn debug_library_cards(state: &GameState, viewer: Option<PlayerId>) -> Vec<DebugLibraryCardView> {
@@ -3417,6 +3518,75 @@ fn restriction_affected_players(
         // restriction never carries an unresolved `DefendingPlayer` scope here.
         RestrictionPlayerScope::DefendingPlayer => Vec::new(),
     }
+}
+
+fn departed_copy_order_details(
+    authoritative: &GameState,
+    filtered: &GameState,
+    viewer: Option<PlayerId>,
+) -> HashMap<ObjectId, DepartedCopyOrderDisplay> {
+    use crate::game::visibility::{
+        identity_projection_for_unseated_viewer, identity_projection_for_viewer,
+        IdentityProjection, HIDDEN_CARD_NAME,
+    };
+
+    let WaitingFor::MemberOrderChoice {
+        purpose: MemberOrderPurpose::SpellCopies,
+        choices,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return HashMap::new();
+    };
+    let Some(frame) = authoritative.active_repeat_for() else {
+        return HashMap::new();
+    };
+    let snapshots: Vec<_> = choices
+        .iter()
+        .filter(|id| !authoritative.stack.iter().any(|entry| entry.id == **id))
+        .filter_map(|&id| DepartedStackSpell::find_source(&frame.spell_copy_sources, id))
+        .collect();
+    if snapshots.is_empty() {
+        return HashMap::new();
+    }
+    let identity_projection = match viewer {
+        Some(viewer) => identity_projection_for_viewer(authoritative, viewer),
+        None => identity_projection_for_unseated_viewer(authoritative),
+    };
+    snapshots
+        .into_iter()
+        .map(|snapshot| {
+            let id = snapshot.entry.id;
+            // CR 400.2 + CR 708.5: apply the viewer’s identity redaction to the
+            // snapshot as well. The filtered object covers staged-view redaction.
+            let identity_hidden = snapshot.object.face_down
+                || matches!(
+                    identity_projection.get(&id),
+                    Some(IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted)
+                )
+                || filtered
+                    .objects
+                    .get(&id)
+                    .is_some_and(|object| object.name == HIDDEN_CARD_NAME);
+            let row = DepartedCopyOrderDisplay {
+                source_name: if identity_hidden {
+                    HIDDEN_CARD_NAME.to_owned()
+                } else {
+                    snapshot.object.name.clone()
+                },
+                kind_label: "Spell".to_owned(),
+                ability_description: if identity_hidden {
+                    None
+                } else {
+                    snapshot
+                        .entry
+                        .ability()
+                        .and_then(|ability| ability.description.clone())
+                },
+            };
+            (id, row)
+        })
+        .collect()
 }
 
 fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {
@@ -8931,7 +9101,7 @@ mod tests {
         state.mark_unbounded_loop(
             PlayerId(0),
             &cert_axes,
-            &delta.rising_unbounded_axes_for(PlayerId(0)),
+            &delta.rising_unbounded_axes_for(PlayerId(0), &state),
         );
         let views = derive_views(&state, None);
         assert!(
@@ -11038,6 +11208,7 @@ mod tests {
                 current_slot: 1,
                 selected_slots: vec![Some(TargetRef::Object(forest))],
                 current_legal_targets: vec![TargetRef::Object(bear)],
+                repair: None,
             },
         );
 
@@ -11152,6 +11323,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: vec![TargetRef::Object(bear)],
+                repair: None,
             },
         );
 
@@ -11371,12 +11543,9 @@ mod tests {
         let prompt = |cost: AbilityCost, repeat: Option<u32>| WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost,
-            pending_effect: Box::new(ResolvedAbility::new(
-                Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            )),
+            pending_effect: Box::new(
+                ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0)).into(),
+            ),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -11742,107 +11911,6 @@ mod tests {
         // Legacy snapshots predate the field: `#[serde(default)]` keeps them
         // deserializing. Compares against `default()` rather than naming the
         // field so this row compiles both before and after the projection lands.
-        let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
-        assert_eq!(legacy, DerivedViews::default());
-    }
-
-    // ---------------------------------------------------------------------
-    // `life_totals` — the engine-projected per-seat DISPLAY life total.
-    //
-    // The client's single life-readout authority reads this in preference to
-    // the raw `Player::life` shard, so a shared-life format's header shows the
-    // team's total (CR 810.9a) rather than one seat's stored shard. Every test
-    // asserts through `derive_views` / `ClientGameStateRef::wrap`, never the
-    // private projector, so each also covers the projection wiring.
-    // ---------------------------------------------------------------------
-
-    /// CR 810.4 + CR 810.9a: a Two-Headed Giant team shares one life total.
-    /// The Commander variant's 60 is this format's own choice (see
-    /// `FormatConfig::two_headed_giant_commander`; CR 810.4 starts teams at 30),
-    /// and the engine stores it as 30 + 30 across the two seats. Every seat's
-    /// display total must read the team's 60, not its own 30 shard — the
-    /// reported bug. Both opposing teams read their own 60.
-    #[test]
-    fn life_totals_show_the_shared_team_total_for_two_headed_giant_commander() {
-        let state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
-        assert!(state.players.iter().all(|player| player.life == 30));
-        let expected: BTreeMap<PlayerId, i32> = [
-            (PlayerId(0), 60),
-            (PlayerId(1), 60),
-            (PlayerId(2), 60),
-            (PlayerId(3), 60),
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(derive_views(&state, None).life_totals, expected);
-    }
-
-    /// CR 810.9 + CR 810.9a: a hit lands on one seat's shard first
-    /// (`spread_life_change`), so the two teammates' stored `life` fields
-    /// diverge (27 vs 30) while the real team total is 57. Both seats' display
-    /// total must read that same 57 — the mid-game divergence the raw shard
-    /// readout showed as 27 vs 30.
-    #[test]
-    fn life_totals_track_the_team_total_when_a_hit_lands_on_one_shard() {
-        let mut state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
-        state
-            .resolve_and_apply_player_edit(
-                PlayerId(0),
-                crate::types::resolved_commands::ResolvedPlayerEdit::Life { delta: -3 },
-            )
-            .expect("apply life change");
-        assert_eq!(state.players[0].life, 27);
-        assert_eq!(state.players[1].life, 30);
-        let totals = derive_views(&state, None).life_totals;
-        assert_eq!(totals.get(&PlayerId(0)), Some(&57));
-        assert_eq!(totals.get(&PlayerId(1)), Some(&57));
-        // The opposing team is untouched.
-        assert_eq!(totals.get(&PlayerId(2)), Some(&60));
-        assert_eq!(totals.get(&PlayerId(3)), Some(&60));
-    }
-
-    /// CR 904.13b: the Archenemy Commander heroes pool their shared 60 while
-    /// the archenemy seat keeps its own individual 60 — only the heroes get a
-    /// `life_totals` entry.
-    #[test]
-    fn life_totals_pool_the_archenemy_commander_heroes_but_not_the_archenemy() {
-        let state = GameState::new(FormatConfig::archenemy_commander(), 4, 42);
-        let totals = derive_views(&state, None).life_totals;
-        assert!(
-            !totals.contains_key(&PlayerId(0)),
-            "the archenemy is an individual seat"
-        );
-        for hero in 1..4u8 {
-            assert_eq!(totals.get(&PlayerId(hero)), Some(&60), "hero {hero}");
-        }
-    }
-
-    /// Omission rule: formats without shared life carry no `life_totals` entry
-    /// on the wire, so their header falls back to `Player::life`.
-    #[test]
-    fn life_totals_omitted_for_individual_formats() {
-        for format in [FormatConfig::commander(), FormatConfig::freeform()] {
-            let state = GameState::new(format, 4, 42);
-            let json =
-                serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
-            assert!(
-                !json.contains("life_totals"),
-                "individual formats must omit life_totals from the wire payload"
-            );
-        }
-    }
-
-    /// The envelope carries the projection to the client, and snapshots that
-    /// predate the field still deserialize.
-    #[test]
-    fn life_totals_survive_the_client_envelope() {
-        let state = GameState::new(FormatConfig::two_headed_giant_commander(), 4, 42);
-        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
-            .expect("serialize client state");
-        assert_eq!(
-            wire["derived"]["life_totals"],
-            serde_json::json!({"0": 60, "1": 60, "2": 60, "3": 60})
-        );
         let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
         assert_eq!(legacy, DerivedViews::default());
     }

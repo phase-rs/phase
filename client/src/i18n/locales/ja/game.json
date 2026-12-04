@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "これまでの選択",
+    "declined": "選択しなかった",
+    "object": "オブジェクト #{{id}}"
+  },
   "playerLatency": {
     "host": "ホスト",
     "waiting": "待機中",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "対戦相手{{seat}}",
+    "seat": "席 {{seat}}",
     "cardsInHand": "手札",
     "hand": "手札",
     "creaturesAbbr": "クリーチャー",
@@ -1892,7 +1898,8 @@
     },
     "spellCopyOrder": {
       "title": "コピーの順番",
-      "subtitle": "次にコピーをスタックに置く呪文を選ぶ"
+      "subtitle": "次にコピーをスタックに置く呪文や能力を選ぶ",
+      "unknownEntry": "呪文や能力"
     },
     "memberOrder": {
       "title": "カードの順序",
@@ -2284,7 +2291,7 @@
     "title": "対戦相手を選択",
     "subtitle": "選択を行う対戦相手を選択",
     "orderTitle": "次のプレイヤーを選択",
-    "orderSubtitle": "次に選択を行う対象のプレイヤーを選択",
+    "orderSubtitle": "次に誰の選択を処理するか選んでください。",
     "substituteTitle": "プレイヤーを選択",
     "substituteSubtitle": "この選択を行うプレイヤーを選択"
   },

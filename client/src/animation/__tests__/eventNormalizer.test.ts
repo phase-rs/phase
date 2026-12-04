@@ -316,6 +316,37 @@ describe("normalizeEvents", () => {
     expect(steps[0].effects.map(({ event }) => event)).toEqual(events);
   });
 
+  // A faced dilemma is one public action with two engine events: the
+  // choice-time `PlayerPerformedAction { FaceDilemma }` matcher and the
+  // placement-time `FaceDilemmaPlaced` narration. Neither is a board visual, so
+  // neither may queue a 200 ms step; the visible events beside them keep theirs.
+  it("a faced dilemma queues no step while its visible neighbors keep theirs", () => {
+    const choiceMatcher: GameEvent = {
+      type: "PlayerPerformedAction",
+      data: { player_id: 0, action: "FaceDilemma" },
+    };
+    const placementNarration: GameEvent = {
+      type: "FaceDilemmaPlaced",
+      data: { player_id: 0 },
+    };
+    const spellCast: GameEvent = {
+      type: "SpellCast",
+      data: { card_id: 1, controller: 0, object_id: 1 },
+    };
+    const shuffledLibrary: GameEvent = {
+      type: "PlayerPerformedAction",
+      data: { player_id: 0, action: "ShuffledLibrary" },
+    };
+
+    expect(normalizeEvents([choiceMatcher, placementNarration])).toEqual([]);
+
+    const steps = normalizeEvents([spellCast, choiceMatcher, placementNarration, shuffledLibrary]);
+    expect(steps.map((step) => step.effects.map(({ event }) => event))).toEqual([
+      [spellCast],
+      [shuffledLibrary],
+    ]);
+  });
+
   it("ZoneChanged groups with preceding cause (SpellCast)", () => {
     const events: GameEvent[] = [
       { type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } },
@@ -555,6 +586,22 @@ describe("normalizeEvents", () => {
         data: { player_id: 0, amount: -sources.length, new_total: 20 - sources.length },
       },
       displayOnly: true,
+    });
+  });
+
+  it.each([false, true])("retains chronological life provenance when using fallback grouping: %s", (fallback) => {
+    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, index) => index + 1);
+    const events: GameEvent[] = sources.flatMap((sourceId, index) => [
+      combatPlayerDamage(sourceId), lifeChanged(0, -1, 19 - index),
+    ]);
+    events.push(fallback
+      ? { type: "CombatDamageDealtToPlayer", data: { player_id: 0, total_damage: sources.length } }
+      : combatAggregate(sources));
+    const steps = normalizeEvents(events);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects[1]).toMatchObject({
+      event: { type: "LifeChanged", data: { new_total: 20 - sources.length } },
+      sourceEventOrder: sources.length * 2 - 1,
     });
   });
 

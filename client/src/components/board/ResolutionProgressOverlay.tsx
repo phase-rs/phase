@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts";
 import { useGameStore } from "../../stores/gameStore";
 import { LogEntry } from "../log/LogEntry";
 
@@ -50,6 +51,9 @@ export function ResolutionProgressOverlay() {
                 type="button"
                 className="min-h-11 min-w-11 rounded-md px-2 py-1 text-xs font-medium text-cyan-200 transition hover:bg-white/10"
                 onClick={dismiss}
+                // A status notice, not a dialog: keep Enter/Space on Dismiss
+                // instead of reaching the game's shortcuts.
+                onKeyDown={keepActivationKeysLocal}
               >
                 {t("restoredAutomation.dismiss")}
               </button>

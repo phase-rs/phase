@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks supplémentaires",
+    "section": "Section",
+    "attraction_deck": "Attractions",
+    "contraption_deck": "Engins",
+    "sticker_sheets": "Feuilles d’autocollants",
+    "chooseEntry": "Choisir une entrée",
+    "add": "Ajouter"
+  },
   "search": {
     "title": "Rechercher",
     "subtitle": "Ajoutez des cartes à la liste actuelle.",

@@ -32,10 +32,10 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   );
   // Engine-derived: this seat shares a life pool with its teammates, so the
   // number above is the team's total (CR 810.9a), not one seat's shard. The
-  // presence of the engine's `life_totals` entry is the authority — never
-  // inferred from format or teammate count on the client.
+  // engine's `shared_life` sides are the authority — never inferred from
+  // format or teammate count on the client.
   const sharesLife = useGameStore(
-    (s) => s.gameState?.derived?.life_totals?.[String(playerId)] !== undefined,
+    (s) => s.gameState?.derived?.shared_life?.some((side) => side.members.includes(playerId)) ?? false,
   );
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
@@ -124,8 +124,8 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
         {life}
       </motion.span>
       {/* Shared-team indicator: two linked rings, so two equal totals read as
-          one pool rather than coincidence (CR 810.9a). The engine marks the
-          seat via `life_totals`; the glyph is decorative, the label is not. */}
+          one pool rather than coincidence (CR 810.9a). The engine lists the
+          seat in `shared_life`; the glyph is decorative, the label is not. */}
       {sharesLife ? (
         <span
           title={t("lifeTotal.sharedTeam")}

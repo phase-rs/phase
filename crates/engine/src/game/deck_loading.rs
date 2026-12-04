@@ -124,7 +124,7 @@ pub struct PlayerDeckPayload {
     /// Unstable Contraptions: optional supplementary Contraption deck.
     #[serde(default)]
     pub contraption_deck: Vec<DeckEntry>,
-    /// CR 123.2c: The revealed sticker sheets this player uses this game.
+    /// CR 103.2d: submitted constructed sheets or the sheets chosen for Limited play.
     #[serde(default)]
     pub sticker_sheets: Vec<String>,
     /// Oathbreaker RC: the signature spell (instant/sorcery within the
@@ -1940,9 +1940,9 @@ pub fn create_signature_spell_from_card_face(
     obj_id
 }
 
-/// Where a loaded seat's display-only printing record comes from.
+/// Source of the seat's match registration.
 #[derive(Clone, Copy)]
-enum PrintingRecordSource<'a> {
+enum RegistrationSource<'a> {
     /// A new match: built from the payload's normalized rows.
     Payload,
     /// The next game of a match (CR 100.4): the seat's record from the previous game,
@@ -1950,26 +1950,18 @@ enum PrintingRecordSource<'a> {
     Previous(&'a [PlayerDeckPool]),
 }
 
-impl PrintingRecordSource<'_> {
-    /// CR 203.1 + CR 206.1: the record `seat`'s pool starts the game with.
-    fn record_for(
-        self,
-        seat: PlayerId,
-        deck: &PlayerDeckPayload,
-    ) -> DisplayOnly<Option<Arc<DeckPrintingRecord>>> {
+impl<'a> RegistrationSource<'a> {
+    fn previous_pool(self, seat: PlayerId) -> Option<&'a PlayerDeckPool> {
         match self {
-            Self::Payload => retained_printing_record(deck),
-            Self::Previous(pools) => match pools.iter().find(|pool| pool.player == seat) {
-                Some(pool) => pool.printings.clone(),
-                // Every rebuilt seat's payload comes from its own pool, so this arm is not
-                // reached in practice. Release builds start the seat from its payload; that
-                // record holds only the clamped rows, so a swapped-out card's printing
-                // would not return, which is why a debug build refuses it.
-                None => {
-                    debug_assert!(false, "every rebuilt seat has a previous pool: {seat:?}");
-                    retained_printing_record(deck)
-                }
-            },
+            Self::Payload => None,
+            Self::Previous(pools) => {
+                let previous = pools.iter().find(|pool| pool.player == seat);
+                debug_assert!(
+                    previous.is_some(),
+                    "every rebuilt seat has a previous pool: {seat:?}"
+                );
+                previous
+            }
         }
     }
 }
@@ -1989,7 +1981,7 @@ fn bind_submitted_sleeves(state: &mut GameState, payload: &DeckPayload) {
 /// entry bindings. Raw/legacy annotated payloads require database normalization;
 /// printing-free legacy payloads need no bindings.
 pub fn load_deck_into_state(state: &mut GameState, payload: &DeckPayload) {
-    load_decks(state, payload, PrintingRecordSource::Payload);
+    load_decks(state, payload, RegistrationSource::Payload);
     bind_submitted_sleeves(state, payload);
 }
 
@@ -2017,12 +2009,12 @@ pub(crate) fn load_next_game_decks(
     payload: &DeckPayload,
     previous: &[PlayerDeckPool],
 ) {
-    load_decks(state, payload, PrintingRecordSource::Previous(previous));
+    load_decks(state, payload, RegistrationSource::Previous(previous));
 }
 
 /// Load the game-start partition, with owner printing bindings from ingress or
 /// from the seat's original registration on continuation.
-fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRecordSource<'_>) {
+fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: RegistrationSource<'_>) {
     for deck in std::iter::once(&payload.player)
         .chain(std::iter::once(&payload.opponent))
         .chain(&payload.ai_decks)
@@ -2213,107 +2205,76 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
 
     // Build each Arc<Vec<_>> once and share between registered_X and current_X —
     // they start identical and diverge via Arc::make_mut on first mutation.
-    let (p0_side_entries, p0_comp_entries) =
-        allocate_companion_and_sideboard(&payload.player.sideboard, &payload.player.companion);
-    let p0_main = std::sync::Arc::new(main_deck_for(&payload.player));
-    let p0_side = std::sync::Arc::new(p0_side_entries);
-    let p0_cmdr = std::sync::Arc::new(payload.player.commander.clone());
-    let p0_companion = std::sync::Arc::new(p0_comp_entries);
-    let p0_sig = std::sync::Arc::new(signature_spell_for(&payload.player.signature_spell));
-    let p0_planar = std::sync::Arc::new(payload.player.planar_deck.clone());
-    let p0_scheme = std::sync::Arc::new(payload.player.scheme_deck.clone());
-    let p0_chosen_colors = commander_chosen_colors_for(&p0_cmdr, &p0_main, &p0_companion);
-    state
-        .deck_pools
-        .push(crate::types::game_state::PlayerDeckPool {
-            player: PlayerId(0),
-            registered_main: std::sync::Arc::clone(&p0_main),
-            registered_sideboard: std::sync::Arc::clone(&p0_side),
-            current_main: p0_main,
-            current_sideboard: p0_side,
-            registered_companion: std::sync::Arc::clone(&p0_companion),
-            current_companion: p0_companion,
-            registered_commander: std::sync::Arc::clone(&p0_cmdr),
-            current_commander: p0_cmdr,
-            registered_signature_spell: std::sync::Arc::clone(&p0_sig),
-            current_signature_spell: p0_sig,
-            registered_planar_deck: p0_planar,
-            registered_scheme_deck: std::sync::Arc::clone(&p0_scheme),
-            current_scheme_deck: p0_scheme,
-            bracket_tier: payload.player.bracket_tier,
-            estimated_bracket_tier: payload.player.estimated_bracket_tier,
-            commander_chosen_colors: p0_chosen_colors,
-            printings: records.record_for(PlayerId(0), &payload.player),
+    for (seat, deck) in std::iter::once(&payload.player)
+        .chain(std::iter::once(&payload.opponent))
+        .chain(&payload.ai_decks)
+        .enumerate()
+    {
+        let player = PlayerId(seat as u8);
+        let previous = registration.previous_pool(player);
+        if let Some(seat) = state.players.iter_mut().find(|seat| seat.id == player) {
+            if previous.is_some_and(|pool| pool.registered_sticker_sheets.is_none()) {
+                // Older matches retained only the exact active selection.
+                seat.sticker_sheets.clone_from(&deck.sticker_sheets);
+            } else {
+                seat.sticker_sheets.clear();
+            }
+        }
+        let (sideboard, companion) =
+            allocate_companion_and_sideboard(&deck.sideboard, &deck.companion);
+        let main = Arc::new(main_deck_for(deck));
+        let sideboard = Arc::new(sideboard);
+        let commander = Arc::new(deck.commander.clone());
+        let companion = Arc::new(companion);
+        let signature = Arc::new(signature_spell_for(&deck.signature_spell));
+        let scheme = Arc::new(deck.scheme_deck.clone());
+        let commander_chosen_colors = commander_chosen_colors_for(&commander, &main, &companion);
+        state.deck_pools.push(PlayerDeckPool {
+            player,
+            registered_main: Arc::clone(&main),
+            current_main: main,
+            registered_sideboard: Arc::clone(&sideboard),
+            current_sideboard: sideboard,
+            registered_companion: Arc::clone(&companion),
+            current_companion: companion,
+            registered_commander: Arc::clone(&commander),
+            current_commander: commander,
+            registered_signature_spell: Arc::clone(&signature),
+            current_signature_spell: signature,
+            registered_planar_deck: if seat == 0 {
+                Arc::new(deck.planar_deck.clone())
+            } else {
+                Arc::default()
+            },
+            registered_scheme_deck: Arc::clone(&scheme),
+            current_scheme_deck: scheme,
+            registered_attraction_deck: previous.map_or_else(
+                || Arc::new(deck.attraction_deck.clone()),
+                |pool| pool.registered_attraction_deck.clone(),
+            ),
+            registered_contraption_deck: previous.map_or_else(
+                || Arc::new(deck.contraption_deck.clone()),
+                |pool| pool.registered_contraption_deck.clone(),
+            ),
+            // Historical payloads carry the last live selection. Only a new match can
+            // establish a registration that the previous pool did not record.
+            registered_sticker_sheets: previous.map_or_else(
+                || Some(Arc::new(deck.sticker_sheets.clone())),
+                |pool| pool.registered_sticker_sheets.clone(),
+            ),
+            bracket_tier: deck.bracket_tier,
+            estimated_bracket_tier: deck.estimated_bracket_tier,
+            commander_chosen_colors,
+            printings: previous.map_or_else(
+                || retained_printing_record(deck),
+                |pool| pool.printings.clone(),
+            ),
         });
-    let (p1_side_entries, p1_comp_entries) =
-        allocate_companion_and_sideboard(&payload.opponent.sideboard, &payload.opponent.companion);
-    let p1_main = std::sync::Arc::new(main_deck_for(&payload.opponent));
-    let p1_side = std::sync::Arc::new(p1_side_entries);
-    let p1_cmdr = std::sync::Arc::new(payload.opponent.commander.clone());
-    let p1_companion = std::sync::Arc::new(p1_comp_entries);
-    let p1_sig = std::sync::Arc::new(signature_spell_for(&payload.opponent.signature_spell));
-    let p1_scheme = std::sync::Arc::new(payload.opponent.scheme_deck.clone());
-    let p1_chosen_colors = commander_chosen_colors_for(&p1_cmdr, &p1_main, &p1_companion);
-    state
-        .deck_pools
-        .push(crate::types::game_state::PlayerDeckPool {
-            player: PlayerId(1),
-            registered_main: std::sync::Arc::clone(&p1_main),
-            registered_sideboard: std::sync::Arc::clone(&p1_side),
-            current_main: p1_main,
-            current_sideboard: p1_side,
-            registered_companion: std::sync::Arc::clone(&p1_companion),
-            current_companion: p1_companion,
-            registered_commander: std::sync::Arc::clone(&p1_cmdr),
-            current_commander: p1_cmdr,
-            registered_signature_spell: std::sync::Arc::clone(&p1_sig),
-            current_signature_spell: p1_sig,
-            registered_planar_deck: std::sync::Arc::new(Vec::new()),
-            registered_scheme_deck: std::sync::Arc::clone(&p1_scheme),
-            current_scheme_deck: p1_scheme,
-            bracket_tier: payload.opponent.bracket_tier,
-            estimated_bracket_tier: payload.opponent.estimated_bracket_tier,
-            commander_chosen_colors: p1_chosen_colors,
-            printings: records.record_for(PlayerId(1), &payload.opponent),
-        });
-    for (i, ai_deck) in payload.ai_decks.iter().enumerate() {
-        let player_id = PlayerId((2 + i) as u8);
-        let (ai_side_entries, ai_comp_entries) =
-            allocate_companion_and_sideboard(&ai_deck.sideboard, &ai_deck.companion);
-        let main = std::sync::Arc::new(main_deck_for(ai_deck));
-        let side = std::sync::Arc::new(ai_side_entries);
-        let cmdr = std::sync::Arc::new(ai_deck.commander.clone());
-        let companion = std::sync::Arc::new(ai_comp_entries);
-        let sig = std::sync::Arc::new(signature_spell_for(&ai_deck.signature_spell));
-        let scheme = std::sync::Arc::new(ai_deck.scheme_deck.clone());
-        let chosen_colors = commander_chosen_colors_for(&cmdr, &main, &companion);
-        state
-            .deck_pools
-            .push(crate::types::game_state::PlayerDeckPool {
-                player: player_id,
-                registered_main: std::sync::Arc::clone(&main),
-                registered_sideboard: std::sync::Arc::clone(&side),
-                current_main: main,
-                current_sideboard: side,
-                registered_companion: std::sync::Arc::clone(&companion),
-                current_companion: companion,
-                registered_commander: std::sync::Arc::clone(&cmdr),
-                current_commander: cmdr,
-                registered_signature_spell: std::sync::Arc::clone(&sig),
-                current_signature_spell: sig,
-                registered_planar_deck: std::sync::Arc::new(Vec::new()),
-                registered_scheme_deck: std::sync::Arc::clone(&scheme),
-                current_scheme_deck: scheme,
-                bracket_tier: ai_deck.bracket_tier,
-                estimated_bracket_tier: ai_deck.estimated_bracket_tier,
-                commander_chosen_colors: chosen_colors,
-                printings: records.record_for(player_id, ai_deck),
-            });
     }
 
-    let continuation_payload = match records {
-        PrintingRecordSource::Payload => None,
-        PrintingRecordSource::Previous(_) => {
+    let continuation_payload = match registration {
+        RegistrationSource::Payload => None,
+        RegistrationSource::Previous(_) => {
             let mut bound = payload.clone();
             for pool in &state.deck_pools {
                 let deck = payload_for_player_mut(&mut bound, pool.player);
@@ -2437,24 +2398,6 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, records: PrintingRec
     for (i, ai_deck) in creation_payload.ai_decks.iter().enumerate() {
         load_player_contraption_deck(state, ai_deck, PlayerId((2 + i) as u8));
     }
-    crate::game::stickers::set_player_sticker_sheets(
-        state,
-        PlayerId(0),
-        &creation_payload.player.sticker_sheets,
-    );
-    crate::game::stickers::set_player_sticker_sheets(
-        state,
-        PlayerId(1),
-        &creation_payload.opponent.sticker_sheets,
-    );
-    for (i, ai_deck) in creation_payload.ai_decks.iter().enumerate() {
-        crate::game::stickers::set_player_sticker_sheets(
-            state,
-            PlayerId((2 + i) as u8),
-            &ai_deck.sticker_sheets,
-        );
-    }
-
     if state.format_config.format == crate::types::format::GameFormat::Oathbreaker {
         // Oathbreaker RC: Place signature spells in the command zone at game start.
         for (seat, deck) in std::iter::once(&creation_payload.player)
@@ -3155,7 +3098,7 @@ pub fn load_and_hydrate_decks(
     } else {
         payload
     };
-    load_decks(state, payload, PrintingRecordSource::Payload);
+    load_decks(state, payload, RegistrationSource::Payload);
     match db {
         Some(db) => {
             // Horde Magic: inject the Horde seat's engine-supplied library

@@ -188,6 +188,25 @@ pub(crate) fn allowed_draw_count(
     allowed
 }
 
+/// CR 121.2b + CR 121.3 + CR 121.3a + CR 608.2d: whether an effect that offers
+/// `player_id` the choice to draw `count` cards can be chosen right now.
+///
+/// CR 121.2b: "if an effect offers the player a choice to draw multiple cards,
+/// the affected player can't choose to do so" while a per-turn limit leaves
+/// fewer draws than the offer. The comparison is against the resolved `count`,
+/// not one card, so a three-card offer with one draw left is already prohibited.
+///
+/// CR 121.3 + CR 121.3a leave two cases outside that prohibition: an empty
+/// library, and a draw the replacement pipeline would remove. Only the draw
+/// allowance is consulted here, so both choices stay available.
+pub(crate) fn draw_choice_is_infeasible(
+    state: &GameState,
+    player_id: crate::types::player::PlayerId,
+    count: u32,
+) -> bool {
+    allowed_draw_count(state, player_id, count) < count
+}
+
 /// CR 121.1 + CR 613.11: True when an active `DrawFromBottom` static redirects
 /// `player_id`'s draws to the bottom of their library. Mirrors the
 /// `battlefield_active_statics` scan in [`allowed_draw_count`].
@@ -1373,8 +1392,8 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, QuantityExpr, ReplacementDefinition, StaticDefinition,
-        SubAbilityLink, TargetFilter,
+        AbilityDefinition, AbilityKind, DrawReplacementScope, QuantityExpr, ReplacementDefinition,
+        StaticDefinition, SubAbilityLink, TargetFilter,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
@@ -1825,6 +1844,135 @@ mod tests {
 
         assert_eq!(state.players[0].hand.len(), 1);
         assert_eq!(state.players[0].cards_drawn_this_turn, 1);
+    }
+
+    /// CR 121.2b + CR 121.3a: the resolved count is what the allowance must
+    /// cover, so a three-card choice is prohibited with one draw left while a
+    /// one-card choice remains available.
+    /// Synthetic board: the fixture models no printed card — `Narset, Parter
+    /// of Veils` is a planeswalker, so the object name is only a source label.
+    #[test]
+    fn draw_choice_is_infeasible_compares_the_resolved_count_with_the_allowance() {
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic draw-limit source (max 1, opponents)".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&source_id)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::PerTurnDrawLimit {
+                who: ProhibitionScope::Opponents,
+                max: 1,
+            }));
+
+        state.players[0].cards_drawn_this_turn = 1;
+        assert!(draw_choice_is_infeasible(&state, PlayerId(0), 1));
+        assert!(draw_choice_is_infeasible(&state, PlayerId(0), 3));
+
+        state.players[0].cards_drawn_this_turn = 0;
+        assert!(!draw_choice_is_infeasible(&state, PlayerId(0), 1));
+        assert!(draw_choice_is_infeasible(&state, PlayerId(0), 3));
+    }
+
+    /// CR 121.2b: an allowance that still covers the whole offer keeps the
+    /// choice available. The max-3 draw-limit source has no printed equivalent;
+    /// the printed-card rows are the Combustible Gearhulk (Narset) / Tell Me
+    /// What You See integration tests.
+    #[test]
+    fn draw_choice_is_feasible_when_the_allowance_covers_the_count() {
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic draw-limit source (max 3)".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&source_id)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::PerTurnDrawLimit {
+                who: ProhibitionScope::Opponents,
+                max: 3,
+            }));
+
+        assert!(!draw_choice_is_infeasible(&state, PlayerId(0), 3));
+        state.players[0].cards_drawn_this_turn = 1;
+        assert!(!draw_choice_is_infeasible(&state, PlayerId(0), 2));
+        assert!(draw_choice_is_infeasible(&state, PlayerId(0), 3));
+    }
+
+    /// CR 121.3 + CR 121.3a: a `CantDraw` effect prohibits the choice, while an
+    /// empty library and a replaced draw leave it available. The CantDraw leg's
+    /// object is a synthetic source carrying only the static that Omen Machine's
+    /// and Maralen of the Mornsong's first line shares ("Players can't draw
+    /// cards."); it is not either card. The printed-card rows are the
+    /// Combustible Gearhulk (Narset) / Tell Me What You See integration tests.
+    #[test]
+    fn draw_choice_is_infeasible_only_for_a_draw_prohibition() {
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Synthetic draw prohibition source".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&source_id)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::CantDraw {
+                who: ProhibitionScope::AllPlayers,
+            }));
+        assert!(draw_choice_is_infeasible(&state, PlayerId(0), 1));
+
+        let empty = GameState::new_two_player(42);
+        assert!(!can_draw_at_least_one(&empty, PlayerId(0)));
+        assert!(!draw_choice_is_infeasible(&empty, PlayerId(0), 1));
+
+        let mut replaced = GameState::new_two_player(42);
+        create_object(
+            &mut replaced,
+            CardId(1),
+            PlayerId(0),
+            "A".to_string(),
+            Zone::Library,
+        );
+        let source_id = create_object(
+            &mut replaced,
+            CardId(2),
+            PlayerId(0),
+            "Synthetic draw-replacement source".to_string(),
+            Zone::Battlefield,
+        );
+        replaced
+            .objects
+            .get_mut(&source_id)
+            .unwrap()
+            .replacement_definitions = vec![ReplacementDefinition::new(ReplacementEvent::Draw)
+            .draw_scope(DrawReplacementScope::IndividualDraw)
+            .execute(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Mill {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                    destination: Zone::Graveyard,
+                    position: crate::types::ability::LibraryPosition::Top,
+                },
+            ))]
+        .into();
+        assert!(!can_draw_at_least_one(&replaced, PlayerId(0)));
+        assert!(!draw_choice_is_infeasible(&replaced, PlayerId(0), 1));
     }
 
     /// CR 702.94a + CR 603.11: First card drawn per turn is recorded so the

@@ -149,8 +149,8 @@ function CommanderCard({
   // CR 702.49d: commander ninjutsu returns an unblocked attacker and puts this
   // commander onto the battlefield tapped and attacking. The engine emits one
   // ActivateNinjutsu per returnable attacker; route through the shared dispatch
-  // authority so a lone option fires immediately and multiple options surface
-  // the choice modal — mirroring hand-zone ninjutsu (PlayerHand.playCard).
+  // authority so a lone option fires only when confirmation is off, mirroring
+  // hand-zone ninjutsu (PlayerHand.playCard).
   const activateNinjutsu = () => {
     const auto = resolveSingleActionDispatch(ninjutsuActions, commander);
     if (auto) {
