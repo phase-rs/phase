@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { CardPrinting } from "../../adapter/types";
 import { useCardImage, type SourcePrinting } from "../../hooks/useCardImage";
 import { loadScryfallData, resolveAlternateCardFaceSync, resolveOracleIdSync } from "../../services/scryfall";
+import { useEffectiveOffline } from "../../stores/connectivityStore";
 
 export function useDraftCardFace(
   cardName: string,
@@ -10,7 +11,8 @@ export function useDraftCardFace(
   printing?: CardPrinting,
 ) {
   const oracleId = printing ? resolveOracleIdSync(cardName) : null;
-  const needsCatalog = printing !== undefined && oracleId === null;
+  const offline = useEffectiveOffline();
+  const needsCatalog = !offline && printing !== undefined && oracleId === null;
   const [, setCatalogReady] = useState(false);
   useEffect(() => {
     if (!needsCatalog) return;
@@ -28,11 +30,12 @@ export function useDraftCardFace(
   const image = useCardImage(cardName, {
     size: "normal",
     faceIndex: activeAlternate ? alternateFace.faceIndex : 0,
+    sourcePrinting,
     ...(printing && oracleId ? {
       oracleId,
       faceName: activeAlternate ? alternateFace.name : undefined,
       openedPrinting: printing,
-    } : { sourcePrinting }),
+    } : {}),
   });
 
   return {

@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
 import { useCardArtReload } from "../../../hooks/useLegacyCardImage";
+import { loadScryfallData, resolveOracleIdSync } from "../../../services/scryfall";
+import { encodeCandidateKey } from "../../../services/visualPacks/candidateKeys";
+import { visualPackRepository } from "../../../services/visualPacks/repository";
+import { assetKey, catalogRoot, packId } from "../../../services/visualPacks/types";
+import { useConnectivityStore } from "../../../stores/connectivityStore";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { PreferencesModal } from "../../settings/PreferencesModal";
 import { PackDisplay } from "../PackDisplay";
@@ -146,6 +151,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useConnectivityStore.setState(useConnectivityStore.getInitialState());
+  localStorage.removeItem("phase-connectivity-v1");
   usePreferencesStore.setState(usePreferencesStore.getInitialState());
   localStorage.removeItem("phase-preferences");
   vi.unstubAllGlobals();
@@ -175,9 +182,18 @@ async function exactImages(name: string, src: string, count = 1) {
   });
 }
 
-it("paints the exact Retro draft copy, keeps its pick ID and honors the viewer switch", async () => {
+it("waits for connectivity on a cold mount, then paints the exact Retro copy and honors the viewer switch", async () => {
+  expect(resolveOracleIdSync(crypt.name)).toBeNull();
+  useConnectivityStore.setState({ browserOnline: true, forcedOffline: true });
   const selectCard = renderPack([retro, crypt]);
+  const requestPaths = () => vi.mocked(fetch).mock.calls.map(([input]) =>
+    new URL(String(input), document.baseURI).pathname);
+  await act(async () => {});
+  expect(requestPaths().filter((path) =>
+    path === "/scryfall-data.json" || path.startsWith("/scryfall-printings"))).toEqual([]);
+  act(() => useConnectivityStore.getState().setForcedOffline(false));
   const [foilImage, ordinaryImage] = await exactImages(crypt.name, cryptImage, 2);
+  expect(requestPaths().filter((path) => path === "/scryfall-data.json")).toHaveLength(1);
   await paint(foilImage, cryptImage);
   await paint(ordinaryImage, cryptImage);
   expect(foil(foilImage)).toBe("retro");
@@ -193,6 +209,37 @@ it("paints the exact Retro draft copy, keeps its pick ID and honors the viewer s
   await waitFor(() => expect(foil(foilImage)).toBe("retro"));
   expect(foil(ordinaryImage)).toBeNull();
   expect(usePreferencesStore.getState().showOwnerPrintings).toBe(false);
+});
+
+it("keeps exact installed art when the warm name catalog cannot admit the opened printing", async () => {
+  await loadScryfallData();
+  expect(resolveOracleIdSync(crypt.name)).toBe(cryptOracle);
+  // The fixture's catalog has DMR 388. The deck-library entry carries DMR 235.
+  useConnectivityStore.setState({ browserOnline: true, forcedOffline: true });
+  const opened: DraftCardInstance = {
+    ...crypt, instance_id: "dmr-235-foil", collector_number: "235",
+    printing: { set_code: "DMR", collector_number: "235", finish: { foil: "standard" }, resolved_finish: { foil: "standard" } },
+  };
+  const source = encodeCandidateKey("source_printing", [
+    "dmr", opened.collector_number, opened.name.toLowerCase(), "full_card", "normal",
+  ]);
+  const src = cardUrl("752bf493-5839-47e8-95f2-6d8201907428");
+  const resolve = visualPackRepository.resolve.bind(visualPackRepository);
+  vi.spyOn(visualPackRepository, "resolve").mockImplementation(async (request) => {
+    const result = await resolve(request);
+    if (!request.groups.some((group) => group.requested.includes(source))) return result;
+    return {
+      ...result,
+      sources: [{
+        kind: "installed", src, assetKey: assetKey("asset:v1:canonical_card:dmr235"),
+        packId: packId("deck_library"), catalogRoot: catalogRoot("a".repeat(64)),
+      }, ...result.sources],
+    };
+  });
+  renderPack([opened]);
+  const [image] = await exactImages(opened.name, src);
+  await paint(image, src);
+  expect(foil(image)).toBeNull();
 });
 
 it("resolves an ordinary opened copy from the singleton catalog", async () => {
