@@ -18844,6 +18844,9 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     /// it only for a mandatory override. So a `ConditionalSelection`-only modal
     /// silences `Replacement_Instead` and leaves `Optional_YouMay` reporting.
     /// The control (same trigger, no constraint) proves both detectors fire.
+    /// No printed card pairs the flip with a "you may" clause; the nearest
+    /// printed card is Typhoid Mary, Fractured (the only flip card), and the
+    /// "you may" line is CR 603.5's own optional-trigger example form.
     #[test]
     fn conditional_selection_suppresses_instead_but_not_you_may() {
         use crate::types::ability::{
