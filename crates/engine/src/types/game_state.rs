@@ -3409,8 +3409,8 @@ pub struct DeferredTriggerQueue {
     /// The stages running drains hold, innermost last; each drain releases its own.
     held: Vec<HeldStage>,
     /// CR 603.3b: the positions the last release of a settled stage returned to the queue. A
-    /// write keeps the mark only while those positions hold that rest unmoved and unre-keyed (an
-    /// append behind it, an in-place field recovery); every other write ends it.
+    /// write keeps the mark only while the contexts at those positions stay unmoved and unre-keyed
+    /// (an append behind them, an in-place field recovery); every other write ends it.
     resume: Option<std::ops::Range<usize>>,
 }
 
