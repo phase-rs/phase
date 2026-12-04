@@ -1415,9 +1415,9 @@ fn loss_amount(state: &GameState, ability: &ResolvedAbility, amount: &QuantityEx
     resolve_quantity_with_targets(state, amount, ability).max(0) as u32
 }
 
-/// CR 118.12 + CR 608.2d: causing a particular player to lose life is an
-/// optional resolution cost. Check the named player before they lose life;
-/// CR 118.11 permits a replacement to modify an otherwise payable cost.
+/// CR 608.2d: check whether the named player can lose life when the choice is
+/// made. With an “if you do” or “if you don’t” rider, the loss is a resolution
+/// cost (CR 118.12), and a replacement may modify payment (CR 118.11).
 pub(super) fn optional_loss_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,

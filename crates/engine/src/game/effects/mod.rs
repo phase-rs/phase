@@ -9436,7 +9436,7 @@ fn resolve_optional_effect_decision_step(
     // answer, a remembered answer, a payment-branch choice — lands here before
     // optionality lowers and any head component is spent, so an option no
     // probed funding confirms resolves declined, never partially paid.
-    // CR 118.12: A restored optional loss must still have a recipient who can lose life.
+    // CR 608.2d: recheck the optional loss when accepting a restored choice.
     if choice == AutoMayChoice::Accept
         && ability.optional
         && (!accepted_conjunction_commits(state, &ability)
