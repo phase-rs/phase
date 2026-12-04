@@ -2902,6 +2902,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
     "aiDecisionVisibility": "Mostra decisioni IA",
     "aiDecisionUnavailable": "La diagnostica delle decisioni IA non è disponibile per questa partita."
   },

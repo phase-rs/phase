@@ -1195,7 +1195,7 @@ export async function restoreGameState(
   if (!adapter) return "No adapter available";
   const checkpoint = options.preserveCheckpoints && options.source !== "external";
   if (checkpoint && !belongsToActiveGame(state, gameState)) {
-    return "This checkpoint is outside the active game";
+    return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   }
   const session = { adapter, generation: store.gameSessionGeneration };
 
@@ -1208,7 +1208,7 @@ export async function restoreGameState(
   } catch (err) {
     if (checkpoint && isStaleAction(err)) {
       await recoverStaleCheckpoint(session, gameId, gameState);
-      return actionErrorMessage(err);
+      return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
     }
     if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";

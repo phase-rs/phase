@@ -2882,6 +2882,7 @@
     "heroCount": "英雄{{count}}人"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",
     "aiDecisionVisibility": "AIの判断を表示",
     "aiDecisionUnavailable": "このゲームではAI判断の診断情報を利用できません。"
   },

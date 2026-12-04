@@ -2902,6 +2902,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",
     "aiDecisionVisibility": "Afficher les décisions de l’IA",
     "aiDecisionUnavailable": "Les diagnostics de décision de l’IA ne sont pas disponibles pour cette partie."
   },

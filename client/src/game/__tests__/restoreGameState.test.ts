@@ -1,9 +1,10 @@
 import { act } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameState, SubmitResult } from "../../adapter/types";
-import { nextSnapshotSeq } from "../../adapter/types";
+import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
+import i18n from "../../i18n";
 import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import {
@@ -161,18 +162,67 @@ describe("restoreGameState", () => {
     );
   });
 
-  it("does not abandon gameplay or call the adapter for a rendered game-one debug point in game two", async () => {
-    const checkpoint = createMockState({ game_number: 1 });
-    const current = createMockState({ game_number: 2 });
-    const adapter = createMockAdapter(current);
-    useGameStore.setState({ adapter, gameState: current });
-    const before = useGameStore.getState().rewindCount;
+  describe("checkpoint refusal messages", () => {
+    let previousLanguage: string;
 
-    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeTruthy();
+    beforeEach(async () => {
+      previousLanguage = i18n.language;
+      await i18n.changeLanguage("de");
+    });
 
-    expect(adapter.restoreState).not.toHaveBeenCalled();
-    expect(useGameStore.getState().rewindCount).toBe(before);
-    expect(useGameStore.getState().gameState).toBe(current);
+    afterEach(async () => {
+      await i18n.changeLanguage(previousLanguage);
+    });
+
+    it("localizes an old debug point before rewinding or calling the adapter", async () => {
+      const checkpoint = createMockState({ game_number: 1 });
+      const current = createMockState({ game_number: 2 });
+      const adapter = createMockAdapter(current);
+      useGameStore.setState({ adapter, gameState: current });
+      const before = useGameStore.getState().rewindCount;
+
+      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+        .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
+
+      expect(adapter.restoreState).not.toHaveBeenCalled();
+      expect(useGameStore.getState().rewindCount).toBe(before);
+      expect(useGameStore.getState().gameState).toBe(current);
+    });
+
+    it("localizes a guarded refusal after the engine advances beyond the rendered game", async () => {
+      const checkpoint = createMockState({ game_number: 1 });
+      const current = createMockState({ game_number: 2 });
+      const adapter = buildEngineAdapterMock(current, {
+        restoreState: vi.fn().mockRejectedValue(new AdapterError(
+          AdapterErrorCode.STALE_ACTION,
+          "restore_game_checkpoint refused: checkpoint is outside the active game",
+          false,
+        )),
+      });
+      useGameStore.setState({ adapter, gameState: checkpoint });
+
+      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+        .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
+
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, "checkpoint");
+      expect(adapter.getSnapshot).toHaveBeenCalledOnce();
+      expect(useGameStore.getState().gameState).toBe(current);
+    });
+
+    it("preserves an unrelated engine error when guarded restore was attempted", async () => {
+      const checkpoint = createMockState();
+      const message = "Missing card data for the checkpoint";
+      const adapter = buildEngineAdapterMock(checkpoint, {
+        restoreState: vi.fn().mockRejectedValue(new Error(message)),
+      });
+      useGameStore.setState({ adapter, gameState: checkpoint });
+
+      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+        .resolves.toBe(message);
+
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint, "checkpoint");
+      expect(adapter.getSnapshot).not.toHaveBeenCalled();
+    });
   });
 
   it("releases the dispatch mutex before accepting actions for the restored state", async () => {
