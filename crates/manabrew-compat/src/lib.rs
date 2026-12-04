@@ -6916,7 +6916,8 @@ mod tests {
                 vec![],
                 source,
                 PlayerId(0),
-            )),
+            ))
+            .into(),
             trigger_event: None,
             effect_description: Some("Sacrifice Toy Boat".to_string()),
             remaining: Vec::new(),

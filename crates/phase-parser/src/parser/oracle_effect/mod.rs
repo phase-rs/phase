@@ -63090,8 +63090,6 @@ fn try_parse_change_targets(lower: &str, ctx: &mut ParseContext) -> Option<Effec
     let spell_phrase_clean = spell_phrase.replace(" with a single target", "");
     let spell_phrase_clean = spell_phrase_clean.trim();
 
-    // Handle "spell or ability" specially since "ability" is not a card type in parse_target.
-    // CR 115.7: "spell or ability" matches any spell or any activated/triggered ability on the stack.
     let mut target = if let Some(stack_target) = scan_stack_object_target(spell_phrase_clean) {
         // CR 115.7a + CR 113.3b / CR 113.3c + CR 115.1: a changed target must be
         // another LEGAL target, so the kind spelling defines which stack
