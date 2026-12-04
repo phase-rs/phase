@@ -920,7 +920,7 @@ fn consultation_is_cast_under_its_own_elesh_norn() {
 
 #[test]
 fn consultation_is_held_when_time_stop_is_above_the_oracle_trigger() {
-    // CR 724.1b: Time Stop resolves after Consultation and exiles the trigger.
+    // CR 724.1b: Time Stop resolves after Consultation and exiles the trigger. This test checks the AI's whole decision; search also declines at BASE, so the gate table's OracleTriggerUnderTimeStop row and the name-score test are the ones that fail on revert.
     let (action, consult) = priority_action(Payoff::OracleTriggerUnderTimeStop);
     assert!(
         !casts(&action, consult),

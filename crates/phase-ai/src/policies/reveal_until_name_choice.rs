@@ -50,7 +50,7 @@
 //!   while the AI's library is empty (Laboratory Maniac, Jace, Wielder of
 //!   Mysteries — CR 614.1a).
 //!
-//! No payoff counts while the AI can't win the game (CR 104.2b), or while an
+//! No payoff counts while the AI can't win the game (CR 104.2b + CR 101.2), or while an
 //! opposing spell or ability on the stack resolves before it (CR 405.5).
 //!
 //! The reveal stops at the first card with the chosen name; if none is found,
