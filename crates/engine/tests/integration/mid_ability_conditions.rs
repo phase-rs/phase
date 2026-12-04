@@ -213,3 +213,21 @@ fn lost_isle_calling_six_verse_counters_draw_without_an_extra_turn() {
         "the unrelated counter cannot satisfy the verse threshold"
     );
 }
+
+#[test]
+fn printed_faces_have_no_coverage_gaps() {
+    let db = shared_card_db().expect("printed card fixture");
+    for name in [
+        "Tezzeret, Cruel Captain",
+        "Lost Isle Calling",
+        "Treasure Map",
+        "Hostile Hostel",
+    ] {
+        let face = db.get_face_by_name(name).expect("printed face");
+        assert!(
+            engine::game::coverage::card_face_gaps(face).is_empty(),
+            "{name}: {:?}",
+            engine::game::coverage::card_face_gaps(face)
+        );
+    }
+}
