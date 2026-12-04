@@ -44659,7 +44659,7 @@ pub enum DieResultFilter {
     AtLeast(u8),
 }
 
-/// CR 603.2c: How a received-damage trigger counts occurrences.
+/// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
     /// CR 603.2c: Each matching damage record is a separate occurrence.
@@ -44799,8 +44799,10 @@ pub struct TriggerDefinition {
     /// `DamageReceived` uses `damage_received_grouping` instead.
     #[serde(default)]
     pub batched: bool,
-    /// CR 603.2c: Occurrence grouping for `DamageReceived`. Omission defaults to
-    /// `PerEvent`; deserialization first migrates any legacy `batched: true`.
+    /// CR 603.2c: Recipient grouping for passive and batched active damage triggers.
+    /// Omission defaults to `PerEvent`; deserialization first migrates legacy
+    /// passive `batched: true`. Active triggers with no explicit grouping
+    /// retain the legacy interpretation of their recipient filter.
     #[serde(
         skip_deserializing,
         skip_serializing_if = "DamageReceivedGrouping::is_per_event"

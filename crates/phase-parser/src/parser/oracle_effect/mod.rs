@@ -3766,7 +3766,7 @@ fn delayed_player_damage_admission(head: &str) -> DelayedPlayerDamageAdmission {
     // CR 603.2c: “one or more players” groups the damage step into one occurrence,
     // while “a player” triggers separately for each damaged player.
     let mode = match (&head.recipient, source.properties.as_slice()) {
-        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(_), _) => {
+        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(..), _) => {
             return Admission::OutsideFamily;
         }
         // The whole-step matcher currently requires an unqualified creature filter.
