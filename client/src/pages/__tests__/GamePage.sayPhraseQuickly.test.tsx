@@ -712,9 +712,64 @@ describe("GamePage rapid say-it payment (Toy Boat)", () => {
     setup(2);
 
     // The first saying attempt is definitively refused by the authority (e.g. ACTION_REJECTED).
-    dispatchMock.mockRejectedValueOnce(
-      new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected by authority", true),
-    );
+    // We install a custom mock that tracks the engine's `said` count correctly:
+    // - First SayPhrase: rejects with ACTION_REJECTED, does NOT increment `said`
+    // - Subsequent SayPhrase: increments `said`, resolves, updates store
+    let saidCount = 0;
+    let firstSayingRejected = false;
+    dispatchMock.mockImplementation((action: SayPhraseAttempt) => {
+      if (action.type !== "SayPhrase") return Promise.resolve();
+      if (action.data?.report === "Expiry") return Promise.resolve();
+
+      if (!firstSayingRejected) {
+        firstSayingRejected = true;
+        return Promise.reject(
+          new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected by authority", true),
+        );
+      }
+
+      // Accepted saying: increment count and update store
+      saidCount += 1;
+      const owed = 2;
+      const currentWaitingFor = useGameStore.getState().waitingFor!;
+      const next: WaitingFor | null =
+        saidCount >= owed
+          ? null
+          : ((): WaitingFor => {
+              // Narrow to UnlessPayment to safely modify cost.repetitions
+              if (currentWaitingFor.type === "UnlessPayment") {
+                const cost = currentWaitingFor.data.cost;
+                // In this test we know it's a SayPhrase cost
+                const newCost: typeof cost = cost.type === "SayPhrase"
+                  ? { ...cost, repetitions: owed - saidCount }
+                  : cost;
+                return {
+                  ...currentWaitingFor,
+                  data: {
+                    ...currentWaitingFor.data,
+                    cost: newCost,
+                  },
+                };
+              }
+              // Fallback (should not happen in this test)
+              return currentWaitingFor;
+            })();
+      const state = useGameStore.getState().gameState;
+      act(() => {
+        useGameStore.setState({
+          waitingFor: next,
+          gameState: state
+            ? {
+                ...state,
+                say_payment: next
+                  ? { ...paymentFor(owed, saidCount), last_seq: action.data?.seq }
+                  : null,
+              }
+            : state,
+        });
+      });
+      return Promise.resolve();
+    });
 
     render(gamePageTree());
     expect(await screen.findByText("0 of 2 said")).toBeInTheDocument();

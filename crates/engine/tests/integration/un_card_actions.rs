@@ -1744,8 +1744,6 @@ fn infernal_spawn_of_evil_cannot_be_activated_without_the_un_actions_opt_in() {
 #[test]
 fn un_action_state_is_default_preserves_next_say_payment_id() {
     use engine::types::game_state::GameState;
-    use engine::types::un_actions::UnActionState;
-    use engine::types::player::PlayerId;
 
     // Create a default UnActionState and manually set a nonzero next_say_payment_id
     let mut state = GameState::default();
@@ -1757,9 +1755,15 @@ fn un_action_state_is_default_preserves_next_say_payment_id() {
 
     // The counter should be preserved (nonzero means not default)
     assert_eq!(deserialized.un_actions.next_say_payment_id, 42);
-    assert!(!deserialized.un_actions.is_default(), "nonzero counter should make state non-default");
+    assert!(
+        !deserialized.un_actions.is_default(),
+        "nonzero counter should make state non-default"
+    );
 
     // Verify that a truly default state is still recognized as default
     let default_state = GameState::default();
-    assert!(default_state.un_actions.is_default(), "default state should be default");
+    assert!(
+        default_state.un_actions.is_default(),
+        "default state should be default"
+    );
 }

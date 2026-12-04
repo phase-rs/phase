@@ -5309,7 +5309,7 @@ export type TakebackReply =
   | { status: "rejected"; reason: string };
 
 export type ActionOutcome<T> =
-  | { status: "applied"; result: T; takeback?: TakebackNotice }
+  | { status: "applied"; result: T; takeback?: TakebackNotice; is_saying?: boolean }
   | { status: "rejected"; rejection: ActionRejection };
 
 /** Validates the exact tagged WASM outcome shape before its result is trusted. */
@@ -5320,7 +5320,15 @@ export function isActionOutcome(value: unknown): value is ActionOutcome<unknown>
   if (record.status === "applied") {
     if (!keys.includes("status") || !keys.includes("result")) return false;
     if (keys.length === 2) return true;
-    return keys.length === 3 && keys.includes("takeback") && isTakebackNotice(record.takeback);
+    if (keys.length === 3) {
+      return (keys.includes("takeback") && isTakebackNotice(record.takeback))
+        || (keys.includes("is_saying") && typeof record.is_saying === "boolean");
+    }
+    return keys.length === 4
+      && keys.includes("takeback")
+      && isTakebackNotice(record.takeback)
+      && keys.includes("is_saying")
+      && typeof record.is_saying === "boolean";
   }
   return record.status === "rejected"
     && keys.length === 2
@@ -5553,13 +5561,14 @@ export interface SubmitResult {
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */
 export function appliedSubmitResult(
-  outcome: { status: "applied"; result: unknown; takeback?: TakebackNotice },
+  outcome: { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean },
 ): SubmitResult {
   const actionResult = outcome.result as { events?: GameEvent[]; log_entries?: GameLogEntry[] };
   return {
     events: actionResult.events ?? [],
     log_entries: actionResult.log_entries ?? [],
     ...(outcome.takeback ? { takeback: outcome.takeback } : {}),
+    ...(outcome.is_saying !== undefined ? { is_saying: outcome.is_saying } : {}),
   };
 }
 

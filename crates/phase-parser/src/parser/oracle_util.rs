@@ -2884,8 +2884,11 @@ pub fn normalize_card_name_refs_reporting(
         Some((masked, originals)) => (masked, originals),
         None => (pre, Vec::new()),
     };
-    let (text, card_named_originals) = mask_card_named_literal_spans(&text);
+    // Speech ("say X") must be masked BEFORE named literals ("named X") because
+    // a say phrase can contain a named pattern (e.g., "say 'named Foo'"). If
+    // named literals are masked first, they would consume part of the say phrase.
     let (text, say_phrase_originals) = mask_say_phrase_literal_spans(&text);
+    let (text, card_named_originals) = mask_card_named_literal_spans(&text);
     let (text, walker_originals) = mask_keyword_action_walker_names(&text);
     // Strip A- prefix (Alchemy rebalanced cards in MTGJSON)
     let effective_name = alchemy_effective_name(card_name);
@@ -3167,11 +3170,10 @@ pub fn normalize_card_name_refs_reporting(
     result = result.replace("named ~", &format!("named {effective_name_str}"));
 
     result = unmask_keyword_action_walker_names(result, &walker_originals);
-    // Restore in reverse masking order: a spoken phrase is masked after the
-    // named literals, so its captured body can hold a named-literal placeholder
-    // that only resolves once the phrase itself is back.
-    result = unmask_say_phrase_literal_spans(result, &say_phrase_originals);
+    // Restore in reverse masking order: speech is masked before named literals,
+    // so named literals must be unmasked first, then speech.
     result = unmask_card_named_literal_spans(result, &card_named_originals);
+    result = unmask_say_phrase_literal_spans(result, &say_phrase_originals);
     result = unmask_card_name_keyword_action(result, &kw_action_originals);
     (unmask_ring_tempts_you_phrase(result), refused_lines)
 }

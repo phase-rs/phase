@@ -2633,7 +2633,10 @@ pub fn submit_interaction_js(actor: u8, submission: JsValue, at_ms: Option<f64>)
     let submitted_at_ms = at_ms.and_then(|ms| if ms >= 0.0 { Some(ms as u64) } else { None });
     match submit_interaction_inner(PlayerId(actor), submission, submitted_at_ms) {
         Ok(inner) => match inner {
-            Ok((result, is_saying)) => to_js(&InteractionOutcome::Applied { result, is_saying }),
+            Ok((result, is_saying)) => to_js(&InteractionOutcome::Applied {
+                result: Box::new(result),
+                is_saying,
+            }),
             Err(rejection) => to_js(&InteractionOutcome::Rejected { rejection }),
         },
         Err(error) => JsValue::from_str(&error),
@@ -2671,8 +2674,13 @@ fn submit_interaction_inner(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
 enum InteractionOutcome {
-    Applied { result: ActionResult, is_saying: bool },
-    Rejected { rejection: ActionRejection },
+    Applied {
+        result: Box<ActionResult>,
+        is_saying: bool,
+    },
+    Rejected {
+        rejection: ActionRejection,
+    },
 }
 
 /// Preview one opaque interaction response without committing. A REFUSED declaration is a

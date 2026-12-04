@@ -1622,6 +1622,8 @@ export class WebSocketAdapter implements EngineAdapter {
     number,
     { resolve: (result: SubmitResult) => void; reject: (error: Error) => void }
   >();
+  /** Command IDs for interaction submissions that are SayPhrase responses. */
+  private readonly sayingInteractionCommandIds = new Set<number>();
   private nextManaPaymentPreviewRequestId = 1;
   private pendingManaPaymentPreviews = new Map<
     number,
@@ -2199,11 +2201,18 @@ export class WebSocketAdapter implements EngineAdapter {
     }
   }
 
-  private submitGameFrame(frame: Record<string, unknown>, sendFailure: AdapterError): Promise<SubmitResult> {
+  private submitGameFrame(
+    frame: Record<string, unknown>,
+    sendFailure: AdapterError,
+    onCommandId?: (commandId: number) => void,
+  ): Promise<SubmitResult> {
     return new Promise<SubmitResult>((resolve, reject) => {
       // Claim before emitting: event listeners run synchronously and may submit
       // again while handling actionPendingChanged.
       const submission = this.submission.claim(resolve, reject, this.commandCorrelationNegotiated());
+      if (onCommandId && submission.commandId !== null) {
+        onCommandId(submission.commandId);
+      }
       try {
         this.emit({ type: "actionPendingChanged", pending: true });
       } catch (error) {
@@ -3204,6 +3213,10 @@ export class WebSocketAdapter implements EngineAdapter {
             this.pendingSayingCommands.delete(msg.command_id);
             sayingPending.reject(error);
           }
+          const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
+          if (isSayingInteraction) {
+            this.sayingInteractionCommandIds.delete(msg.command_id);
+          }
         }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
@@ -3232,6 +3245,10 @@ export class WebSocketAdapter implements EngineAdapter {
           if (sayingPending) {
             this.pendingSayingCommands.delete(msg.command_id);
             sayingPending.reject(error);
+          }
+          const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
+          if (isSayingInteraction) {
+            this.sayingInteractionCommandIds.delete(msg.command_id);
           }
         }
         const pending = this.submission.take(msg.command_id);
@@ -3274,9 +3291,13 @@ export class WebSocketAdapter implements EngineAdapter {
         } else {
           if (typeof msg.command_id === "number") {
             const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+            const isSayingInteraction = this.sayingInteractionCommandIds.has(msg.command_id);
             if (sayingPending) {
               this.pendingSayingCommands.delete(msg.command_id);
               sayingPending.resolve({ events: [], log_entries: [] });
+              withheldSaying = true;
+            } else if (isSayingInteraction) {
+              this.sayingInteractionCommandIds.delete(msg.command_id);
               withheldSaying = true;
             }
           }
@@ -3298,9 +3319,20 @@ export class WebSocketAdapter implements EngineAdapter {
       }
 
       case "ActionNoOp": {
-        const pending = this.submission.take(msg.command_id);
+        const commandId = typeof msg.command_id === "number" ? msg.command_id : undefined;
+        const pending = commandId !== undefined ? this.submission.take(commandId) : null;
         if (pending) {
-          pending.resolve({ events: [], log_entries: [], is_saying: true });
+          // Check if this was a saying command (direct SayPhrase action or SayPhrase interaction)
+          const sayingPending = commandId !== undefined ? this.pendingSayingCommands.get(commandId) : undefined;
+          const isSayingInteraction = commandId !== undefined && this.sayingInteractionCommandIds.has(commandId);
+          const isSaying = Boolean(sayingPending) || isSayingInteraction;
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(commandId!);
+          }
+          if (isSayingInteraction) {
+            this.sayingInteractionCommandIds.delete(commandId!);
+          }
+          pending.resolve({ events: [], log_entries: [], is_saying: isSaying });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
           // Legacy servers always released the pending indicator here.

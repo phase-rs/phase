@@ -83,13 +83,13 @@ function isDebugCreateCardDbMissing(error: unknown): boolean {
   return error instanceof Error && error.message === DEBUG_CREATE_CARD_DB_MISSING;
 }
 
-function unwrapActionOutcome<T>(value: unknown): T {
-  return unwrapAppliedOutcome(value).result as T;
+function unwrapActionOutcome<T>(value: unknown): T & { is_saying?: boolean } {
+  return unwrapAppliedOutcome(value) as unknown as T & { is_saying?: boolean };
 }
 
 function unwrapAppliedOutcome(
   value: unknown,
-): { status: "applied"; result: unknown; takeback?: TakebackNotice } {
+): { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean } {
   if (typeof value === "string") throw new Error(value);
   if (!isActionOutcome(value)) {
     throw new AdapterError(
@@ -1761,7 +1761,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         const r = unwrapActionOutcome<{ events?: SubmitResult["events"]; log_entries?: SubmitResult["log_entries"] }>(
           wasm.submit_interaction_js(actor, submission, atMs),
         );
-        return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
+        return { events: r.events ?? [], log_entries: r.log_entries ?? [], is_saying: r.is_saying };
       }),
 
     previewManaPayment: (action: GameAction, actor: PlayerId) =>

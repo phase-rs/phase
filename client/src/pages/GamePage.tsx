@@ -4012,6 +4012,10 @@ function SayPhrasePanel({
   const quietAttempt = useRef(0);
   const reported =
     quickWindowMs === undefined ? quietReported : said + inFlight.size;
+  // Increment this to force the timer effect to re-evaluate when local click
+  // state changes (lastSaidAt/current inFlight). The effect is the single
+  // authority for starting/stopping the timer; say() only updates refs.
+  const [timerTrigger, setTimerTrigger] = useState(0);
 
   // A fresh engine instance is a fresh payment; local progress restarts from
   // it.
@@ -4118,9 +4122,10 @@ function SayPhrasePanel({
     }
   };
 
-  // Effect: compute deadline and start timer when engine acknowledges a saying
-  // (said changes) or payment/retained deadline changes. The deadline ref is
-  // also updated in `say()` on each local click.
+  // Effect: compute deadline and start/stop timer when engine acknowledges a saying
+  // (said changes), payment/retained deadline changes, or local click state changes
+  // (timerTrigger). The effect is the single authority for the timer; say() and
+  // the rejection handler only update refs and increment timerTrigger.
   //
   // The timer only arms AFTER the first saying (said > 0 or a local click).
   // A fresh prompt with said = 0 has no pause to measure; the window starts
@@ -4158,7 +4163,7 @@ function SayPhrasePanel({
       if (timerRef.current) clearTimeout(timerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, paymentId, quickWindowMs, retainedDeadline, said, required]);
+  }, [dispatch, paymentId, quickWindowMs, retainedDeadline, said, required, timerTrigger]);
 
   const submitSaying = (at: number, retriesLeft: number) => {
     seq.current += 1;
@@ -4197,24 +4202,8 @@ function SayPhrasePanel({
         } else {
           lastSaidAt.current = Math.max(...updatedInFlight.values());
         }
-        if (said === 0 && lastSaidAt.current === null) {
-          if (timerRef.current) {
-            clearTimeout(timerRef.current);
-            timerRef.current = undefined;
-          }
-          deadlineRef.current = null;
-        } else {
-          const deadline = computeDeadline();
-          deadlineRef.current = deadline;
-          if (deadline === null) {
-            if (timerRef.current) {
-              clearTimeout(timerRef.current);
-              timerRef.current = undefined;
-            }
-          } else {
-            startTimer();
-          }
-        }
+        // Notify the timer effect to re-evaluate.
+        setTimerTrigger((t) => t + 1);
       }
     });
   };
@@ -4242,15 +4231,11 @@ function SayPhrasePanel({
     }
     const at = sayPhraseHostClockMs();
     lastSaidAt.current = at;
-    // Update the deadline ref. The running timer will pick up the new deadline
-    // on its next check without needing to be restarted.
+    // Update the deadline ref. The timer effect will pick up the new deadline
+    // and (re)start the timer.
     deadlineRef.current = at + quickWindowMs;
-    // Start the timer immediately on the first local click (CR 118.12a: the
-    // pace window times the gap between sayings, armed from the player's own
-    // click, not from the engine's acknowledgement). If a timer is already
-    // running (e.g. from a restored payment), this restarts it with the fresh
-    // deadline from this click.
-    startTimer();
+    // Notify the timer effect that local click state changed.
+    setTimerTrigger((t) => t + 1);
     submitSaying(at, 2);
   };
 
