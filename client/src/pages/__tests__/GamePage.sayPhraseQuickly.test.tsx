@@ -689,6 +689,37 @@ describe("GamePage rapid say-it payment (Toy Boat)", () => {
     expect(payCalls()[1][0]).toEqual({ type: "PayUnlessCost", data: { pay: true } });
   });
 
+  it("restarts local progress between consecutive untimed prompts the engine mints", async () => {
+    // The engine mints a payment instance for an untimed prompt too: a fresh
+    // id, no deadline. The panel still counts its clicks locally, but a fresh
+    // instance is a fresh payment, so the count the first prompt's click left
+    // behind must not swallow the next prompt's only saying.
+    setupRodOfSpanking();
+    const firstInstance = { id: PAYMENT_ID, owed: 1, said: 0, clock_ms: 0, last_seq: 0 };
+    act(() => {
+      const state = useGameStore.getState().gameState!;
+      useGameStore.setState({ gameState: { ...state, say_payment: firstInstance } });
+    });
+    render(gamePageTree());
+
+    const button = await screen.findByRole("button", { name: new RegExp(ROD_PHRASE) });
+    fireEvent.click(button);
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+
+    // The engine took the first saying and closed the prompt; the Rod's repeat
+    // surfaced the next one with a freshly minted instance, panel still mounted.
+    act(() => {
+      const state = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: { ...state, say_payment: { ...firstInstance, id: PAYMENT_ID + 1 } },
+      });
+    });
+
+    fireEvent.click(button);
+    await waitFor(() => expect(payCalls()).toHaveLength(2));
+    expect(payCalls()[1][0]).toEqual({ type: "PayUnlessCost", data: { pay: true } });
+  });
+
   it("keeps an untimed saying counted when its outcome is in doubt", async () => {
     setupRodOfSpanking();
     // The session dropped after the frame may have reached the authority: the
