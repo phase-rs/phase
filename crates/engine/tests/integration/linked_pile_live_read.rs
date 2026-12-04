@@ -374,7 +374,8 @@ mod imprint_copy {
     #[test]
     fn every_defined_x_and_the_other_printed_shards_are_paid() {
         let mut s = board();
-        // Synthetic activation isolates the multiplicity and the colored shard.
+        // No printed card combines this linked price with repeated X and a colored shard.
+        // Prototype Portal is the nearest printed example, with a single {X} and {T}.
         let oracle = PORTAL.replace("{X}, {T}", "{X}{X}{1}{G}, {T}");
         let source = s
             .add_artifact_to_hand_from_oracle(P0, "Replication Engine", &oracle)

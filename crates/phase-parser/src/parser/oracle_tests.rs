@@ -30172,6 +30172,8 @@ fn definite_exile_copy_price_retains_mixed_shards_and_requires_a_printed_x() {
     let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
     let copy = "Create a token that's a copy of the exiled card.";
     let definition = " X is the mana value of that card.";
+    // No printed card combines this linked price with repeated X and a colored shard.
+    // Prototype Portal is the nearest printed example, with a single {X} and {T}.
     for (symbols, tail) in [
         ("{2}{X}{X}{U}", definition),
         ("{2}", definition),
