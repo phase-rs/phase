@@ -45,6 +45,790 @@ const BISHOP_OF_BINDING: &str = "When this creature enters, exile target creatur
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 const WRATH_OF_GOD: &str = "Destroy all creatures. They can't be regenerated.";
 
+mod imprint_copy {
+    use super::*;
+    use engine::ai_support::{activation_block_reasons, legal_actions, legal_actions_full};
+    use engine::game::game_object::{
+        CharacteristicTriggerSlot, ExileSupplier, LinkedAbilitySource, PairedExileSupplier,
+    };
+    use engine::game::players::linked_exile_cards_for_supplier;
+    use engine::game::zones::move_to_zone;
+    use engine::types::ability::{
+        AbilityBlockKind, AbilityCost, CharacteristicSetRef, EffectKind,
+        TriggerDefinitionOccurrenceRef,
+    };
+    use engine::types::events::{BoundActivationCost, GameEvent};
+    use engine::types::game_state::{CastPaymentMode, StackEntryKind};
+    use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+    use engine::types::player::PlayerId;
+
+    const PORTAL: &str = "Imprint — When this artifact enters, you may exile an artifact card from your hand.\n{X}, {T}: Create a token that's a copy of the exiled card. X is the mana value of that card.";
+    const FOUNDRY: &str = "Imprint — When this artifact enters, you may exile a creature card from your hand.\n{X}, {T}: Create a token that's a copy of the exiled card. X is the mana value of that card.";
+    const FIELD: &str =
+        "Activated abilities cost {2} more to activate unless they're mana abilities.";
+    const POWER: &str = "Enchant artifact\nEnchanted artifact's activated abilities cost {2} less to activate. This effect can't reduce the mana in that cost to less than one mana.";
+    const UNBOUND: &str = "Whenever you cast a permanent spell with a mana cost that contains {X}, double the value of X.\nWhenever you cast an instant or sorcery spell or activate an ability, if that spell's mana cost or that ability's activation cost contains {X}, copy that spell or ability. You may choose new targets for the copy.";
+
+    fn printed_donor(s: &mut GameScenario, value: u32) -> ObjectId {
+        let (name, toughness, oracle) = match value {
+            0 => ("Ornithopter", 2, "Flying"),
+            2 => ("Spellskite", 4, "{U/P}: Change a target of target spell or ability to this creature. ({U/P} can be paid with either {U} or 2 life.)"),
+            _ => panic!("no fixture for mana value {value}"),
+        };
+        s.add_creature_to_hand_from_oracle(P0, name, 0, toughness, oracle)
+            .as_artifact_creature()
+            .with_mana_cost(ManaCost::generic(value))
+            .id()
+    }
+
+    fn board() -> GameScenario {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            scenario.with_mana_pool(
+                player,
+                (0..32)
+                    .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+        }
+        // A second eligible card keeps SelectCards observable on every accepted imprint.
+        donor(&mut scenario, "Spare", 1);
+        scenario
+    }
+
+    fn donor(scenario: &mut GameScenario, name: &str, cost: u32) -> ObjectId {
+        scenario
+            .add_creature_to_hand(P0, name, 2, 2)
+            .as_artifact_creature()
+            .with_mana_cost(ManaCost::generic(cost))
+            .id()
+    }
+
+    fn cast_to_etb(r: &mut GameRunner, source: ObjectId) {
+        r.cast(source).commit();
+        for _ in 0..8 {
+            if let WaitingFor::OrderTriggers { triggers, .. } = &r.state().waiting_for {
+                r.act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                })
+                .unwrap();
+                continue;
+            }
+            if r.state().stack.back().is_some_and(|e| {
+                e.source_id == source && matches!(e.kind, StackEntryKind::TriggeredAbility { .. })
+            }) {
+                return;
+            }
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        panic!("the cast did not place its ETB");
+    }
+
+    fn imprint(r: &mut GameRunner, source: ObjectId, card: Option<ObjectId>) {
+        r.resolve_top();
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == source)
+        );
+        r.act(GameAction::DecideOptionalEffect {
+            accept: card.is_some(),
+        })
+        .unwrap();
+        if let Some(card) = card {
+            assert!(
+                matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P0, source_id, cards, zone: Zone::Hand, destination: Some(Zone::Exile), .. } if *source_id == source && cards.contains(&card)),
+                "{:?}",
+                r.state().waiting_for
+            );
+            r.act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap();
+            assert_eq!(r.state().objects[&card].zone, Zone::Exile);
+        }
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    fn activation(source: ObjectId, payment_mode: CastPaymentMode) -> GameAction {
+        GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode,
+        }
+    }
+
+    fn offered(r: &GameRunner, source: ObjectId) -> bool {
+        legal_actions(r.state()).contains(&activation(source, CastPaymentMode::Auto))
+    }
+
+    fn assert_paid_copy(r: &GameRunner, source: ObjectId, x: u32) {
+        assert!(r.state().objects[&source].tapped);
+        let player = r.state().objects[&source].controller;
+        let record = r.state().abilities_activated_this_turn_by_player[&player]
+            .back()
+            .unwrap();
+        assert_eq!(record.source, source);
+        let BoundActivationCost::Cost(cost) = &record.activation_cost else {
+            panic!("activation record must carry the printed cost");
+        };
+        let AbilityCost::Composite { costs } = cost.as_ref() else {
+            panic!("record must include both mana and tap");
+        };
+        assert!(costs.iter().any(
+            |c| matches!(c, AbilityCost::ManaDynamic { printed: Some(mana), .. } if mana.has_x())
+        ));
+        assert!(costs.contains(&AbilityCost::Tap));
+        assert_eq!(
+            Some(cost.as_ref()),
+            r.state().objects[&source].abilities[0].cost.as_ref()
+        );
+        assert!(r.state().stack.iter().any(|entry| matches!(&entry.kind,
+            StackEntryKind::ActivatedAbility { source_id, ability } if *source_id == source && ability.chosen_x == Some(x))));
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    fn announce_copy(r: &mut GameRunner, source: ObjectId, x: u32, price: usize) {
+        let player = usize::from(r.state().objects[&source].controller.0);
+        let before = r.state().players[player].mana_pool.total();
+        assert!(offered(r, source));
+        r.act(activation(source, CastPaymentMode::Auto)).unwrap();
+        if matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert_paid_copy(r, source, x);
+        assert_eq!(before - r.state().players[player].mana_pool.total(), price);
+    }
+
+    fn assert_undefined(r: &mut GameRunner, source: ObjectId) {
+        assert!(!offered(r, source));
+        assert!(!activation_block_reasons(r.state()).contains_key(&source));
+        let before = r.state().players[0].mana_pool.total();
+        for mode in [CastPaymentMode::Auto, CastPaymentMode::Manual] {
+            assert!(matches!(
+                r.act(activation(source, mode)),
+                Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+            ));
+            assert!(!r.state().objects[&source].tapped);
+            assert_eq!(r.state().players[0].mana_pool.total(), before);
+            assert!(r.state().stack.is_empty() && r.state().pending_cast.is_none());
+        }
+    }
+
+    fn finish_copy(
+        r: &mut GameRunner,
+        source: ObjectId,
+        controller: PlayerId,
+        expected: &[ObjectId],
+    ) {
+        let mut resolved = false;
+        for _ in 0..8 {
+            if r.state().stack.is_empty() {
+                break;
+            }
+            for event in r.act(GameAction::PassPriority).unwrap().events {
+                assert!(!matches!(event, GameEvent::SpellCast { .. }));
+                resolved |= matches!(event, GameEvent::EffectResolved { kind: EffectKind::CopyTokenOf, source_id, .. } if source_id == source);
+            }
+        }
+        assert!(resolved);
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+        let tokens: Vec<_> = r
+            .state()
+            .objects
+            .values()
+            .filter(|o| o.is_token && o.zone == Zone::Battlefield)
+            .collect();
+        assert_eq!(tokens.len(), expected.len());
+        assert!(tokens.iter().all(|token| expected
+            .iter()
+            .any(|id| token.name == r.state().objects[id].name)));
+        for id in expected {
+            let donor = &r.state().objects[id];
+            assert_eq!(donor.zone, Zone::Exile);
+            let token = tokens
+                .iter()
+                .find(|t| t.name == donor.name)
+                .expect("matching donor");
+            assert_eq!(token.mana_cost, donor.mana_cost);
+            assert_eq!(token.keywords, donor.keywords);
+            assert_eq!(token.abilities, donor.abilities);
+            assert_eq!(token.controller, controller);
+        }
+    }
+
+    #[test]
+    fn printed_imprints_read_only_the_selected_source_after_control_changes() {
+        for (name, text) in [("Prototype Portal", PORTAL), ("Soul Foundry", FOUNDRY)] {
+            let mut s = board();
+            let first = s
+                .add_artifact_to_hand_from_oracle(P0, name, text)
+                .with_mana_cost(ManaCost::generic(4))
+                .id();
+            let sibling = s
+                .add_artifact_to_hand_from_oracle(P0, name, text)
+                .with_mana_cost(ManaCost::generic(4))
+                .id();
+            let a = s.add_creature_to_hand(P0, "Circuit Mender", 2, 3)
+                .as_artifact_creature()
+                .from_oracle_text("When this creature enters, you gain 2 life.\nWhen this creature leaves the battlefield, draw a card.")
+                .with_mana_cost(ManaCost::generic(3)).id();
+            let b = donor(&mut s, "Sibling donor", 1);
+            let seize = s.add_spell_to_hand(P1, "Word of Seizing", true)
+                .from_oracle_text_with_keywords(&["Split second"],
+                    "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nUntap target permanent and gain control of it until end of turn. It gains haste until end of turn.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}{R}")).id();
+            for _ in 0..2 {
+                s.add_basic_land(P1, ManaColor::Red);
+            }
+            let mut r = s.build();
+            let mut cast_control = GameRunner::from_state(r.state().clone());
+            let cast = cast_control.cast(a).resolve();
+            assert!(cast.events().iter().any(
+                |event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == a)
+            ));
+            cast.assert_life_delta(P0, 2);
+            cast_to_etb(&mut r, first);
+            imprint(&mut r, first, Some(a));
+            cast_to_etb(&mut r, sibling);
+            let mut declined = GameRunner::from_state(r.state().clone());
+            imprint(&mut declined, sibling, None);
+            assert!(declined.state().stack.is_empty());
+            assert!(!declined
+                .state()
+                .exile_links
+                .iter()
+                .any(|link| link.source_id == sibling));
+            assert_undefined(&mut declined, sibling);
+            imprint(&mut r, sibling, Some(b));
+            for (source, id) in [(first, a), (sibling, b)] {
+                assert!(r.state().exile_links.iter().any(|l| l.source_id == source
+                    && l.exiled_id == id
+                    && matches!(
+                        l.supplier,
+                        Some(ExileSupplier::Paired(PairedExileSupplier {
+                            slot: Some(CharacteristicTriggerSlot::Printed {
+                                printed_index: 0,
+                                ..
+                            }),
+                            ..
+                        }))
+                    )));
+            }
+            assert_eq!(r.state().objects[&first].controller, P0);
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(seize).target_object(first).resolve();
+            assert_eq!(r.state().objects[&first].controller, P1);
+            assert_eq!(r.state().objects[&a].owner, P0);
+            assert_eq!(r.state().objects[&sibling].controller, P0);
+            r.act(GameAction::PassPriority).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ));
+            let casts_before_copy = r.state().spells_cast_this_turn_by_player.clone();
+            let mut short = GameRunner::from_state(r.state().clone());
+            short.state_mut().players[1].mana_pool.clear();
+            assert!(!offered(&short, first));
+            assert!(activation_block_reasons(short.state())[&first]
+                .iter()
+                .any(|e| e.ability_index == 0
+                    && e.reason.kind == AbilityBlockKind::CostNotPayableNow));
+            announce_copy(&mut r, first, 3, 3);
+            let mut lost = GameRunner::from_state(r.state().clone());
+            move_to_zone(lost.state_mut(), a, Zone::Graveyard, &mut vec![]);
+            assert_eq!(lost.state().objects[&b].zone, Zone::Exile);
+            finish_copy(&mut lost, first, P1, &[]);
+            let life_before_copy = r.state().players[1].life;
+            finish_copy(&mut r, first, P1, &[a]);
+            assert_eq!(r.state().players[1].life, life_before_copy + 2);
+            assert_eq!(r.state().spells_cast_this_turn_by_player, casts_before_copy);
+        }
+    }
+
+    #[test]
+    fn flourishing_copies_each_printed_activation_at_its_defined_x() {
+        for (name, oracle) in [("Prototype Portal", PORTAL), ("Soul Foundry", FOUNDRY)] {
+            for x in [0, 2] {
+                let mut s = board();
+                let source = s
+                    .add_artifact_to_hand_from_oracle(P0, name, oracle)
+                    .with_mana_cost(ManaCost::generic(4))
+                    .id();
+                let flourishing = s
+                    .add_enchantment_from_oracle(P0, "Unbound Flourishing", UNBOUND)
+                    .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}"))
+                    .id();
+                let card = printed_donor(&mut s, x);
+                let mut r = s.build();
+                cast_to_etb(&mut r, source);
+                imprint(&mut r, source, Some(card));
+                announce_copy(&mut r, source, x, x as usize);
+                assert_eq!(r.state().stack.len(), 2);
+                assert!(matches!(r.state().stack.back().unwrap().kind,
+                    StackEntryKind::TriggeredAbility { source_id, .. } if source_id == flourishing));
+                r.act(GameAction::PassPriority).unwrap();
+                r.act(GameAction::PassPriority).unwrap();
+                assert_eq!(r.state().stack.len(), 2);
+                assert!(r.state().stack.iter().all(|entry| matches!(&entry.kind,
+                    StackEntryKind::ActivatedAbility { source_id, ability } if *source_id == source && ability.chosen_x == Some(x))));
+                finish_copy(&mut r, source, P0, &[card, card]);
+                assert_eq!(
+                    r.state().abilities_activated_this_turn_by_player[&P0].len(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_defined_x_and_the_other_printed_shards_are_paid() {
+        let mut s = board();
+        // No printed card combines this linked price with repeated X and a colored shard.
+        // Prototype Portal is the nearest printed example, with a single {X} and {T}.
+        let oracle = PORTAL.replace("{X}, {T}", "{X}{X}{1}{G}, {T}");
+        let source = s
+            .add_artifact_to_hand_from_oracle(P0, "Replication Engine", &oracle)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let card = printed_donor(&mut s, 2);
+        let mut r = s.build();
+        cast_to_etb(&mut r, source);
+        imprint(&mut r, source, Some(card));
+        assert!(
+            !offered(&r, source),
+            "the white pool cannot pay the green shard"
+        );
+        let _ = r.state_mut().add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+        );
+        announce_copy(&mut r, source, 2, 6);
+        finish_copy(&mut r, source, P0, &[card]);
+    }
+
+    #[test]
+    fn walking_ballistas_off_stack_x_supplies_a_defined_zero() {
+        let mut s = board();
+        let source = s
+            .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let card = s.add_creature_to_hand_from_oracle(P0, "Walking Ballista", 0, 0,
+            "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.")
+            .as_artifact_creature().with_mana_cost(parse_mtgjson_mana_cost("{X}{X}")).id();
+        let mut r = s.build();
+        cast_to_etb(&mut r, source);
+        imprint(&mut r, source, Some(card));
+        r.state_mut().players[0].mana_pool.clear();
+        announce_copy(&mut r, source, 0, 0);
+        r.act(GameAction::PassPriority).unwrap();
+        let events = r.act(GameAction::PassPriority).unwrap().events;
+        assert!(events.iter().any(
+            |e| matches!(e, GameEvent::TokenCreated { source_id, name, .. }
+            if *source_id == source && name == "Walking Ballista")
+        ));
+        assert!(r.state().stack.is_empty());
+        assert!(!r
+            .state()
+            .objects
+            .values()
+            .any(|o| o.is_token && o.zone == Zone::Battlefield));
+    }
+
+    #[test]
+    fn power_artifact_applies_its_floor_to_the_defined_cost() {
+        let mut s = board();
+        let source = s
+            .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let aura = s
+            .add_spell_to_hand(P0, "Power Artifact", false)
+            .as_enchantment()
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{U}{U}"))
+            .from_oracle_text_with_keywords(&["enchant"], POWER)
+            .id();
+        let card = printed_donor(&mut s, 2);
+        let mut r = s.build();
+        cast_to_etb(&mut r, source);
+        for accept in [false, true] {
+            let mut branch = GameRunner::from_state(r.state().clone());
+            imprint(&mut branch, source, accept.then_some(card));
+            for _ in 0..2 {
+                let _ = branch.state_mut().add_mana_to_pool(
+                    P0,
+                    ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+                );
+            }
+            branch.cast(aura).target_object(source).resolve();
+            assert_eq!(
+                branch.state().objects[&aura].attached_to,
+                Some(source.into())
+            );
+            if accept {
+                announce_copy(&mut branch, source, 2, 1);
+                finish_copy(&mut branch, source, P0, &[card]);
+            } else {
+                assert_undefined(&mut branch, source);
+            }
+        }
+    }
+
+    #[test]
+    fn manual_payment_restores_the_taxed_total_and_reads_the_donor_again_at_resolution() {
+        use engine::types::casting_costs::ActivationCostLock;
+        use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+
+        for x in [0, 2] {
+            let mut s = board();
+            let source = s
+                .add_artifact_to_hand_from_oracle(P0, "Soul Foundry", FOUNDRY)
+                .with_mana_cost(ManaCost::generic(4))
+                .id();
+            s.add_enchantment_from_oracle(P1, "Suppression Field", FIELD)
+                .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"));
+            let land = s.add_basic_land(P0, ManaColor::White);
+            let card = printed_donor(&mut s, x);
+            let mut r = s.build();
+            cast_to_etb(&mut r, source);
+            imprint(&mut r, source, Some(card));
+            let total = x + 2;
+            let mut auto = GameRunner::from_state(r.state().clone());
+            announce_copy(&mut auto, source, x, total as usize);
+            finish_copy(&mut auto, source, P0, &[card]);
+
+            r.state_mut().players[0].mana_pool.clear();
+            for _ in 1..total {
+                let _ = r.state_mut().add_mana_to_pool(
+                    P0,
+                    ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+                );
+            }
+            assert!(offered(&r, source));
+            r.act(activation(source, CastPaymentMode::Manual)).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert!(r.act(GameAction::ChooseX { value: 1 }).is_err());
+            let saved =
+                serde_json::to_vec(&PersistedGameState::capture(r.state().clone())).unwrap();
+            for lose_donor in [false, true] {
+                let restored = serde_json::from_slice::<PersistedGameState>(&saved)
+                    .unwrap()
+                    .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                    .unwrap()
+                    .finalize_after_rehydration(|_| Ok(()))
+                    .unwrap();
+                let mut branch = GameRunner::from_state(restored);
+                let pending = branch.state().pending_cast.as_ref().unwrap();
+                let snapshot = pending.activation_cost_snapshot.as_ref().unwrap();
+                assert!(matches!(snapshot.lock, ActivationCostLock::Locked { .. }));
+                assert_eq!(snapshot.defined_x, Some(x));
+                assert_eq!(pending.cost.mana_value(), total);
+                assert!(branch.state().stack.is_empty());
+                // Fault-inject donor loss in one saved window to discriminate
+                // the locked price from the later resolution-time donor read.
+                if lose_donor {
+                    move_to_zone(branch.state_mut(), card, Zone::Graveyard, &mut vec![]);
+                }
+                let (_, _, actions) = legal_actions_full(branch.state());
+                let tap = actions[&land]
+                    .iter()
+                    .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+                    .unwrap();
+                assert_eq!(
+                    branch.state().players[0].mana_pool.total(),
+                    (total - 1) as usize
+                );
+                branch.act(tap.clone()).unwrap();
+                branch.act(GameAction::PassPriority).unwrap();
+                assert!(branch.state().objects[&land].tapped);
+                assert_paid_copy(&branch, source, x);
+                assert!(branch.state().players[0].mana_pool.is_empty());
+                let expected = if lose_donor {
+                    &[][..]
+                } else {
+                    std::slice::from_ref(&card)
+                };
+                finish_copy(&mut branch, source, P0, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn two_characteristic_suppliers_on_one_source_keep_separate_imprints() {
+        let mut s = board();
+        let source = s
+            .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let cards = [
+            donor(&mut s, "Printed slot zero", 2),
+            donor(&mut s, "Printed slot one", 3),
+        ];
+        let mut r = s.build();
+        let object = r.state_mut().objects.get_mut(&source).unwrap();
+        // Synthetic second printed slot: a real Prototype Portal has only one.
+        // A copied ETB would reuse that slot and could not exercise this distinction.
+        let other_trigger = object.base_trigger_definitions[0].clone();
+        object.push_printed_trigger(other_trigger);
+        cast_to_etb(&mut r, source);
+        assert_eq!(r.state().stack.len(), 2);
+        for _ in 0..2 {
+            let entry = r.state().stack.back().unwrap().ability().unwrap();
+            let occurrence = &entry.trigger_definition_ref.as_ref().unwrap().occurrence;
+            let TriggerDefinitionOccurrenceRef::Printed { printed_index, .. } = occurrence else {
+                panic!("expected printed supplier")
+            };
+            let id = cards[*printed_index];
+            imprint(&mut r, source, Some(id));
+        }
+        for (index, id) in cards.iter().enumerate() {
+            assert!(r.state().exile_links.iter().any(|l| l.source_id == source && l.exiled_id == *id && matches!(l.supplier, Some(ExileSupplier::Paired(PairedExileSupplier {slot: Some(CharacteristicTriggerSlot::Printed { printed_index, .. }), .. })) if printed_index == index)));
+        }
+        announce_copy(&mut r, source, 2, 2);
+        finish_copy(&mut r, source, P0, &[cards[0]]);
+    }
+
+    #[test]
+    fn copied_etb_writes_two_donors_and_activation_reads_them_at_resolution() {
+        let mut s = board();
+        let portal = s
+            .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let resonator = s.add_artifact_from_oracle(P0, "Strionic Resonator",
+            r#"{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words "when," "whenever," or "at.")"#)
+            .with_mana_cost(ManaCost::generic(2)).id();
+        let a = donor(&mut s, "First choice", 2);
+        let b = donor(&mut s, "Second choice", 3);
+        let mut r = s.build();
+        cast_to_etb(&mut r, portal);
+        let etb = r.state().stack.back().unwrap().id;
+        r.act(GameAction::ActivateAbility {
+            source_id: resonator,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        for _ in 0..10 {
+            if r.state().stack.len() == 2 && r.state().stack.iter().all(|e| e.source_id == portal) {
+                break;
+            }
+            let action = match r.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                    targets: vec![TargetRef::Object(etb)],
+                },
+                WaitingFor::OptionalEffectChoice { source_id, .. } if source_id == resonator => {
+                    GameAction::DecideOptionalEffect { accept: false }
+                }
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                ref other => panic!("unexpected Resonator prompt {other:?}"),
+            };
+            r.act(action).unwrap();
+        }
+        assert_eq!(r.state().stack.len(), 2);
+        assert!(r.state().stack.iter().all(|e| e.source_id == portal));
+        imprint(&mut r, portal, Some(a));
+        imprint(&mut r, portal, Some(b));
+        let links: Vec<_> = r
+            .state()
+            .exile_links
+            .iter()
+            .filter(|l| l.source_id == portal)
+            .cloned()
+            .collect();
+        assert_eq!(links.len(), 2);
+        assert!(links[0].supplier.is_some());
+        assert_eq!(links[0].supplier, links[1].supplier);
+        // Inject a duplicate record for one real exile. Each card contributes
+        // its mana value and its token exactly once even with redundant records.
+        r.state_mut().exile_links.push(links[0].clone());
+        let mut reentered = GameRunner::from_state(r.state().clone());
+        move_to_zone(reentered.state_mut(), a, Zone::Graveyard, &mut vec![]);
+        move_to_zone(reentered.state_mut(), a, Zone::Exile, &mut vec![]);
+        announce_copy(&mut reentered, portal, 3, 3);
+        finish_copy(&mut reentered, portal, P0, &[b]);
+        announce_copy(&mut r, portal, 5, 5);
+        let mut unchanged = GameRunner::from_state(r.state().clone());
+        finish_copy(&mut unchanged, portal, P0, &[a, b]);
+        move_to_zone(r.state_mut(), a, Zone::Graveyard, &mut vec![]);
+        move_to_zone(r.state_mut(), a, Zone::Exile, &mut vec![]);
+        finish_copy(&mut r, portal, P0, &[b]);
+    }
+
+    #[test]
+    fn activation_survives_blink_and_ignores_the_successors_imprint() {
+        let mut s = board();
+        let portal = s
+            .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
+            .with_mana_cost(ManaCost::generic(4))
+            .id();
+        let island = s.add_basic_land(P0, ManaColor::Blue);
+        let blink = s.add_spell_to_hand_from_oracle(P0, "Ghostly Flicker", true,
+            "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}")).id();
+        let old = donor(&mut s, "Old donor", 2);
+        let new = donor(&mut s, "New donor", 3);
+        let mut r = s.build();
+        cast_to_etb(&mut r, portal);
+        imprint(&mut r, portal, Some(old));
+        announce_copy(&mut r, portal, 2, 2);
+        let incarnation = r.state().objects[&portal].incarnation;
+        let land_incarnation = r.state().objects[&island].incarnation;
+        r.cast(blink)
+            .decline_optional()
+            .target_objects(&[portal, island])
+            .commit();
+        for _ in 0..8 {
+            if r.state().objects[&portal].incarnation != incarnation {
+                break;
+            }
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert_ne!(r.state().objects[&portal].incarnation, incarnation);
+        assert_ne!(r.state().objects[&island].incarnation, land_incarnation);
+        assert_eq!(r.state().objects[&island].zone, Zone::Battlefield);
+        imprint(&mut r, portal, Some(new));
+        assert_eq!(r.state().stack.len(), 1);
+        let mut lost = GameRunner::from_state(r.state().clone());
+        move_to_zone(lost.state_mut(), old, Zone::Graveyard, &mut vec![]);
+        move_to_zone(lost.state_mut(), old, Zone::Exile, &mut vec![]);
+        finish_copy(&mut lost, portal, P0, &[]);
+        finish_copy(&mut r, portal, P0, &[old]);
+    }
+
+    #[test]
+    fn exile_cost_copies_its_paid_card_instead_of_the_etbs_card() {
+        use engine::types::ability::{Effect, TargetFilter};
+        let mut s = board();
+        // Synthetic hybrid: Prototype Portal supplies an ETB imprint, while
+        // Dollhouse of Horrors supplies the activation's graveyard exile cost.
+        // Both donors must be present to distinguish their copy operands.
+        let source = s.add_artifact_to_hand_from_oracle(P0, "Graveyard Matrix",
+            "When this artifact enters, you may exile an artifact card from your hand.\nExile a creature card from your graveyard: Create a token that's a copy of the exiled card.")
+            .with_mana_cost(ManaCost::generic(2)).id();
+        let previous = donor(&mut s, "ETB card", 1);
+        let paid = donor(&mut s, "Paid card", 3);
+        let other = donor(&mut s, "Other graveyard card", 2);
+        let mut r = s.build();
+        for id in [paid, other] {
+            move_to_zone(r.state_mut(), id, Zone::Graveyard, &mut vec![]);
+        }
+        cast_to_etb(&mut r, source);
+        imprint(&mut r, source, Some(previous));
+        assert!(matches!(
+            &*r.state().objects[&source].abilities[0].effect,
+            Effect::CopyTokenOf {
+                target: TargetFilter::CostPaidObject,
+                ..
+            }
+        ));
+        r.act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::PayCost {choices, ..} if choices.contains(&paid) && choices.contains(&other))
+        );
+        r.act(GameAction::SelectCards { cards: vec![paid] })
+            .unwrap();
+        assert_eq!(r.state().objects[&other].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&previous].zone, Zone::Exile);
+        assert_eq!(r.state().stack.back().unwrap().source_id, source);
+        finish_copy(&mut r, source, P0, &[paid]);
+    }
+
+    #[test]
+    fn copied_permanents_paused_imprint_writes_after_loss_of_copy_effect_or_departure() {
+        let mut s = board();
+        let portal = s
+            .add_artifact_from_oracle(P0, "Prototype Portal", PORTAL)
+            .id();
+        let steel = s
+            .add_artifact_to_hand_from_oracle(
+                P0,
+                "Sculpting Steel",
+                "You may have this artifact enter as a copy of any artifact on the battlefield.",
+            )
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let card = donor(&mut s, "Chosen donor", 2);
+        let mut r = s.build();
+        // The inline Oracle fixture lacks the printed identity carried by database-backed cards.
+        let face = engine::types::card::PrintedCardRef {
+            oracle_id: "7f3b6c25-b855-4ea5-a8ad-d954a6cdffb7".into(),
+            face_name: "Prototype Portal".into(),
+        };
+        let model = r.state_mut().objects.get_mut(&portal).unwrap();
+        model.base_printed_ref = Some(face.clone());
+        model.printed_ref = Some(face);
+        r.cast(steel).replacement_choice(0).resolve();
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::CopyTargetChoice { source_id, valid_targets, .. } if *source_id == steel && valid_targets.contains(&portal))
+        );
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(portal)),
+        })
+        .unwrap();
+        let ability = r.state().stack.back().unwrap().ability().unwrap();
+        let definition = ability.trigger_definition_ref.as_ref().unwrap();
+        let TriggerDefinitionOccurrenceRef::CopiedValue {
+            copy_effect,
+            copied_slot,
+            ..
+        } = definition.occurrence
+        else {
+            panic!("copied ETB expected")
+        };
+        let reader = PairedExileSupplier {
+            pair: LinkedAbilitySource {
+                creator: definition.source,
+                characteristic_set: CharacteristicSetRef::Copied(copy_effect),
+            },
+            slot: Some(CharacteristicTriggerSlot::CopiedValue { copied_slot }),
+        };
+        assert!(r.state().objects[&steel].base_abilities.is_empty());
+        let mut current = GameRunner::from_state(r.state().clone());
+        imprint(&mut current, steel, Some(card));
+        announce_copy(&mut current, steel, 2, 2);
+        finish_copy(&mut current, steel, P0, &[card]);
+        for departed in [false, true] {
+            let mut branch = GameRunner::from_state(r.state().clone());
+            if departed {
+                move_to_zone(branch.state_mut(), steel, Zone::Graveyard, &mut vec![]);
+            } else {
+                branch
+                    .state_mut()
+                    .transient_continuous_effects
+                    .retain(|effect| effect.affected_recipient != Some(reader.pair.creator));
+                engine::game::layers::evaluate_layers(branch.state_mut());
+            }
+            assert!(branch.state().objects[&steel].abilities.is_empty());
+            imprint(&mut branch, steel, Some(card));
+            assert!(branch.state().stack.is_empty());
+            let pile = linked_exile_cards_for_supplier(branch.state(), reader);
+            assert_eq!(pile.len(), 1);
+            assert_eq!(pile[0].exiled_id, card);
+            assert_eq!(pile[0].supplier, Some(ExileSupplier::Paired(reader)));
+            let sibling = PairedExileSupplier {
+                slot: Some(CharacteristicTriggerSlot::CopiedValue {
+                    copied_slot: copied_slot + 1,
+                }),
+                ..reader
+            };
+            assert!(linked_exile_cards_for_supplier(branch.state(), sibling).is_empty());
+        }
+    }
+}
+
 /// Answer each pending trigger target prompt in order from `targets`, stopping
 /// at the first non-prompt state. Returns how many prompts were answered.
 fn answer_trigger_targets(runner: &mut GameRunner, targets: &[ObjectId]) -> usize {

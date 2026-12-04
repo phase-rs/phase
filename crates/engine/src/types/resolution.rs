@@ -6407,13 +6407,15 @@ impl ResolutionStack {
 /// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
 /// Version 20 retains occurrence-bound report debt, final-move purpose and
 /// explicit mutate report receipts; older prefix publication is migrated.
-/// Version 21 retains cleanup's choose-all discard cohort and staged settlement.
+/// Version 21 records the first entry occurrence still due ordinary observation.
+/// Earlier writers observed already delivered entries before parking the owner.
+/// Version 22 retains cleanup's choose-all discard cohort and staged settlement.
 /// Legacy pre-pick counts migrate explicitly; interrupted legacy deliveries keep
 /// their historical continuation without reconstructing missing tail work.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 22;
 
 /// Last resolution wire version that predates the cleanup discard cohort.
-pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 20;
+pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7912,6 +7914,7 @@ impl ResolutionStateWire {
             | 17
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
+            | 20
             | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
@@ -9761,7 +9764,7 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 21);
+        assert_eq!(current["state"]["resolution_state_version"], 22);
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -9920,6 +9923,64 @@ mod tests {
         stack.push_inner(ResolutionFrame::BatchDelivery(Box::new(parent)));
         stack.push_inner(ResolutionFrame::BatchDelivery(Box::new(child)));
         (stack, identity, event)
+    }
+
+    #[test]
+    fn nested_component_groups_restore_independent_entry_ordinals() {
+        use crate::types::{events::GameEvent, game_state::ZoneChangeRecord};
+        let (mut stack, _, _) = component_batch_pair(309);
+        let mut child = stack.take_active_batch_delivery().unwrap().unwrap();
+        let parent = stack.active_batch_delivery_mut().unwrap();
+        let event = |id| GameEvent::ZoneChanged {
+            object_id: ObjectId(id),
+            from: Some(Zone::Hand),
+            to: Zone::Exile,
+            record: Box::new(ZoneChangeRecord::test_minimal(
+                ObjectId(id),
+                Some(Zone::Hand),
+                Zone::Exile,
+            )),
+        };
+        parent
+            .logical_zone_change_group
+            .append_delivery_events(&[event(10)])
+            .unwrap();
+        child
+            .logical_zone_change_group
+            .append_delivery_events(&[event(11), event(12)])
+            .unwrap();
+        stack.push_batch_delivery(child);
+        let mut wire = serde_json::to_value(stack).unwrap();
+        for frame in wire["frames"].as_array_mut().unwrap() {
+            frame["data"]["logical_zone_change_group"]
+                .as_object_mut()
+                .unwrap()
+                .remove("first_unobserved_entry_ordinal")
+                .unwrap();
+        }
+        let mut restored: ResolutionStack = serde_json::from_value(wire).unwrap();
+        restored
+            .validate(&WaitingFor::Priority {
+                player: PlayerId(0),
+            })
+            .unwrap();
+        restored
+            .active_batch_delivery_mut()
+            .unwrap()
+            .logical_zone_change_group
+            .append_delivery_events(&[event(13)])
+            .unwrap();
+        let mut reloaded: ResolutionStack =
+            serde_json::from_slice(&serde_json::to_vec(&restored).unwrap()).unwrap();
+        let child = reloaded.take_active_batch_delivery().unwrap().unwrap();
+        let parent = reloaded.active_batch_delivery().unwrap();
+        for (group, floor, retained) in [
+            (&parent.logical_zone_change_group, 1, 1),
+            (&child.logical_zone_change_group, 2, 3),
+        ] {
+            assert_eq!(group.first_unobserved_entry_ordinal, floor);
+            assert_eq!(group.all_origin_occurrences.len(), retained);
+        }
     }
 
     #[test]
@@ -14637,12 +14698,19 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 21);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 22);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        for version in [16, 17, 18, 19, LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION] {
+        for version in [
+            16,
+            17,
+            18,
+            19,
+            20,
+            LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
+        ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
             serde_json::from_value::<ResolutionStateWire>(predecessor)
@@ -15129,7 +15197,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19] {
+        for version in [17, 18, 19, 20, 21] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15140,6 +15208,8 @@ mod tests {
         }
         assert!(ResolutionStateWire::decode_mode_for_version(18, 17).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(20, 19).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

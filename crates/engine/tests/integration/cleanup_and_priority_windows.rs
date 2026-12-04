@@ -3732,12 +3732,13 @@ fn simultaneous_entry_keeps_no_maximum_whichever_hand_size_card_the_engine_moves
 }
 
 #[test]
-fn legacy_cleanup_prompt_restores_from_v19_and_v20_and_current_is_v21() {
+fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
     // Resolution wire v20 is the report-debt format of the terminal-outcome work and
-    // predates the cleanup cohort; v21 carries it. A v19 or v20 prompt restores
-    // through the explicit cleanup migration, while a prompt without the cohort
-    // carrier is refused at the current version.
-    assert_eq!(LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION, 20);
+    // v21 records the first unobserved entry. Both predate the cleanup cohort; v22
+    // carries it. A v19, v20 or v21 prompt restores through the explicit cleanup
+    // migration, while a prompt without the cohort carrier is refused at the
+    // current version.
+    assert_eq!(LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION, 21);
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::End);
     sc.add_creature_from_oracle(P0, "Thought Nibbler", 1, 1, NIBBLER);
@@ -3746,7 +3747,7 @@ fn legacy_cleanup_prompt_restores_from_v19_and_v20_and_current_is_v21() {
     let mut runner = full_control(sc.build());
     pass_cycle(runner.state_mut(), &[P0, P1]);
     check_discard(runner.state(), P0, &hand, 6);
-    for version in [19, 20] {
+    for version in [19, 20, 21] {
         let mut old = legacy_prepick(runner.state(), P0, &hand, 8);
         old["state"]["resolution_state_version"] = version.into();
         let state = decode(old).unwrap_or_else(|error| panic!("v{version} restores: {error}"));
@@ -3762,10 +3763,10 @@ fn legacy_cleanup_prompt_restores_from_v19_and_v20_and_current_is_v21() {
     let mut current = legacy_prepick(runner.state(), P0, &hand, 8);
     current["state"]["resolution_state_version"] =
         engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION.into();
-    assert_eq!(current["state"]["resolution_state_version"], 21);
+    assert_eq!(current["state"]["resolution_state_version"], 22);
     assert!(
         decode(current).is_err(),
-        "a v21 prompt without the cleanup cohort carrier is refused"
+        "a v22 prompt without the cleanup cohort carrier is refused"
     );
 }
 

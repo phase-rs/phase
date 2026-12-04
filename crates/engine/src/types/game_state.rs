@@ -27,8 +27,8 @@ use super::ability::{
     CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint, ChosenAttribute,
     CoinFlipResult, CommittedDamageRecipient, ContinuousModification, ControlWindow,
     CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose, CostPaidObjectSnapshot,
-    CounterCostSelection, DamageContextSnapshot, DelayedTriggerCondition, DelayedTriggerKind,
-    DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
+    CounterCostSelection, DamageContextSnapshot, DamageInstructionResult, DelayedTriggerCondition,
+    DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope, Duration, EffectKind,
     EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
     LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
@@ -4976,6 +4976,10 @@ pub struct LogicalZoneChangeGroup {
     /// context at settlement (CR 400.7).
     pub post_event_member_contexts: Vec<Option<TriggerSourceContext>>,
     pub all_origin_occurrences: Vec<LogicalZoneChangeOccurrence>,
+    /// CR 603.2c: older writers already checked ordinary entry triggers during
+    /// delivery. Preserve those decisions, including entries that did not trigger.
+    /// This is an ordinal in the full occurrence list, including nonentries.
+    pub first_unobserved_entry_ordinal: usize,
     /// `true` only after the initial pre-delivery layer flush has captured the
     /// full batched-trigger and trigger-suppression authority. This marker is
     /// required even for an empty member set or an empty latch, so a legacy
@@ -5065,6 +5069,11 @@ struct LogicalZoneChangeGroupWire {
     terminal_outcomes: Vec<LogicalZoneChangeTerminalOutcome>,
     post_event_member_contexts: Vec<Option<TriggerSourceContext>>,
     all_origin_occurrences: Vec<LogicalZoneChangeOccurrence>,
+    #[serde(
+        default,
+        deserialize_with = "LogicalZoneChangeGroupWire::present_ordinal"
+    )]
+    first_unobserved_entry_ordinal: Option<usize>,
     immediately_before_latched: bool,
     immediately_before_batched_triggers: Vec<LatchedBatchedTrigger>,
     immediately_before_suppress_triggers: Vec<LatchedSuppressTrigger>,
@@ -5083,6 +5092,12 @@ struct LogicalZoneChangeGroupWire {
     departed_owner_after_suppress_triggers: Vec<LatchedSuppressTrigger>,
 }
 
+impl LogicalZoneChangeGroupWire {
+    fn present_ordinal<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<usize>, D::Error> {
+        usize::deserialize(de).map(Some)
+    }
+}
+
 impl From<LogicalZoneChangeGroupWire> for LogicalZoneChangeGroup {
     fn from(wire: LogicalZoneChangeGroupWire) -> Self {
         Self {
@@ -5091,6 +5106,9 @@ impl From<LogicalZoneChangeGroupWire> for LogicalZoneChangeGroup {
             prospective_entrants: wire.prospective_entrants,
             terminal_outcomes: wire.terminal_outcomes,
             post_event_member_contexts: wire.post_event_member_contexts,
+            first_unobserved_entry_ordinal: wire
+                .first_unobserved_entry_ordinal
+                .unwrap_or(wire.all_origin_occurrences.len()),
             all_origin_occurrences: wire.all_origin_occurrences,
             immediately_before_latched: wire.immediately_before_latched,
             immediately_before_batched_triggers: wire.immediately_before_batched_triggers,
@@ -5126,6 +5144,9 @@ impl LogicalZoneChangeGroup {
     /// calls [`Self::validate_complete`] once every member is terminal.
     fn validate_serialized_authority(&self) -> Result<(), String> {
         self.immediately_before_latches()?;
+        if self.first_unobserved_entry_ordinal > self.all_origin_occurrences.len() {
+            return Err("first unobserved entry ordinal exceeds retained occurrences".to_string());
+        }
         if self.prospective_battlefield_members.len() != self.terminal_outcomes.len() {
             return Err("logical zone-change member/outcome lengths differ".to_string());
         }
@@ -5378,6 +5399,7 @@ impl LogicalZoneChangeGroup {
             terminal_outcomes,
             post_event_member_contexts,
             all_origin_occurrences: Vec::new(),
+            first_unobserved_entry_ordinal: 0,
             immediately_before_latched: false,
             immediately_before_batched_triggers: Vec::new(),
             immediately_before_suppress_triggers: Vec::new(),
@@ -28904,6 +28926,9 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
+    /// CR 615.12: selected counter removals that still follow this batch's damage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -32619,6 +32644,10 @@ pub struct HeldBatchRider {
     pub authority: crate::types::player::PlayerId,
     pub timing: RiderTiming,
     pub drain: PostReplacementDrain,
+    /// CR 400.7 + CR 615.12: a selected self-removal belongs to this
+    /// incarnation of the host named by `drain.source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_incarnation: Option<u64>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
@@ -40227,6 +40256,11 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// `ContinuationPortion` identifies an already-started legacy instruction
+    /// finishing its work under the replacement policy it started with.
+    pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
     /// CR 614.9 + CR 120.4b: portions a capped redirect split off while the batch settles its
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
@@ -58136,6 +58170,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
+            unpreventable_counter_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,
@@ -75630,6 +75665,45 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             })
             .collect();
         (group, events)
+    }
+
+    #[test]
+    fn logical_zone_change_group_migrates_only_an_absent_entry_ordinal() {
+        let (mut group, events) = battlefield_exile_batch(2);
+        for retained in 0..=2 {
+            if retained > 0 {
+                group
+                    .append_delivery_events(&events[retained - 1..retained])
+                    .unwrap();
+            }
+            let mut wire = serde_json::to_value(&group).unwrap();
+            assert_eq!(wire["first_unobserved_entry_ordinal"], 0);
+            for floor in 0..=retained {
+                wire["first_unobserved_entry_ordinal"] = floor.into();
+                let decoded: LogicalZoneChangeGroup = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(decoded.first_unobserved_entry_ordinal, floor);
+                assert_eq!(decoded.all_origin_occurrences, group.all_origin_occurrences);
+            }
+            for invalid in [
+                serde_json::Value::Null,
+                "0".into(),
+                (-1).into(),
+                0.5.into(),
+                (retained + 1).into(),
+            ] {
+                wire["first_unobserved_entry_ordinal"] = invalid;
+                assert!(serde_json::from_value::<LogicalZoneChangeGroup>(wire.clone()).is_err());
+            }
+            wire.as_object_mut()
+                .unwrap()
+                .remove("first_unobserved_entry_ordinal");
+            let migrated: LogicalZoneChangeGroup = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(migrated.first_unobserved_entry_ordinal, retained);
+            if retained > 0 {
+                wire["all_origin_occurrences"][0]["ordinal"] = 1.into();
+                assert!(serde_json::from_value::<LogicalZoneChangeGroup>(wire).is_err());
+            }
+        }
     }
 
     /// CR 603.10a: each member's delivery completion is recorded in its own

@@ -5725,7 +5725,10 @@ fn parse_unless_mana_payment(cost_str: &str) -> Option<AbilityCost> {
             .is_err()
         {
             if let Some(quantity) = super::oracle_effect::parse_where_x_is(after_cost) {
-                return Some(AbilityCost::ManaDynamic { quantity });
+                return Some(AbilityCost::ManaDynamic {
+                    quantity,
+                    printed: None,
+                });
             }
             let after_x = after_cost.trim().trim_start_matches(',').trim();
             let after_x_lower = after_x.to_lowercase();
@@ -5736,6 +5739,7 @@ fn parse_unless_mana_payment(cost_str: &str) -> Option<AbilityCost> {
                 return None;
             }
             return Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),
@@ -6077,7 +6081,10 @@ fn try_parse_may_pay_decline_consequence(
     // Consequence: payer-subject attack restriction this combat.
     let consequence = parse_may_pay_decline_restriction(input)?;
     let modifier = UnlessPayModifier {
-        cost: AbilityCost::ManaDynamic { quantity },
+        cost: AbilityCost::ManaDynamic {
+            quantity,
+            printed: None,
+        },
         payer: TargetFilter::TriggeringPlayer,
     };
     Some((modifier, consequence))
@@ -7021,7 +7028,7 @@ fn parse_unless_counted_target_filter(rest: &str) -> Option<(u32, TargetFilter)>
     }
 
     let target_phrase = format!("target {filter_text}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7247,7 +7254,7 @@ fn parse_unless_they_sacrifice_filter(input: &str) -> Option<(AbilityCost, &str)
         .map(|(rest, _)| rest)
         .unwrap_or(branch_text);
     let target_phrase = format!("target {stripped}");
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) || !remainder.trim().is_empty() {
         return None;
     }
@@ -7381,7 +7388,8 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
         {
             if !filter_text.is_empty() {
                 let target_phrase = format!("target {}", filter_text.trim());
-                let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+                let (filter, remainder) =
+                    super::oracle_target::parse_synthetic_target(&target_phrase);
                 if !matches!(filter, TargetFilter::Any) && remainder.trim().is_empty() {
                     return Some(AbilityCost::Sacrifice(SacrificeCost::new(
                         filter,
@@ -7423,7 +7431,7 @@ fn parse_unless_sacrifice_filter(rest: &str) -> Option<AbilityCost> {
     // Delegate filter parsing to the shared building block. The `target {...}`
     // wrapper triggers the article-stripping + type-phrase path.
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }
@@ -7467,7 +7475,7 @@ fn parse_unless_return_to_hand(rest: &str) -> Option<AbilityCost> {
     // Delegate to parse_target which handles "another", articles, type phrases,
     // "you control" (controller suffix), and "from your graveyard" (zone suffix).
     let target_phrase = format!("target {}", filter_text);
-    let (filter, remainder) = super::oracle_target::parse_target(&target_phrase);
+    let (filter, remainder) = super::oracle_target::parse_synthetic_target(&target_phrase);
     if matches!(filter, TargetFilter::Any) {
         return None;
     }

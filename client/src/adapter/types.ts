@@ -2026,6 +2026,9 @@ export interface GameObject {
   base_keywords: Keyword[];
   base_color: ManaColor[];
   timestamp: number;
+  /** CR 400.7: engine counter bumped on every zone change, so a card that left
+   *  and came back under the same id is told apart. Omitted while it is 0. */
+  incarnation?: number;
   entered_battlefield_turn: number | null;
   /** CR 111.10: engine-provided printed rules text for predefined tokens
    *  (Lander, etc.). Used as alt-text / aria-label when the Scryfall token
@@ -2696,6 +2699,7 @@ export interface ActivationPhyrexianIntent {
 /// captured once, and whether its total is locked. Engine-authored; the
 /// frontend renders from it and computes nothing.
 export interface ActivationCostSnapshot {
+  defined_x?: number;
   base_cost: SerializedAbilityCost;
   raise_total?: number;
   reductions?: CostReductionEntry[];
