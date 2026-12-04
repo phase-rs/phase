@@ -25466,6 +25466,9 @@ mod tests {
         );
     }
 
+    /// Thrilling Encore ("in all graveyards") and Supper for Spiders ("in your
+    /// opponents' graveyards") without their printed "that were put there from the
+    /// battlefield this turn", so that the test covers the population alone.
     #[test]
     fn destination_first_mass_put_uses_the_graveyard_population() {
         use crate::types::ability::AbilityKind;
