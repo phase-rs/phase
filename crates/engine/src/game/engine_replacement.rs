@@ -1191,11 +1191,11 @@ fn answer_player_scope_sacrifice_consult(
 }
 
 /// What resuming a parked player-scope sacrifice batch produced.
-pub(crate) struct PausedPlayerScopeSacrificeResume {
-    /// The wait the caller must adopt, when the resume left a prompt open.
-    pub(crate) next_wait: Option<WaitingFor>,
-    /// The sacrifice finished and claimed its ordinary observer occurrences.
-    pub(crate) completed_batch: bool,
+pub(crate) enum PausedPlayerScopeSacrificeResume {
+    NoResume,
+    AwaitingChooser,
+    AwaitingReplacement(WaitingFor),
+    Completed { next_wait: Option<WaitingFor> },
 }
 
 /// CR 101.4 + CR 616.1: resume a simultaneous player-scope sacrifice batch
@@ -1210,28 +1210,19 @@ pub(crate) fn resume_paused_player_scope_sacrifice(
         .as_ref()
         .map(|pending| pending.ability.source_id)
     else {
-        return Ok(PausedPlayerScopeSacrificeResume {
-            next_wait: None,
-            completed_batch: false,
-        });
+        return Ok(PausedPlayerScopeSacrificeResume::NoResume);
     };
     match effects::drain_pending_player_scope_sacrifice_after_replacement(state, events)
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
         effects::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
-            Ok(PausedPlayerScopeSacrificeResume {
-                next_wait: None,
-                completed_batch: false,
-            })
+            Ok(PausedPlayerScopeSacrificeResume::AwaitingChooser)
         }
         // The paused members' events stay in the carrier's deferred span, so
         // nothing of the batch is observable yet.
-        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
-            Ok(PausedPlayerScopeSacrificeResume {
-                next_wait: Some(state.waiting_for.clone()),
-                completed_batch: false,
-            })
-        }
+        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => Ok(
+            PausedPlayerScopeSacrificeResume::AwaitingReplacement(state.waiting_for.clone()),
+        ),
         effects::PendingPlayerScopeSacrificeOutcome::Completed {
             events_before_sacrifice,
             events_after_sacrifice,
@@ -1252,10 +1243,9 @@ pub(crate) fn resume_paused_player_scope_sacrifice(
                 },
             );
             effects::drain_pending_continuation(state, events);
-            Ok(PausedPlayerScopeSacrificeResume {
+            Ok(PausedPlayerScopeSacrificeResume::Completed {
                 next_wait: (!matches!(state.waiting_for, WaitingFor::Priority { .. }))
                     .then(|| state.waiting_for.clone()),
-                completed_batch: true,
             })
         }
     }
@@ -1566,8 +1556,14 @@ fn finish_replacement_execute_epilogue(
         // CR 616.1 replacement choice resumes the already-announced
         // remaining sacrifices before any parked continuation can run.
         // The resume claims the batch's ordinary observers before draining its continuation.
-        if let Some(next) = resume_paused_player_scope_sacrifice(state, events)?.next_wait {
-            waiting_for = next;
+        match resume_paused_player_scope_sacrifice(state, events)? {
+            PausedPlayerScopeSacrificeResume::AwaitingReplacement(next)
+            | PausedPlayerScopeSacrificeResume::Completed {
+                next_wait: Some(next),
+            } => waiting_for = next,
+            PausedPlayerScopeSacrificeResume::NoResume
+            | PausedPlayerScopeSacrificeResume::AwaitingChooser
+            | PausedPlayerScopeSacrificeResume::Completed { next_wait: None } => {}
         }
     }
 

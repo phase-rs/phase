@@ -994,6 +994,7 @@ fn gishath_devour_observes_the_sacrificed_egg_before_joint_entry() {
 enum ReanimatedPair {
     WardenGiant,
     WardenDevour,
+    DevourKonrad,
     EggDevour,
     SacrificeWitness,
 }
@@ -1006,9 +1007,11 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
     for pair in [
         ReanimatedPair::WardenGiant,
         ReanimatedPair::WardenDevour,
+        ReanimatedPair::DevourKonrad,
         ReanimatedPair::EggDevour,
         ReanimatedPair::SacrificeWitness,
     ] {
+        let mut observer_first = Vec::new();
         for reverse in [false, true] {
             let mut s = GameScenario::new();
             s.at_phase(Phase::PreCombatMain);
@@ -1063,6 +1066,8 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
             let mut arrivals = Vec::new();
             let mut sacrifices = 0;
             let mut beetle_prompts = 0;
+            let mut departed = Vec::new();
+            let devour_konrad = matches!(pair, ReanimatedPair::DevourKonrad);
             for _ in 0..90 {
                 record_zone_triggers(&r, &mut seen);
                 let action = match &r.state().waiting_for {
@@ -1076,7 +1081,11 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
                         assert!(!cards.contains(&observer) && !cards.contains(&other));
                         sacrifices += 1;
                         GameAction::SelectCards {
-                            cards: watchers.iter().map(|(_, bears)| *bears).collect(),
+                            cards: if devour_konrad {
+                                vec![konrad]
+                            } else {
+                                watchers.iter().map(|(_, bears)| *bears).collect()
+                            },
                         }
                     }
                     WaitingFor::OptionalEffectChoice { source_id, .. } => {
@@ -1087,6 +1096,15 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
                     other => panic!("unexpected {other:?}"),
                 };
                 for event in r.act(action).unwrap().events {
+                    if let GameEvent::ZoneChanged {
+                        object_id,
+                        from: Some(Zone::Battlefield),
+                        to: Zone::Graveyard,
+                        ..
+                    } = &event
+                    {
+                        departed.push(*object_id);
+                    }
                     if let GameEvent::ZoneChanged {
                         object_id,
                         from: Some(Zone::Graveyard),
@@ -1105,6 +1123,7 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
             }
             assert_reanimation_settled(&r);
             assert_eq!(arrivals.len(), 2);
+            observer_first.push(arrivals[0] == observer);
             assert!(arrivals.contains(&observer) && arrivals.contains(&other));
             assert_eq!(
                 sacrifices,
@@ -1114,6 +1133,14 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
                 (konrad, observer, Zone::Battlefield),
                 (konrad, other, Zone::Battlefield),
             ];
+            if devour_konrad {
+                expected.clear();
+                assert_eq!(departed, [konrad]);
+                assert_eq!(elder_counters(&r, other), 3);
+            } else if matches!(pair, ReanimatedPair::WardenDevour) {
+                assert!(departed.is_empty());
+                assert_eq!(elder_counters(&r, other), 0);
+            }
             if let Some((beetle, bears)) = watchers {
                 expected.push((konrad, bears, Zone::Graveyard));
                 assert_eq!(beetle_prompts, 1);
@@ -1132,17 +1159,23 @@ fn reanimation_separates_graveyard_lookbacks_entry_and_sacrifice_observers() {
             let state = r.state();
             let warden = matches!(
                 pair,
-                ReanimatedPair::WardenDevour | ReanimatedPair::WardenGiant
+                ReanimatedPair::WardenDevour
+                    | ReanimatedPair::DevourKonrad
+                    | ReanimatedPair::WardenGiant
             );
             assert_eq!(state.players[0].life, life[0] + i32::from(warden));
             assert_eq!(
                 state.players[1].life,
-                life[1] - 2 - i32::from(watchers.is_some())
+                life[1] - 2 * i32::from(!devour_konrad) - i32::from(watchers.is_some())
             );
             if matches!(pair, ReanimatedPair::EggDevour) {
                 assert_eq!(elder_counters(&r, observer), 1);
             }
         }
+        assert_ne!(
+            observer_first[0], observer_first[1],
+            "exercise both delivery orders"
+        );
     }
 }
 
@@ -1243,4 +1276,258 @@ fn regrowth_landfall_observes_only_successful_returns() {
             .count(),
         2
     );
+}
+
+struct JointReturn {
+    arrivals: Vec<ObjectId>,
+    triggers: std::collections::HashMap<ObjectId, (ObjectId, engine::types::events::GameEvent)>,
+    events: Vec<engine::types::events::GameEvent>,
+}
+
+/// Drive one public mass-return spell and retain each stack object and its causing event.
+fn settle_joint_return(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    pair: [ObjectId; 2],
+    mut choose: impl FnMut(&WaitingFor) -> GameAction,
+) -> JointReturn {
+    use engine::types::{events::GameEvent, game_state::StackEntryKind};
+    runner.cast(spell).commit();
+    let mut seen = std::collections::HashMap::new();
+    let mut arrivals = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..70 {
+        for item in &runner.state().stack {
+            if let StackEntryKind::TriggeredAbility {
+                trigger_event: Some(event),
+                ..
+            } = &item.kind
+            {
+                seen.insert(item.id, (item.source_id, event.clone()));
+            }
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            wait => choose(wait),
+        };
+        for event in runner.act(action).unwrap().events {
+            if let GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Graveyard),
+                to: Zone::Battlefield,
+                record,
+            } = &event
+            {
+                let sibling = if *object_id == pair[0] {
+                    pair[1]
+                } else {
+                    assert_eq!(*object_id, pair[1]);
+                    pair[0]
+                };
+                assert!(record.co_entered.contains(&sibling));
+                arrivals.push(*object_id);
+            }
+            events.push(event);
+        }
+    }
+    assert_reanimation_settled(runner);
+    assert_eq!(arrivals.len(), 2);
+    assert!(pair.iter().all(|id| arrivals.contains(id)));
+    JointReturn {
+        arrivals,
+        triggers: seen,
+        events,
+    }
+}
+
+#[test]
+fn twilights_call_gives_fell_stinger_one_exploit_trigger() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::{ability::TargetRef, events::GameEvent};
+    let db = crate::support::shared_card_db().unwrap();
+    let mut stinger_first = Vec::new();
+    for reverse in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let names = if reverse {
+            ["Hill Giant", "Fell Stinger"]
+        } else {
+            ["Fell Stinger", "Hill Giant"]
+        };
+        let ids = names.map(|name| s.add_real_card(P0, name, Zone::Graveyard, db));
+        let [stinger, giant] = if reverse { [ids[1], ids[0]] } else { ids };
+        for name in ["Island", "Plains", "Swamp"] {
+            s.add_card_to_library_top(P1, name);
+        }
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Twilight's Call", false, TWILIGHTS_CALL)
+            .id();
+        let mut r = s.build();
+        let prior_hand = r.state().players[1].hand.len();
+        let life = r.life(P1);
+        let mut accepted = 0;
+        let JointReturn {
+            arrivals,
+            triggers: seen,
+            events,
+        } = settle_joint_return(&mut r, spell, ids, |wait| match wait {
+            WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                assert_eq!(*source_id, stinger);
+                accepted += 1;
+                assert_eq!(accepted, 1, "only one Exploit prompt");
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                assert!(cards.contains(&giant));
+                GameAction::SelectCards { cards: vec![giant] }
+            }
+            WaitingFor::TargetSelection { target_slots, .. }
+            | WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let target = if target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(giant))
+                {
+                    TargetRef::Object(giant)
+                } else {
+                    TargetRef::Player(P1)
+                };
+                assert!(target_slots[0].legal_targets.contains(&target));
+                GameAction::SelectTargets {
+                    targets: vec![target],
+                }
+            }
+            other => panic!("unexpected {other:?}"),
+        });
+        stinger_first.push(arrivals[0] == stinger);
+        assert_eq!(accepted, 1);
+        assert_eq!(seen.len(), 2, "one Exploit and one payoff");
+        assert_eq!(seen.values().filter(|(source,event)| *source == stinger && matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == stinger)).count(), 1);
+        let exploited = |event: &GameEvent| matches!(event, GameEvent::CreatureExploited { exploiter, sacrificed, .. } if *exploiter == stinger && *sacrificed == giant);
+        assert_eq!(events.iter().filter(|event| exploited(event)).count(), 1);
+        assert_eq!(
+            seen.values()
+                .filter(|(source, event)| *source == stinger && exploited(event))
+                .count(),
+            1
+        );
+        assert_eq!(r.state().objects[&stinger].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&giant].zone, Zone::Graveyard);
+        assert_eq!(r.state().players[1].hand.len(), prior_hand + 2);
+        assert_eq!(r.life(P1), life - 2);
+    }
+    assert_ne!(stinger_first[0], stinger_first[1]);
+}
+
+#[test]
+fn replenish_humility_preserves_resident_graveyard_lookback() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::events::GameEvent;
+    let db = crate::support::shared_card_db().unwrap();
+    let mut humility_first = Vec::new();
+    for reverse in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let konrad = s.add_real_card(P0, "Syr Konrad, the Grim", Zone::Battlefield, db);
+        let ids = [reverse, !reverse].map(|eidolon| if eidolon {
+            s.add_creature_to_graveyard(P0, "Eidolon of Blossoms", 2, 2)
+                .as_enchantment().as_creature()
+                .from_oracle_text("Constellation — Whenever this creature or another enchantment you control enters, draw a card.").id()
+        } else { s.add_real_card(P0, "Humility", Zone::Graveyard, db) });
+        let [humility, eidolon] = if reverse { [ids[1], ids[0]] } else { ids };
+        s.add_card_to_library_top(P0, "Forest");
+        let spell = s.add_spell_to_hand_from_oracle(P0, "Replenish", false, "Return all enchantment cards from your graveyard to the battlefield. (Auras with nothing to enchant remain in your graveyard.)").id();
+        let mut r = s.build();
+        let life = r.life(P1);
+        let JointReturn {
+            arrivals,
+            triggers: seen,
+            ..
+        } = settle_joint_return(&mut r, spell, ids, |wait| panic!("unexpected {wait:?}"));
+        humility_first.push(arrivals[0] == humility);
+        assert_eq!(seen.len(), 1);
+        let (source, event) = seen.values().next().unwrap();
+        assert_eq!(*source, konrad);
+        assert!(
+            matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Graveyard), to: Zone::Battlefield, .. } if *object_id == eidolon)
+        );
+        for id in [eidolon, konrad] {
+            let obj = &r.state().objects[&id];
+            assert_eq!(obj.zone, Zone::Battlefield);
+            assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+            assert!(obj.trigger_definitions.is_empty());
+        }
+        assert_eq!(r.state().objects[&humility].zone, Zone::Battlefield);
+        assert_eq!(r.state().players[0].hand.len(), 0);
+        assert_eq!(r.life(P1), life - 1);
+    }
+    assert_ne!(humility_first[0], humility_first[1]);
+}
+
+#[test]
+fn rise_preserves_granted_oglor_departure_beside_returning_konrad() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::{actions::DebugAction, events::GameEvent};
+    let db = crate::support::shared_card_db().unwrap();
+    let mut bears_first = Vec::new();
+    for reverse in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Oglor, Devoted Assistant", Zone::Battlefield, db);
+        let ids = [reverse, !reverse].map(|konrad| {
+            if konrad {
+                s.add_real_card(P0, "Syr Konrad, the Grim", Zone::Exile, db)
+            } else {
+                s.add_real_card(P0, "Grizzly Bears", Zone::Hand, db)
+            }
+        });
+        let bears = ids[usize::from(reverse)];
+        let spell = s
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Rise of the Dark Realms",
+                false,
+                RISE_OF_THE_DARK_REALMS,
+            )
+            .id();
+        let mut r = s.build();
+        r.state_mut().debug_mode = true;
+        for id in ids {
+            r.act(GameAction::Debug(DebugAction::MoveToZone {
+                object_id: id,
+                to_zone: Zone::Graveyard,
+                library_position: None,
+                simulate: true,
+            }))
+            .unwrap();
+            r.advance_until_stack_empty();
+        }
+        assert_eq!(r.state().objects[&bears].base_trigger_definitions.len(), 1);
+        let life = r.life(P1);
+        let JointReturn {
+            arrivals,
+            triggers: seen,
+            ..
+        } = settle_joint_return(&mut r, spell, ids, |wait| panic!("unexpected {wait:?}"));
+        bears_first.push(arrivals[0] == bears);
+        assert_eq!(seen.len(), 1);
+        let (source, event) = seen.values().next().unwrap();
+        assert_eq!(*source, bears);
+        assert!(
+            matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Graveyard), .. } if *object_id == bears)
+        );
+        let tokens: Vec<_> = r
+            .state()
+            .objects
+            .values()
+            .filter(|o| o.is_token && o.zone == Zone::Battlefield)
+            .collect();
+        assert_eq!(tokens.len(), 1);
+        assert!(tokens[0].tapped && tokens[0].card_types.subtypes.iter().any(|s| s == "Zombie"));
+        assert_eq!(r.life(P1), life);
+    }
+    assert_ne!(bears_first[0], bears_first[1]);
 }

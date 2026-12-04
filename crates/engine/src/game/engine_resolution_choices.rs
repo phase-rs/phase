@@ -739,7 +739,10 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
             // pipeline, so the resumed batch's observers ("whenever a creature
             // dies", "whenever a player sacrifices") are collected here, through
             // the authority the answered sacrifice uses for its own batch.
-            if resume.completed_batch {
+            if matches!(
+                resume,
+                super::engine_replacement::PausedPlayerScopeSacrificeResume::Completed { .. }
+            ) {
                 if let Some(outcome) = finish_sacrifice_answer(state, events, base) {
                     // No reducer adopts a departure's wait; adopt it here.
                     adopt_departure_choice_outcome(state, events, outcome, base);
@@ -759,7 +762,7 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
                     }
                 }
             }
-            // `resume.next_wait` is deliberately not adopted: it is a clone of
+            // The resume's wait is deliberately not adopted: it is a clone of
             // `state.waiting_for` taken inside the helper, and the boundary and
             // collection above may since have replaced that wait.
             Ok(DepartureSettlement::Settled)
