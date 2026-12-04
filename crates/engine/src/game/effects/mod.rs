@@ -28338,6 +28338,10 @@ fn resolve_ability_chain_with_root_result(
         return Err(EffectError::ChainTooDeep);
     }
 
+    // Reject malformed distributed choices before root setup changes the
+    // tracked set or either the chosen or random dispatcher runs the chain.
+    choose_from_zone::validate_distributed_choice(&ability.effect)?;
+
     // Clear stale revealed IDs at the top-level chain entry to prevent leaking
     // across unrelated ability resolutions.
     if depth == 0 {
@@ -30355,9 +30359,6 @@ fn resolve_chain_body(
         &ability.effect,
         Effect::ChooseFromZone { selection, .. } if selection.is_random()
     );
-    if random_is_choose_from_zone {
-        choose_from_zone::validate_distributed_choice(&ability.effect)?;
-    }
     let random_choice_owned = (random_is_choose || random_is_choose_from_zone).then(|| {
         rebound_ability(ability, |owned| {
             if random_is_choose {

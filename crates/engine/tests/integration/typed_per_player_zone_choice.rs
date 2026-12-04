@@ -468,21 +468,18 @@ fn invalid_actor_shapes_leave_the_chain_prompt_sets_rng_and_tail_untouched() {
             .unwrap()
             .extend(changes.as_object().unwrap().clone());
         chain.effect = serde_json::from_value(encoded).unwrap();
-        let mut state = initial.clone();
-        let before = snapshot(&state);
-        let mut events = vec![];
-        assert!(
-            matches!(resolve_ability_chain(&mut state,&chain,&mut events,1),
-            Err(EffectError::InvalidParam(reason)) if reason.contains("distributed")),
-            "{changes}"
-        );
-        assert_eq!(snapshot(&state), before, "{changes}");
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, engine::types::events::GameEvent::EffectResolved { .. })),
-            "{changes}"
-        );
+        for depth in [0, 1] {
+            let mut state = initial.clone();
+            let before = snapshot(&state);
+            let mut events = vec![];
+            let result = resolve_ability_chain(&mut state, &chain, &mut events, depth);
+            assert!(
+                matches!(result, Err(EffectError::InvalidParam(reason)) if reason.contains("distributed")),
+                "{changes} at depth {depth}"
+            );
+            assert_eq!(snapshot(&state), before, "{changes} at depth {depth}");
+            assert!(events.is_empty(), "{changes} at depth {depth}");
+        }
     }
     chain.effect = head;
     let mut state = initial.clone();
