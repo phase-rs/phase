@@ -32610,6 +32610,13 @@ pub mod tests {
             .get_mut(&senu)
             .unwrap()
             .base_trigger_definitions = std::sync::Arc::new(vec![parsed]);
+        // Senu, Keen-Eyed Protector is a creature; CR 506.3a keeps a
+        // noncreature entrant out of combat.
+        {
+            let obj = state.objects.get_mut(&senu).unwrap();
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.base_card_types = obj.card_types.clone();
+        }
 
         let legendary = make_creature(&mut state, PlayerId(0), "Legend Attacker", 3, 3);
         {
