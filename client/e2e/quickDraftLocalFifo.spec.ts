@@ -192,6 +192,10 @@ async function draftRecord<T>(page: Page, db: string, key: string, mutation?: { 
   }), { db, key, mutation });
 }
 
+const CORPSE_ORACLE = "fea95888-e16a-4209-9cd4-623f7f4d2f67";
+const CORPSE_PRINTING = "8e033384-3334-4082-9541-f2443d3bc424";
+const CORPSE_IMAGE = `https://cards.scryfall.io/normal/front/8/e/${CORPSE_PRINTING}.jpg`;
+
 /** Deterministic sheets with foil ISD 126 and OTJ 276. */
 async function serveFoilDraftData(page: Page): Promise<void> {
   const corpse = {
@@ -228,7 +232,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
     },
     "walking corpse": {
       ...(basics.alpha as object), name: "Walking Corpse",
-      scryfall_oracle_id: "fea95888-e16a-4209-9cd4-623f7f4d2f67",
+      scryfall_oracle_id: CORPSE_ORACLE,
       mana_cost: { type: "Cost", shards: ["Black"], generic: 1 },
       card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Zombie"] },
       power: "2", toughness: "2",
@@ -240,18 +244,37 @@ async function serveFoilDraftData(page: Page): Promise<void> {
     normal: "https://cards.scryfall.io/normal/front/b/6/b606f644-1728-4cb3-90ed-121838875de1.jpg?1783940888",
     orientation: "portrait",
   };
+  const corpseFace = { normal: CORPSE_IMAGE, orientation: "portrait" };
+  const fallbackCorpseFace = { normal: "/walking-corpse-fallback.png", orientation: "portrait" };
+  // Serve decodable media locally at the exact printing URL.
+  await page.route((url) => url.href === CORPSE_IMAGE, (route) => route.fulfill({
+    contentType: "image/png",
+    body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwcPICAAFiAL37UKFGAAAAAElFTkSuQmCC", "base64"),
+  }));
   await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: {
+    [CORPSE_ORACLE]: [{
+      id: CORPSE_PRINTING, set: "isd", collector_number: "126",
+      set_name: "Innistrad", released_at: "2011-09-30", border_color: "black", frame_effects: [],
+      full_art: false, games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], faces: [corpseFace],
+    }],
     [FOREST_ORACLE]: [{
       id: "b606f644-1728-4cb3-90ed-121838875de1", set: "isd", collector_number: "262",
       set_name: "Innistrad", released_at: "2011-09-30", border_color: "black", frame_effects: [],
       full_art: false, games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], promo_types: [], faces: [forestFace],
     }],
   } }));
+  const corpseCatalog = {
+    oracle_id: CORPSE_ORACLE, name: corpse.name, mana_cost: "{1}{B}", cmc: corpse.cmc, type_line: corpse.type_line,
+    face_names: ["walking corpse"], colors: corpse.colors, color_identity: corpse.colors,
+    keywords: [], layout: "normal", faces: [fallbackCorpseFace],
+  };
+  const forestCatalog = {
+    oracle_id: FOREST_ORACLE, name: "Forest", mana_cost: "", cmc: 0, type_line: "Basic Land — Forest",
+    face_names: ["forest"], colors: [], color_identity: ["G"], keywords: [], layout: "normal", faces: [forestFace],
+  };
   await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: {
-    forest: {
-      oracle_id: FOREST_ORACLE, name: "Forest", mana_cost: "", cmc: 0, type_line: "Basic Land — Forest",
-      face_names: ["forest"], colors: [], color_identity: ["G"], keywords: [], layout: "normal", faces: [forestFace],
-    },
+    [CORPSE_ORACLE]: corpseCatalog, "walking corpse": corpseCatalog,
+    [FOREST_ORACLE]: forestCatalog, forest: forestCatalog,
   } }));
   for (const file of ["scryfall-sets", "scryfall-printings-singletons"]) {
     await page.route((url) => url.pathname === `/${file}.json`, (route) => route.fulfill({ json: {} }));
@@ -259,7 +282,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
   await page.addInitScript(() => {
     if (localStorage.getItem("phase-preferences")) return;
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
-      language: "en", nativeEngineEnabled: false,
+      language: "en", nativeEngineEnabled: false, showOwnerPrintings: false, showFoilEffects: true,
       artChain: [{ type: "set", setCode: "isd", label: "Innistrad" }],
     } }));
   });
@@ -290,6 +313,9 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
     await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
   };
   await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
+  const foilSlot = page.locator('[data-instance-id$="-1"] [data-pack-card-activation]').first();
+  await expect(foilSlot.getByRole("img", { name: "Walking Corpse" })).toHaveAttribute("src", CORPSE_IMAGE);
+  await expect(foilSlot.locator('[data-card-foil="standard"]')).toBeAttached();
   await selectSlot(1); // Foil Walking Corpse.
   for (const [pack, pick] of [[1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3]]) {
     await expect(position(page, `Pack ${pack} Pick ${pick}`)).toBeVisible();
