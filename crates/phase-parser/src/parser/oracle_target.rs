@@ -13480,6 +13480,12 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
 
+    /// CR 115.4 + CR 205.3: "any target" with a trailing subtype exclusion. The
+    /// single-subtype case is printed (Wrathful Red Dragon). The list case is
+    /// synthetic: no printed "any target" clause excludes a subtype list, but the
+    /// shared list grammar it reuses is printed (Summon: Leviathan's "that isn't a
+    /// Kraken, Leviathan, Merfolk, Octopus, or Serpent"), so the arm must accept it
+    /// and leave the rest of the sentence, in its original case, unconsumed.
     #[test]
     fn any_target_subtype_exclusion_consumes_only_the_suffix() {
         for (text, excluded, remainder) in [
