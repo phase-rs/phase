@@ -89,8 +89,14 @@ export const RECOVERY_DEADLINE_MS = 60_000;
 function withRecoveryDeadline(work: Promise<boolean>, claim: number): Promise<boolean> {
   return new Promise<boolean>((resolve, reject) => {
     const timer = setTimeout(() => {
+      // A recovery that a takeover already replaced has nothing to give up: the
+      // game it belonged to is gone and the player is not asked to reload.
+      if (currentEngineClaim() !== claim) {
+        resolve(true);
+        return;
+      }
       debugLog("engine-recovery: gave up after the deadline", "warn");
-      if (currentEngineClaim() === claim) claimEngine();
+      claimEngine();
       // Shown here, not left to the caller: ending the claim also ends the
       // caller's own attempt (the AI's), which then never reaches its prompt.
       notifyEngineLost("recovery-timeout");
@@ -339,7 +345,11 @@ export async function routePanic(
         rehydrated = await attemptStateRehydrate(beforeRestoreCommit).catch(() => false);
       }
     }
+    // A takeover while the recovery ran (it then restored nothing and said
+    // `true`) leaves neither a message nor a panic outcome for this probe. A
+    // recovery that failed or gave up (`false`) is still this panic's outcome.
     if (useGameStore.getState().adapter !== adapter) return;
+    if (rehydrated && currentEngineClaim() !== sentClaim) return;
   }
   // Telemetry fires on both branches regardless of the toast's session
   // suppression — it answers "how often / which build / which mode".

@@ -1,7 +1,7 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameState } from "../../adapter/types";
+import type { GameAction, GameState, PhaseStop } from "../../adapter/types";
 import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -113,5 +113,51 @@ describe("a preference the engine already holds before a checkpoint restore", ()
     await expect(restoreGameState(board(7), { preserveCheckpoints: true })).resolves.toBeNull();
 
     await vi.waitFor(() => expect(sent).toContainEqual({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }));
+  });
+});
+
+describe("a phase stop changed before a checkpoint is loaded", () => {
+  beforeEach(() => {
+    idb.records.clear();
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [], unCardActionsEnabled: false });
+    useUiStore.setState({ fullControl: false });
+  });
+
+  afterEach(() => cleanup());
+
+  it("ends up in the engine that loaded the checkpoint, without another toggle", async () => {
+    // The mock engine keeps its stops in its own state and overwrites them
+    // when a game is loaded, as the real one does.
+    let engineStops: readonly PhaseStop[] = [];
+    const checkpoint = board(7);
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      submitAction: vi.fn(async (action: GameAction) => {
+        if (action.type === "SetPhaseStops") engineStops = action.data.stops;
+        return { events: [] };
+      }),
+      restoreState: vi.fn(async () => {
+        engineStops = [];
+      }),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: board(5),
+      waitingFor: PRIORITY,
+      gameId: "stops",
+      gameSessionGeneration: 7201,
+    });
+    renderHook(() => useGameplayPreferencesSync());
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalled());
+
+    const stop: PhaseStop = { phase: "BeginCombat", scope: "AllTurns" };
+    act(() => usePreferencesStore.getState().setPhaseStops([stop]));
+    await vi.waitFor(() => expect(engineStops).toEqual([stop]));
+
+    // The checkpoint was saved without the stop.
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+
+    await vi.waitFor(() => expect(engineStops).toEqual([stop]));
   });
 });

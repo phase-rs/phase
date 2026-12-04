@@ -24,9 +24,15 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { RECOVERY_DEADLINE_MS, attemptStateRehydrate, onEngineLost, releaseEngineOnLeave, routePanic } from "../engineRecovery";
+import { RECOVERY_DEADLINE_MS, attemptStateRehydrate, onEngineLost, onNonFatalPanic, releaseEngineOnLeave, routePanic } from "../engineRecovery";
 import { dispatchAction, dispatchInteraction, processRemoteUpdate, restoreGameState } from "../dispatch";
 import { WATCHDOG_ARM_DELAY_MS, createStaleStateWatchdog, resyncFromAdapter } from "../staleStateWatchdog";
+
+const telemetry = vi.hoisted(() => ({ trackEvent: vi.fn() }));
+vi.mock("../../services/telemetry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/telemetry")>()),
+  trackEvent: telemetry.trackEvent,
+}));
 
 const idb = vi.hoisted(() => ({
   records: new Map<string, unknown>(),
@@ -754,6 +760,113 @@ describe("a request, a takeover and a recovery that overlap", () => {
     await expect(first).resolves.toBe("not a game file");
 
     expect(adapter.restoreState).toHaveBeenCalledTimes(2);
+  });
+
+  it("finishes quietly when its recovery was replaced by a checkpoint restore before the limit", async () => {
+    vi.useFakeTimers();
+    try {
+      save("overtaken", board(3));
+      const checkpoint = board(7);
+      const adapter = buildEngineAdapterMock(checkpoint);
+      seat(adapter, "overtaken", board(5));
+      const hold = deferred<void>();
+      idb.hold = hold.promise;
+      const reasons: string[] = [];
+      const off = onEngineLost((event) => reasons.push(event.reason));
+
+      const recovery = attemptStateRehydrate();
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+      await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS);
+      off();
+
+      // Nothing to report: the game the recovery belonged to was replaced.
+      await expect(recovery).resolves.toBe(true);
+      expect(reasons).toEqual([]);
+      hold.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows no recovery message and records no panic outcome for a panic recovery a restore overtook", async () => {
+    save("panic-overtaken", board(3));
+    const checkpoint = board(7);
+    let probes = 0;
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      getSnapshot: vi.fn(async () => {
+        if (++probes === 1) throw lost();
+        return { state: checkpoint, legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+    });
+    seat(adapter, "panic-overtaken", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+    const messages: string[] = [];
+    const offFatal = onEngineLost((event) => messages.push(`lost:${event.reason}`));
+    const offSoft = onNonFatalPanic((event) => messages.push(`recovered:${event.reason}`));
+    telemetry.trackEvent.mockClear();
+
+    const panic = routePanic("submitAction-panic", "boom");
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    hold.resolve();
+    await panic;
+    offFatal();
+    offSoft();
+
+    expect(messages).toEqual([]);
+    expect(telemetry.trackEvent).not.toHaveBeenCalledWith("engine_panic", expect.anything());
+  });
+
+  it("still reports a panic whose recovery gave up at its time limit, with the panic text", async () => {
+    vi.useFakeTimers();
+    try {
+      save("panic-hung", board(3));
+      let probes = 0;
+      const adapter = buildEngineAdapterMock(board(3), {
+        getSnapshot: vi.fn(async () => {
+          if (++probes === 1) throw lost();
+          return { state: board(3), legalResult: LEGAL, seq: nextSnapshotSeq() };
+        }),
+        restoreState: vi.fn(() => new Promise<void>(() => undefined)),
+      });
+      seat(adapter, "panic-hung", board(5));
+      const messages: string[] = [];
+      const off = onEngineLost((event) => messages.push(`${event.reason}:${event.panic ?? ""}`));
+      telemetry.trackEvent.mockClear();
+
+      const panic = routePanic("submitAction-panic", "boom");
+      await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS + 10);
+      await panic;
+      off();
+
+      expect(messages).toContain("submitAction-panic:boom");
+      expect(telemetry.trackEvent).toHaveBeenCalledWith("engine_panic", expect.objectContaining({ fatal: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still reports a panic whose recovery completed", async () => {
+    save("panic-done", board(3));
+    let probes = 0;
+    const adapter = buildEngineAdapterMock(board(3), {
+      getSnapshot: vi.fn(async () => {
+        if (++probes === 1) throw lost();
+        return { state: board(3), legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+    });
+    seat(adapter, "panic-done", board(5));
+    const messages: string[] = [];
+    const offSoft = onNonFatalPanic((event) => messages.push(`recovered:${event.reason}`));
+    telemetry.trackEvent.mockClear();
+
+    await routePanic("submitAction-panic", "boom");
+    offSoft();
+
+    expect(messages).toEqual(["recovered:submitAction-panic"]);
+    expect(telemetry.trackEvent).toHaveBeenCalledWith("engine_panic", expect.objectContaining({ fatal: false }));
   });
 
   it("publishes no queued remote update while a recovery restores a save", async () => {
