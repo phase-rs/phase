@@ -85,9 +85,9 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// Parse a zone name with NO preposition lead-in: "exile", "a graveyard",
-/// "their graveyard", "a library", "their library", "the stack", and the
-/// corresponding hand, battlefield, command-zone, and plural forms.
+/// Parse a bare zone name with NO preposition lead-in: "exile", "graveyard",
+/// "hand", "library", "the stack", and the corresponding battlefield,
+/// command-zone, and plural forms.
 ///
 /// Companion to [`parse_zone_filter`] (which requires an "in/on/of/from <zone>"
 /// preposition) and [`parse_enters_origin_zone`] (which requires the "from
