@@ -7393,6 +7393,11 @@ pub(crate) fn distribute_core_type_to_or(filter: TargetFilter) -> TargetFilter {
 /// sorcery" would match any sorcery, including Lessons (issue #1163, Iroh,
 /// Grand Lotus).
 ///
+/// CR 109.2b + CR 205.2a + CR 205.2b + CR 205.3m: Spell descriptions can combine
+/// card-type and creature-subtype criteria. In "noncreature or Otter spell",
+/// the negation supplies the entire first type arm, so an Otter creature
+/// spell satisfies the second arm.
+///
 /// Guarded to a single shared negation: if any OTHER leg already carries its
 /// own `Non(_)` type filter, the legs are independently negated ("non-Equipment
 /// artifact and non-Aura enchantment" — Bello, Bard of the Brambles) and must
@@ -7408,8 +7413,12 @@ pub(crate) fn distribute_neg_type_filters_to_or(filter: TargetFilter) -> TargetF
 
     let neg_filters: Vec<TypeFilter> = filters
         .first()
-        .and_then(|f| {
-            if let TargetFilter::Typed(TypedFilter { type_filters, .. }) = f {
+        .and_then(|f| match f {
+            TargetFilter::Typed(TypedFilter { type_filters, .. })
+                if type_filters
+                    .iter()
+                    .any(|tf| !matches!(tf, TypeFilter::Any | TypeFilter::Non(_))) =>
+            {
                 Some(
                     type_filters
                         .iter()
@@ -7417,9 +7426,8 @@ pub(crate) fn distribute_neg_type_filters_to_or(filter: TargetFilter) -> TargetF
                         .cloned()
                         .collect(),
                 )
-            } else {
-                None
             }
+            _ => None,
         })
         .unwrap_or_default();
 
@@ -27648,6 +27656,106 @@ mod tests {
                 tf.type_filters
             );
         }
+    }
+
+    #[test]
+    fn bare_noncreature_or_subtype_spell_filter_shape() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::StaticCondition;
+        use crate::types::statics::{CastFreeOrigin, CastFrequency, StaticMode};
+        use crate::types::triggers::TriggerMode;
+
+        // SHAPE: compare complete filters at each production reader's output.
+        let expected = |subtype: &str| TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::Any,
+                        TypeFilter::Non(Box::new(TypeFilter::Creature)),
+                    ],
+                    ..TypedFilter::default()
+                }),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(subtype.into()))),
+            ],
+        };
+        for (name, text, subtype) in [
+            (
+                "Harnesser of Storms",
+                "Whenever you cast a noncreature or Otter spell, you may exile the top card of your library. Until end of turn, you may play that card. This ability triggers only once each turn.",
+                "Otter",
+            ),
+            (
+                "Firespitter Whelp",
+                "Flying\nWhenever you cast a noncreature or Dragon spell, this creature deals 1 damage to each opponent.",
+                "Dragon",
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &[], &["Creature".into()], &[]);
+            let [trigger] = parsed.triggers.as_slice() else {
+                panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+            };
+            assert_eq!(trigger.mode, TriggerMode::SpellCast, "{name}");
+            assert_eq!(trigger.valid_card, Some(expected(subtype)), "{name}");
+        }
+
+        let parsed = parse_oracle_text(
+            "Flying\nOnce during each of your turns, you may cast a noncreature or Robot spell from your hand without paying its mana cost.",
+            "Vision, Spectral Synthezoid",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &[],
+        );
+        let [permission] = parsed.statics.as_slice() else {
+            panic!(
+                "Vision: expected one static ability, got {:?}",
+                parsed.statics
+            );
+        };
+        assert_eq!(
+            permission.mode,
+            StaticMode::CastFromHandFree {
+                frequency: CastFrequency::OncePerTurn,
+                origin: CastFreeOrigin::Hand,
+            }
+        );
+        assert_eq!(permission.affected, Some(expected("Robot")));
+        assert_eq!(permission.condition, Some(StaticCondition::DuringYourTurn));
+    }
+
+    #[test]
+    fn haywire_mite_keeps_a_negated_type_in_both_target_arms() {
+        use crate::types::ability::Effect;
+
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "When this creature dies, you gain 2 life.\n{G}, Sacrifice this creature: Exile target noncreature artifact or noncreature enchantment.",
+            "Haywire Mite",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &["Insect".into()],
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one activated ability: {:?}", parsed.abilities);
+        };
+        let Effect::ChangeZone { target, .. } = ability.effect.as_ref() else {
+            panic!("expected exile effect: {:?}", ability.effect);
+        };
+        assert_eq!(
+            target,
+            &TargetFilter::Or {
+                filters: [TypeFilter::Artifact, TypeFilter::Enchantment]
+                    .into_iter()
+                    .map(|head| {
+                        TargetFilter::Typed(TypedFilter {
+                            type_filters: vec![
+                                head,
+                                TypeFilter::Non(Box::new(TypeFilter::Creature)),
+                            ],
+                            ..TypedFilter::default()
+                        })
+                    })
+                    .collect(),
+            }
+        );
     }
 
     #[test]
