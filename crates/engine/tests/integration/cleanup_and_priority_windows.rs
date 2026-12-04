@@ -3422,6 +3422,125 @@ fn old_sea_gate_emblem_with_an_order_independent_source_restores_unchanged() {
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
 }
 
+/// Null Profusion, then Sea Gate Restoration (its emblem, newest), with Reliquary
+/// Tower in play. Returns the runner and the Sea Gate emblem's id.
+fn profusion_then_sea_gate_with_tower(
+    unrelated_emblem_first: bool,
+    with_tower: bool,
+) -> (GameRunner, ObjectId) {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PostCombatMain);
+    let tower = with_tower.then(|| sc.add_land_from_oracle(P0, "Reliquary Tower", TOWER).id());
+    let profusion = sc
+        .add_enchantment_to_hand_from_oracle(P0, "Null Profusion", PROFUSION)
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{B}{B}"))
+        .id();
+    let sea_gate = sc
+        .add_spell_to_hand_from_oracle(P0, "Sea Gate Restoration", false, SEA_GATE)
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{4}{U}{U}{U}"))
+        .id();
+    islands(&mut sc, P0, 8);
+    sc.with_library_top(P0, &["Island"; 32]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    sc.with_mana_pool(
+        P0,
+        std::iter::repeat_n(ManaType::Colorless, 8)
+            .chain([ManaType::Black; 2])
+            .chain([ManaType::Blue; 3])
+            .map(|color| ManaUnit::new(color, sea_gate, false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = full_control(sc.build());
+    if unrelated_emblem_first {
+        // An older emblem with no hand-size effect, first in the command zone
+        // (the shape of Chandra, Torch of Defiance's emblem).
+        let unrelated = engine::game::effects::create_emblem::grant_emblem(
+            runner.state_mut(),
+            P1,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&unrelated)
+            .unwrap()
+            .timestamp = 0;
+    }
+    runner.cast(profusion).resolve();
+    runner.cast(sea_gate).resolve();
+    // The Tower is the newest source (played last), so it hides the order.
+    if let Some(tower) = tower {
+        let newest = runner.state_mut().next_timestamp();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&tower)
+            .unwrap()
+            .timestamp = newest;
+    }
+    let emblem = *runner
+        .state()
+        .command_zone
+        .iter()
+        .find(|id| {
+            let object = &runner.state().objects[id];
+            object.is_emblem && object.timestamp > 0
+        })
+        .expect("Sea Gate Restoration created its emblem");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&emblem)
+        .unwrap()
+        .timestamp = 0;
+    (runner, emblem)
+}
+
+#[test]
+fn old_save_with_profusion_emblem_and_a_third_no_maximum_source_is_refused() {
+    // Matt F1 (2nd review): Null Profusion, then Sea Gate Restoration, then
+    // Reliquary Tower. Both old compositions say "no maximum" because of the
+    // Tower, but once the Tower leaves the zero emblem would lose to Profusion
+    // (CR 613.11: the emblem is newest). The order matters, so refuse.
+    // Fails on the previous code: the Tower hid the difference and decode was Ok.
+    let (runner, _emblem) = profusion_then_sea_gate_with_tower(false, true);
+    let Err(error) = decode(wire(runner.state())) else {
+        panic!("an ambiguous old save must be refused whatever else is in play");
+    };
+    assert!(
+        error.contains("old save") && error.contains("relative hand-size order cannot be known"),
+        "{error}"
+    );
+}
+
+#[test]
+fn old_save_refusal_names_the_hand_size_emblem_not_an_unrelated_older_one() {
+    // Matt F2 (2nd review): an unrelated timestamp-0 emblem listed first must
+    // not be named. Fails on the previous code: it reported the first
+    // timestamp-0 emblem in the command zone.
+    let (runner, emblem) = profusion_then_sea_gate_with_tower(true, false);
+    let unrelated = *runner
+        .state()
+        .command_zone
+        .iter()
+        .find(|id| **id != emblem && runner.state().objects[id].is_emblem)
+        .expect("the unrelated emblem is present");
+    assert_ne!(unrelated, emblem);
+    let Err(error) = decode(wire(runner.state())) else {
+        panic!("the ambiguous hand-size save is refused");
+    };
+    assert!(
+        error.contains(&format!("emblem {emblem:?} with")),
+        "names the Sea Gate emblem: {error}"
+    );
+    assert!(
+        !error.contains(&format!("emblem {unrelated:?} with")),
+        "must not name the unrelated emblem: {error}"
+    );
+}
+
 #[test]
 fn revealed_self_replacement_source_does_not_disclose_a_cleanup_pick() {
     use engine::game::visibility::filter_state_for_viewer;

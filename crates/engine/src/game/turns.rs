@@ -4583,57 +4583,26 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
     }
 }
 
-/// CR 613.11: an old emblem's zero timestamp cannot order competing hand-size
-/// effects. Refuse only when the unknown order changes a living player's result:
-/// compose every maximum once with such emblems oldest (as stored) and once with
-/// them newest, and compare. No wire version or field can recover chronology the
-/// old writer omitted, so an order-independent save still restores.
-pub(crate) fn validate_legacy_hand_size_order(
-    state: &GameState,
-) -> Result<(), crate::types::game_state::PersistedRestoreError> {
-    let unordered: smallvec::SmallVec<[ObjectId; 2]> = state
-        .command_zone
-        .iter()
-        .copied()
-        .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| object.is_emblem && object.timestamp == 0)
-        })
-        .collect();
-    let Some(&first) = unordered.first() else {
-        return Ok(());
-    };
-    let mut newest = state.clone();
-    for id in &unordered {
-        if let Some(object) = newest.objects.get_mut(id) {
-            object.timestamp = u64::MAX;
-        }
-    }
-    let order_matters = state
-        .players
-        .iter()
-        .filter(|player| !player.is_eliminated && !state.eliminated_players.contains(&player.id))
-        .any(|player| maximum_hand_size(state, player.id) != maximum_hand_size(&newest, player.id));
-    if order_matters {
-        return Err(
-            crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
-                emblem: first,
-            },
-        );
-    }
-    Ok(())
-}
+/// One functioning hand-size definition that applies to a player, with the
+/// composition key CR 613.11 orders it by (timestamp, source id, written index).
+type HandSizeDefinition<'a> = (
+    (u64, u64, usize),
+    &'a crate::game::game_object::GameObject,
+    HandSizeEffect<'a>,
+);
 
-/// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
-/// timestamp, then source identity and written definition order for ties.
-pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
+/// CR 402.2 + CR 613.7a: every functioning hand-size static that applies to
+/// `player`, keyed for composition. The single walk shared by
+/// `maximum_hand_size` and the legacy-save validator.
+fn hand_size_definitions(
+    state: &GameState,
+    player: PlayerId,
+) -> smallvec::SmallVec<[HandSizeDefinition<'_>; 4]> {
     let context = super::static_abilities::StaticCheckContext {
         player_id: Some(player),
         ..Default::default()
     };
-    let definitions = state
+    state
         .battlefield
         .iter()
         .chain(state.command_zone.iter())
@@ -4655,7 +4624,58 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
                     })
                 })
         })
-        .collect::<smallvec::SmallVec<[_; 4]>>();
+        .collect()
+}
+
+/// CR 613.11: an old emblem's zero timestamp cannot order competing hand-size
+/// effects. A hand-size emblem with timestamp 0 shares a player with a
+/// competing hand-size effect, and at least one of the two sets a specific
+/// maximum, so the lost chronology can change the result (now, or later when
+/// a third source such as Reliquary Tower leaves). Refuse that save whatever
+/// else is in play. An emblem alone, or beside only "no maximum" and
+/// adjustment effects, is order-independent and restores. No wire version or
+/// field can recover chronology the old writer omitted.
+pub(crate) fn validate_legacy_hand_size_order(
+    state: &GameState,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    let sets_specific_maximum = |effect: &HandSizeEffect<'_>| {
+        matches!(
+            effect,
+            HandSizeEffect::Setter(HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))
+        )
+    };
+    for player in state
+        .players
+        .iter()
+        .filter(|player| !player.is_eliminated && !state.eliminated_players.contains(&player.id))
+    {
+        let definitions = hand_size_definitions(state, player.id);
+        // Only emblems that carry a hand-size effect for this player can be
+        // named; an unrelated old emblem never appears in `definitions`.
+        let conflicting = definitions.iter().find(|(_, obj, effect)| {
+            obj.is_emblem
+                && obj.timestamp == 0
+                && definitions.iter().any(|(_, other, other_effect)| {
+                    // Definitions of one object keep their written order, so they cannot conflict.
+                    other.id != obj.id
+                        && (sets_specific_maximum(effect) || sets_specific_maximum(other_effect))
+                })
+        });
+        if let Some((_, emblem, _)) = conflicting {
+            return Err(
+                crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
+                    emblem: emblem.id,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
+/// timestamp, then source identity and written definition order for ties.
+pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<usize> {
+    let definitions = hand_size_definitions(state, player);
     let setter = definitions
         .iter()
         .filter_map(|(key, obj, effect)| match effect {
