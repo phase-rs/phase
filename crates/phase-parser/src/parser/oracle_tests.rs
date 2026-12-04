@@ -39508,6 +39508,12 @@ fn mana_value_referent_gate_binds_the_object_the_clause_names() {
             })
             .collect();
         assert_eq!(actual, thresholds, "{name}: event-spell gates");
+        // Reach guard: keeping the guard must not cost the clause its effect.
+        assert!(
+            std::iter::successors(Some(root), |step| step.sub_ability.as_deref())
+                .all(|step| !matches!(*step.effect, Effect::Unimplemented { .. })),
+            "{name}: every step of the trigger body parses to an implemented effect"
+        );
     }
 }
 
