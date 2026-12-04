@@ -3791,25 +3791,26 @@ fn two_separate_returns_by_one_permanent_follow_their_own_timestamps() {
 
 #[test]
 fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
-    // Yurlok of Scorch Thrash drains both players from 2 to -1 while Angel's Grace
-    // ("You can't lose the game this turn and your opponents can't win the game this
-    // turn.") protects P1. CR 514.1 + CR 514.2 + CR 514.3a: P0 discards first, the
-    // "this turn" effect ends, and only then are the losses checked, so both players
-    // lose together and CR 104.4a makes it a draw. Fails on the previous code, which
-    // removed the choosing P0 at the prompt and let P1 win.
+    // Yurlok of Scorch Thrash: "A player losing unspent mana causes that player to lose that
+    // much life. {1}, {T}: Each player adds {B}{R}{G}." Angel's Grace: "You can't lose the
+    // game this turn and your opponents can't win the game this turn." Yurlok is activated in
+    // the end step right after Angel's Grace, so the unspent mana empties on the way into
+    // cleanup and both players (at 2 life) are at -1 at the first discard prompt while Angel's
+    // Grace still applies. CR 514.1 + CR 514.2 + CR 514.3a: P0 discards first, the "this turn"
+    // effect ends, and only then are the losses checked, so both players lose together and
+    // CR 104.4a makes it a draw. Fails on the previous code, which removed the choosing P0 at
+    // the prompt, while P1 was still protected, and let P1 win.
     let db = crate::support::shared_card_db().unwrap();
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::End);
     sc.with_life(P0, 2);
     sc.with_life(P1, 2);
-    let waylay = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
     let grace = sc.add_real_card(P1, "Angel's Grace", Zone::Hand, db);
-    for _ in 0..4 {
+    for _ in 0..2 {
         sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
     }
     let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
-    let bell = sc.add_real_card(P0, "Temple Bell", Zone::Battlefield, db);
-    islands(&mut sc, P0, 7);
+    islands(&mut sc, P0, 8);
     sc.with_library_top(P0, &["Island"; 4]);
     sc.with_library_top(P1, &["Island"; 4]);
     sc.with_mana_pool(
@@ -3819,22 +3820,7 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
     let mut runner = full_control(sc.build());
     runner.act(GameAction::PassPriority).unwrap();
     runner.cast(grace).resolve();
-    assert_eq!(runner.state().priority_player, P0);
-    for _ in 0..3 {
-        tap_plains(&mut runner);
-    }
-    runner.cast(waylay).resolve();
-    pass_cycle(runner.state_mut(), &[P0, P1]);
-    assert_eq!(runner.state().phase, Phase::Cleanup);
-    runner.advance_until_stack_empty();
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: bell,
-            ability_index: 0,
-            payment_mode: Default::default(),
-        })
-        .unwrap();
-    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().phase, Phase::End);
     tap_plains(&mut runner);
     runner
         .act(GameAction::ActivateAbility {
@@ -3844,7 +3830,9 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
         })
         .unwrap();
     pass_cycle(runner.state_mut(), &[P0, P1]);
+    pass_cycle(runner.state_mut(), &[P0, P1]);
     let state = runner.state();
+    assert_eq!(state.phase, Phase::Cleanup);
     assert_eq!((state.players[0].life, state.players[1].life), (-1, -1));
     assert!(
         matches!(
@@ -3859,6 +3847,11 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
         state.waiting_for
     );
     assert!(!state.players[0].is_eliminated && !state.players[1].is_eliminated);
+    // Angel's Grace still applies at the prompt: a state-based check on a copy removes the
+    // unprotected P0 and spares the protected P1.
+    let mut probe = state.clone();
+    engine::game::sba::check_state_based_actions(&mut probe, &mut Vec::new());
+    assert!(probe.players[0].is_eliminated && !probe.players[1].is_eliminated);
     // Conceding still works at the prompt.
     let mut conceded = state.clone();
     apply(&mut conceded, P0, GameAction::Concede { player_id: P0 }).unwrap();
