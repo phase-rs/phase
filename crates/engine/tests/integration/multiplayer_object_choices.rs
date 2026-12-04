@@ -655,11 +655,13 @@ fn shared_chapters_skip_empty_pools_and_yangchen_accepts_all_declines() {
             let mut prior = vec![(P0, None)];
             for seat in [P1, P2] {
                 assert_eq!(r.state().chain_tracked_set_id, Some(fresh));
+                assert!(r.state().tracked_object_sets[&fresh].is_empty());
                 check_shared_prompt(&r, seat, &[id], true, &prior);
                 events.extend(pick(&mut r, seat, None));
                 prior.push((seat, None));
             }
-            assert!(r.state().tracked_object_sets[&fresh].is_empty());
+            // ChangeZoneAll consumes the set it reads, even if there is nothing to exile.
+            assert!(!r.state().tracked_object_sets.contains_key(&fresh));
             assert_eq!(r.state().tracked_object_sets[&earlier], [stale]);
             assert_eq!(r.state().objects[&stale].zone, Zone::Graveyard);
             assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
