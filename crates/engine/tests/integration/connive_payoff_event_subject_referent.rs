@@ -264,8 +264,9 @@ fn each_controllers_payoff_binds_the_same_conniver() {
     runner.cast(informant).commit();
     runner.pass_both_players(); // the creature spell resolves; its ETB trigger goes on the stack
     runner.pass_both_players(); // the ETB trigger resolves: connive (auto-discard)
-                                // The two identical P0 payoffs need no ordering prompt (measured); P1's
-                                // does not trigger, so exactly two payoffs wait on the stack.
+
+    // The two identical P0 payoffs need no ordering prompt (measured); P1's
+    // does not trigger, so exactly two payoffs wait on the stack.
     assert!(
         matches!(
             runner.state().waiting_for,

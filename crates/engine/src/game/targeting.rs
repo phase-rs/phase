@@ -1347,10 +1347,10 @@ pub(crate) fn event_context_incarnation(
                 attacker,
                 attacker_incarnation: Some(incarnation),
             } if *attacker == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
-            // CR 400.7 + CR 701.50b: the completion event's subject snapshot is the
-            // exact incarnation that connived (its LKI if it had already left); a
-            // card that has since changed zones at the same id is a new object and
-            // receives nothing.
+            // CR 400.7 + CR 701.50b: a completion event's recorded subject is the
+            // exact incarnation the effect happened to (for connive, its last known
+            // information if it had already left); a card that has since changed
+            // zones at the same id is a new object and receives nothing.
             GameEvent::EffectResolved {
                 subject: Some(subject),
                 ..
