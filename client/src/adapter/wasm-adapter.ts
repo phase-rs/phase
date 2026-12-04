@@ -101,10 +101,6 @@ function isDebugCreateCardDbMissing(error: unknown): boolean {
   return error instanceof Error && error.message === DEBUG_CREATE_CARD_DB_MISSING;
 }
 
-function unwrapActionOutcome<T>(value: unknown): T & { is_saying?: boolean } {
-  return unwrapAppliedOutcome(value) as unknown as T & { is_saying?: boolean };
-}
-
 function unwrapAppliedOutcome(
   value: unknown,
 ): { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean } {
@@ -1983,27 +1979,23 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       enqueue(() => appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_action(actor, action)))),
 
     submitInteraction: (submission: InteractionSubmission, actor: PlayerId, atMs?: number) =>
-      enqueue(() => {
-        const r = unwrapActionOutcome<{ events?: SubmitResult["events"]; log_entries?: SubmitResult["log_entries"] }>(
-          wasm.submit_interaction_js(actor, submission, atMs),
-        );
-        return {
-          events: r.events ?? [],
-          log_entries: r.log_entries ?? [],
-          ...(r.is_saying === true ? { is_saying: true } : {}),
-        };
-      }),
+      enqueue(() =>
+        // The engine returns the same `InteractionOutcome` wrapper as
+        // `submit_action`; `appliedSubmitResult` carries its `result` events
+        // and its `is_saying` marker to the shared `SubmitResult` shape.
+        appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_interaction_js(actor, submission, atMs))),
+      ),
 
     previewManaPayment: (action: GameAction, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<ObjectId[]>(wasm.preview_mana_payment_js(actor, action));
+        return unwrapAppliedOutcome(wasm.preview_mana_payment_js(actor, action))
+          .result as ObjectId[];
       }),
 
     previewInteraction: (request: InteractionPreviewRequest, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<InteractionPreview>(
-          wasm.preview_interaction_js(actor, request),
-        );
+        return unwrapAppliedOutcome(wasm.preview_interaction_js(actor, request))
+          .result as InteractionPreview;
       }),
 
     // null from any of these three getters means WASM `GAME_STATE` is None
