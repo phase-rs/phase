@@ -13845,7 +13845,7 @@ fn parse_where_x_quantity_with_owner(
         declared_player_scope: player_antecedents.declared_that_player.clone(),
         prior_player_declaration: player_antecedents.declared_they.is_some(),
         relative_player_scope: player_antecedents.third_person.clone(),
-        relative_opponent_scope: player_antecedents.relative_opponent.clone(),
+        relative_opponent_scope: player_antecedents.relative_opponent,
         ..ParseContext::default()
     };
     let cda_expr = parse_cda_quantity_with_context(where_x, &mut cda_ctx);

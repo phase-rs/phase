@@ -92,6 +92,21 @@ impl HeadWindowProbe {
     }
 }
 
+/// Event player admitted specifically for the “that opponent” spelling.
+/// Keep this binding compact because recursive parser branches copy the context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeOpponent {
+    TriggeringPlayer,
+}
+
+impl RelativeOpponent {
+    fn controller(self) -> ControllerRef {
+        match self {
+            Self::TriggeringPlayer => ControllerRef::TriggeringPlayer,
+        }
+    }
+}
+
 /// The referents an anaphor in a captured clause may bind to — the players an
 /// anaphoric controller phrase names and the object a possessive-pronoun
 /// characteristic names — read from the parse context
@@ -109,7 +124,7 @@ pub(crate) struct PlayerAntecedents {
     /// The referent of "that player" / "they" when no chain-declared rung above applies.
     pub third_person: Option<ControllerRef>,
     /// Event referent specific to the “that opponent” spelling.
-    pub relative_opponent: Option<ControllerRef>,
+    pub relative_opponent: Option<RelativeOpponent>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
     /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
@@ -195,7 +210,11 @@ pub(crate) fn bind_controller_phrase(
                     .filter(|scope| **scope != ControllerRef::TargetPlayer)
                     .cloned()
             })
-            .or_else(|| antecedents.relative_opponent.clone()),
+            .or_else(|| {
+                antecedents
+                    .relative_opponent
+                    .map(RelativeOpponent::controller)
+            }),
         ControllerSubject::Anaphoric(PlayerAnaphor::They) => antecedents
             .declared_they
             .clone()
@@ -831,7 +850,7 @@ pub struct ParseContext {
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
     /// Trigger-established scope for “that opponent” controller phrases.
-    pub relative_opponent_scope: Option<ControllerRef>,
+    pub relative_opponent_scope: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
     /// subject the clause cannot carry. Two writers:
     /// - `lower_subject_predicate_ast`, for a subject-predicate whose EFFECT
@@ -1459,7 +1478,7 @@ impl ParseContext {
                 .clone()
                 .filter(|_| self.prior_player_declaration),
             third_person: self.relative_player_scope.clone(),
-            relative_opponent: self.relative_opponent_scope.clone(),
+            relative_opponent: self.relative_opponent_scope,
             // CR 508.1 + CR 608.2c: "its controller" is the controller of the
             // anaphoric object ("it"). In a trigger subject context the anaphor
             // is the triggering source, whose controller is the triggering
@@ -1509,7 +1528,7 @@ impl ParseContext {
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             relative_player_scope: self.relative_player_scope.clone(),
-            relative_opponent_scope: self.relative_opponent_scope.clone(),
+            relative_opponent_scope: self.relative_opponent_scope,
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,

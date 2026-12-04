@@ -51406,8 +51406,8 @@ fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
 #[test]
 fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
     let cases = [
-        ("whenever one or more dragons you control deal combat damage to an opponent", Some(ControllerRef::TriggeringPlayer)),
-        ("whenever one or more dragons you control deal combat damage to a player", Some(ControllerRef::TriggeringPlayer)),
+        ("whenever one or more dragons you control deal combat damage to an opponent", Some(RelativeOpponent::TriggeringPlayer)),
+        ("whenever one or more dragons you control deal combat damage to a player", Some(RelativeOpponent::TriggeringPlayer)),
         ("whenever one or more dragons you control deal combat damage to you", None),
         ("whenever one or more dragons you control deal combat damage to a player or planeswalker", None),
         ("whenever one or more dragons you control deal combat damage to an opponent this way", None),

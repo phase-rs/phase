@@ -26,7 +26,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::{parsed_clause, ParsedEffectClause};
 use super::oracle_ir::context::{
     ConditionObjectAntecedent, DeclaredSlotRegistry, ObjectPronounRole, ParseContext,
-    ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope, TriggerZoneChangeProvenance,
+    RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope,
+    TriggerZoneChangeProvenance,
 };
 use super::oracle_ir::doc::PrintedTriggerIndex;
 use super::oracle_ir::effect_chain::{
@@ -1887,7 +1888,7 @@ fn condition_names_destination_hand_owner(cond_lower: &str) -> bool {
 
 pub(crate) fn relative_opponent_scope_for_condition(
     head: &TriggerDefinition,
-) -> Option<ControllerRef> {
+) -> Option<RelativeOpponent> {
     // CR 603.2c + CR 608.2c: the admitted "one or more" damage head introduces
     // the damaged player if its recipient is exclusively a third-person player.
     let batched_player_recipient = head.mode == TriggerMode::DamageDoneOnceByController
@@ -1901,7 +1902,7 @@ pub(crate) fn relative_opponent_scope_for_condition(
                     }) if filter.is_player_scope()
                 )
         });
-    batched_player_recipient.then_some(ControllerRef::TriggeringPlayer)
+    batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
 }
 
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
