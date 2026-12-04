@@ -14777,6 +14777,12 @@ pub struct NamedExilePayment {
     pub selected: [ObjectIncarnationRef; 3],
 }
 
+impl NamedExilePayment {
+    pub(crate) fn contains(&self, object_id: ObjectId) -> bool {
+        self.selected.iter().any(|pin| pin.object_id == object_id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PrepaidExileOrigin {
     #[default]
@@ -44044,6 +44050,11 @@ impl GameState {
         object_id: ObjectId,
     ) -> bool {
         object_id != spell
+            && !crate::game::casting::is_held_by_payment_probe(self, object_id)
+            && !self.pending_cast.as_deref().is_some_and(|pending| {
+                pending.object_id == spell
+                    && crate::game::casting::reserved_for_named_exile(pending, object_id)
+            })
             && self
                 .objects
                 .get(&object_id)

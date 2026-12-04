@@ -777,7 +777,26 @@ fn declaration_offerable_with_payment_root(
     // cards must survive them. Where a mana ability could spend the declared
     // cost's cards, the mana is judged with each assignment of them held.
     let contended = split.residual.as_ref().and_then(|residual| {
-        contended_declaration_legs(state, player, pending.object_id, residual)
+        let mut fodder = mana_sources::mana_ability_card_fodder(state, player);
+        // CR 702.66a + CR 601.2h: a card spent on delve must be distinct
+        // from every card spent on the declared additional cost.
+        if printed_choice.is_some()
+            && super::casting::spell_has_delve_payment_for(
+                state,
+                player,
+                pending.object_id,
+                pending.casting_variant == CastingVariant::Fuse,
+            )
+        {
+            fodder.extend(
+                state
+                    .graveyard_of(player)
+                    .iter()
+                    .copied()
+                    .filter(|&id| state.is_delve_fuel_for(player, pending.object_id, id)),
+            );
+        }
+        contended_declaration_legs(state, player, pending.object_id, residual, fodder)
     });
     let Some((legs, fodder)) = contended else {
         return Ok(payable(life_state.as_ref().unwrap_or(state)));
@@ -829,7 +848,14 @@ pub(super) fn cost_contends_with_mana_abilities(
     object_id: ObjectId,
     cost: &AbilityCost,
 ) -> bool {
-    contended_declaration_legs(state, player, object_id, cost).is_some()
+    contended_declaration_legs(
+        state,
+        player,
+        object_id,
+        cost,
+        mana_sources::mana_ability_card_fodder(state, player),
+    )
+    .is_some()
 }
 
 /// CR 118.3 + CR 601.2g-h: the hand and graveyard legs of `cost`, an additional
@@ -847,11 +873,11 @@ fn contended_declaration_legs(
     player: PlayerId,
     object_id: ObjectId,
     cost: &AbilityCost,
+    fodder: HashSet<ObjectId>,
 ) -> Option<(
     Vec<super::cost_payability::ReservableLeg>,
     HashSet<ObjectId>,
 )> {
-    let fodder = mana_sources::mana_ability_card_fodder(state, player);
     let legs = match cost {
         AbilityCost::Composite { costs } => costs.as_slice(),
         leaf => std::slice::from_ref(leaf),
@@ -5757,6 +5783,7 @@ fn finish_cost_object_moves(
         ..
     } = &completion
     {
+        validate_named_delve_disjoint(&pending, payment)?;
         if chosen != payment.selected.map(|pin| pin.object_id) || start_at_index > chosen.len() {
             return Err(EngineError::InvalidAction(
                 "Invalid named payment cursor".into(),
@@ -7104,6 +7131,19 @@ pub(super) fn answer_spell_sacrifice_consult(
     resume_sacrifice_for_cost(state, events, cost_event_start)
 }
 
+/// CR 601.2h + CR 702.66a: each graveyard card can pay only one of these costs.
+fn validate_named_delve_disjoint(
+    pending: &PendingCast,
+    payment: &crate::types::game_state::NamedExilePayment,
+) -> Result<(), EngineError> {
+    if pending.delved_cards.iter().any(|&id| payment.contains(id)) {
+        return Err(EngineError::ActionNotAllowed(
+            "A delved card is pledged to the additional cost".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// CR 601.2h: a delve selection is payable only while each card is still in its
 /// owner's graveyard; a mana ability may have exiled one since it was selected.
 fn validate_delve_selection_at_commit(
@@ -7111,12 +7151,14 @@ fn validate_delve_selection_at_commit(
     player: PlayerId,
     pending: &PendingCast,
 ) -> Result<(), EngineError> {
-    if pending.delved_cards.iter().all(|id| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|obj| obj.is_delve_eligible(state, player))
-    }) {
+    if let Some(payment) = pending.named_exile() {
+        validate_named_delve_disjoint(pending, payment)?;
+    }
+    if pending
+        .delved_cards
+        .iter()
+        .all(|&id| state.is_delve_fuel_for(player, pending.object_id, id))
+    {
         Ok(())
     } else {
         Err(EngineError::ActionNotAllowed(
@@ -7182,6 +7224,7 @@ fn pay_exile_cost_at_commit(
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     if let Some(payment) = pending.named_exile().cloned() {
+        validate_named_delve_disjoint(pending, &payment)?;
         pending.spell_cost_selection = None;
         validate_named_exile(state, player, &payment.selected)?;
         let chosen = payment.selected.map(|pin| pin.object_id);

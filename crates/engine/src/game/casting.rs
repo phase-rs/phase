@@ -25172,7 +25172,24 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
-        let payable = casting_costs::offerable_printed_choices(state, player, &pending, costs);
+        // CR 601.2a + CR 601.2g: the proposed spell has left its origin before
+        // a mana ability can discard or exile a card to pay this declaration.
+        let projected = if matches!(obj.zone, Zone::Hand | Zone::Graveyard)
+            && super::mana_sources::mana_ability_card_fodder(state, player).contains(&obj.id)
+            && spell_cost_is_target_independent(state, player, &pending, obj)
+        {
+            let Some((projected, _)) =
+                project_spell_on_stack(state, player, obj.id, Some(prepared.casting_variant))
+            else {
+                return false;
+            };
+            Some(projected)
+        } else {
+            None
+        };
+        let payment_state = projected.as_deref().unwrap_or(state);
+        let payable =
+            casting_costs::offerable_printed_choices(payment_state, player, &pending, costs);
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
         // granted one keeps the cast on offer when some branch can be paid
@@ -25180,7 +25197,7 @@ fn can_cast_prepared_now_with_probe(
         if !payable.is_ok_and(|choices| !choices.is_empty())
             && !granted_alternative_cost(state, player, prepared).is_some_and(|alternative| {
                 casting_costs::choice_branch_offerable_under_alternative(
-                    state,
+                    payment_state,
                     player,
                     &pending,
                     &alternative.cost,
@@ -26190,6 +26207,15 @@ pub(crate) fn pending_mana_obligation_is_stable_before_targets(
     {
         return false;
     }
+    spell_cost_is_target_independent(state, player, pending, spell)
+}
+
+fn spell_cost_is_target_independent(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    spell: &GameObject,
+) -> bool {
     let view = SpellCostView::for_variant(
         state,
         player,
@@ -30419,13 +30445,10 @@ pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -
 }
 
 /// CR 118.3 + CR 601.2h: cards pledged to the named payment cannot pay another spell cost.
-pub(super) fn reserved_for_named_exile(pending: &PendingCast, object_id: ObjectId) -> bool {
-    pending.named_exile().is_some_and(|payment| {
-        payment
-            .selected
-            .iter()
-            .any(|pin| pin.object_id == object_id)
-    })
+pub(crate) fn reserved_for_named_exile(pending: &PendingCast, object_id: ObjectId) -> bool {
+    pending
+        .named_exile()
+        .is_some_and(|payment| payment.contains(object_id))
 }
 
 /// Shared eligibility helper for hand-card cost payments — returns every card
