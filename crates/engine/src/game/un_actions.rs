@@ -71,20 +71,23 @@ pub fn is_timed_saying(cost: &AbilityCost) -> bool {
 /// Un-card (no CR entry): arm the engine-owned payment instance for the
 /// unless-payment prompt that is about to surface `cost`.
 ///
-/// A TIMED spoken payment gets its engine-authored instance when the prompt
-/// surfaces, so the client can name it in its first `SayPhrase` observation and
-/// its deadline survives a reconnect. Any other prompt supersedes a spoken one,
-/// so the slot is cleared otherwise. This is the single authority every route
-/// that surfaces `WaitingFor::UnlessPayment` goes through — the direct
-/// unless-cost and the branch picked from a disjunctive (`OneOf`) one alike.
+/// A spoken payment gets its engine-authored instance when the prompt
+/// surfaces, whether or not its pace is timed: each fresh prompt must have a
+/// fresh identity so two consecutive untimed prompts cannot share the payer's
+/// progress. For an untimed payment the instance carries no deadline (the pace
+/// times the gap between sayings, and an untimed payment has no gap to time),
+/// and `handle_say_phrase` still refuses to pay it with `SayPhrase`
+/// observations — an untimed prompt is paid with the ordinary boolean answer.
+/// Any other prompt supersedes a spoken one, so the slot is cleared otherwise.
+/// This is the single authority every route that surfaces
+/// `WaitingFor::UnlessPayment` goes through — the direct unless-cost and the
+/// branch picked from a disjunctive (`OneOf`) one alike.
 pub(crate) fn arm_say_payment(state: &mut GameState, cost: &AbilityCost) {
     state.say_payment = match cost {
-        AbilityCost::SayPhrase { repetitions, .. } if is_timed_saying(cost) => {
-            Some(Box::new(SayPhrasePayment::new(
-                state.un_actions.mint_say_payment_id(),
-                (*repetitions).max(1),
-            )))
-        }
+        AbilityCost::SayPhrase { repetitions, .. } => Some(Box::new(SayPhrasePayment::new(
+            state.un_actions.mint_say_payment_id(),
+            (*repetitions).max(1),
+        ))),
         _ => None,
     };
 }

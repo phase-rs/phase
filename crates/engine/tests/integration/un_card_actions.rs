@@ -20,7 +20,7 @@ use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::{StaticMode, TriggerCause};
 use engine::types::triggers::TriggerMode;
-use engine::types::un_actions::{GotchaCondition, PhysicalTell, UnAction, UnTell};
+use engine::types::un_actions::{GotchaCondition, PhysicalTell, SayPhraseReport, UnAction, UnTell};
 use engine::types::zones::Zone;
 
 const ROD: &str = "{2}, {T}: This artifact deals 1 damage to target player. Then untap this artifact unless that player says \"Thank you, sir. May I have another?\"";
@@ -184,6 +184,87 @@ fn rod_of_spanking_untaps_when_the_phrase_is_declined() {
         !runner.state().objects[&rod].tapped,
         "didn't say it: the Rod untaps"
     );
+}
+
+/// Un-card (no CR entry): every spoken prompt is its own engine-minted payment,
+/// timed or not. Two consecutive Rod activations cannot share progress: the
+/// second prompt carries a fresh identity (and a fresh accepted count), so a
+/// client keyed on that identity restarts between them instead of carrying the
+/// first prompt's spent clicks into the second. An untimed payment is still
+/// paid with the ordinary boolean answer — a host-stamped `SayPhrase`
+/// observation addressed to it is refused, because the pace that validates
+/// sayings between pauses is part of a TIMED payment only.
+#[test]
+fn consecutive_untimed_prompts_mint_distinct_payment_instances() {
+    let (mut runner, rod) = rod_scenario();
+    un_action(&mut runner, P1, UnAction::SetEnabled { enabled: true });
+
+    spank_p1(&mut runner, rod);
+    let first = runner
+        .state()
+        .say_payment
+        .as_ref()
+        .expect("an untimed prompt still mints its payment instance")
+        .clone();
+    assert_ne!(first.id, 0, "the engine authors the identity, never zero");
+    assert_eq!(
+        first.said, 0,
+        "a fresh prompt starts with no accepted sayings"
+    );
+    assert_eq!(
+        first.deadline_ms, None,
+        "an untimed payment has no window: the pace times the gap between sayings"
+    );
+
+    let refused = apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SayPhrase {
+            payment: first.id,
+            seq: 1,
+            at_ms: 1_000,
+            report: SayPhraseReport::Saying,
+        },
+    )
+    .expect_err("an untimed spoken payment is paid with the boolean, not an observation");
+    assert!(
+        matches!(refused, EngineError::InvalidAction(_)),
+        "expected the pace gate to refuse the observation, got {refused:?}"
+    );
+
+    // Say it (boolean path), then spank again: the replacement prompt must be
+    // a distinct instance, not the spent one. The Rod stays tapped when its
+    // cost was said, so untap it and re-fund {2} for a second activation.
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("saying the phrase is accepted");
+    assert!(
+        runner.state().say_payment.is_none(),
+        "a completed payment retires its instance"
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&rod)
+        .expect("rod exists")
+        .tapped = false;
+    for _ in 0..2 {
+        let _ = runner.state_mut().add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        );
+    }
+    spank_p1(&mut runner, rod);
+    let second = runner
+        .state()
+        .say_payment
+        .as_ref()
+        .expect("the second prompt mints its own instance");
+    assert_ne!(
+        second.id, first.id,
+        "a fresh prompt is a fresh payment: progress cannot carry over"
+    );
+    assert_eq!(second.said, 0, "the second prompt starts from no sayings");
 }
 
 #[test]
@@ -2990,6 +3071,6 @@ fn a_delayed_touch_of_old_incarnation_after_cloudshift_is_rejected_while_fresh_t
     assert_eq!(
         runner.life(P1),
         16,
-            "repeated touch on current incarnation works"
+        "repeated touch on current incarnation works"
     );
 }
