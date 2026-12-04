@@ -5904,9 +5904,14 @@ export class P2PHostAdapter implements EngineAdapter {
             // The action committed while the game was paused, so the loop
             // could not run: the AI continuation it may have created is owed.
             // Resume drives it through the shared owed-publication
-            // settlement, carrying this action's own saying marker.
+            // settlement, carrying this action's own saying marker. Once a
+            // saying has left an AI turn owed, keep its marker until resume
+            // uses it — a later ordinary command must not clear it back to
+            // false (F1).
             this.aiFollowUpOwedAfterPublication = true;
-            this.aiFollowUpSaying = isSaying;
+            if (isSaying) {
+              this.aiFollowUpSaying = true;
+            }
           }
           void this.persistAuthoritativeState();
         } catch (err) {
@@ -5976,9 +5981,12 @@ export class P2PHostAdapter implements EngineAdapter {
             // Same owed follow-up as the "action" case: a spoken payment (or
             // any applied interaction) that committed while the game was
             // paused leaves its AI continuation to resume, with the same
-            // saying marker the fan-out carried.
+            // saying marker the fan-out carried. Keep the marker once set
+            // (F1).
             this.aiFollowUpOwedAfterPublication = true;
-            this.aiFollowUpSaying = isSaying;
+            if (isSaying) {
+              this.aiFollowUpSaying = true;
+            }
           }
           void this.persistAuthoritativeState();
         } catch (err) {

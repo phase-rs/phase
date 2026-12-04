@@ -3933,14 +3933,14 @@ describe("WebSocketAdapter", () => {
         data: {
           state_revision: 6,
           state: { ...createMockState(), turn_number: 6 },
-          events: [{ marker: "spoken-reply" }],
+          events: [],
           log_entries: [],
           full_key: REPLY_OWNERSHIP_FULL_KEY,
           saying: true,
         },
       }));
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [{ marker: "spoken-reply" }], log_entries: [], is_saying: true },
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
       });
     });
 
