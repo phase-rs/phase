@@ -79,7 +79,7 @@ fn cast_and_choose_player(chosen: PlayerId) -> (GameRunner, ObjectId) {
     let mut runner = scenario.build();
 
     runner.cast(doll).commit();
-    // CR 601.2a + CR 116.3b: both players pass so the cast resolves.
+    // CR 117.4: both players pass in succession, so the spell resolves.
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
 
@@ -271,7 +271,7 @@ fn phased_out_doll_takes_no_self_damage() {
     runner.cast(slip_out).target_objects(&[doll]).commit();
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    // CR 702.26a: the Doll phased out above the activation.
+    // CR 702.26b: Slip Out the Back phased the Doll out before its ability resolved.
     assert!(
         runner.state().objects[&doll].is_phased_out(),
         "the Doll must be phased out before the activation resolves"
