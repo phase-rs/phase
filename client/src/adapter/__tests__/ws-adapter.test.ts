@@ -424,7 +424,7 @@ describe("WebSocketAdapter", () => {
       await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
       const socket = MockWebSocket.last!;
       const hello = JSON.parse(SERVER_HELLO);
-      hello.data.protocol_version = 447; // Full protocol before opened printing provenance.
+      hello.data.protocol_version = PROTOCOL_VERSION - 1;
       socket.dispatchSynthetic("message", JSON.stringify(hello));
       await failure;
       expect(socket.send).not.toHaveBeenCalled();

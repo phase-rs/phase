@@ -26341,8 +26341,7 @@ mod game_submission_tests {
                 request_id: draft_request_id(111),
             };
 
-            // Full clients before opened draft printing provenance.
-            let previous = 447;
+            let previous = PROTOCOL_VERSION.saturating_sub(1);
             let (mut outdated, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
             assert!(matches!(
                 recv_server_message(&mut outdated).await,
@@ -27990,8 +27989,7 @@ mod handshake_tests {
     /// the client claims about the lobby surface.
     #[test]
     fn full_game_gate_ignores_lobby_protocol_version() {
-        // Full clients predating opened draft printing provenance.
-        let previous = 447;
+        let previous = PROTOCOL_VERSION.saturating_sub(1);
         let outcome = classify_hello_gate(
             false,
             &ClientMessage::ClientHello {
