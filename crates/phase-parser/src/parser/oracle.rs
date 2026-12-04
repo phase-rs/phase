@@ -10236,26 +10236,80 @@ fn parse_normalized_oracle_ir(
     finalize_document_relations(doc, types)
 }
 
-fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+// Walk the required payments in order. Alternatives and multiplied payments
+// do not establish an unconditional single payment.
+fn find_mandatory_cost<'a, T>(
+    cost: &'a AbilityCost,
+    classify: impl Fn(&'a AbilityCost) -> Option<T> + Copy,
+) -> Option<T> {
     match cost {
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .find_map(|cost| find_mandatory_cost(cost, classify)),
+        AbilityCost::OneOf { .. } | AbilityCost::PerCounter { .. } => None,
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => classify(cost),
+    }
+}
+
+// The outer option identifies a self-exile payment. The inner option keeps
+// an implicit origin distinct from an explicitly named activation zone.
+fn mandatory_self_exile_zone(cost: &AbilityCost) -> Option<&Option<Zone>> {
+    if let AbilityCost::Exile {
+        filter: Some(TargetFilter::SelfRef),
+        zone,
+        count: 1,
+    } = cost
+    {
+        Some(zone)
+    } else {
+        None
+    }
+}
+
+fn activation_zone_from_self_cost(cost: &AbilityCost) -> Option<Zone> {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Discard {
             self_scope: crate::types::ability::DiscardSelfScope::SourceCard,
             ..
         } => Some(Zone::Hand),
-        AbilityCost::Exile {
-            filter: Some(TargetFilter::SelfRef),
-            zone: Some(zone),
-            ..
-        } => Some(*zone),
         AbilityCost::Sacrifice(sacrifice) if sacrifice.target == TargetFilter::SelfRef => {
             Some(Zone::Battlefield)
         }
         // CR 113.6j: an ability whose cost reveals its own card from hand
         // ("Reveal this card from your hand") functions from the hand.
         AbilityCost::Reveal { filter: None, .. } => Some(Zone::Hand),
-        AbilityCost::Composite { costs } => costs.iter().find_map(activation_zone_from_self_cost),
-        _ => None,
-    }
+        _ => mandatory_self_exile_zone(cost).copied().flatten(),
+    })
 }
 
 /// Effect-side companion to `activation_zone_from_self_cost`.
@@ -10339,7 +10393,7 @@ fn activation_zone_from_self_effect(def: &AbilityDefinition) -> Option<Zone> {
 /// (Scavenge), which is auto-paid and never back-referenced as a cost-paid
 /// object. Recurses into `Composite`.
 fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
-    match cost {
+    find_mandatory_cost(cost, |cost| match cost {
         AbilityCost::Exile {
             filter: Some(TargetFilter::SelfRef),
             ..
@@ -10348,22 +10402,8 @@ fn non_self_exile_cost_zone(cost: &AbilityCost) -> Option<Zone> {
             zone: Some(zone @ (Zone::Hand | Zone::Graveyard)),
             ..
         } => Some(*zone),
-        AbilityCost::Composite { costs } => costs.iter().find_map(non_self_exile_cost_zone),
         _ => None,
-    }
-}
-
-/// CR 608.2k: The required exile component names the activated ability's source.
-fn self_exile_cost_origin(cost: &AbilityCost) -> Option<Zone> {
-    match cost {
-        AbilityCost::Exile {
-            zone,
-            filter: Some(TargetFilter::SelfRef),
-            ..
-        } => Some(zone.unwrap_or(Zone::Battlefield)),
-        AbilityCost::Composite { costs } => costs.iter().find_map(self_exile_cost_origin),
-        _ => None,
-    }
+    })
 }
 
 fn parse_activated_ability_ir(
@@ -10392,7 +10432,8 @@ fn parse_activated_ability_ir(
     let prev_exile_zone = ctx.current_ability_exile_cost_zone.take();
     ctx.current_ability_exile_cost_zone = non_self_exile_cost_zone(&cost);
     let activation_body = PrintedActivationBody {
-        self_exile_origin: self_exile_cost_origin(&cost),
+        self_exile_origin: find_mandatory_cost(&cost, mandatory_self_exile_zone)
+            .map(|zone| zone.unwrap_or(Zone::Battlefield)),
     };
     // CR 608.2k: likewise expose the cost's payment components (the
     // `AbilityCost` classifier, one entry per component, no deduplication) so

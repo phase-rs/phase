@@ -2961,19 +2961,10 @@ pub(super) fn parse_disjunctive_target_type_guard(
 }
 
 pub(super) fn is_battlefield_object_type_filter(filter: &TargetFilter) -> bool {
-    fn permits_only_battlefield(prop: &FilterProp) -> bool {
-        match prop {
-            FilterProp::InZone { zone } => *zone == Zone::Battlefield,
-            FilterProp::InAnyZone { zones } => zones.as_slice() == [Zone::Battlefield],
-            FilterProp::AnyOf { props } => props.iter().all(permits_only_battlefield),
-            _ => true,
-        }
-    }
-
     matches!(filter, TargetFilter::Typed(typed)
         if !typed.type_filters.is_empty()
             && typed.type_filters.iter().all(type_filter_can_occur_on_permanent)
-            && typed.properties.iter().all(permits_only_battlefield))
+            && crate::parser::oracle_static::properties_allow_only_battlefield(&typed.properties))
 }
 
 /// CR 608.2c + CR 701.20a: In a top-card predicate guessing sequence, "they
@@ -17839,16 +17830,67 @@ mod tests {
     }
 
     #[test]
+    fn mid_ability_battlefield_object_filter_checks_zone_predicates() {
+        let battlefield = FilterProp::InZone {
+            zone: Zone::Battlefield,
+        };
+        for (properties, expected) in [
+            (vec![FilterProp::Tapped], true),
+            (vec![battlefield.clone()], true),
+            (
+                vec![FilterProp::Not {
+                    prop: Box::new(battlefield.clone()),
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![FilterProp::Not {
+                        prop: Box::new(battlefield.clone()),
+                    }],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![
+                        battlefield,
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        },
+                    ],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::InAnyZone {
+                    zones: vec![Zone::Battlefield, Zone::Graveyard],
+                }],
+                false,
+            ),
+        ] {
+            let filter = TargetFilter::Typed(TypedFilter::creature().properties(properties));
+            assert_eq!(
+                is_battlefield_object_type_filter(&filter),
+                expected,
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
     fn mid_ability_disjunctive_type_guard_declines_when_the_payoff_has_its_own_target() {
+        // Tezzeret, Cruel Captain with a second target to test the slot-sharing guard.
         let parsed = printed_condition_card(
-            "Test planeswalker",
+            "Tezzeret, Cruel Captain",
             "Planeswalker",
             "[0]: Untap target artifact or creature. If it's an artifact creature, put a +1/+1 counter on target creature.",
         );
-        let payoff = parsed.abilities[0]
-            .sub_ability
-            .as_ref()
-            .expect("counter rider");
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(root.effect.target_filter(), Some(TargetFilter::Or { filters }) if filters.len() == 2)
+        );
+        let payoff = root.sub_ability.as_ref().expect("counter rider");
         assert!(matches!(
             payoff.effect.as_ref(),
             Effect::PutCounter {
@@ -17934,6 +17976,7 @@ mod tests {
     fn mid_ability_lost_isle_calling_checks_only_source_verse_counters() {
         for cost in [
             "{4}{U}{U}, Exile this enchantment",
+            // Lost Isle Calling with the origin stated explicitly to test both cost representations.
             "{4}{U}{U}, Exile this enchantment from the battlefield",
         ] {
             let oracle = format!("{cost}: Draw a card for each verse counter on this enchantment. {EXILED_SOURCE_COUNTER_RIDER} Activate only as a sorcery.");
@@ -17971,30 +18014,73 @@ mod tests {
 
     #[test]
     fn mid_ability_source_counter_guard_declines_without_its_antecedent() {
-        for (cost, instructions, source_draw) in [
-            ("{4}{U}{U}, Exile a card from your hand", "Draw a card for each verse counter on this enchantment.", true),
-            ("{4}{U}{U}, Exile this enchantment", "Tap target creature. Draw a card for each verse counter on this enchantment.", true),
-            ("{4}{U}{U}, Exile this enchantment", "Draw three cards.", false),
-            ("{4}{U}{U}, Exile this enchantment", "Reveal the top card of your library. Draw a card for each verse counter on this enchantment.", true),
-            ("{4}{U}{U}, Exile this enchantment", "Exile the top card of your library. Draw a card for each verse counter on this enchantment.", true),
-            ("{4}{U}{U}, Exile this enchantment", "Choose a creature you control. Draw a card for each verse counter on this enchantment.", true),
+        const SELF_EXILE: &str = "{4}{U}{U}, Exile this enchantment";
+        const SOURCE_DRAW: &str = "Draw a card for each verse counter on this enchantment.";
+        for (cost, earlier, draw) in [
+            // Cadaverous Bloom's hand-exile payment tests a cost that leaves Lost Isle Calling in play.
+            ("{4}{U}{U}, Exile a card from your hand", "", SOURCE_DRAW),
+            // Icy Manipulator's tap instruction tests an earlier announced object on Lost Isle Calling.
+            (SELF_EXILE, "Tap target creature. ", SOURCE_DRAW),
+            // Concentrate's fixed draw tests Lost Isle Calling without a source-counter antecedent.
+            (SELF_EXILE, "", "Draw three cards."),
+            // Brutal Deceiver's reveal tests an earlier revealed-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Reveal the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Kianne, Dean of Substance's exile tests an earlier exiled-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Exile the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Final Showdown's choice tests an earlier resolution-bound object on Lost Isle Calling.
+            (SELF_EXILE, "Choose a creature you control. ", SOURCE_DRAW),
         ] {
-            let text = format!("{cost}: {instructions} {EXILED_SOURCE_COUNTER_RIDER}");
+            let text = format!("{cost}: {earlier}{draw} {EXILED_SOURCE_COUNTER_RIDER}");
             let parsed = printed_condition_card("Lost Isle Calling", "Enchantment", &text);
             let nodes: Vec<_> =
-                std::iter::successors(parsed.abilities.first(), |def| def.sub_ability.as_deref()).collect();
+                std::iter::successors(parsed.abilities.first(), |def| def.sub_ability.as_deref())
+                    .collect();
+            if !earlier.is_empty() {
+                let first = nodes.first().expect("earlier instruction");
+                assert!(
+                    matches!(
+                        first.effect.as_ref(),
+                        Effect::SetTapState { .. }
+                            | Effect::RevealTop { .. }
+                            | Effect::ExileTop { .. }
+                            | Effect::TargetOnly { .. }
+                    ),
+                    "{text}: earlier instruction must parse before the draw: {first:?}"
+                );
+            }
             assert!(nodes.iter().any(|def| matches!(def.effect.as_ref(), Effect::Draw { count, .. }
-                if if source_draw {
+                if if draw == SOURCE_DRAW {
                     matches!(count, QuantityExpr::Ref { qty: QuantityRef::CountersOn { scope: ObjectScope::Source, .. } })
                 } else {
                     *count == QuantityExpr::Fixed { value: 3 }
                 })), "{text}: {nodes:?}");
-            let payoff = nodes.iter().find(|def| matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }))
+            let payoff = nodes
+                .iter()
+                .find(|def| matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }))
                 .expect("the existing fallback still emits the extra turn instruction");
-            assert!(!matches!(payoff.condition, Some(AbilityCondition::QuantityCheck {
-                lhs: QuantityExpr::Ref { qty: QuantityRef::CountersOn { scope: ObjectScope::Source, .. } },
-                ..
-            })), "{text}: {payoff:?}");
+            assert!(
+                !matches!(
+                    payoff.condition,
+                    Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::CountersOn {
+                                scope: ObjectScope::Source,
+                                ..
+                            }
+                        },
+                        ..
+                    })
+                ),
+                "{text}: {payoff:?}"
+            );
         }
     }
 

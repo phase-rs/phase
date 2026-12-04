@@ -5,7 +5,7 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
-use crate::parser::oracle_target::is_object_host_filter;
+use crate::parser::oracle_target::{filter_prop_names_non_battlefield_zone, is_object_host_filter};
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{BlockPairDirection, PlayerScope};
@@ -1483,6 +1483,15 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => SourceZoneTruth::Undetermined,
     }
+}
+
+// An unqualified object type denotes a battlefield permanent. Keep the
+// default only if the properties allow it and name no other zone.
+pub(crate) fn properties_allow_only_battlefield(properties: &[FilterProp]) -> bool {
+    properties.iter().all(|prop| {
+        prop_zone_truth(prop, Zone::Battlefield) != SourceZoneTruth::False
+            && !filter_prop_names_non_battlefield_zone(prop)
+    })
 }
 
 /// CR 400.1: whether the source can match `filter` while in `zone`, as far as
