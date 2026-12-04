@@ -2726,14 +2726,17 @@ fn terminal_cleanup_loss_parks_the_exact_sba_batch_for_the_commander_answer() {
             let (prefix, tail) = captured
                 .split_first()
                 .expect("ordinary prefix still present");
-            assert_eq!(
-                prefix, older,
-                "previous ordinary context has not been relabeled"
-            );
-            assert!(serde_json::to_value(prefix)
-                .expect("serialize prefix")
-                .get("batch_origin")
-                .is_none());
+            // CR 514.3a + CR 603.3b: `settle_cleanup` makes every trigger waiting at
+            // cleanup's first check part of that boundary's batch, so after the chooser's
+            // discard the older context is parked with the terminal batch behind the
+            // commander answer. Its content and its place at the head are unchanged;
+            // only the scheduling marker moves.
+            let mut parked = serde_json::to_value(prefix).expect("serialize prefix");
+            assert_eq!(parked["batch_origin"], "StateBasedActionChoice");
+            parked.as_object_mut().unwrap().remove("batch_origin");
+            let mut before = serde_json::to_value(older).expect("serialize older");
+            before.as_object_mut().unwrap().remove("batch_origin");
+            assert_eq!(parked, before, "the older context keeps its content");
             captured = tail;
         }
         let mut sources = captured
