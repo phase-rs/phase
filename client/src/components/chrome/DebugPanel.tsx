@@ -82,6 +82,7 @@ export function DebugPanel({
   const [status, setStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
+  const latestImport = useRef(0);
   const [consoleSnapshot, setConsoleSnapshot] = useState<ConsoleEntry[]>([]);
   const [enabledLevels, setEnabledLevels] = useState<Set<ConsoleLevel>>(
     // `debug` starts off — it's the noisiest level and most viewers want it
@@ -121,6 +122,7 @@ export function DebugPanel({
   }, []);
 
   const handleImport = useCallback(async () => {
+    const intent = ++latestImport.current;
     setStatus(null);
     const state = gameStateFromImportText(importText);
     if (typeof state === "string") {
@@ -129,6 +131,7 @@ export function DebugPanel({
     }
 
     const err = await restoreGameState(state, { source: "external" });
+    if (intent !== latestImport.current) return;
     if (err) {
       setStatus({ type: "error", message: err });
     } else {
@@ -142,16 +145,19 @@ export function DebugPanel({
     event.target.value = "";
     if (!file) return;
 
+    const intent = ++latestImport.current;
     setStatus(null);
     let fileText: string;
     try {
       fileText = await readImportFile(file);
     } catch (err: unknown) {
+      if (intent !== latestImport.current) return;
       const message = err instanceof Error ? err.message : "Failed to read file";
       setStatus({ type: "error", message });
       return;
     }
 
+    if (intent !== latestImport.current) return;
     const state = gameStateFromImportText(fileText);
     if (typeof state === "string") {
       setStatus({ type: "error", message: state });
@@ -159,6 +165,7 @@ export function DebugPanel({
     }
 
     const err = await restoreGameState(state, { source: "external" });
+    if (intent !== latestImport.current) return;
     if (err) {
       setStatus({ type: "error", message: err });
     } else {

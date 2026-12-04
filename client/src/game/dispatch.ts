@@ -1225,15 +1225,47 @@ export async function restoreGameState(
   const binding = getLocalGameBinding();
   const provisional = checkpoint ? undefined : claimLocalImport(adapter);
   const admit = checkpoint ? undefined : provisional?.admit ?? claimLocalInstallation(adapter);
-  const stillOwnsRestore = () => isBoundGameSessionCurrent(session)
-    && (!admit || admit()) && (!checkpoint || !binding || isLocalGameBindingCurrent(binding));
+  const stillOwnsRestore = () => {
+    if (checkpoint) return isBoundGameSessionCurrent(session) && (!binding || isLocalGameBindingCurrent(binding));
+    const current = useGameStore.getState();
+    return current.adapter === adapter && current.gameSessionGeneration === session.generation
+      && current.gameId === gameId && current.rewindCount === store.rewindCount && !!admit?.();
+  };
   const refusal = () => i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   if (checkpoint && (!adapter.undoToCheckpoint || store.pendingUndoId !== null)) return refusal();
   if (checkpoint && adapter.mutateLocal && !binding) return null;
   const undoId = checkpoint ? ++latestUndoId : null;
   if (undoId !== null) useGameStore.setState({ pendingUndoId: undoId });
+
+  const publishRestore = (snapshot: EngineSnapshot) => {
+    if (!stillOwnsRestore()) return;
+    const position = snapshot.localPosition;
+    if (checkpoint && binding && position?.installation !== binding.installation) return;
+    const preservedCheckpoints = checkpoint
+      ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === position?.scope)
+      : [];
+    const generation = checkpoint ? session.generation : nextGameSessionGeneration();
+    const { binding: successor } = commitLocalGameSnapshot(adapter, snapshot, {
+      extraState: {
+        gameSessionGeneration: generation,
+        rewindCount: store.rewindCount + 1,
+        events: [], eventHistory: [], logHistory: [], nextLogSeq: 0, stateHistory: [],
+        turnCheckpoints: preservedCheckpoints, restoredStackAutomation: null,
+      },
+    }, stillOwnsRestore);
+    if (successor && position) {
+      void captureOwnedLocalPosition(successor, position, !!gameId, preservedCheckpoints.map(({ state }) => state));
+    }
+  };
+  const notifyReadFailure = (error: unknown) => {
+    if (isEnginePanic(error)) notifyEngineLost("restore-getSnapshot-panic", error.panic);
+    else notifyEngineLost("restore-getSnapshot");
+    return restoreFailure(error instanceof Error ? error.message : String(error));
+  };
+
   let requiresForwardRecovery = false;
   let restoredCheckpoint = false;
+  let predecessor: LocalGamePosition | undefined;
   try {
     try {
       if (checkpoint) {
@@ -1243,17 +1275,36 @@ export async function restoreGameState(
         restoredCheckpoint = true;
       } else {
         if ("scope" in state) throw new Error("Expected saved game state");
-        await adapter.restoreState(state, options.source, admit);
+        if (provisional?.observePredecessor) {
+          predecessor = await provisional.observePredecessor();
+          if (!stillOwnsRestore()) return null;
+        }
+        await adapter.restoreState(state, options.source, stillOwnsRestore);
       }
     } catch (error) {
       if (error instanceof LocalInstallationSuperseded || !stillOwnsRestore()) return null;
-      if (provisional && !await provisional.reject()) return null;
+      let readFailure: string | undefined;
+      if (provisional) {
+        const disposition = await provisional.reject(predecessor);
+        if (disposition.kind === "superseded") return null;
+        if (disposition.kind === "released") {
+          if (!isLocalGameBindingCurrent(disposition.binding)) return null;
+        } else {
+          if (!stillOwnsRestore()) return null;
+          if (disposition.kind === "surviving") {
+            abandonPendingDispatches();
+            publishRestore(disposition.snapshot);
+          } else if (disposition.kind === "unverified") {
+            readFailure = notifyReadFailure(disposition.error);
+          }
+        }
+      }
       if (checkpoint && isStaleAction(error)) {
         requiresForwardRecovery = true;
         return refusal();
       }
-      if (options.source === "external" && typeof error === "string") return error;
-      return error instanceof Error ? error.message : "Failed to restore state";
+      if (!checkpoint && typeof error === "string") return error;
+      return error instanceof Error ? error.message : readFailure ?? "Failed to restore state";
     }
     if (!stillOwnsRestore()) return null;
     abandonPendingDispatches();
@@ -1266,7 +1317,8 @@ export async function restoreGameState(
         snapshot = await adapter.getSnapshot();
         if (!stillOwnsRestore()) return null;
         const position = snapshot.localPosition;
-        if (provisional && (!position?.position || !position.installation || position.installation === previousInstallation)) {
+        if (provisional && (!position?.position || !position.installation || position.installation === previousInstallation
+          || position.installation === predecessor?.installation)) {
           throw new Error("Installed game snapshot has no replacement local position");
         }
         break;
@@ -1275,28 +1327,10 @@ export async function restoreGameState(
         if (!provisional) throw error;
         // The old binding is retired. Retry only the coherent read of the installed game.
         if (read === 0) continue;
-        if (isEnginePanic(error)) notifyEngineLost("restore-getSnapshot-panic", error.panic);
-        else notifyEngineLost("restore-getSnapshot");
-        return restoreFailure(error instanceof Error ? error.message : String(error));
+        return notifyReadFailure(error);
       }
     }
-    if (checkpoint && binding && snapshot.localPosition?.installation !== binding.installation) return null;
-    const preservedCheckpoints = checkpoint
-      ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === snapshot.localPosition?.scope)
-      : [];
-    const generation = checkpoint ? session.generation : nextGameSessionGeneration();
-    const { binding: successor } = commitLocalGameSnapshot(adapter, snapshot, {
-      extraState: {
-        gameSessionGeneration: generation,
-        rewindCount: store.rewindCount + 1,
-        events: [], eventHistory: [], logHistory: [], nextLogSeq: 0, stateHistory: [],
-        turnCheckpoints: preservedCheckpoints, restoredStackAutomation: null,
-      },
-    }, stillOwnsRestore);
-    const position = snapshot.localPosition;
-    if (successor && position) {
-      void captureOwnedLocalPosition(successor, position, !!gameId, preservedCheckpoints.map(({ state }) => state));
-    }
+    publishRestore(snapshot);
     return null;
   } finally {
     if (restoredCheckpoint && binding) retireLocalGameBinding(binding);

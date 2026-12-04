@@ -30,7 +30,7 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
-import { handleOwnedLocalEngineFailure } from "../game/engineRecovery";
+import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { loadCheckpoints, reportLocalSaveFailure, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
@@ -479,7 +479,18 @@ interface LocalInstallAttempt {
   setup: object;
   importing?: boolean;
   retained?: LocalGameBinding;
+  origin?: LocalImportOrigin;
 }
+
+type LocalImportOwner = Pick<GameStoreState, "gameId" | "gameSessionGeneration" | "rewindCount">;
+type LocalImportOrigin = LocalImportOwner & { installation: string };
+
+type RejectedLocalImport =
+  | { kind: "validation-only" }
+  | { kind: "released"; binding: LocalGameBinding }
+  | { kind: "surviving"; snapshot: EngineSnapshot }
+  | { kind: "unverified"; error: unknown }
+  | { kind: "superseded" };
 
 let currentLocalInstall: LocalInstallAttempt | null = null;
 
@@ -998,18 +1009,30 @@ export function claimLocalInstallation(adapter: EngineAdapter, setup?: object): 
 /** Keep the original published owner suspended across competing explicit imports. */
 export function claimLocalImport(adapter: EngineAdapter) {
   const previous = currentLocalInstall;
-  if (previous?.adapter !== adapter || !adapter.mutateLocal || isAuthorityRemote(useGameStore.getState().gameMode)) {
+  const owner = useGameStore.getState();
+  if (previous?.adapter !== adapter || owner.adapter !== adapter
+    || !adapter.mutateLocal || isAuthorityRemote(owner.gameMode)) {
     return undefined;
   }
+  const sameOwner = (candidate: LocalImportOwner) => candidate.gameId === owner.gameId
+    && candidate.gameSessionGeneration === owner.gameSessionGeneration && candidate.rewindCount === owner.rewindCount;
+  const inherited = previous.importing && previous.origin && sameOwner(previous.origin) ? previous.origin : undefined;
   const source = previous.importing ? previous.retained : getLocalGameBinding();
   const retained = source && retainsLocalGameBinding(source) ? source : undefined;
+  const origin = inherited ?? (retained && {
+    gameId: retained.gameId, gameSessionGeneration: retained.generation,
+    rewindCount: retained.rewindCount, installation: retained.installation,
+  });
   if (!retained) retireLocalGameBinding();
   const attempt: LocalInstallAttempt = {
-    adapter, setup: previous.setup, importing: true, retained,
+    adapter, setup: previous.setup, importing: true, retained, origin,
   };
   currentLocalInstall = attempt;
-  const admit = () => currentLocalInstall === attempt
-    && (!attempt.retained || retainsLocalGameBinding(attempt.retained));
+  const admit = () => {
+    const current = useGameStore.getState();
+    return currentLocalInstall === attempt && current.adapter === adapter && sameOwner(current)
+      && !isAuthorityRemote(current.gameMode) && (!attempt.retained || retainsLocalGameBinding(attempt.retained));
+  };
   const accept = () => {
     if (!admit()) return;
     const binding = attempt.retained;
@@ -1018,34 +1041,64 @@ export function claimLocalImport(adapter: EngineAdapter) {
     // Wake continuations even if the accepted installation's pair cannot be read.
     useGameStore.setState({});
   };
+
+  async function observePredecessor(): Promise<LocalGamePosition | undefined> {
+    if (!inherited || !admit()) return undefined;
+    // Earlier restores that passed admission are ahead of this read on the same backend.
+    const snapshot = await adapter.getSnapshot().catch(() => undefined);
+    if (!admit()) return undefined;
+    const position = snapshot?.localPosition;
+    if (position?.installation && position.position && position.installation !== inherited.installation) {
+      return position;
+    }
+  }
+
   return {
     admit,
     accept,
-    async reject(): Promise<boolean> {
-      if (!admit()) return false;
+    observePredecessor: inherited ? observePredecessor : undefined,
+    async reject(predecessor: LocalGamePosition | undefined): Promise<RejectedLocalImport> {
+      if (!admit()) return { kind: "superseded" };
       const binding = attempt.retained;
-      if (!binding) return true;
-      const expected = binding.position;
-      const snapshot = await adapter.getSnapshot().catch(() => undefined);
-      if (!admit()) return false;
-      const position = snapshot?.localPosition;
-      if (!snapshot || position?.installation !== binding.installation) {
-        accept();
-        return true;
-      }
+      if (!binding && !predecessor) return { kind: "validation-only" };
 
-      const isLaterReceipt = binding.position !== expected && binding.position?.position !== position.position;
-      const advanced = !isLaterReceipt && useGameStore.getState().localPosition?.position !== position.position;
-      if (!isLaterReceipt) observeLocalPosition(binding, position);
-      attempt.retained = undefined;
-      currentLocalInstall = binding.claim;
-      if (!isLaterReceipt && localPublicationAllowed(binding) && (advanced || binding.owed.size)) {
-        useGameStore.getState().commitEngineSnapshot(snapshot);
-      } else {
-        useGameStore.setState({});
+      let failure: unknown = new Error("Rejected import snapshot has no verified local position");
+      for (let read = 0; read < 2; read++) {
+        if (!admit()) return { kind: "superseded" };
+        const expected = binding?.position;
+        let snapshot: EngineSnapshot;
+        try {
+          snapshot = await adapter.getSnapshot();
+        } catch (error) {
+          if (!admit()) return { kind: "superseded" };
+          if (!isEnginePanic(failure)) failure = error;
+          continue;
+        }
+        if (!admit()) return { kind: "superseded" };
+        const position = snapshot.localPosition;
+        if (!position?.installation || !position.position) continue;
+        if (binding && position.installation === binding.installation) {
+          const isLaterReceipt = binding.position !== expected && binding.position?.position !== position.position;
+          const advanced = !isLaterReceipt && useGameStore.getState().localPosition?.position !== position.position;
+          if (!isLaterReceipt) observeLocalPosition(binding, position);
+          attempt.retained = undefined;
+          currentLocalInstall = binding.claim;
+          if (!isLaterReceipt && localPublicationAllowed(binding) && (advanced || binding.owed.size)) {
+            useGameStore.getState().commitEngineSnapshot(snapshot);
+          } else {
+            useGameStore.setState({});
+          }
+          releaseLocalUndoFence(binding);
+          return { kind: "released", binding };
+        }
+        if (predecessor && position.installation === predecessor.installation && position.position === predecessor.position) {
+          accept();
+          return { kind: "surviving", snapshot };
+        }
       }
-      releaseLocalUndoFence(binding);
-      return true;
+      attempt.origin = undefined;
+      accept();
+      return { kind: "unverified", error: failure };
     },
   };
 }
@@ -1216,6 +1269,7 @@ export const useGameStore = create<GameStore>()(
       if (accepted && installation) {
         retireLocalGameBinding();
         installation.claim.importing = false;
+        installation.claim.origin = undefined;
         localBinding = installation;
       }
       set((prev) => {
