@@ -16,6 +16,15 @@ type LastSent = {
   adapter: EngineAdapter;
   generation: number;
   claim: number;
+  /**
+   * The store's `rewindCount` when these values were sent. A restore (undo, a
+   * debug restore that keeps the game, an approved takeback) puts back an
+   * engine state from before some of them, without starting a new session, and
+   * may overtake one still in flight or queued. So what was sent before a
+   * rewind no longer counts as held, and the sync sends it again onto the
+   * restored game.
+   */
+  rewind: number;
   stops?: readonly PhaseStop[];
   mode?: PriorityPassingMode;
   /** Un-card actions opt-in last sent; absent means the engine default (off). */
@@ -49,11 +58,11 @@ function isCurrentSession(adapter: EngineAdapter, generation: number, claim: num
   );
 }
 
-function successfulSendFor(adapter: EngineAdapter, generation: number, claim: number): LastSent {
-  if (lastSent?.adapter === adapter && lastSent.generation === generation && lastSent.claim === claim) {
+function successfulSendFor(adapter: EngineAdapter, generation: number, claim: number, rewind: number): LastSent {
+  if (lastSent?.adapter === adapter && lastSent.generation === generation && lastSent.claim === claim && lastSent.rewind === rewind) {
     return lastSent;
   }
-  return { adapter, generation, claim };
+  return { adapter, generation, claim, rewind };
 }
 
 async function drainGameplayPreferenceSync(): Promise<void> {
@@ -67,6 +76,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       const {
         adapter,
         gameSessionGeneration: generation,
+        // Read before anything is sent: a send a restore overtakes is then
+        // recorded under the count from before that restore, and sent again.
+        rewindCount: rewind,
         gameState,
         viewerInteraction,
       } = useGameStore.getState();
@@ -81,7 +93,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       const claim = currentEngineClaim();
       const stops = usePreferencesStore.getState().phaseStops;
       const mode = effectivePriorityPassingMode();
-      const sent = successfulSendFor(adapter, generation, claim);
+      const sent = successfulSendFor(adapter, generation, claim, rewind);
 
       if (!sent.stops || !phaseStopsEqual(sent.stops, stops)) {
         let applied: boolean;
@@ -103,7 +115,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         const currentStops = usePreferencesStore.getState().phaseStops;
         if (isCurrentSession(adapter, generation, claim) && phaseStopsEqual(currentStops, stops)) {
           lastSent = {
-            ...successfulSendFor(adapter, generation, claim),
+            ...successfulSendFor(adapter, generation, claim, rewind),
             stops: stops.slice(),
           };
         } else {
@@ -123,7 +135,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         continue;
       }
 
-      const modeSent = successfulSendFor(adapter, generation, claim);
+      const modeSent = successfulSendFor(adapter, generation, claim, rewind);
       if (modeSent.mode !== mode) {
         let applied: boolean;
         try {
@@ -142,7 +154,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           isCurrentSession(adapter, generation, claim)
           && effectivePriorityPassingMode() === mode
         ) {
-          lastSent = { ...successfulSendFor(adapter, generation, claim), mode };
+          lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode };
         } else {
           syncRequested = true;
         }
@@ -154,7 +166,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       // for this session, ensuring a resumed session with un-card actions enabled
       // honors an off preference.
       const unCardActions = usePreferencesStore.getState().unCardActionsEnabled;
-      if (unCardActions !== successfulSendFor(adapter, generation, claim).unCardActions) {
+      if (unCardActions !== successfulSendFor(adapter, generation, claim, rewind).unCardActions) {
         let applied: boolean;
         try {
           applied = await dispatchActionForGameSession(
@@ -172,7 +184,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           isCurrentSession(adapter, generation, claim)
           && usePreferencesStore.getState().unCardActionsEnabled === unCardActions
         ) {
-          lastSent = { ...successfulSendFor(adapter, generation, claim), unCardActions };
+          lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), unCardActions };
         } else {
           syncRequested = true;
         }
@@ -201,6 +213,7 @@ export function useGameplayPreferencesSync(): void {
         state.gameSessionGeneration,
         state.gameState !== null,
         state.engineCommitEpoch,
+        state.rewindCount,
       ] as const,
       sendGameplayPreferences,
       { fireImmediately: true },

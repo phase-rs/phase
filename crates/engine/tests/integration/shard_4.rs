@@ -634,6 +634,7 @@ mod protection_typed_quality;
 mod psychic_vortex_cumulative_upkeep_draw;
 mod pucas_covenant;
 mod pulse_of_the_forge;
+mod pump_glow_boundary;
 mod punishing_punch_twice_subject_power;
 mod puppet_crafting_enchant_negation;
 mod purged_source_attachment_count_lki;

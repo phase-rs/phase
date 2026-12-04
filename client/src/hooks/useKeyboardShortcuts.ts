@@ -123,6 +123,10 @@ export function useKeyboardShortcuts({
       // The contest overlay is modal and owns the activation keys (Space / Enter click
       // for the contest): they never pass priority or toggle auto-pass behind it.
       if (waitingFor?.type === "PhysicalContest" && (e.key === " " || e.key === "Enter")) return;
+      // After the game there is no priority to pass and no auto-pass to toggle,
+      // so Enter belongs to the focused control: the results screen's buttons,
+      // View Board and Show Results, and the game menu's entries activate natively.
+      if (waitingFor?.type === "GameOver" && e.key === "Enter") return;
 
       // An open ability chooser owns Space / Enter: the focused option button
       // must activate natively (a fresh press confirms the choice), so these

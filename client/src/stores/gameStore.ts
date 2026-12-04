@@ -479,18 +479,38 @@ export function nextGameSessionGeneration(): number {
 export type GameStore = GameStoreState & GameStoreActions;
 
 /**
- * Whether an undo would take an action back now: this client owns the engine
- * state, the ring holds a checkpoint to restore, and no undo is running yet.
- * `undoLastAction` asks before it abandons the work in flight, so a press with
- * nothing to undo leaves that work alone.
+ * Whether this client holds a checkpoint it may restore: it owns the engine
+ * state, the ring is non-empty, and the game is unfinished. Once the game has
+ * ended (CR 104.1) it is not rewound, following the engine, which refuses a
+ * takeback (`game/takeback.rs`) and an undo (`undo_to_checkpoint`) after the
+ * game has ended. The Undo affordance and `canUndo` both read this.
  */
-export function canUndo(store: GameStore): store is GameStore & { adapter: EngineAdapter } {
+export function hasUndoableHistory(
+  store: Pick<GameStore, "gameMode" | "stateHistory" | "waitingFor">,
+): boolean {
   return (
-    store.adapter !== null
+    !isAuthorityRemote(store.gameMode)
+    && store.stateHistory.length > 0
+    && store.waitingFor?.type !== "GameOver"
+  );
+}
+
+/**
+ * Whether an undo would take an action back now: the history is undoable (see
+ * `hasUndoableHistory`) and no undo is running yet. `undoLastAction` asks
+ * before it abandons the work in flight, so a press with nothing to undo leaves
+ * that work alone. The engine has the last word: the adapter's
+ * `undoToCheckpoint` refuses a game that has ended while this store still
+ * presents the board before it.
+ */
+export function canUndo(
+  store: GameStore,
+): store is GameStore & { adapter: EngineAdapter & Required<Pick<EngineAdapter, "undoToCheckpoint">> } {
+  return (
+    store.adapter?.undoToCheckpoint !== undefined
     && store.pendingUndoId === null
     && !isEngineRecovering(store)
-    && !isAuthorityRemote(store.gameMode)
-    && store.stateHistory.length > 0
+    && hasUndoableHistory(store)
   );
 }
 
