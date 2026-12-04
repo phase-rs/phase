@@ -35400,7 +35400,10 @@ fn chain_prior_referent_is_created_token(clauses: &[ClauseIr]) -> bool {
             .sub_ability
             .as_deref()
             .is_none_or(instruction_spine_is_continuation);
-        if publishes_chain_created_referent(&prev.parsed.effect) {
+        if publishes_chain_created_referent(&prev.parsed.effect)
+            || lower::chosen_card_copy(&prev.parsed.effect, prev.parsed.sub_ability.as_deref())
+                .is_some()
+        {
             // CR 603.12: a GATED publisher may create no token, so seeding
             // `LastCreated` from it is safe only when
             // `relink_gated_token_referent_consumers` (lower.rs) will move the
@@ -44325,7 +44328,35 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     }
 
     if let Some(ast) = parse_imperative_family_ast(tp.original, tp.lower, ctx) {
-        return lower_imperative_family_ast(ast);
+        let mut clause = lower_imperative_family_ast(ast);
+        if let Effect::CopyTokenOf { target, .. } = &mut clause.effect {
+            if token::chooses_linked_copy_source(tp.lower) {
+                // CR 607.3 + CR 608.2d: choose one at resolution, then copy the
+                // chosen card. Keep the clause conditions on the instruction head.
+                let filter = std::mem::replace(target, TargetFilter::ParentTarget);
+                let choose = Effect::ChooseFromZone {
+                    count: 1,
+                    zone: Zone::Exile,
+                    additional_zones: Vec::new(),
+                    zone_owner: ZoneOwner::AllOwners,
+                    filter: Some(filter),
+                    chooser: ZoneChoiceChooser::Controller,
+                    candidate_source: ZoneChoiceCandidateSource::Direct,
+                    reciprocal_role: None,
+                    gather_role: None,
+                    up_to: false,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    constraint: None,
+                };
+                let mut copy = AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    std::mem::replace(&mut clause.effect, choose),
+                );
+                copy.sub_ability = clause.sub_ability.take();
+                clause.sub_ability = Some(Box::new(copy));
+            }
+        }
+        return clause;
     }
 
     // Duration-scoped "play the exiled card" grants permission to the object

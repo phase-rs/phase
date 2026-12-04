@@ -665,7 +665,7 @@ fn beacon_of_unrest_paid_mox_discard_completes_family_and_shuffle_before_priorit
             .iter()
             .filter(|event| matches!(
                 event,
-                GameEvent::StackResolved { object_id } if *object_id == beacon
+                GameEvent::StackResolved { object_id, .. } if *object_id == beacon
             ))
             .count(),
         1,

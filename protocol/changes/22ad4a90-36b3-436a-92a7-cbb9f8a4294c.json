@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ResolvedAbility gains accepted_counter_placement: Option<AcceptedCounterPlacement> (CR 608.2d + CR 614.17b): an accepted optional counter placement carries its can-receive-counters requirement into the resolution-time recipient prompt after `optional` is cleared. A continuation parked after acceptance and read without the field (older peer or older save) defaults it to None, takes the mandatory branch and offers recipients that can't get counters (Orzhov Advokist, Agitator Ant)."
+}

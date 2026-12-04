@@ -344,6 +344,7 @@ function buildDefaultPreferences(): PreferencesState {
     cardPreviewHoverDelayMs: 0,
     showCardPreviewFooter: true,
     showOwnerPrintings: true,
+    showFoilEffects: true,
     showOpponentsSleeves: true,
     defaultSleeve: null,
     stackDockSide: "right",
@@ -468,6 +469,7 @@ interface PreferencesState {
   showCardPreviewFooter: boolean;
   /** The viewer's display choice, not an owner's submitted printing. */
   showOwnerPrintings: boolean;
+  showFoilEffects: boolean;
   showOpponentsSleeves: boolean;
   defaultSleeve: ProfileSleeve;
   /** Screen edge the stack panel docks to and collapses toward. */
@@ -582,6 +584,7 @@ interface PreferencesActions {
   setCardPreviewHoverDelayMs: (ms: number) => void;
   setShowCardPreviewFooter: (show: boolean) => void;
   setShowOwnerPrintings: (show: boolean) => void;
+  setShowFoilEffects: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
   setDefaultSleeve: (design: ProfileSleeve) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
@@ -771,6 +774,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
+      setShowFoilEffects: (show) => set({ showFoilEffects: show }),
       setAiSeatDifficulty: (index, difficulty) =>
         set((state) => {
           if (index < 0 || index >= state.aiSeats.length) return state;
@@ -1299,6 +1303,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           showOpponentsSleeves: typeof saved.showOpponentsSleeves === "boolean"
             ? saved.showOpponentsSleeves
             : current.showOpponentsSleeves,
+          showFoilEffects: typeof saved.showFoilEffects === "boolean" ? saved.showFoilEffects : true,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
