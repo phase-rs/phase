@@ -1973,7 +1973,8 @@ mod intervening_action {
     const UNEXPECTED_POTENTIAL: &str = "Hidden agenda (Start the game with this conspiracy face down in the command zone and secretly choose a card name. You may turn this conspiracy face up any time and reveal that name.)\nYou may spend mana as though it were mana of any color to cast spells with the chosen name.";
     const RAVEN_GUILD_INITIATE: &str = "Morph—Return a Bird you control to its owner's hand. (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
     const MASKWOOD_NEXUS: &str = "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)";
-    const LIFETAP: &str = "Whenever a Forest an opponent controls becomes tapped, you gain 1 life.";
+    const MANABARBS: &str =
+        "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
     const BREAK_OPEN: &str = "Turn target face-down creature an opponent controls face up.";
 
     fn deal_face_down(runner: &mut GameRunner, owner: PlayerId, id: ObjectId) {
@@ -2365,8 +2366,8 @@ mod intervening_action {
         priority(&runner, P1);
     }
 
-    fn basic_mana_activation(runner: &GameRunner, land: ObjectId, color: ManaColor) -> GameAction {
-        let ability_index = runner.state().objects[&land]
+    fn mana_activation(runner: &GameRunner, source_id: ObjectId, color: ManaColor) -> GameAction {
+        let ability_index = runner.state().objects[&source_id]
             .abilities
             .iter()
             .position(|ability| {
@@ -2374,25 +2375,25 @@ mod intervening_action {
                 produced: ManaProduction::Fixed { colors, .. }, ..
             } if colors.as_slice() == [color])
             })
-            .expect("basic land's mana ability");
+            .expect("source has the requested mana ability");
         GameAction::ActivateAbility {
-            source_id: land,
+            source_id,
             ability_index,
             payment_mode: Default::default(),
         }
     }
 
     #[test]
-    fn direct_mana_activation_returns_priority_after_opposing_lifetap_triggers() {
+    fn direct_mana_activation_returns_priority_after_opposing_manabarbs_triggers() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let forest = scenario.add_basic_land(P1, ManaColor::Green);
-        let lifetap = scenario
-            .add_enchantment_from_oracle(P0, "Lifetap", LIFETAP)
+        let manabarbs = scenario
+            .add_enchantment_from_oracle(P0, "Manabarbs", MANABARBS)
             .id();
         let mut runner = scenario.build();
         pass(&mut runner, P0);
-        let activate = basic_mana_activation(&runner, forest, ManaColor::Green);
+        let activate = mana_activation(&runner, forest, ManaColor::Green);
         runner.act(activate).unwrap();
         assert!(runner.state().objects[&forest].tapped);
         assert_eq!(
@@ -2402,12 +2403,12 @@ mod intervening_action {
             1
         );
         assert_eq!(runner.state().stack.len(), 1);
-        assert_eq!(runner.state().stack[0].source_id, lifetap);
+        assert_eq!(runner.state().stack[0].source_id, manabarbs);
         passes(&runner, &[]);
-        let before = runner.state().players[0].life;
+        let before = runner.state().players[1].life;
         pass(&mut runner, P1);
         pass(&mut runner, P0);
-        assert_eq!(runner.state().players[0].life, before + 1);
+        assert_eq!(runner.state().players[1].life, before - 1);
     }
 
     #[test]
@@ -2416,9 +2417,11 @@ mod intervening_action {
         let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
         scenario.at_phase(Phase::PreCombatMain);
         let forest = scenario.add_basic_land(P1, ManaColor::Green);
-        let island = scenario.add_basic_land(P2, ManaColor::Blue);
-        let lifetap = scenario
-            .add_enchantment_from_oracle(P2, "Lifetap", LIFETAP)
+        let elves = scenario
+            .add_creature_from_oracle(P2, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+            .id();
+        let manabarbs = scenario
+            .add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS)
             .id();
         let mut runner = scenario.build();
         runner.state_mut().turn_decision_controller = Some(P2);
@@ -2429,13 +2432,13 @@ mod intervening_action {
 
         apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
         passes(&runner, &[P0, P1]);
-        let activate = basic_mana_activation(&runner, island, ManaColor::Blue);
+        let activate = mana_activation(&runner, elves, ManaColor::Green);
         apply(runner.state_mut(), P2, activate).unwrap();
-        assert!(runner.state().objects[&island].tapped);
+        assert!(runner.state().objects[&elves].tapped);
         assert_eq!(
             runner.state().players[2]
                 .mana_pool
-                .count_color(ManaType::Blue),
+                .count_color(ManaType::Green),
             1
         );
         assert!(runner.state().stack.is_empty());
@@ -2451,7 +2454,7 @@ mod intervening_action {
         );
         assert_eq!(runner.state().priority_player, P2);
         bindings(&runner, &[(P0, P2), (P1, P2)]);
-        let activate = basic_mana_activation(&runner, forest, ManaColor::Green);
+        let activate = mana_activation(&runner, forest, ManaColor::Green);
         apply(runner.state_mut(), P2, activate).unwrap();
         assert!(runner.state().objects[&forest].tapped);
         assert_eq!(
@@ -2461,7 +2464,7 @@ mod intervening_action {
             1
         );
         assert_eq!(runner.state().stack.len(), 1);
-        assert_eq!(runner.state().stack[0].source_id, lifetap);
+        assert_eq!(runner.state().stack[0].source_id, manabarbs);
         assert_eq!(runner.state().stack[0].controller, P2);
         passes(&runner, &[]);
         assert_eq!(
@@ -2470,7 +2473,7 @@ mod intervening_action {
         );
         assert_eq!(runner.state().priority_player, P2);
         bindings(&runner, &[(P0, P2), (P1, P2)]);
-        let before = engine::game::players::team_life_total(runner.state(), P2);
+        let before = engine::game::players::team_life_total(runner.state(), P1);
         apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
         passes(&runner, &[P0, P1]);
         assert_eq!(runner.state().stack.len(), 1);
@@ -2479,8 +2482,8 @@ mod intervening_action {
         apply(runner.state_mut(), p3, GameAction::PassPriority).unwrap();
         assert!(runner.state().stack.is_empty());
         assert_eq!(
-            engine::game::players::team_life_total(runner.state(), P2),
-            before + 1
+            engine::game::players::team_life_total(runner.state(), P1),
+            before - 1
         );
     }
 
