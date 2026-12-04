@@ -248,6 +248,7 @@ fn spell_cast_observer_fires_once_per_event() {
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     };
 
     process_triggers(&mut state, &[event]);
@@ -1448,6 +1449,7 @@ fn veyran_doubles_trigger_caused_by_controller_casting_instant() {
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     };
 
     process_triggers(&mut state, &[event]);
@@ -1548,6 +1550,7 @@ fn veyran_does_not_double_opponent_cast_trigger() {
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     };
 
     process_triggers(&mut state, &[event]);
@@ -4493,9 +4496,10 @@ fn begin_empty_continuation_batch(state: &mut GameState, ordinary: PendingTrigge
         outcome.fired,
         "the ordinary trigger fixture must reach trigger construction"
     );
-    state.waiting_for = crate::game::engine::begin_pending_trigger_target_selection(state)
-        .expect("a real pending trigger must begin construction")
-        .expect("the interactive trigger fixture must surface its public prompt");
+    state.waiting_for =
+        crate::game::engine::begin_pending_trigger_target_selection(state, &mut Vec::new())
+            .expect("a real pending trigger must begin construction")
+            .expect("the interactive trigger fixture must surface its public prompt");
     assert!(
         state.deferred_triggers.is_empty(),
         "the empty-tail control must begin with no deferred context"

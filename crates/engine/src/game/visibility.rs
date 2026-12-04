@@ -9,8 +9,8 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DistributionScope, GameState, LibraryKnowledgeStamp, PayCostKind,
-    StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
+    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -2949,6 +2949,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         library_owner,
         ref cards,
         keep_count,
+        public_keep_count,
         up_to,
         ref selectable_cards,
         kept_destination,
@@ -2959,28 +2960,96 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         source_id,
         enter_tapped,
         enters_attacking,
+        ref enter_with_counters,
+        ref second_keep,
+        ref prior_kept,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
-            filtered.waiting_for = WaitingFor::DigChoice {
-                player,
-                library_owner,
-                cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                keep_count,
-                up_to,
-                selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
-                kept_destination,
-                rest_destination,
-                rest_remainder,
-                // The split SIZE is public (it is printed on the card); only
-                // the identities of the cards are private, and those are
-                // blanked above.
-                rest_split_top_count,
-                rest_order,
-                source_id,
-                enter_tapped,
-                enters_attacking,
-            };
+            // CR 701.20a + CR 701.20e: a pile every card of which was
+            // revealed to every seat projects with eligibility lengths
+            // intact (public knowledge); a private pile projects the full
+            // pile with the carried public count, so the projection's shape
+            // cannot encode private-pile eligibility. The `.all()` is the
+            // fail-closed choice: a mixed pile projects private, and the
+            // vacuous-true empty pile leaks nothing since all lengths are 0
+            // either way.
+            let pile_public = cards
+                .iter()
+                .all(|id| revealed_to_every_seat(state, &state.revealed_cards, *id));
+            if pile_public {
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count,
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: selectable_cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    // Blank the second keep's card identities like the first's.
+                    second_keep: second_keep.as_ref().map(|pending| {
+                        Box::new(DigSecondKeepPrompt {
+                            selectable_cards: pending
+                                .selectable_cards
+                                .iter()
+                                .map(|_| ObjectId(0))
+                                .collect(),
+                            prior_kept: pending.prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                            ..(**pending).clone()
+                        })
+                    }),
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            } else {
+                // CR 701.20e + CR 608.2h: private pile — every other viewer
+                // sees a pile of the right SIZE with no identities, and the
+                // carried public keep count instead of the authoritative
+                // eligibility-derived count. The pending second keep's
+                // existence is printed but its contents are secret, so the
+                // payload is stripped wholesale. CR 400.2 + CR 402.3: the
+                // settled `prior_kept` length stays public (kept-to-hand
+                // counts are countable; kept-to-public-zone contents are
+                // visible) with identities blanked. A saved prompt from before
+                // the carried count existed shows the public pile size: its
+                // `keep_count` can encode how many hidden cards match.
+                filtered.waiting_for = WaitingFor::DigChoice {
+                    player,
+                    library_owner,
+                    cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    keep_count: public_keep_count.unwrap_or(cards.len()),
+                    public_keep_count,
+                    up_to,
+                    selectable_cards: cards.iter().map(|_| ObjectId(0)).collect(),
+                    kept_destination,
+                    rest_destination,
+                    rest_remainder,
+                    // The split SIZE is public (it is printed on the card); only
+                    // the identities of the cards are private, and those are
+                    // blanked above.
+                    rest_split_top_count,
+                    rest_order,
+                    source_id,
+                    enter_tapped,
+                    enters_attacking,
+                    // Counters carry no card identities; the count is printed.
+                    enter_with_counters: enter_with_counters.clone(),
+                    second_keep: None,
+                    prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                };
+            }
         }
     }
 
@@ -3967,6 +4036,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             pool.registered_planar_deck = Arc::new(Vec::new());
             pool.registered_scheme_deck = Arc::new(Vec::new());
             pool.current_scheme_deck = Arc::new(Vec::new());
+            pool.registered_attraction_deck = Arc::default();
+            pool.registered_contraption_deck = Arc::default();
+            // CR 103.2d: constructed players reveal the full registration. Limited players
+            // reveal only their chosen sheets, which remain on the player.
+            if state.format_config.format.uses_limited_construction()
+                || (Some(pool.player) != viewer
+                    && !state.players.iter().any(|player| {
+                        player.id == pool.player && !player.sticker_sheets.is_empty()
+                    }))
+            {
+                pool.registered_sticker_sheets = None;
+            }
             // CR 400.2 + CR 100.4: the record names this seat's library and sideboard
             // cards, so it leaves with the lists it annotates.
             pool.printings = DisplayOnly::new(None);
@@ -4100,6 +4181,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
     filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &mut entry.kind
+        {
+            redact_cast(event);
+        }
+    }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
@@ -4393,11 +4483,6 @@ pub fn filter_events_for_viewer(
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
         .map(|(event, _)| match event {
-            GameEvent::SpellCast { .. } => {
-                let mut cast = event.clone();
-                redact_spell_cast_event(&mut cast, state, Some(viewer));
-                cast
-            }
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4439,6 +4524,10 @@ pub fn filter_events_for_viewer(
                 causes: Vec::new(),
             },
             other => other.clone(),
+        })
+        .map(|mut event| {
+            redact_spell_cast_event(&mut event, state, Some(viewer));
+            event
         })
         .collect()
 }
@@ -4928,20 +5017,25 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             cast_mana_value,
             cast_mana_spent,
             cast_incarnation,
-        } if !viewer.is_some_and(|viewer| {
-            viewer_has_private_access_to_player(state, viewer, *controller)
-        }) && (viewer
-            .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
-            || state
-                .objects
-                .get(object_id)
-                .is_some_and(|object| object.face_down)) =>
-        {
-            *card_id = CardId(0);
-            *cast_mana_value = None;
-            *cast_mana_spent = None;
-            *cast_incarnation = None;
+            linked_exile,
+        } => {
+            linked_exile.clear();
+            if !viewer.is_some_and(|viewer| {
+                viewer_has_private_access_to_player(state, viewer, *controller)
+            }) && (viewer
+                .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                || state
+                    .objects
+                    .get(object_id)
+                    .is_some_and(|object| object.face_down))
+            {
+                *card_id = CardId(0);
+                *cast_mana_value = None;
+                *cast_mana_spent = None;
+                *cast_incarnation = None;
+            }
         }
+        GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
                 redact_spell_cast_event(cause, state, viewer);
@@ -5221,6 +5315,7 @@ fn redact_pending_cast_payment(
     hidden_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.linked_exile.clear();
     pending.prepaid_finalization = None;
 }
 
@@ -5785,6 +5880,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         .chain(state.spells_cast_this_game_by_player.values_mut())
     {
         for record in records.iter_mut() {
+            record.linked_exile.clear();
             if record
                 .spell_object_id
                 .is_some_and(|id| hidden_ids.contains(&id))
@@ -5882,6 +5978,7 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
 /// link (no name, characteristics or LKI) and is kept; stable-id tracking is out of scope.
 fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastRecord) {
     let crate::types::game_state::SpellCastRecord {
+        linked_exile: _,
         name,
         core_types: _,
         supertypes: _,
@@ -9578,6 +9675,7 @@ mod tests {
         caster: PlayerId,
     ) -> Box<PendingCast> {
         Box::new(PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id,
             card_id,
@@ -9614,6 +9712,8 @@ mod tests {
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
             additional_cost_queue: Vec::new(),
+            additional_cost_prompt: None,
+            paying_additional_cost: None,
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -10368,7 +10468,7 @@ mod tests {
                 }
                 spell.mana_spent_to_cast_amount = spent;
                 spell.incarnation = incarnation;
-                let event = GameEvent::spell_cast(spell, controller);
+                let event = GameEvent::spell_cast(&state, &state.objects[&object_id], controller);
                 assert_eq!(
                     event,
                     GameEvent::SpellCast {
@@ -10378,6 +10478,7 @@ mod tests {
                         cast_mana_value: Some(mana_value),
                         cast_mana_spent: Some(spent),
                         cast_incarnation: Some(incarnation),
+                        linked_exile: Vec::new(),
                     }
                 );
                 event
@@ -10402,6 +10503,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }
     }
 

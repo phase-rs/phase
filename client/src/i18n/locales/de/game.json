@@ -1738,6 +1738,7 @@
       "labelConfirm": "Bestätigen ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Wähle {{min}} bis {{max}} bleibende Karten zum Opfern",
       "title": "Opfern",
       "subtitle_one": "Wähle {{count}} bleibende Karte zum Opfern",
       "subtitle_other": "Wähle {{count}} bleibende Karten zum Opfern"
@@ -1849,7 +1850,8 @@
     },
     "spellCopyOrder": {
       "title": "Kopien ordnen",
-      "subtitle": "Wähle den Zauberspruch, dessen Kopie als Nächstes auf den Stapel kommt"
+      "subtitle": "Wähle den Zauberspruch oder die Fähigkeit, deren Kopie als Nächstes auf den Stapel kommt",
+      "unknownEntry": "Zauberspruch oder Fähigkeit"
     },
     "memberOrder": {
       "title": "Karten sortieren",

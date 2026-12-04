@@ -8,7 +8,7 @@ import {
   type CommanderBracket,
 } from "../types/bracket";
 import type { FeedSubscription } from "../types/feed";
-import { repairParsedDeck, type ParsedDeck } from "../services/deckParser";
+import { isCommanderEntryArray, repairParsedDeck, type ParsedDeck } from "../services/deckParser";
 import { projectSavedDeckSpecialSlots } from "../services/savedDeckProjection";
 import {
   savedDeckTxnGate,
@@ -630,6 +630,7 @@ export function loadSavedDeck(deckName: string): ParsedDeck | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as ParsedDeck & Record<string, unknown>;
+    if (parsed.commander != null && !isCommanderEntryArray(parsed.commander)) return null;
     return projectSavedDeckSpecialSlots(parsed, repairParsedDeck(parsed));
   } catch {
     return null;

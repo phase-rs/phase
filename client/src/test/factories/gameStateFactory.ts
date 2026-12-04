@@ -26,6 +26,7 @@ import type {
 import { buildObjectMap } from "./gameObjectFactory.ts";
 
 type PriorityWaitingFor = Extract<WaitingFor, { type: "Priority" }>;
+type DeclareAttackersWaitingFor = Extract<WaitingFor, { type: "DeclareAttackers" }>;
 type ManaPaymentWaitingFor = Extract<WaitingFor, { type: "ManaPayment" }>;
 type TargetSelectionWaitingFor = Extract<WaitingFor, { type: "TargetSelection" }>;
 type TriggerTargetSelectionWaitingFor = Extract<
@@ -205,6 +206,15 @@ export const buildPriorityWaitingFor = (
 ): PriorityWaitingFor => {
   return priorityWaitingForFactory.withData(overrides.data ?? {}).build();
 };
+
+export class DeclareAttackersWaitingForFactory extends PlayerWaitingForFactory<DeclareAttackersWaitingFor> {}
+
+export const declareAttackersWaitingForFactory = DeclareAttackersWaitingForFactory.define(
+  (): DeclareAttackersWaitingFor => ({
+    type: "DeclareAttackers",
+    data: { player: 0, valid_attacker_ids: [] },
+  }),
+);
 
 export class ManaPaymentWaitingForFactory extends PlayerWaitingForFactory<ManaPaymentWaitingFor> {}
 
@@ -892,6 +902,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(manaPaymentWaitingForFactory.forPlayer(player).build());
   }
 
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.variant(declareAttackersWaitingForFactory.withData(data).build());
+  }
+
   resolutionOptionalPayment(
     data: Partial<ResolutionOptionalPaymentWaitingFor["data"]> = {},
   ) {
@@ -1229,6 +1243,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   manaPayment(player: PlayerId = 0) {
     return this.waitingFor(waitingForFactory.manaPayment(player).build());
+  }
+
+  declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.declareAttackers(data).build());
   }
 
   resolutionOptionalPayment(

@@ -1,3 +1,4 @@
+import { commanderDeckEntry } from "../deckParser.ts";
 import { VisualPackBackendError } from "./backend.ts";
 import { planCuratedMembership } from "./curatedMembership.ts";
 import type { CuratedDeckPrinting, CuratedMembership } from "./curatedMembership.ts";
@@ -89,14 +90,7 @@ function savedDeckText(): string {
 /**
  * Every printing the user's saved decks pin, as the planner's `deckPrintings`.
  *
- * ONLY `main` and `sideboard` are `DeckEntry[]` and therefore the only slots
- * carrying `sourcePrinting`. `commander`, `sticker_sheets`, `planar_deck`,
- * `scheme_deck` and `signature_spell` are `string[]` — names with no printing
- * identity — and `companion` is a bare `string` that
- * `projectSavedDeckSpecialSlots` folds into `sideboard` as `{count: 1, name}`
- * for a non-commander format, again with no `sourcePrinting`. So a commander's
- * or a companion's art cannot be pinned by the deck it belongs to, and nothing
- * here should be read as claiming otherwise.
+ * Collect source printing pins from the repaired main, sideboard, and commander rows.
  *
  * `sourcePrinting` is itself optional: a plain "4 Lightning Bolt" list pins
  * nothing, and only a list carrying `(SET) NUM` annotations contributes at all.
@@ -116,7 +110,7 @@ function deckPrintings(): CuratedDeckPrinting[] {
   for (const name of listSavedDeckNames()) {
     const deck = loadSavedDeck(name);
     if (!deck) continue;
-    for (const entry of [...deck.main, ...deck.sideboard]) {
+    for (const entry of [...deck.main, ...deck.sideboard, ...(deck.commander ?? []).map(commanderDeckEntry)]) {
       if (!entry.sourcePrinting) continue;
       const oracleId = resolveOracleIdSync(entry.name);
       if (oracleId) pinned.push({ oracleId, source: entry.sourcePrinting });

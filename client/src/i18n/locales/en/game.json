@@ -1787,6 +1787,7 @@
       "labelConfirm": "Confirm ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Choose {{min}} to {{max}} permanents to sacrifice",
       "title": "Sacrifice",
       "subtitle_one": "Choose {{count}} permanent to sacrifice",
       "subtitle_other": "Choose {{count}} permanents to sacrifice"
@@ -1898,7 +1899,8 @@
     },
     "spellCopyOrder": {
       "title": "Order the copies",
-      "subtitle": "Choose the spell whose copy goes on the stack next"
+      "subtitle": "Choose the spell or ability whose copy goes on the stack next",
+      "unknownEntry": "Spell or ability"
     },
     "memberOrder": {
       "title": "Order the cards",

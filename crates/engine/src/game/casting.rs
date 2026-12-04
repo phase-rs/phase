@@ -65,6 +65,7 @@ use super::ability_utils::{
     unresolved_x_target_construction_error, TargetSlotBuildOutcome,
 };
 use super::casting_costs::{self, check_additional_cost_or_pay};
+use super::effects::change_targets::aura_enchant_filter;
 use super::engine::{apply_for_seat_with_mode, PublicFinalizeMode};
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use super::filter::object_has_no_abilities;
@@ -772,34 +773,24 @@ pub(crate) fn begin_variable_speed_payment(
 /// CR 107.3a + CR 118.3: X in an activation/additional cost is chosen as part
 /// of activating or casting, bounded by the resources available to pay fully.
 ///
-/// `pub` as the single authority for the `u32::MAX` X-sentinel encoding, so a
-/// cast-time cost gate in `phase-ai` reads the engine's own minimum rather than
-/// re-spelling the sentinel. That is a *prospective* single-authority argument,
-/// not a measured divergence: for every `count < u32::MAX` this returns
-/// `(n, n)`, which a hand-rolled `count as usize` matches exactly. It becomes
-/// load-bearing the day a third bounds shape ("up to N") is added, at which
-/// point a copy would desynchronize with no compile error.
-pub fn sacrifice_cost_bounds(count: u32, eligible_len: usize) -> (usize, usize) {
-    if count == u32::MAX {
-        (0, eligible_len)
-    } else {
-        let exact = count as usize;
-        (exact, exact)
-    }
-}
-
-pub(crate) fn sacrifice_cost_bounds_with_chosen_x(
-    count: u32,
+pub fn sacrifice_cost_bounds(
+    requirement: &SacrificeRequirement,
     eligible_len: usize,
     chosen_x: Option<u32>,
-) -> (usize, usize) {
-    if count == u32::MAX {
-        if let Some(value) = chosen_x {
-            let exact = value as usize;
-            return (exact, exact);
-        }
+) -> Option<(usize, usize)> {
+    match requirement {
+        SacrificeRequirement::ObjectCount {
+            bounds: CostObjectCount::Exactly { count },
+        } => Some((*count as usize, *count as usize)),
+        SacrificeRequirement::ObjectCount {
+            bounds: bounds @ CostObjectCount::AtLeast { .. },
+        } => Some((bounds.min_count(), eligible_len)),
+        SacrificeRequirement::Variable => Some(match chosen_x {
+            Some(value) => (value as usize, value as usize),
+            None => (0, eligible_len),
+        }),
+        SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => None,
     }
-    sacrifice_cost_bounds(count, eligible_len)
 }
 
 /// Emit `BecomesTarget` events for each target at target declaration.
@@ -944,6 +935,7 @@ enum CastingMode {
 
 #[derive(Debug, Clone)]
 struct PreparedSpellCast {
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     object_id: ObjectId,
     card_id: CardId,
     /// The spell's ability definition. `None` for permanent spells with no
@@ -3763,6 +3755,7 @@ fn begin_emerge_cost_before_targets(
         distribute,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -5896,22 +5889,29 @@ pub(super) fn player_mana_spend_permission_for_optional_spell(
     if let Some(latch) = in_flight_top_of_library_cast_latch(state, spell_id) {
         return with_static(latch.mana_spend_permission);
     }
-    let casting_variant = pending.map(|pending| pending.casting_variant).or_else(|| {
-        state.stack.iter().rev().find_map(|entry| {
-            (entry.source_id == spell_id)
-                .then_some(&entry.kind)
-                .and_then(|kind| {
-                    if let StackEntryKind::Spell {
-                        casting_variant, ..
-                    } = kind
-                    {
-                        Some(*casting_variant)
-                    } else {
-                        None
-                    }
-                })
+    let casting_variant = pending
+        .map(|pending| pending.casting_variant)
+        .or_else(|| {
+            state
+                .active_exile_cast_route
+                .and_then(|(id, variant)| (id == spell_id).then_some(variant))
         })
-    });
+        .or_else(|| {
+            state.stack.iter().rev().find_map(|entry| {
+                (entry.source_id == spell_id)
+                    .then_some(&entry.kind)
+                    .and_then(|kind| {
+                        if let StackEntryKind::Spell {
+                            casting_variant, ..
+                        } = kind
+                        {
+                            Some(*casting_variant)
+                        } else {
+                            None
+                        }
+                    })
+            })
+        });
 
     // CR 601.2a + CR 609.4b: a cast announced under a graveyard permission pays
     // under that grant's concession (Whispersteel Dagger), latched as the cast
@@ -5956,9 +5956,8 @@ pub(super) fn player_mana_spend_permission_for_optional_spell(
     // Static-only pre-announcement affordability: bind to the same source the
     // prepared cast will elect instead of scanning every functioning source.
     with_static(
-        exile_cast_permission_source(state, player, spell_id).and_then(|(source, _, _)| {
-            exile_static_mana_spend_permission(state, player, spell_id, source)
-        }),
+        elected_exile_permission_source(state, player, spell_id, casting_variant, None)
+            .and_then(|source| exile_static_mana_spend_permission(state, player, spell_id, source)),
     )
 }
 
@@ -6302,6 +6301,7 @@ fn grant_digest(definition: &StaticDefinition) -> Option<crate::types::game_stat
 #[derive(Clone)]
 struct ExilePermissionSource<'a> {
     source_id: ObjectId,
+    supplier: Option<crate::game::game_object::ExileSupplier>,
     filter: &'a TargetFilter,
     frequency: CastFrequency,
     /// CR 118.9a: How the spell's mana cost is paid when cast via this
@@ -6402,22 +6402,48 @@ fn exile_permission_pools_cannot_offer(state: &GameState, candidate: ObjectId) -
             .is_none_or(|obj| obj.counters.is_empty())
 }
 
+/// CR 607.2a: The turn ledger tracks when an exile happened. The live links
+/// also record the supplier, so a characteristic reader can compare the
+/// exiling object's incarnation and copiable ability set.
+fn permission_this_turn_pile<'a>(
+    state: &'a GameState,
+    source: &ExilePermissionSource<'_>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let source_id = source.source_id;
+    let supplier = source.supplier;
+    let current_incarnation = state.objects.get(&source_id).map(|obj| obj.incarnation);
+    let matching_links = supplier.map(|reader| {
+        super::exile_links::links_for_reader(state, source_id, current_incarnation)
+            .filter(|link| super::players::pair_compatible(link.supplier, Some(reader)))
+            .map(|link| link.exiled_id)
+            .collect::<std::collections::HashSet<_>>()
+    });
+    state
+        .cards_exiled_with_source_this_turn
+        .get(&source_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(move |id| {
+            matching_links
+                .as_ref()
+                .is_none_or(|links| links.contains(id))
+        })
+}
+
 /// CR 113.6b + CR 406.6: The set of exiled object ids this source's permission
 /// may currently draw from, per its pool scope. `ThisTurn` reads the per-turn
 /// rolling list; `Persistent` reads the lifetime `exile_links` set (the same
 /// source-keyed set that backs `TargetFilter::ExiledBySource`); `CounterLinked`
 /// scans live `state.exile` for cards the matcher counts (no link record).
 fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) -> Vec<ObjectId> {
-    let mut pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .cloned()
-            .unwrap_or_default(),
+    let mut pool: Vec<ObjectId> = match &source.pool {
+        ExileCardPool::ThisTurn => permission_this_turn_pile(state, source).collect(),
         // CR 406.6: lifetime per-source linked-exile pool.
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
+                .filter(|entry| super::players::pair_compatible(entry.supplier, source.supplier))
                 .map(|entry| entry.exiled_id)
                 .collect()
         }
@@ -6457,8 +6483,8 @@ fn exile_permission_pool(state: &GameState, source: &ExilePermissionSource<'_>) 
 /// without building it. Each arm transcribes its enumeration arm's filter to a
 /// point predicate, so this agrees with
 /// `exile_permission_pool(state, source).contains(&candidate)` on every
-/// consistent state: `ThisTurn` is the per-turn map lookup for `source_id`;
-/// `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
+/// consistent state: `ThisTurn` checks the per-turn map and, for a paired
+/// reader, confirms the live link supplier. `Persistent` is the same `linked_exile_cards_for_source` call with `.any()`
 /// instead of collect-then-`contains` (LKI/trigger fallbacks identical by
 /// construction); `CounterLinked` is the same `count_in > 0` filter with the
 /// `obj.zone == Zone::Exile` conjunct from the exile-membership authority
@@ -6472,14 +6498,31 @@ fn exile_permission_pool_contains(
     candidate: ObjectId,
 ) -> bool {
     let in_pool = match &source.pool {
-        ExileCardPool::ThisTurn => state
-            .cards_exiled_with_source_this_turn
-            .get(&source.source_id)
-            .is_some_and(|pile| pile.contains(&candidate)),
+        ExileCardPool::ThisTurn => {
+            state
+                .cards_exiled_with_source_this_turn
+                .get(&source.source_id)
+                .is_some_and(|pile| pile.contains(&candidate))
+                && source.supplier.is_none_or(|reader| {
+                    let incarnation = state
+                        .objects
+                        .get(&source.source_id)
+                        .map(|obj| obj.incarnation);
+                    super::exile_links::links_for_reader(state, source.source_id, incarnation).any(
+                        |link| {
+                            link.exiled_id == candidate
+                                && super::players::pair_compatible(link.supplier, Some(reader))
+                        },
+                    )
+                })
+        }
         ExileCardPool::Persistent => {
             crate::game::players::linked_exile_cards_for_source(state, source.source_id)
                 .iter()
-                .any(|entry| entry.exiled_id == candidate)
+                .any(|entry| {
+                    entry.exiled_id == candidate
+                        && super::players::pair_compatible(entry.supplier, source.supplier)
+                })
         }
         ExileCardPool::CounterLinked { matcher } => state
             .objects
@@ -6500,9 +6543,8 @@ fn exile_permission_pool_contains(
     }
 }
 
-/// CR 117.1c: Whether a source's timing gate is currently satisfied.
-/// `YourTurnOnly` requires the active player to be the source controller;
-/// `AnyTime` is always satisfied.
+/// CR 805.4: A source's `YourTurnOnly` timing gate holds for each member
+/// of the active team during a shared team turn.
 fn exile_permission_timing_active(
     state: &GameState,
     source: &ExilePermissionSource<'_>,
@@ -6510,7 +6552,7 @@ fn exile_permission_timing_active(
 ) -> bool {
     match source.timing {
         ExileCastTiming::AnyTime => true,
-        ExileCastTiming::YourTurnOnly => state.active_player == player,
+        ExileCastTiming::YourTurnOnly => super::players::is_turn_player(state, player),
     }
 }
 
@@ -6584,6 +6626,12 @@ fn exile_permission_sources(state: &GameState, player: PlayerId) -> Vec<ExilePer
                         .as_ref()
                         .map(|filter| ExilePermissionSource {
                             source_id,
+                            supplier: match pool {
+                                ExileCardPool::Persistent | ExileCardPool::ThisTurn => {
+                                    super::exile_links::characteristic_exile_permission_reader(obj)
+                                }
+                                ExileCardPool::CounterLinked { .. } => None,
+                            },
                             filter,
                             frequency,
                             cost,
@@ -6946,7 +6994,9 @@ pub(crate) fn exile_static_permission_extra_cost(
 ///    grant instead (impulse `PlayFromExile`, `ExileWithAltCost`, …), so no
 ///    static is its authority and none of their riders apply. A battlefield
 ///    static that happens to authorize the same card is not the route taken;
-/// 3. otherwise the same first-match scan that stamps the offered candidate
+/// 3. the card's own exile permission authorizes its normal cast, so it
+///    takes no battlefield permission or rider;
+/// 4. otherwise the same first-match scan that stamps the offered candidate
 ///    (`build_cast_offers` / candidate generation), so legality checks running
 ///    before variant election (`can_cast_prepared_now`, `effective_spell_cost`)
 ///    bind to the permission the cast will commit to.
@@ -6955,7 +7005,8 @@ pub(crate) fn exile_static_permission_extra_cost(
 /// an overlapping object grant and battlefield static, the scan below returns
 /// the static and `exile_static_permission_extra_cost` then imposes an
 /// `Additional` rider the cast never accepted. Casts serialized before
-/// `CastingPermissionIndex` existed pass `None` here and keep the old scan.
+/// `CastingPermissionIndex` existed pass `None` here and keep the old scan
+/// unless the normal cast specifically uses the card's own permission.
 pub(crate) fn elected_exile_permission_source(
     state: &GameState,
     player: PlayerId,
@@ -6966,7 +7017,13 @@ pub(crate) fn elected_exile_permission_source(
     if let Some(source) = variant.and_then(CastingVariant::exile_permission_source) {
         return Some(source);
     }
-    if elected_object_permission.is_some() {
+    if elected_object_permission.is_some()
+        || (variant == Some(CastingVariant::Normal)
+            && state
+                .objects
+                .get(&exiled_id)
+                .is_some_and(|obj| own_exile_cast_permission(state, obj, player)))
+    {
         return None;
     }
     // CR 118.9a + CR 601.2a: an alternative-cost-rider cast (face down, Evoke,
@@ -9838,6 +9895,24 @@ fn casting_variant_choice_option(
         candidate.prepared.alternative_cost_keyword.as_ref(),
     )
     .ok()?;
+    // CR 601.2f: an exile permission's own rider (Dawnhand Dissident's three
+    // counters) is part of that route's cost, read from the same lookup its
+    // payment charges.
+    let residual = residual.or_else(|| {
+        candidate
+            .prepared
+            .casting_variant
+            .exile_permission_source()
+            .and_then(|source| {
+                exile_static_permission_extra_cost(
+                    &candidate.transformed_state,
+                    player,
+                    candidate.prepared.object_id,
+                    source,
+                )
+                .map(|extra| extra.cost)
+            })
+    });
     Some(CastingVariantChoiceOption {
         variant: candidate.prepared.casting_variant,
         face,
@@ -10365,6 +10440,11 @@ fn casting_candidates(
             .any(|p| matches!(p, CastingPermission::Foretold { .. }))
         {
             candidates.push(CastingVariant::Foretell);
+        }
+        // CR 601.2a: The card's own permission offers a normal cast even
+        // when a battlefield permission also offers the card.
+        if own_exile_cast_permission(state, obj, player) {
+            candidates.push(CastingVariant::Normal);
         }
         // CR 601.2a + CR 113.6b + CR 118.9a: Cast-from-exile via a
         // `StaticMode::ExileCastPermission` source (Maralen, Fae Ascendant).
@@ -11007,7 +11087,10 @@ fn prepare_spell_cast_announced_inner(
                     state,
                     player,
                     object_id,
-                    variant_override,
+                    variant_override.or_else(|| {
+                        own_exile_cast_permission(state, obj, player)
+                            .then_some(CastingVariant::Normal)
+                    }),
                     casting_permission_index,
                 )?;
                 exile_static_permission_extra_cost(state, player, object_id, elected_source)
@@ -12062,6 +12145,7 @@ fn prepare_spell_cast_announced_inner(
 
     let origin_zone = obj.zone;
     Ok(PreparedSpellCast {
+        linked_exile: Vec::new(),
         object_id,
         card_id: obj.card_id,
         ability_def,
@@ -17542,6 +17626,79 @@ pub(crate) fn current_resolution_cast_permission_index(
     .then_some(CastingPermissionIndex(index))
 }
 
+/// CR 608.2g: whether this in-flight cast was granted by a resolving effect.
+/// The authority is the cast-during-resolution permission — an
+/// `ExileWithAltCost` carrying `resolution_cleanup: Some(_)`, the same
+/// predicate `evaluate_cascade_constraint_with_resulting_mv` uses to
+/// distinguish a during-resolution cast from a standing grant (which carries
+/// `None`). The index survives the constraint check: the evaluation re-homes a
+/// neutral permission with the same cleanup at the same index until the stack
+/// move removes it.
+pub(crate) fn resolution_cast_is_in_flight(state: &GameState, pending: &PendingCast) -> bool {
+    let Some(object) = state.objects.get(&pending.object_id) else {
+        return false;
+    };
+    let is_resolution = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::ExileWithAltCost {
+                resolution_cleanup: Some(_),
+                ..
+            },
+        )
+    };
+    match pending.casting_permission_index {
+        Some(CastingPermissionIndex(index)) => object
+            .casting_permissions
+            .get(index)
+            .is_some_and(is_resolution),
+        // A pre-index legacy pending: only a permission granted to this caster
+        // can be the one supporting this cast.
+        None => object.casting_permissions.iter().any(|permission| {
+            is_resolution(permission)
+                && matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        granted_to: Some(grantee),
+                        ..
+                    } if *grantee == pending.ability.controller,
+                )
+        }),
+    }
+}
+
+/// CR 608.2g: whether this action's announcement, if any, was granted by a
+/// resolving effect, so it must not hand the announcer priority afterwards.
+/// Never raw carrier presence: a finished carrier can stay installed across a
+/// genuine priority window (Kitt Kanto + Shock), where the cast is an ordinary
+/// priority-window announcement and the owed seat does apply.
+pub(crate) fn announcement_resolution_live(state: &GameState, waiting_for: &WaitingFor) -> bool {
+    state.pending_resolution_completion.is_some()
+        || state
+            .active_cast_announcement()
+            .is_some_and(|pending| resolution_cast_is_in_flight(state, pending))
+        || matches!(
+            waiting_for,
+            WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                ..
+            } if current_resolution_cast_permission_index(
+                state, *player, *object_id, *card_id
+            )
+            .is_some()
+        )
+}
+
+/// CR 117.3c + CR 608.2g: the in-flight announcement's prospective priority
+/// recipient, excluding announcements made during resolution.
+pub(crate) fn priority_announcement_in_flight_recipient(state: &GameState) -> Option<PlayerId> {
+    state
+        .announcement_in_flight_recipient()
+        .filter(|_| !announcement_resolution_live(state, &state.waiting_for))
+}
+
 /// Consume exactly the resolution-owned permission that authenticated a
 /// pre-announcement modal choice or an in-flight pending cast.  This is never
 /// a compatible-permission search: an index, card identity, grantee, and the
@@ -17553,6 +17710,28 @@ pub(crate) fn take_resolution_cast_cleanup(
     card_id: CardId,
     permission_index: CastingPermissionIndex,
 ) -> Result<Option<crate::types::ability::ResolutionCastCleanup>, EngineError> {
+    let Some(cleanup) =
+        resolution_cast_cleanup(state, player, object_id, card_id, permission_index)?.cloned()
+    else {
+        return Ok(None);
+    };
+    state
+        .objects
+        .get_mut(&object_id)
+        .expect("resolution cleanup was validated against this object")
+        .casting_permissions
+        .remove(permission_index.0);
+    Ok(Some(cleanup))
+}
+
+/// Validate the indexed cleanup receipt without consuming its permission.
+pub(super) fn resolution_cast_cleanup(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    permission_index: CastingPermissionIndex,
+) -> Result<Option<&crate::types::ability::ResolutionCastCleanup>, EngineError> {
     let object = match state.objects.get(&object_id) {
         Some(object) => object,
         None => return Ok(None),
@@ -17569,19 +17748,13 @@ pub(crate) fn take_resolution_cast_cleanup(
             constraint,
             resolution_cleanup: Some(cleanup),
             ..
-        } if *grantee == player && *constraint == cleanup.face_policy.constraint => cleanup.clone(),
+        } if *grantee == player && *constraint == cleanup.face_policy.constraint => cleanup,
         _ => return Ok(None),
     };
-    super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, &cleanup)?;
+    super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, cleanup)?;
     super::engine_resolution_choices::validate_resolution_cast_delayed_trigger_receipts(
-        state, &cleanup,
+        state, cleanup,
     )?;
-    state
-        .objects
-        .get_mut(&object_id)
-        .expect("resolution cleanup was validated against this object")
-        .casting_permissions
-        .remove(permission_index.0);
     Ok(Some(cleanup))
 }
 
@@ -19492,7 +19665,7 @@ fn payment_mode_for_elected_variant(
     match payment_mode {
         CastPaymentMode::Auto => {
             let options_state = &candidate.transformed_state;
-            let terms = prepared_payment_terms_state(options_state, &candidate.prepared);
+            let terms = prepared_payment_terms_state(options_state, player, &candidate.prepared);
             payment_mode_for_prepared_spell_cost(
                 terms.as_ref().unwrap_or(options_state),
                 player,
@@ -22203,8 +22376,42 @@ fn pending_cast_from_prepared(
         .as_ref()
         .and_then(|a| a.distribute.clone());
     pending.origin_zone = prepared.origin_zone;
+    pending.linked_exile.clone_from(&prepared.linked_exile);
     pending.payment_mode = prepared.payment_mode;
     pending
+}
+
+/// CR 115.1b + CR 115.1e + CR 601.2c: the selected spell form can require a target
+/// independently of its effect chain. `None` means no keyword declaration;
+/// an empty pool in `Some` means that its required target cannot be chosen.
+pub(super) fn keyword_spell_target_slot(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+) -> Option<TargetSelectionSlot> {
+    let (filter, effect_kind) = if let Some(filter) = aura_enchant_filter(state, object_id) {
+        // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
+        // (including Bestow) targets what its enchant ability can attach to.
+        (filter, EffectKind::Attach)
+    } else if state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.mutate_form.is_some())
+    {
+        // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
+        // with the same owner as the spell. It merges during resolution, not
+        // via an effect, so its slot displays the neutral Choose intent.
+        (mutate_target_filter(), EffectKind::NoOp)
+    } else {
+        return None;
+    };
+    Some(TargetSelectionSlot {
+        legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
+        optional: false,
+        chooser: None,
+        effect_kind,
+        effect_detail: TargetEffectDetail::None,
+    })
 }
 
 /// Continue the casting pipeline from a PreparedSpellCast.
@@ -22213,7 +22420,7 @@ fn pending_cast_from_prepared(
 fn continue_with_prepared(
     state: &mut GameState,
     player: PlayerId,
-    prepared: PreparedSpellCast,
+    mut prepared: PreparedSpellCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // CR 601.2e + CR 701.68a: even the minimum Blight X needs a controlled
@@ -22242,6 +22449,11 @@ fn continue_with_prepared(
     // CR 601.2a + CR 110.4: a cast still waiting for its per-type slot never
     // reaches announcement or payment.
     ensure_graveyard_slot_announced(&prepared)?;
+    prepared.linked_exile = super::exile_links::paired_suppliers_for_play(
+        state,
+        prepared.object_id,
+        prepared.origin_zone,
+    );
     if prepared.ability_def.is_none() {
         let obj = state.objects.get(&prepared.object_id);
         let is_aura = obj
@@ -22302,6 +22514,7 @@ fn continue_with_prepared(
                     ability_def.distribute.clone(),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22334,6 +22547,9 @@ fn continue_with_prepared(
             pending_modal.distribute = ability_def.distribute.clone();
             pending_modal.target_constraints = target_constraints;
             pending_modal.origin_zone = prepared.origin_zone;
+            pending_modal
+                .linked_exile
+                .clone_from(&prepared.linked_exile);
             pending_modal.payment_mode = prepared.payment_mode;
             // CR 700.2e: the mode-choice prompt is routed to the modal's
             // chooser (the controller for standard modals; the opponent for
@@ -22381,35 +22597,19 @@ fn continue_with_prepared(
     // 5. Handle targeting -- ensure layers evaluated before target legality
     super::layers::flush_layers(state);
 
-    // Check if this is an Aura spell -- Auras target via Enchant keyword, not via effect targets
-    // Re-read obj after evaluate_layers (which needs &mut state)
-    let obj = state.objects.get(&prepared.object_id).unwrap();
-    let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
-    if is_aura {
-        let enchant_filter = obj.keywords.iter().find_map(|k| {
-            if let crate::types::keywords::Keyword::Enchant(filter) = k {
-                Some(filter.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(filter) = enchant_filter {
-            let legal = targeting::find_legal_targets(state, &filter, player, prepared.object_id);
-            if legal.is_empty() {
+    match keyword_spell_target_slot(state, prepared.object_id, player) {
+        Some(
+            slot @ TargetSelectionSlot {
+                effect_kind: EffectKind::Attach,
+                ..
+            },
+        ) => {
+            if slot.legal_targets.is_empty() {
                 return Err(EngineError::ActionNotAllowed(
                     "No legal targets for Aura".to_string(),
                 ));
             }
-            // CR 303.4a + CR 702.5a: the enchant-defined target is the
-            // permanent this Aura will attach to on resolution, so `Attach` is
-            // the effect the chosen target will be subject to.
-            let target_slots = vec![crate::types::game_state::TargetSelectionSlot {
-                legal_targets: legal,
-                optional: false,
-                chooser: None,
-                effect_kind: EffectKind::Attach,
-                effect_detail: TargetEffectDetail::None,
-            }];
+            let target_slots = vec![slot];
             if let Some(targets) = auto_select_targets(&target_slots, &[])? {
                 let mut resolved = resolved;
                 assign_targets_in_chain(state, &mut resolved, &targets)?;
@@ -22445,6 +22645,7 @@ fn continue_with_prepared(
                     prepared.cast_timing_permission,
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22460,89 +22661,66 @@ fn continue_with_prepared(
                 });
             }
         }
-    }
-
-    // CR 702.140a: Mutate — a mutating creature spell targets a non-Human creature
-    // the caster owns (B1). The spell is NOT an Aura, so it doesn't go through the
-    // Enchant branch above; instead it carries a single object target which the
-    // resolution divert in `stack::resolve_top` reads. Mirrors the Aura
-    // target-slot path: build the legal-target slot, auto-select or pause for
-    // selection, and thread the target through `assign_targets_in_chain` (which,
-    // for a vanilla creature with no target sink, simply stores it in
-    // `ability.targets`).
-    let obj = state.objects.get(&prepared.object_id).unwrap();
-    if obj.mutate_form.is_some() {
-        let filter = mutate_target_filter();
-        let legal = targeting::find_legal_targets(state, &filter, player, prepared.object_id);
-        if legal.is_empty() {
-            // CR 702.140a: a mutating creature spell requires a legal target; if
-            // none exists the mutate cost can't be paid. (The cast-offer gate
-            // already screens this, so reaching here means the board changed.)
-            return Err(EngineError::ActionNotAllowed(
-                "No legal target for mutate".to_string(),
-            ));
+        Some(slot) => {
+            if slot.legal_targets.is_empty() {
+                // CR 702.140a: a mutating creature spell requires a legal target.
+                return Err(EngineError::ActionNotAllowed(
+                    "No legal target for mutate".to_string(),
+                ));
+            }
+            let target_slots = vec![slot];
+            if let Some(targets) = auto_select_targets(&target_slots, &[])? {
+                let mut resolved = resolved;
+                assign_targets_in_chain(state, &mut resolved, &targets)?;
+                let event_start = events.len();
+                emit_targeting_events(
+                    state,
+                    &declared_targets_in_chain(&resolved),
+                    prepared.object_id,
+                    player,
+                    spell_targeter(state, prepared.object_id),
+                    events,
+                );
+                // CR 601.2c + CR 603.2: stage announcement triggers for the mutating creature spell
+                // before payment, so automatic mana payment (e.g. sacrificing Blood Pet) does not
+                // move the target before triggers match.
+                let pending = pending_cast_from_prepared(&prepared, resolved.clone());
+                super::announcement_triggers::stage_with_pending_owner(
+                    state,
+                    &pending,
+                    events,
+                    event_start,
+                );
+                return check_additional_cost_or_pay(
+                    state,
+                    player,
+                    prepared.object_id,
+                    prepared.card_id,
+                    resolved,
+                    &prepared.mana_cost,
+                    Some(prepared.base_mana_cost.clone()),
+                    prepared.casting_variant,
+                    prepared.casting_permission_index,
+                    prepared.cast_timing_permission,
+                    prepared.origin_zone,
+                    prepared.payment_mode,
+                    prepared.linked_exile.clone(),
+                    prepared.alternative_cost_keyword.clone(),
+                    events,
+                );
+            } else {
+                let selection = begin_target_selection(&target_slots, &[])?;
+                let pending_mutate = pending_cast_from_prepared(&prepared, resolved);
+                return Ok(WaitingFor::TargetSelection {
+                    player,
+                    pending_cast: Box::new(pending_mutate),
+                    target_slots,
+                    mode_labels: Vec::new(),
+                    selection,
+                });
+            }
         }
-        // CR 702.140a: mutate is resolved by the casting pipeline, not by an
-        // `Effect`, so there is no effect tag to name here. `NoOp` is the
-        // honest "the engine has no effect kind for this target" marker and
-        // projects as the neutral `Choose` intent rather than claiming a
-        // semantic the engine does not have.
-        let target_slots = vec![crate::types::game_state::TargetSelectionSlot {
-            legal_targets: legal,
-            optional: false,
-            chooser: None,
-            effect_kind: EffectKind::NoOp,
-            effect_detail: TargetEffectDetail::None,
-        }];
-        if let Some(targets) = auto_select_targets(&target_slots, &[])? {
-            let mut resolved = resolved;
-            assign_targets_in_chain(state, &mut resolved, &targets)?;
-            let event_start = events.len();
-            emit_targeting_events(
-                state,
-                &declared_targets_in_chain(&resolved),
-                prepared.object_id,
-                player,
-                spell_targeter(state, prepared.object_id),
-                events,
-            );
-            // CR 601.2c + CR 603.2: stage announcement triggers for the mutating creature spell
-            // before payment, so automatic mana payment (e.g. sacrificing Blood Pet) does not
-            // move the target before triggers match.
-            let pending = pending_cast_from_prepared(&prepared, resolved.clone());
-            super::announcement_triggers::stage_with_pending_owner(
-                state,
-                &pending,
-                events,
-                event_start,
-            );
-            return check_additional_cost_or_pay(
-                state,
-                player,
-                prepared.object_id,
-                prepared.card_id,
-                resolved,
-                &prepared.mana_cost,
-                Some(prepared.base_mana_cost.clone()),
-                prepared.casting_variant,
-                prepared.casting_permission_index,
-                prepared.cast_timing_permission,
-                prepared.origin_zone,
-                prepared.payment_mode,
-                prepared.alternative_cost_keyword.clone(),
-                events,
-            );
-        } else {
-            let selection = begin_target_selection(&target_slots, &[])?;
-            let pending_mutate = pending_cast_from_prepared(&prepared, resolved);
-            return Ok(WaitingFor::TargetSelection {
-                player,
-                pending_cast: Box::new(pending_mutate),
-                target_slots,
-                mode_labels: Vec::new(),
-                selection,
-            });
-        }
+        None => {}
     }
 
     // CR 702.47a–e + CR 601.2b: Splice onto [subtype] is announced as the spell
@@ -22570,6 +22748,7 @@ fn continue_with_prepared(
             player,
             splice_eligible,
             prepared.alternative_cost_keyword.clone(),
+            prepared.linked_exile,
         ));
     }
 
@@ -22634,6 +22813,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22660,6 +22840,7 @@ fn continue_with_prepared(
                 .map(|ability| ability.target_constraints.clone())
                 .unwrap_or_default();
             pending_x.origin_zone = prepared.origin_zone;
+            pending_x.linked_exile.clone_from(&prepared.linked_exile);
             pending_x.payment_mode = prepared.payment_mode;
             pending_x.deferred_target_selection = true;
             state.pending_cast = Some(Box::new(pending_x));
@@ -22692,6 +22873,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22722,6 +22904,7 @@ fn continue_with_prepared(
                 .and_then(|a| a.distribute.clone()),
             prepared.origin_zone,
             prepared.payment_mode,
+            prepared.linked_exile.clone(),
             prepared.alternative_cost_keyword.clone(),
             events,
         );
@@ -22772,6 +22955,7 @@ fn continue_with_prepared(
                     .as_ref()
                     .and_then(|a| a.distribute.clone());
                 pending.origin_zone = prepared.origin_zone;
+                pending.linked_exile.clone_from(&prepared.linked_exile);
                 pending.payment_mode = prepared.payment_mode;
                 pending.target_constraints = target_constraints;
                 pending.deferred_target_selection = true;
@@ -22782,15 +22966,16 @@ fn continue_with_prepared(
                     choice_count: choice.count,
                     target_type: choice.target_type,
                     pending_cast: Box::new(pending),
+                    resume_target_prefix: None,
                 });
             }
         }
 
-        // CR 601.2b: Casualty (optional sacrifice) must be declared before targets are
-        // chosen. Detect an effective Casualty cost and route through the deferred target
-        // selection path so the sacrifice prompt appears first.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return casting_costs::begin_keyword_queue_before_targets(
                 state,
@@ -22809,6 +22994,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22838,6 +23024,7 @@ fn continue_with_prepared(
                     .and_then(|a| a.distribute.clone()),
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22878,6 +23065,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22901,6 +23089,7 @@ fn continue_with_prepared(
                         .and_then(|a| a.distribute.clone()),
                     prepared.origin_zone,
                     prepared.payment_mode,
+                    prepared.linked_exile.clone(),
                     prepared.alternative_cost_keyword.clone(),
                     events,
                 );
@@ -22944,6 +23133,7 @@ fn continue_with_prepared(
                 prepared.cast_timing_permission,
                 prepared.origin_zone,
                 prepared.payment_mode,
+                prepared.linked_exile.clone(),
                 prepared.alternative_cost_keyword.clone(),
                 events,
             );
@@ -22980,6 +23170,7 @@ fn continue_with_prepared(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -23120,6 +23311,7 @@ fn continue_with_no_ability(
         prepared.cast_timing_permission,
         prepared.origin_zone,
         prepared.payment_mode,
+        prepared.linked_exile.clone(),
         prepared.alternative_cost_keyword.clone(),
         events,
     )
@@ -23385,9 +23577,11 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     // targets the spell requires.
     let mut target_slots = build_target_slots(state, &resolved)?;
     if !target_slots.is_empty() {
-        // CR 601.2b: Casualty is an optional sacrifice declared before targets.
+        // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
             .is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
+                .is_some()
         {
             return Ok(Vec::new());
         }
@@ -23835,8 +24029,12 @@ fn castable_alternative_spell_face_verdict(
         {
             if can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None) {
                 return Some(CastableSpellVerdict {
-                    payment_state: prepared_payment_terms_state(&transformed_state, &prepared)
-                        .or(Some(transformed_state)),
+                    payment_state: prepared_payment_terms_state(
+                        &transformed_state,
+                        player,
+                        &prepared,
+                    )
+                    .or(Some(transformed_state)),
                     prepared_cost: Some(prepared.mana_cost),
                 });
             }
@@ -23918,25 +24116,31 @@ fn castable_spell_verdict(
             .and_then(|option| prepare_keyed_option(state, player, object_id, option).ok())
         {
             return Some(CastableSpellVerdict {
-                payment_state: prepared_payment_terms_state(state, &prepared),
+                payment_state: prepared_payment_terms_state(state, player, &prepared),
                 prepared_cost: Some(prepared.mana_cost),
             });
+        }
+        if let Some(verdict) = sole_exile_permission_verdict(state, player, object_id, &choices) {
+            return Some(verdict);
         }
         return (!choices.options.is_empty()).then_some(CastableSpellVerdict {
             payment_state: None,
             prepared_cost: None,
         });
     };
-    if can_cast_prepared_now_with_probe(state, player, &prepared, probe)
-        || !casting_variant_choice_set(state, player, object_id, probe)
-            .options
-            .is_empty()
-    {
-        // CR 601.2a + CR 609.4b: the payment mode is chosen under the
-        // terms the cast will pay with, so an off-color sacrificial source
-        // that only the concession makes a payer keeps its choice.
+    if can_cast_prepared_now_with_probe(state, player, &prepared, probe) {
         return Some(CastableSpellVerdict {
-            payment_state: prepared_payment_terms_state(state, &prepared),
+            payment_state: prepared_payment_terms_state(state, player, &prepared),
+            prepared_cost: Some(prepared.mana_cost),
+        });
+    }
+    let choices = casting_variant_choice_set(state, player, object_id, probe);
+    if let Some(verdict) = sole_exile_permission_verdict(state, player, object_id, &choices) {
+        return Some(verdict);
+    }
+    if !choices.options.is_empty() {
+        return Some(CastableSpellVerdict {
+            payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
     }
@@ -23962,6 +24166,39 @@ fn castable_spell_verdict(
         obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
     })?;
     castable_alternative_spell_face_verdict(state, player, object_id)
+}
+
+/// CR 601.2g-h: A sole payable exile-permission candidate is elected
+/// automatically. Classify its payment mode under the terms that admitted it.
+fn sole_exile_permission_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    choices: &CastingVariantChoiceSet,
+) -> Option<CastableSpellVerdict> {
+    let [option] = choices.options.as_slice() else {
+        return None;
+    };
+    option.variant.exile_permission_source()?;
+    let candidate = prepare_casting_variant_on_face(
+        state,
+        player,
+        object_id,
+        option.variant,
+        option.face,
+        CastingMode::Actual,
+        None,
+        InstanceElection::Announced(None),
+    )
+    .ok()?;
+    Some(CastableSpellVerdict {
+        payment_state: prepared_payment_terms_state(
+            &candidate.transformed_state,
+            player,
+            &candidate.prepared,
+        ),
+        prepared_cost: Some(candidate.prepared.mana_cost),
+    })
 }
 
 /// CR 702.180a (issue #1550): Harmonize may tap up to one untapped creature
@@ -24116,9 +24353,10 @@ pub(super) fn latch_payment_terms_state(
 }
 
 /// CR 601.2a + CR 609.4b + CR 611.2f: `state` priced under the terms of the
-/// library or graveyard grant elected by `prepared`, when projection is needed.
+/// permission elected by `prepared`, when projection is needed.
 fn prepared_payment_terms_state(
     state: &GameState,
+    player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> Option<GameState> {
     if let Some(priced) =
@@ -24126,10 +24364,30 @@ fn prepared_payment_terms_state(
     {
         return Some(priced);
     }
-    prepared
-        .graveyard_authority
-        .as_ref()
-        .and_then(|resolution| resolution.authority().payment_terms_state(state))
+    if let Some(resolution) = &prepared.graveyard_authority {
+        return resolution.authority().payment_terms_state(state);
+    }
+    let route =
+        exile_cast_route_for_payment(state, player, prepared.object_id, prepared.casting_variant)?;
+    (state.active_exile_cast_route != Some(route)).then(|| {
+        let mut priced = state.clone();
+        priced.active_exile_cast_route = Some(route);
+        priced
+    })
+}
+
+pub(super) fn exile_cast_route_for_payment(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    variant: CastingVariant,
+) -> Option<(ObjectId, CastingVariant)> {
+    let obj = state.objects.get(&object_id)?;
+    (obj.zone == Zone::Exile
+        && (variant.exile_permission_source().is_some()
+            || (variant == CastingVariant::Normal
+                && own_exile_cast_permission(state, obj, player))))
+    .then_some((object_id, variant))
 }
 
 /// CR 609.4b: Price an announced spell with the terms carried in its latch,
@@ -24193,7 +24451,7 @@ fn can_cast_prepared_now_with_probe(
     // grant is priced under that grant's payment terms (Whispersteel Dagger's
     // concession, The Tomb of Aclazotz's Vampire rider), as its payment will
     // be: every cost check below, the additional-cost branches included.
-    let terms_state = prepared_payment_terms_state(state, prepared);
+    let terms_state = prepared_payment_terms_state(state, player, prepared);
     let state = terms_state.as_ref().unwrap_or(state);
     let Some(obj) = state.objects.get(&prepared.object_id) else {
         return false;
@@ -24390,8 +24648,8 @@ fn can_cast_prepared_now_with_probe(
         // commits to — the recorded `ExilePermission` source if elected, else the
         // first-match scan that stamps the offered candidate (this legality check
         // runs on a `prepare_spell_cast` whose exile variant resolves to `Normal`
-        // until the player elects it). An impulse `PlayFromExile` or other
-        // on-object exile permission yields no static source and so no rider.
+        // until the player elects it). An object-attached grant or the card's
+        // own normal cast yields no static source and so no rider.
         let static_extra = match state.objects.get(&prepared.object_id).map(|o| o.zone) {
             Some(Zone::Exile) => elected_exile_permission_source(
                 state,
@@ -32359,9 +32617,8 @@ pub(crate) fn activation_verdict(
                 Ok(TargetSlotBuildOutcome::RequiresChosenX) => {
                     ability_def.cost.as_ref().is_some_and(|cost| {
                         casting_costs::extract_x_mana_cost(cost).is_some()
-                            || find_non_self_sacrifice_cost(cost).is_some_and(|c| {
-                                c.requirement == SacrificeRequirement::count(u32::MAX)
-                            })
+                            || find_non_self_sacrifice_cost(cost)
+                                .is_some_and(|c| c.requirement == SacrificeRequirement::Variable)
                             || casting_costs::activation_cost_needs_x_choice(&resolved, cost)
                     })
                 }
@@ -35698,6 +35955,26 @@ pub fn handle_cancel_cast(
     // this path. Unconditional: harmless when no choice was made.
     if let Some(obj) = state.objects.get_mut(&pending.object_id) {
         obj.cast_face_committed = false;
+    }
+
+    // CR 733.1: reverse the spell's elected Bestow or Mutate form even when
+    // the announcement was canceled before it touched any costs.
+    if pending.activation_ability_index.is_none() {
+        let object_id = pending.object_id;
+        if state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.bestow_form.is_some())
+        {
+            revert_bestow_form(state, object_id);
+        }
+        if state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.mutate_form.is_some())
+        {
+            revert_mutate_form(state, object_id);
+        }
     }
 
     if pending.casting_variant == CastingVariant::Prototype {

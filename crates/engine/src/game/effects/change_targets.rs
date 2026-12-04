@@ -222,9 +222,8 @@ pub fn resolve(
         if let Some(post) = accepted {
             // CR 115.7b: exactly one position changed; every other position
             // keeps its target and pin.
-            if let Some(stack_ability_mut) = state.stack[stack_entry_index].ability_mut() {
-                *stack_ability_mut = post;
-            }
+            post.write_to(&mut state.stack[stack_entry_index])
+                .expect("retarget completion belongs to the same stack entry");
         }
         // CR 115.7a: if no candidate change is legal, keep every target.
         events.push(GameEvent::EffectResolved {

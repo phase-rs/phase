@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+use rand::seq::IndexedRandom;
 use serde::Deserialize;
 
 use crate::database::synthesis::{
@@ -13,7 +14,7 @@ use crate::types::ability::{
 use crate::types::card::CardFace;
 use crate::types::card_type::CardType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{GameState, RandomDraw};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::keywords::Keyword;
 use crate::types::layers::{ActiveContinuousEffect, Layer};
@@ -60,27 +61,67 @@ fn sticker_sheets() -> &'static [StickerSheetSpec] {
     })
 }
 
-fn canonical_sheet_name(name: &str) -> Option<String> {
+#[cfg(test)]
+pub(super) fn sticker_registration(offset: usize, count: usize) -> Vec<String> {
+    sticker_sheets()[offset..offset + count]
+        .iter()
+        .map(|sheet| sheet.name.clone())
+        .collect()
+}
+
+pub(crate) fn canonical_sheet_name(name: &str) -> Option<&'static str> {
     sticker_sheets()
         .iter()
         .find(|sheet| sheet.name.eq_ignore_ascii_case(name))
-        .map(|sheet| sheet.name.clone())
+        .map(|sheet| sheet.name.as_str())
 }
 
+const ACTIVE_SHEET_LIMIT: usize = 3;
+
+/// CR 123.2b: Limited players choose up to three physical inserts.
 pub fn normalize_selected_sheets(names: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut normalized = Vec::new();
-    for name in names {
-        let Some(canonical) = canonical_sheet_name(name) else {
+    names
+        .iter()
+        .filter_map(|name| canonical_sheet_name(name))
+        .take(ACTIVE_SHEET_LIMIT)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// CR 103.2d + CR 123.2a: reveal each constructed registration and sample
+/// three distinct sheets from it. Pool order is stable across starter choices.
+pub(super) fn select_pregame_sticker_sheets(state: &mut GameState) {
+    let limited = state.format_config.format.uses_limited_construction();
+    for pool in &state.deck_pools {
+        let Some(names) = &pool.registered_sticker_sheets else {
             continue;
         };
-        let lower = canonical.to_ascii_lowercase();
-        if seen.insert(lower) {
-            normalized.push(canonical);
+        let Some(player) = state
+            .players
+            .iter_mut()
+            .find(|p| p.id == pool.player && !p.is_eliminated)
+        else {
+            continue;
+        };
+        if limited {
+            player.sticker_sheets = normalize_selected_sheets(names);
+        } else {
+            let mut seen = HashSet::new();
+            let eligible: Vec<_> = names
+                .iter()
+                .filter_map(|name| canonical_sheet_name(name))
+                .filter(|name| seen.insert(*name))
+                .collect();
+            player.sticker_sheets = if eligible.is_empty() {
+                Vec::new()
+            } else {
+                eligible
+                    .choose_multiple(state.rng.draw(RandomDraw::Outcome), ACTIVE_SHEET_LIMIT)
+                    .map(|&name| name.to_owned())
+                    .collect()
+            };
         }
     }
-    normalized.truncate(3);
-    normalized
 }
 
 pub fn set_player_sticker_sheets(state: &mut GameState, player: PlayerId, names: &[String]) {

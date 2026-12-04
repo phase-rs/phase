@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -425,6 +425,8 @@ export function TargetingOverlay() {
     dispatch(boardChoice.cancelAction);
   }, [boardChoice, dispatch]);
 
+  const titleId = useId();
+
   useEffect(() => {
     if (!isBoardChoice) {
       clearSelectedCards();
@@ -505,8 +507,12 @@ export function TargetingOverlay() {
 
   return (
     <AnimatePresence>
+      {/* A non-modal dialog, so useKeyboardShortcuts leaves Enter/Space to the
+          overlay's controls; no aria-modal because the board stays live. */}
       <motion.div
         className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.dialogHost}`}
+        role="dialog"
+        aria-labelledby={titleId}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -629,7 +635,7 @@ export function TargetingOverlay() {
                 that makes the instruction the loudest thing here is
                 unchanged — and it is the last of it: this is the floor a label
                 this size reads at. */}
-            <div className="text-center text-lg font-semibold text-cyan-400 leading-snug line-clamp-2">
+            <div id={titleId} className="text-center text-lg font-semibold text-cyan-400 leading-snug line-clamp-2">
               <RichLabel text={overlayPrompt} />
             </div>
             {boardChoice?.effectDescription && (
