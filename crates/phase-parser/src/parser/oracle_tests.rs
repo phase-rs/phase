@@ -30096,6 +30096,8 @@ fn definite_exile_copy_binds_the_printed_trigger_slot_and_its_defined_price() {
             0,
         ),
         ("Soul Foundry", "a creature", TypeFilter::Creature, "", 0),
+        // Synthetic Prototype Portal with an unrelated trigger before imprint.
+        // The two printed cards both put the supplier at index zero.
         (
             "Probe",
             "an artifact",
@@ -30248,6 +30250,9 @@ fn definite_exile_copy_price_retains_mixed_shards_and_requires_a_printed_x() {
 #[test]
 fn definite_exile_copy_requires_one_direct_self_etb_and_a_complete_reader() {
     let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
+    // These deliberate mutations of Prototype Portal remove its sole supplier,
+    // introduce competing or indirect exiles, or change the reader's wording.
+    // Only the complete printed relation may acquire a supplier slot.
     for (producers, suffix) in [
         (String::new(), ""),
         (format!("{supplier}\n{supplier}\n"), ""),
@@ -30286,6 +30291,10 @@ fn definite_exile_copy_requires_one_direct_self_etb_and_a_complete_reader() {
 #[test]
 fn definite_exile_copy_preserves_independent_operands_and_copy_modifiers() {
     let supplier = "When this artifact enters, you may exile an artifact card from your hand.";
+    // Each synthetic Prototype Portal has a competing operand: a graveyard
+    // exile cost as on Dollhouse of Horrors, a same-resolution reference as on
+    // Nexus of Becoming, or an explicit target as on Cackling Counterpart.
+    // The otherwise unused ETB must not capture any of those references.
     for (cost, target, expected) in [
         (
             "Exile a creature card from your graveyard",

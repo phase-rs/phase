@@ -30221,6 +30221,23 @@ fn alternative_keyword_kind(tag: AbilityTag) -> Option<KeywordKind> {
 /// Every ability tag [`alternative_keyword_kind`] maps, for the inverse lookup.
 const ALTERNATIVE_KEYWORD_TAGS: [AbilityTag; 2] = [AbilityTag::Equip, AbilityTag::Cycling];
 
+/// CR 602.2b + CR 601.2f: project the selected activation's cost including
+/// text-defined amounts and target-independent modifiers, before payment.
+pub fn activation_cost_before_target_selection(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> Option<AbilityCost> {
+    let mut ability = activation_ability_definition(state, source_id, ability_index)?;
+    let cost = ability.cost.take()?;
+    let (prepared, _) =
+        prepare_activation_cost(state, &ability, player, source_id, ability_index, cost).ok()?;
+    ability.cost = Some(prepared);
+    apply_cost_reduction(state, &mut ability, player, source_id);
+    ability.cost
+}
+
 /// CR 607.3 + CR 107.3c: a linked variable sums the answers from its own
 /// supplier. No answer leaves the activation price undefined.
 fn prepare_activation_cost(

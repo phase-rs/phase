@@ -100,7 +100,6 @@ mod imprint_copy {
         scenario
             .add_creature_to_hand(P0, name, 2, 2)
             .as_artifact_creature()
-            .from_oracle_text("{T}: You gain 1 life.")
             .with_mana_cost(ManaCost::generic(cost))
             .id()
     }
@@ -561,6 +560,8 @@ mod imprint_copy {
         ];
         let mut r = s.build();
         let object = r.state_mut().objects.get_mut(&source).unwrap();
+        // Synthetic second printed slot: a real Prototype Portal has only one.
+        // A copied ETB would reuse that slot and could not exercise this distinction.
         let other_trigger = object.base_trigger_definitions[0].clone();
         object.push_printed_trigger(other_trigger);
         cast_to_etb(&mut r, source);
@@ -588,7 +589,9 @@ mod imprint_copy {
             .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
             .with_mana_cost(ManaCost::generic(4))
             .id();
-        let resonator = s.add_artifact_from_oracle(P0, "Strionic Resonator", "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy.").id();
+        let resonator = s.add_artifact_from_oracle(P0, "Strionic Resonator",
+            r#"{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words "when," "whenever," or "at.")"#)
+            .with_mana_cost(ManaCost::generic(2)).id();
         let a = donor(&mut s, "First choice", 2);
         let b = donor(&mut s, "Second choice", 3);
         let mut r = s.build();
@@ -632,6 +635,8 @@ mod imprint_copy {
         assert_eq!(links.len(), 2);
         assert!(links[0].supplier.is_some());
         assert_eq!(links[0].supplier, links[1].supplier);
+        // Inject a duplicate record for one real exile. Each card contributes
+        // its mana value and its token exactly once even with redundant records.
         r.state_mut().exile_links.push(links[0].clone());
         let mut reentered = GameRunner::from_state(r.state().clone());
         move_to_zone(reentered.state_mut(), a, Zone::Graveyard, &mut vec![]);
@@ -653,7 +658,10 @@ mod imprint_copy {
             .add_artifact_to_hand_from_oracle(P0, "Prototype Portal", PORTAL)
             .with_mana_cost(ManaCost::generic(4))
             .id();
-        let blink = s.add_spell_to_hand_from_oracle(P0, "Displace Artifact", true, "Exile target artifact you control, then return that card to the battlefield under your control.").with_mana_cost(ManaCost::zero()).id();
+        let island = s.add_basic_land(P0, ManaColor::Blue);
+        let blink = s.add_spell_to_hand_from_oracle(P0, "Ghostly Flicker", true,
+            "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}")).id();
         let old = donor(&mut s, "Old donor", 2);
         let new = donor(&mut s, "New donor", 3);
         let mut r = s.build();
@@ -661,7 +669,11 @@ mod imprint_copy {
         imprint(&mut r, portal, Some(old));
         announce_copy(&mut r, portal, 2, 2);
         let incarnation = r.state().objects[&portal].incarnation;
-        r.cast(blink).target_object(portal).commit();
+        let land_incarnation = r.state().objects[&island].incarnation;
+        r.cast(blink)
+            .decline_optional()
+            .target_objects(&[portal, island])
+            .commit();
         for _ in 0..8 {
             if r.state().objects[&portal].incarnation != incarnation {
                 break;
@@ -669,6 +681,8 @@ mod imprint_copy {
             r.act(GameAction::PassPriority).unwrap();
         }
         assert_ne!(r.state().objects[&portal].incarnation, incarnation);
+        assert_ne!(r.state().objects[&island].incarnation, land_incarnation);
+        assert_eq!(r.state().objects[&island].zone, Zone::Battlefield);
         imprint(&mut r, portal, Some(new));
         assert_eq!(r.state().stack.len(), 1);
         let mut lost = GameRunner::from_state(r.state().clone());
@@ -682,6 +696,9 @@ mod imprint_copy {
     fn exile_cost_copies_its_paid_card_instead_of_the_etbs_card() {
         use engine::types::ability::{Effect, TargetFilter};
         let mut s = board();
+        // Synthetic hybrid: Prototype Portal supplies an ETB imprint, while
+        // Dollhouse of Horrors supplies the activation's graveyard exile cost.
+        // Both donors must be present to distinguish their copy operands.
         let source = s.add_artifact_to_hand_from_oracle(P0, "Graveyard Matrix",
             "When this artifact enters, you may exile an artifact card from your hand.\nExile a creature card from your graveyard: Create a token that's a copy of the exiled card.")
             .with_mana_cost(ManaCost::generic(2)).id();
