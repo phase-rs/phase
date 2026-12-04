@@ -9913,3 +9913,121 @@ fn unpreventable_polukranos_class_keeps_the_other_rider_shapes_separate() {
         }
     }
 }
+fn assert_legacy_authored_damage_pause(runner: &GameRunner) {
+    use engine::types::ability::{DamageInstructionResult, QuantityExpr, QuantityRef};
+
+    let spell = legacy_save_object(runner, "Authored Damage Reader");
+    let first = legacy_save_object(runner, "Colossal Dreadmaw");
+    let second = legacy_save_object(runner, "Protean Hydra");
+    let furnace = legacy_save_object(runner, "Furnace of Rath");
+    let torbran = legacy_save_object(runner, "Torbran, Thane of Red Fell");
+    assert_order_prompt(runner, P1, &[furnace, torbran], "saved group choice");
+    assert_witness_damage_proposal(runner, spell, second, 2);
+    assert_eq!(damage_records(runner, spell, first), [6]);
+    assert!(damage_records(runner, spell, second).is_empty());
+    let old_parent = runner
+        .state()
+        .resolving_stack_entry
+        .as_ref()
+        .unwrap()
+        .ability()
+        .unwrap();
+    let authored = old_parent
+        .sub_ability
+        .as_ref()
+        .expect("the authored damage-result instruction");
+    assert!(matches!(old_parent.effect, Effect::DamageAll { .. }));
+    let frame = runner.state().active_ability_continuation().unwrap();
+    assert_eq!(runner.state().resolution_stack.iter().len(), 1);
+    assert_eq!(
+        frame.parent_kind, None,
+        "the group already published its completion"
+    );
+    assert_eq!(
+        frame.chain.effect, authored.effect,
+        "the saved head is the authored reader"
+    );
+    assert!(matches!(
+        frame.chain.effect,
+        Effect::DealDamage {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount { .. }
+            },
+            ..
+        }
+    ));
+    assert_eq!(frame.chain.targets.as_slice(), [TargetRef::Player(P0)]);
+    let pending = runner.state().pending_replacement.as_ref().unwrap();
+    assert!(pending.damage_delivery_owner.is_some());
+    assert_eq!(
+        frame.chain.context.damage_delivery_owner,
+        pending.damage_delivery_owner
+    );
+    assert!(
+        matches!(
+            frame.chain.context.direct_damage_result,
+            Some(DamageInstructionResult::AwaitingDelivery { amount: 6, .. })
+        ),
+        "the authored reader already owns the first actual hit: {:?}",
+        frame.chain.context.direct_damage_result
+    );
+}
+
+fn finish_legacy_authored_damage_reader(runner: &mut GameRunner) -> (Vec<(TargetRef, u32)>, i32) {
+    assert_legacy_authored_damage_pause(runner);
+    let spell = legacy_save_object(runner, "Authored Damage Reader");
+    let first = legacy_save_object(runner, "Colossal Dreadmaw");
+    let second = legacy_save_object(runner, "Protean Hydra");
+    let furnace = legacy_save_object(runner, "Furnace of Rath");
+    let life_before = life(runner, P0);
+    let mut events = Vec::new();
+    answer_one(runner, Pick::From(furnace), second, &mut events);
+    assert_settled(runner);
+    assert_eq!(
+        damage_records(runner, spell, first),
+        [6],
+        "the delivered prefix never replays"
+    );
+    assert_eq!(
+        plus_counters(runner, second),
+        14,
+        "no new rider on the originally offered old prompt"
+    );
+    assert!(removed_plus_counters(&events, second).is_empty());
+    let deliveries = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                is_combat: false,
+                ..
+            } if *source_id == spell => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deliveries,
+        [(TargetRef::Object(second), 6), (TargetRef::Player(P0), 24)]
+    );
+    assert!(resolutions_of(&events, EffectKind::DamageAll).is_empty());
+    assert_eq!(resolutions_of(&events, EffectKind::DealDamage).len(), 1);
+    assert_eq!(life(runner, P0), life_before - 24);
+    (deliveries, life(runner, P0))
+}
+
+/// CR 608.2c: this synthetic spell combines Pyroclasm-style grouped damage
+/// with a Corrupt-style result reader, using the delivered total for a second
+/// hit. The old untagged frame owes that reader after the group's completion.
+#[test]
+fn unpreventable_polukranos_legacy_authored_damage_reader_keeps_its_result() {
+    let mut runner = restore_unpreventable_legacy_save(include_bytes!(
+        "../fixtures/polukranos_unpreventable/authored-reader-second-before-order.json.gz"
+    ));
+    let (_, life_after) = finish_legacy_authored_damage_reader(&mut runner);
+    assert_eq!(
+        life_after, 12,
+        "the loaded result matches the checked live 37c8625b6 game"
+    );
+}

@@ -4272,7 +4272,7 @@ fn legacy_damage_batch_carrier(
             || node.context.parked_damage_batch.is_some()
             || node.context.settled_damage_guards.as_slice()
                 != pending.settled_damage_guards.as_slice()
-            || (late_head && (late_amount != Some(*amount) || damage_source.is_some()))
+            || late_amount.is_some_and(|expected| expected != *amount || damage_source.is_some())
         {
             return None;
         }
@@ -4290,7 +4290,8 @@ fn legacy_damage_batch_carrier(
         });
         first = node.sub_ability.as_deref();
     }
-    if replace_frame && queue.is_empty() {
+    // A flat late group has no printed tail. Its entire raw suffix must be proven.
+    if (replace_frame && queue.is_empty()) || (late_amount.is_some() && first.is_some()) {
         return None;
     }
 
