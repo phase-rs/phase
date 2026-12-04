@@ -1259,7 +1259,7 @@ fn collect_resumed_span_observer_triggers(
     // observers are collected by `copy_spell`, and a parked entry event by its
     // replay site.
     let trigger_events = super::triggers::paused_observer_trigger_events(state, candidates);
-    super::triggers::collect_triggers_into_deferred(state, &trigger_events);
+    super::triggers::collect_action_end_triggers_into_deferred(state, &trigger_events, events);
     if announced {
         return Some(ResolutionChoiceOutcome::WaitingFor(
             state.waiting_for.clone(),

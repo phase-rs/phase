@@ -13417,7 +13417,7 @@ enum DelayedObservers {
 /// action has settled, so the caller must have installed the wait it is about to
 /// return: entries are held only while that wait is not `Priority`, and are
 /// released by the first collector that runs once it is.
-fn collect_action_end_triggers_into_deferred(
+pub(super) fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
     buffer: &[GameEvent],
@@ -13621,7 +13621,7 @@ fn parked_replacement_modifies_an_entry(state: &GameState, proposed: &ProposedEv
 /// CR 400.7 + CR 603.6a: is this object on the battlefield with its current
 /// entry not yet recorded? Not when it entered on an earlier turn, or when this
 /// turn's zone-change ledger holds the entry of its current incarnation.
-fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
+pub(super) fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
     let Some(object) = state
         .objects
         .get(&object_id)

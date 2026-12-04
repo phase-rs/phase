@@ -141,7 +141,10 @@ pub(super) fn choose_token_destination(
     entrant
 }
 
-fn offered_token_destination(runner: &GameRunner, expected_options: &[AttackTarget]) -> ObjectId {
+pub(super) fn offered_token_destination(
+    runner: &GameRunner,
+    expected_options: &[AttackTarget],
+) -> ObjectId {
     let WaitingFor::EntryAttackTargetChoice {
         player: P0,
         object_id,
@@ -278,6 +281,57 @@ fn ragavan_attacks_the_remaining_defender_after_a_concession() {
 
     let events = runner.combat_damage().events().to_vec();
     assert_ragavan_exiled(&mut runner, ragavan, events);
+}
+
+#[test]
+fn kari_conceding_during_ragavans_entry_only_triggers_shredder_for_kari() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let db = shared_card_db().expect("integration card fixture");
+    let shredder = scenario.add_real_card(P1, "Super Shredder", Zone::Battlefield, db);
+    let mut runner = kari_attack(scenario);
+    let ragavan = offered_token_destination(
+        &runner,
+        &[AttackTarget::Player(P1), AttackTarget::Player(PlayerId(2))],
+    );
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("Kari's controller concedes during Ragavan's destination choice");
+    let WaitingFor::Priority { player } = runner.state().waiting_for else {
+        panic!("a surviving player should have priority");
+    };
+    assert!(engine::game::players::is_alive(runner.state(), player));
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass after Kari's controller concedes");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.6c: Super Shredder sees Kari leave the battlefield.
+    assert_eq!(
+        runner.state().objects[&shredder]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or_default(),
+        1
+    );
+    assert!(!runner.state().objects.contains_key(&ragavan));
+    assert!(!runner.state().battlefield.contains(&ragavan));
+    assert!(!result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, .. } | GameEvent::TokenCreated { object_id, .. }
+            if *object_id == ragavan
+    )));
+    assert!(!runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .any(|record| record.object_id == ragavan));
 }
 
 #[test]

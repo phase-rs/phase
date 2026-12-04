@@ -2979,6 +2979,23 @@ fn move_owned_object_leaving_game(
     owner: PlayerId,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 508.4 + CR 603.6c + CR 800.4a: a token awaiting its attack
+    // destination has yet to enter. Discard its provisional battlefield object
+    // when its owner leaves, without publishing an entry or departure.
+    if matches!(
+        state.waiting_for,
+        WaitingFor::EntryAttackTargetChoice {
+            object_id: entrant,
+            purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        } if entrant == object_id
+    ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)
+        && state.objects[&object_id].is_token
+    {
+        super::zones::cease_object(state, object_id, Zone::Battlefield, owner);
+        super::layers::mark_layers_full(state);
+        return;
+    }
     // CR 603.6c + CR 702.26k: a phased-in permanent leaving the game with its
     // owner triggers leaves-the-battlefield abilities; a phased-out one doesn't
     // cause zone-change abilities to trigger.

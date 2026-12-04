@@ -15,7 +15,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use super::issue_3883_kari_zev_ragavan::choose_token_destination;
+use super::issue_3883_kari_zev_ragavan::{choose_token_destination, offered_token_destination};
 use super::rules::AttackTarget;
 use super::support::shared_card_db;
 
@@ -291,6 +291,43 @@ fn rider_copy_finishes_entering_without_attacking_when_march_leaves() {
         WaitingFor::Priority { .. }
     ));
     assert_rider_token_exiled(&mut runner, token);
+}
+
+#[test]
+fn rider_copy_has_no_zone_change_when_its_controller_concedes_during_entry() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let rider = scenario.add_real_card(P0, "Flamerush Rider", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let wolf = scenario.add_real_card(P0, "Young Wolf", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let defender = AttackTarget::Player(P1);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(rider, defender), (bear, defender), (wolf, defender)])
+        .expect("declare Rider and two creatures it can copy");
+    resolve_rider_trigger(&mut runner, rider, bear, wolf);
+    let copy = offered_token_destination(&runner, &[defender, AttackTarget::Player(PlayerId(2))]);
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("Rider's controller concedes during its token's destination choice");
+
+    assert!(!runner.state().objects.contains_key(&copy));
+    assert!(!runner.state().battlefield.contains(&copy));
+    assert!(!result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, .. } | GameEvent::TokenCreated { object_id, .. }
+            if *object_id == copy
+    )));
+    assert!(!runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .any(|record| record.object_id == copy));
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0));
 }
 
 fn assert_rider_token_exiled(runner: &mut GameRunner, token: ObjectId) {

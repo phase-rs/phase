@@ -34,9 +34,10 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use super::issue_3883_kari_zev_ragavan::choose_token_destination;
+use super::issue_3883_kari_zev_ragavan::{choose_token_destination, offered_token_destination};
 use super::rules::AttackTarget;
 use super::support::shared_card_db;
 
@@ -422,6 +423,75 @@ fn bess_triggers_once_for_soldiers_choosing_separate_destinations() {
         1
     );
     assert_eq!(bess_triggers, 1);
+}
+
+#[test]
+fn bess_triggers_once_when_a_defender_concedes_between_soldier_choices() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    let bess = scenario.add_real_card(P0, "Bess, Soul Nourisher", Zone::Battlefield, db);
+    let p2 = PlayerId(2);
+    let defender = AttackTarget::Player(P1);
+    let options = [defender, AttackTarget::Player(p2)];
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(hero, defender), (bess, defender)])
+        .expect("declare Hero and Bess attacking P1");
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!("expected Hero and Bess's attack triggers to be ordered");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(triggers.len(), 3);
+    let mut order: Vec<_> = (0..triggers.len()).collect();
+    order.sort_by_key(|&index| {
+        let trigger = &triggers[index];
+        trigger.source_id != hero || trigger.description.starts_with(BATTLE_CRY_TRIGGER_PREFIX)
+    });
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("order the Soldier trigger to resolve last");
+    runner.advance_until_stack_empty();
+
+    let first = choose_token_destination(&mut runner, defender, &options);
+    let second = offered_token_destination(&runner, &options);
+    assert_ne!(first, second);
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concedes during the second Soldier's destination choice");
+
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    for id in [first, second] {
+        assert!(combat
+            .attackers
+            .iter()
+            .any(|attack| attack.object_id == id && attack.attack_target == defender));
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        assert!(runner
+            .state()
+            .zone_changes_this_turn
+            .iter()
+            .any(|record| record.object_id == id && record.to_zone == Zone::Battlefield));
+    }
+
+    // A public pass also exercises the post-action scan after the concession.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass after concession");
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c: Bess observes both Soldiers in a single occurrence.
+    assert_eq!(
+        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        1
+    );
 }
 
 /// CR 508.4 + CR 702.91a + the printed ruling: when the token trigger resolves
