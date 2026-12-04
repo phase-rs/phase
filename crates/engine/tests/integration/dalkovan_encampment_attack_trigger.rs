@@ -240,7 +240,7 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
     let mut bound = sacrifice_delayed.ability.targets.clone();
     bound.sort_by_key(|target| match target {
         TargetRef::Object(id) => *id,
-        other => panic!("unexpected sacrifice target: {other:?}"),
+        TargetRef::Player(player) => panic!("unexpected player sacrifice target: {player:?}"),
     });
     assert_eq!(
         bound,
@@ -275,9 +275,12 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
                     assignments: vec![],
                 })
                 .expect("empty block declaration should succeed"),
-            _ => runner
+            WaitingFor::Priority { .. } => runner
                 .act(GameAction::PassPriority)
                 .expect("priority pass while advancing to end step should succeed"),
+            waiting_for => {
+                panic!("unexpected waiting_for while advancing to end step: {waiting_for:?}")
+            }
         };
         for event in result.events {
             if let GameEvent::ZoneChanged {

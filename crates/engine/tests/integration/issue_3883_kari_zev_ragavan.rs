@@ -281,6 +281,42 @@ fn ragavan_attacks_the_remaining_defender_after_a_concession() {
 }
 
 #[test]
+fn ragavan_can_choose_liliana_after_a_defender_concedes() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let db = shared_card_db().expect("integration card fixture");
+    let p2 = PlayerId(2);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
+    let jace = scenario.add_real_card(p2, "Jace Beleren", Zone::Battlefield, db);
+    let mut runner = kari_attack(scenario);
+
+    let defender = AttackTarget::Player(P1);
+    let target = AttackTarget::Planeswalker(liliana);
+    let ragavan = offered_token_destination(
+        &runner,
+        &[
+            defender,
+            target,
+            AttackTarget::Player(p2),
+            AttackTarget::Planeswalker(jace),
+        ],
+    );
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("P2 concedes while Ragavan's destination is pending");
+
+    // CR 508.4 + CR 608.2d + CR 800.4a: only the remaining defender and
+    // their planeswalker are eligible destinations for Ragavan.
+    assert_eq!(
+        offered_token_destination(&runner, &[defender, target]),
+        ragavan
+    );
+    runner
+        .act(GameAction::ChooseEntryAttackTarget { target })
+        .expect("choose Liliana from the refreshed destinations");
+    assert_ragavan_attack(&runner, ragavan, target, P1);
+}
+
+#[test]
 fn ragavan_can_attack_a_siege_protected_by_an_opponent() {
     let mut scenario = GameScenario::new();
     let db = shared_card_db().expect("integration card fixture");
