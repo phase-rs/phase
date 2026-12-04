@@ -874,7 +874,7 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
     }
 }
 
-/// CR 103.4 + CR 810.9a: v0.139.0 dealt three Cyberman Horde survivors a pool of
+/// Replay compatibility: v0.139.0 dealt three Cyberman Horde survivors a pool of
 /// 70 (100, minus 15 for each extra survivor) but its cards read the starting life
 /// total as 100, so Elenda, Saint of Dusk ("greater than your starting life
 /// total") was 4/4 at a pool of 71 when it was recorded and would be 5/5 now.

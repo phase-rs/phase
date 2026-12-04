@@ -4328,7 +4328,7 @@ impl FormatConfig {
         }
     }
 
-    /// CR 103.4 + CR 810.9a: the "starting life total" a game recorded before
+    /// Replay compatibility: the "starting life total" a game recorded before
     /// `EXACT_TEAM_DEAL_VERSION` read for `player`. It is the formats' single
     /// configured total, with no per-survivor Horde pool, Boss stage or
     /// nonpooling team share. Replay compares it with the reading the current

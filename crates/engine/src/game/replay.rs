@@ -118,7 +118,7 @@ fn reconstruct_initial_state_for_version(
                 player.life = floor;
             }
         }
-        // CR 103.4 + CR 810.9a: a Horde survivor pool, a Boss stage or a
+        // Replay compatibility: a Horde survivor pool, a Boss stage or a
         // nonpooling team share is a starting total the older engine never
         // read, so a card asking "your starting life total" would read a
         // different number than it did when this game was recorded. Nothing

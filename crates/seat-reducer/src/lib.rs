@@ -1,5 +1,8 @@
 pub mod types;
 
+use engine::types::format::{FormatConfig, GameFormat};
+use engine::types::player::PlayerId;
+
 use types::{ReducerCtx, SeatDelta, SeatError, SeatKind, SeatMutation, SeatState};
 
 /// Apply a seat mutation to the current state.
@@ -122,26 +125,41 @@ fn apply_set_kind(
     }
 }
 
+/// Horde Magic: the lowest seat anchoring one contiguous run of AI seats
+/// covering the whole Horde roster, or `None` when the layout has no such run.
+/// The roster is one seat per Horde library (1 for a single-Horde deck, 2 for
+/// the LOTR "Two Towers" pairing). There is deliberately no lowest-AI-seat
+/// fallback: anchoring a partial run would load the challenge library onto a
+/// human seat.
+pub fn horde_anchor(
+    format: &FormatConfig,
+    player_count: u8,
+    is_ai: impl Fn(PlayerId) -> bool,
+) -> Option<PlayerId> {
+    let horde_seat_count = format
+        .horde_ruleset
+        .as_ref()
+        .map_or(1, |rules| rules.horde_decks().len()) as u8;
+    (0..player_count)
+        .find(|&start| {
+            (0..horde_seat_count).all(|offset| is_ai(PlayerId(start.saturating_add(offset))))
+        })
+        .map(PlayerId)
+}
+
 /// The format as the session rebuilds it once `seat` is removed. A Horde room
-/// anchors its Horde on the lowest contiguous run of AI seats covering the
-/// whole roster (`Session::horde_anchor`), so the anchor must be recomputed
+/// anchors its Horde through [`horde_anchor`], so the anchor must be recomputed
 /// over the smaller roster rather than read from the room's current format.
-fn roster_after_removal(state: &SeatState, seat: usize) -> engine::types::format::FormatConfig {
+fn roster_after_removal(state: &SeatState, seat: usize) -> FormatConfig {
     let mut format = state.format.clone();
-    if format.format != engine::types::format::GameFormat::Horde {
+    if format.format != GameFormat::Horde {
         return format;
     }
     let mut seats: Vec<&SeatKind> = state.seats.iter().collect();
     seats.remove(seat);
-    let horde_seat_count = format
-        .horde_ruleset
-        .as_ref()
-        .map_or(1, |rules| rules.horde_decks().len());
-    let is_ai = |index: usize| matches!(seats.get(index), Some(SeatKind::Ai { .. }));
-    format.archenemy_player = (0..seats.len())
-        .find(|&start| (0..horde_seat_count).all(|offset| is_ai(start + offset)))
-        .and_then(|start| u8::try_from(start).ok())
-        .map(engine::types::player::PlayerId);
+    format.archenemy_player = horde_anchor(&format, seats.len() as u8, |player| {
+        matches!(seats.get(player.0 as usize), Some(SeatKind::Ai { .. }))
+    });
     format
 }
 

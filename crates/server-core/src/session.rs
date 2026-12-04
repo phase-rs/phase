@@ -992,29 +992,16 @@ impl GameSession {
         }
     }
 
-    /// Horde Magic: the lowest seat anchoring one contiguous run of AI
-    /// seats covering the whole Horde roster — `None` when the layout has
-    /// no such run. `GameState::new` designates seats
+    /// Horde Magic: the seat the Horde anchors on in this room's AI layout
+    /// ([`seat_reducer::horde_anchor`]). `GameState::new` designates seats
     /// `archenemy..archenemy+N` as the Horde (N = the number of Horde
-    /// libraries; 1 for a single-Horde deck, 2 for the LOTR "Two Towers"
-    /// pairing), and those seats must ALL be AI: the survivors are the
-    /// humans. There is deliberately no lowest-AI-seat fallback — anchoring
-    /// a partial run would load the challenge library onto a human seat.
-    /// The same rule runs on the P2P path (client-side start); both reject
-    /// the layout instead of reassigning a human seat.
+    /// libraries), and those seats must ALL be AI: the survivors are the
+    /// humans. The same rule runs on the P2P path (client-side start); both
+    /// reject the layout instead of reassigning a human seat.
     fn horde_anchor(&self, player_count: u8) -> Option<PlayerId> {
-        let horde_seat_count = self
-            .state
-            .format_config
-            .horde_ruleset
-            .as_ref()
-            .map_or(1, |r| r.horde_decks().len()) as u8;
-        (0..player_count)
-            .find(|&s| {
-                (0..horde_seat_count)
-                    .all(|offset| self.ai_seats.contains(&PlayerId(s.saturating_add(offset))))
-            })
-            .map(PlayerId)
+        seat_reducer::horde_anchor(&self.state.format_config, player_count, |player| {
+            self.ai_seats.contains(&player)
+        })
     }
 
     fn seated_format_config(&self, player_count: u8) -> FormatConfig {
