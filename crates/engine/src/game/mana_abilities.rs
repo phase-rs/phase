@@ -2878,6 +2878,87 @@ pub(crate) fn mana_ability_cost_components(cost: &AbilityCost) -> Vec<AbilityCos
     remaining
 }
 
+/// CR 106.1 + CR 605.1a: the colors of mana a mana ability can produce.
+/// Used to prioritize candidates that produce needed colors during the
+/// CR 601.2g window search. Returns an empty slice for abilities with
+/// variable output (X, choices) or unknown output.
+pub(crate) fn mana_ability_output_colors(def: &AbilityDefinition) -> Vec<ManaType> {
+    // The ability definition has a single effect (for mana abilities).
+    // Look for Effect::Mana with its ManaProduction.
+    let effect = &*def.effect;
+    let Effect::Mana { produced, .. } = effect else {
+        return Vec::new();
+    };
+    mana_production_colors(produced)
+}
+
+/// Extract the possible ManaType colors from a ManaProduction.
+/// Returns all colors the production could produce (for choice-based
+/// productions, returns all options). Variable-count productions
+/// (QuantityExpr::Variable) still return their color options.
+fn mana_production_colors(produced: &ManaProduction) -> Vec<ManaType> {
+    use crate::types::mana::ManaType;
+    let mut colors = Vec::new();
+    match produced {
+        ManaProduction::Fixed { colors: mana_colors, .. } => {
+            colors.extend(mana_colors.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::Colorless { .. } => {
+            colors.push(ManaType::Colorless);
+        }
+        ManaProduction::Mixed { colors: mana_colors, .. } => {
+            colors.push(ManaType::Colorless);
+            colors.extend(mana_colors.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::AnyOneColor { color_options, .. } => {
+            colors.extend(color_options.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::AnyCombination { color_options, .. } => {
+            colors.extend(color_options.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::ChosenColor { fixed_alternative, .. } => {
+            if let Some(c) = fixed_alternative {
+                colors.push(ManaType::from(*c));
+            }
+            // The chosen color is not known at parse time, so we can't include it.
+            // This production will have lower priority, which is fine.
+        }
+        ManaProduction::NotedType { .. } => {
+            // Noted type is dynamic, can't determine at parse time.
+        }
+        ManaProduction::OpponentLandColors { .. } => {
+            // Dynamic based on opponent's lands.
+        }
+        ManaProduction::AnyCombinationOfObjectColors { .. } => {
+            // Dynamic based on object's colors.
+        }
+        ManaProduction::AnyTypeProduceableBy { .. } => {
+            // Dynamic based on land's producible types.
+        }
+        ManaProduction::ChoiceAmongExiledColors { .. } => {
+            // Dynamic based on exiled cards.
+        }
+        ManaProduction::ChoiceAmongCombinations { options, .. } => {
+            for combo in options {
+                colors.extend(combo.iter().map(|&c| ManaType::from(c)));
+            }
+        }
+        ManaProduction::AnyInCommandersColorIdentity { .. } => {
+            // Dynamic based on commander's color identity.
+        }
+        ManaProduction::AnyOneColorAmongPermanents { .. } => {
+            // Dynamic based on permanents.
+        }
+        ManaProduction::DistinctColorsAmongPermanents { .. } => {
+            // Dynamic based on permanents.
+        }
+        ManaProduction::TriggerEventManaType => {
+            // Dynamic based on trigger event.
+        }
+    }
+    colors
+}
+
 fn append_mana_ability_cost_components(cost: &AbilityCost, remaining: &mut Vec<AbilityCost>) {
     match cost {
         AbilityCost::Composite { costs } => {

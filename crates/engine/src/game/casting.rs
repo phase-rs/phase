@@ -28337,18 +28337,32 @@ thread_local! {
     /// each verdict is bounded only by its own search budget.
     static WINDOW_WITNESS_SNAPSHOT_REMAINING: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// Nesting depth of [`window_witness_snapshot_scope`]. Only the outermost
+    /// scope (depth 1 → 0) clears the budget; inner scopes only increment/decrement.
+    static WINDOW_WITNESS_SNAPSHOT_DEPTH: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Opens the scope in which every manual-offer window search shares one
-/// [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`]. A nested scope keeps the outermost
-/// budget; closing it restores whatever was there before.
+/// [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`]. Nested scopes share the outermost
+/// budget; only the outermost scope's drop clears it.
 pub(crate) struct WindowWitnessSnapshotScope {
-    previous: Option<usize>,
+    /// `true` if this scope initialized the budget (was the outermost).
+    initialized: bool,
 }
 
 impl Drop for WindowWitnessSnapshotScope {
     fn drop(&mut self) {
-        WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| budget.set(self.previous));
+        if self.initialized {
+            WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| budget.set(None));
+            WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| depth.set(0));
+        } else {
+            WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| {
+                let d = depth.get();
+                debug_assert!(d > 0, "depth underflow on scope drop");
+                depth.set(d - 1);
+            });
+        }
     }
 }
 
@@ -28363,14 +28377,21 @@ impl Drop for WindowWitnessSnapshotScope {
 /// Every manual verdict in that enumeration draws on the returned scope's one
 /// budget.
 pub(crate) fn window_witness_snapshot_scope() -> WindowWitnessSnapshotScope {
-    let previous = WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| {
+    let initialized = WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| {
         let previous = budget.get();
         if previous.is_none() {
             budget.set(Some(MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET));
+            WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| depth.set(1));
+            true
+        } else {
+            WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| {
+                let d = depth.get();
+                depth.set(d + 1);
+            });
+            false
         }
-        previous
     });
-    WindowWitnessSnapshotScope { previous }
+    WindowWitnessSnapshotScope { initialized }
 }
 
 /// CR 601.2g: spends one unit of the snapshot's window-search budget. `true`
@@ -28467,6 +28488,26 @@ fn mana_ability_window_mana_witness(
         &candidates,
         activation_context.mana_color_constraint,
     );
+    // CR 601.2g + CR 605.3a: prioritize candidates that produce colors the
+    // payment actually needs. This ensures The Golden Throne (three mana in any
+    // combination of colors) is tried before a row of colorless Ashnod's Altars
+    // when the payment needs colored mana. The per-board distinct-producer cap
+    // ([`MAX_CANDIDATES_PER_BOARD`]) then preserves the most relevant producers.
+    let needed_colors: std::collections::HashSet<ManaType> = distinctions
+        .types
+        .iter()
+        .filter(|&&t| t != ManaType::Colorless)
+        .copied()
+        .collect();
+    candidates.sort_by_cached_key(|&(id, index)| {
+        let def = state.objects.get(&id).and_then(|obj| obj.abilities.get(index));
+        let produces_needed = def.map(|def| {
+            let colors = super::mana_abilities::mana_ability_output_colors(def);
+            colors.iter().filter(|&&c| needed_colors.contains(&c)).count()
+        }).unwrap_or(0);
+        // Higher score (more needed colors produced) comes first
+        std::cmp::Reverse(produces_needed)
+    });
     let spend_contexts = candidates
         .iter()
         .filter(|(id, index)| {
@@ -28843,13 +28884,15 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     ) -> WitnessOutcome {
         match waiting {
             Ok(WaitingFor::Priority { .. }) => {
-                // CR 106.1 + CR 601.2g: a window action must change what this
-                // payment can spend. The pool's composition counts, not only
-                // its total: Manaforge Cinder spends {1} and adds {B} — the
-                // total is unchanged and the new color is the point.
-                if self.pool_composition(&next) == self.pool_composition(board) {
-                    return WitnessOutcome::Unpayable;
-                }
+                // CR 106.1 + CR 601.2g: a window action must change the game
+                // position in a way the payment can use. The full normalized
+                // board (including graveyard, life, etc.) is compared via
+                // `first_reached`, which covers mana pool changes (Manaforge
+                // Cinder spends {1} and adds {B} — the pool composition differs)
+                // and non-mana board changes (Soldevi Adnate sacrifices a
+                // zero-mana-value Memnite: 0 mana added but the creature reaches
+                // the graveyard for Vault Robber's "Exile a creature card from
+                // your graveyard" cost).
                 next.waiting_for = board.waiting_for.clone();
                 // CR 605.3a: a reversible conversion (Skyshroud Elf's "{1}:
                 // Add {R} or {W}.") can return the window to a board it has
@@ -29397,22 +29440,24 @@ fn mana_choice_answers<'a>(
 /// never interchangeable: its departure can end a later activation the window
 /// needs. An object the fingerprint cannot represent carries relations to other
 /// objects and stands alone. One answer is yielded per multiset of groups.
+/// Over-capacity multisets (picking a group more times than it has members)
+/// are filtered out here; the search's budget is charged per valid answer via
+/// `clone_board` in `try_each`.
 fn interchangeable_choice_answers<'a>(
     state: &'a GameState,
     choices: &'a [ObjectId],
-    source_id: ObjectId,
+    _source_id: ObjectId,
     size: usize,
 ) -> impl Iterator<Item = Vec<ObjectId>> + 'a {
-    let groups = interchangeable_choice_groups(state, choices, source_id);
+    let groups = interchangeable_choice_groups(state, choices);
     let group_count = groups.len();
     let capacities: Vec<usize> = groups.iter().map(Vec::len).collect();
-    let available = capacities.clone();
     index_combinations(group_count, size, Repetition::Allowed)
         .filter(move |picked| {
             let mut used = vec![0usize; group_count];
             picked.iter().all(|&group| {
                 used[group] += 1;
-                used[group] <= available[group]
+                used[group] <= capacities[group]
             })
         })
         .map(move |picked| {
@@ -29422,6 +29467,7 @@ fn interchangeable_choice_answers<'a>(
                 .map(|&group| {
                     let at = used[group];
                     used[group] += 1;
+                    debug_assert!(at < groups[group].len(), "group {} capacity {} exceeded at {}", group, groups[group].len(), at);
                     choices[groups[group][at]]
                 })
                 .collect()
@@ -29430,18 +29476,19 @@ fn interchangeable_choice_answers<'a>(
 
 /// The interchangeable groups of `choices` ([`interchangeable_choice_answers`]):
 /// index lists into `choices`, one group per content fingerprint, in first
-/// appearance order.
+/// appearance order. All choices are fingerprinted and grouped normally — a
+/// token copy of the activation's source is interchangeable for the cost
+/// (Hazel of the Rootbloom tapping a Jayemdae Tome token). The mana-ability
+/// search separately ensures the activation's source is not treated as
+/// interchangeable with other mana sources ([`ManaWindowWitnessSearch::candidate_class`]).
 fn interchangeable_choice_groups(
     state: &GameState,
     choices: &[ObjectId],
-    source_id: ObjectId,
 ) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut keys: Vec<crate::ai_support::filter::ObjectFingerprint> = Vec::new();
     for (index, &id) in choices.iter().enumerate() {
-        let key = (id != source_id)
-            .then(|| crate::ai_support::filter::object_fingerprint(state, id))
-            .flatten();
+        let key = crate::ai_support::filter::object_fingerprint(state, id);
         let known = key
             .as_ref()
             .and_then(|key| keys.iter().position(|known| known == key));
