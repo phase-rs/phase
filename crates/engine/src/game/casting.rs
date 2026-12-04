@@ -26181,6 +26181,15 @@ pub(crate) fn pending_mana_obligation_is_stable_before_targets(
     let Some(spell) = state.objects.get(&pending.object_id) else {
         return false;
     };
+    // CR 601.2f: An ordinary target prompt can precede election of a printed
+    // mandatory cost. The prepared offer already priced the full choice; the
+    // bare mana witness cannot settle its subsequent declaration prompt. A
+    // keyword queue decided before targets still owes the printed choice.
+    if matches!(spell.additional_cost, Some(AdditionalCost::Choice(_)))
+        && (!pending.additional_cost_decided || pending.keyword_queue_before_targets)
+    {
+        return false;
+    }
     let view = SpellCostView::for_variant(
         state,
         player,

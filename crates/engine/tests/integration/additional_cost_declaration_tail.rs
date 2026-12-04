@@ -6088,6 +6088,8 @@ mod feed_the_cycle {
                     b.act(GameAction::CancelCast);
                     assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
                     assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
+                    assert_eq!(zone(&b.runner, b.walker), Zone::Battlefield);
+                    assert_eq!(pool(&b.runner), 0);
                     assert_eq!(b.counters(), 0);
                     assert_eq!(b.forage_events(), 0);
                     assert!(b
@@ -6105,15 +6107,40 @@ mod feed_the_cycle {
             for id in b.swamps.clone() {
                 b.tap(id, None);
             }
-            b.tap(crypt, Some(1));
+            assert_eq!(pool(&b.runner), 2);
+            let (_, _, grouped) = engine::ai_support::legal_actions_full(b.runner.state());
+            let counted = grouped[&crypt]
+                .iter()
+                .find(|action| {
+                    matches!(action, GameAction::TapLandForMana { selection }
+                        if selection.source.object_id == crypt && selection.ability_index == Some(1))
+                })
+                .cloned()
+                .expect("Crypt's counted ability is a live grouped action");
+            b.act(counted);
             if b.runner.waiting_for_kind() == "ManaAbilityManaPayment" {
                 b.act(GameAction::PassPriority);
             }
             assert_eq!(b.events.iter().filter(|e| matches!(e, GameEvent::ManaAdded { player_id: P0, source_id, mana_type: ManaType::Black, .. } if *source_id==crypt)).count(), 3);
+            assert_eq!(pool(&b.runner), 3);
+            assert!(b
+                .grave
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
             if b.runner.waiting_for_kind() == "ManaPayment" {
                 b.act(GameAction::PassPriority);
             }
             assert_eq!(pool(&b.runner), 1);
+            assert!(b.runner.state().stack.iter().any(|entry| {
+                entry.source_id == b.spell
+                    && matches!(
+                        entry.kind,
+                        StackEntryKind::Spell {
+                            actual_mana_spent: 2,
+                            ..
+                        }
+                    )
+            }));
             assert_eq!(b.forage_events(), usize::from(!doom));
             b.finish();
             assert_eq!(zone(&b.runner, b.bear), Zone::Graveyard);
@@ -6284,21 +6311,61 @@ mod feed_the_cycle {
                 ..Default::default()
             }
             .build();
+            let baseline = b.runner.state().clone();
             assert!(!offered(&b.runner, b.spell));
-            if b.runner.act(cast_action(&b.runner, b.spell)).is_ok() {
+            if let Ok(proposed) = b.runner.act(cast_action(&b.runner, b.spell)) {
+                b.events.extend(proposed.events);
+                let proposal = b.runner.state().clone();
+                assert!(matches!(
+                    &proposal.waiting_for,
+                    WaitingFor::TargetSelection { pending_cast, .. }
+                        if pending_cast.object_id == b.spell && pending_cast.ability.controller == P0
+                ));
+                assert_eq!(proposal.stack.len(), baseline.stack.len() + 1);
+                assert_eq!(proposal.stack.back().unwrap().source_id, b.spell);
                 assert!(b
                     .runner
                     .act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Object(b.bear))
                     })
                     .is_err());
+                let refused = b.runner.state();
+                assert_eq!(refused.waiting_for, proposal.waiting_for);
+                assert_eq!(refused.stack, proposal.stack);
+                assert_eq!(refused.pending_cast, proposal.pending_cast);
+                for player in [P0, P1] {
+                    assert_eq!(refused.graveyard_of(player), baseline.graveyard_of(player));
+                }
+                assert_eq!(pool(&b.runner), 0);
+                assert!(b.swamps.iter().all(|id| !refused.objects[id].tapped));
+                assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
+                b.act(GameAction::CancelCast);
             }
+            let restored = b.runner.state();
             assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
-            assert!(b
-                .swamps
-                .iter()
-                .all(|id| !b.runner.state().objects[id].tapped));
-            assert!(b.runner.state().stack.is_empty());
+            assert_eq!(restored.waiting_for, baseline.waiting_for);
+            assert_eq!(restored.phase, baseline.phase);
+            assert_eq!(restored.active_player, baseline.active_player);
+            assert_eq!(restored.stack, baseline.stack);
+            assert_eq!(restored.pending_cast, baseline.pending_cast);
+            assert_eq!(restored.players[0].hand, baseline.players[0].hand);
+            for player in [P0, P1] {
+                assert_eq!(restored.graveyard_of(player), baseline.graveyard_of(player));
+            }
+            for object in baseline
+                .objects
+                .values()
+                .filter(|object| object.zone == Zone::Battlefield && object.controller == P1)
+            {
+                assert_eq!(zone(&b.runner, object.id), Zone::Battlefield);
+            }
+            assert!(b.swamps.iter().all(|id| !restored.objects[id].tapped));
+            assert_eq!(pool(&b.runner), 0);
+            assert!(!b.events.iter().any(
+                |event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == b.spell)
+            ));
+            assert_eq!(b.forage_events(), 0);
+            assert_eq!(b.counters(), 0);
         }
         let mut b = Setup {
             swamps: 2,
@@ -6378,6 +6445,45 @@ mod feed_the_cycle {
 
     #[test]
     fn auto_forage_uses_disjoint_graveyard_mana_fuel() {
+        use engine::ai_support::{legal_actions, legal_actions_for_viewer};
+
+        let is_cast = |action: &GameAction, spell: ObjectId| {
+            matches!(
+                action,
+                GameAction::CastSpell {
+                    object_id,
+                    payment_mode: CastPaymentMode::Auto,
+                    ..
+                } if *object_id == spell
+            )
+        };
+        for (own_cards, tender_ready) in [(3, Some(true)), (4, Some(false)), (4, None)] {
+            let mut b = Setup {
+                swamps: 1,
+                tender: tender_ready.is_some(),
+                grave: own_cards,
+                ..Default::default()
+            }
+            .build();
+            if let Some(tender) = b.tender {
+                b.runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&tender)
+                    .unwrap()
+                    .summoning_sick = !tender_ready.unwrap();
+            }
+            let state = b.runner.state();
+            assert_eq!(state.graveyard_of(P1).len(), 1);
+            assert!(!offered(&b.runner, b.spell));
+            assert!(!legal_actions_for_viewer(state, P0)
+                .2
+                .get(&b.spell)
+                .into_iter()
+                .flatten()
+                .any(|action| is_cast(action, b.spell)));
+        }
+
         let mut b = Setup {
             swamps: 1,
             tender: true,
@@ -6385,60 +6491,74 @@ mod feed_the_cycle {
             ..Default::default()
         }
         .build();
-        b.cast(CastPaymentMode::Auto);
+        let tender = b.tender.unwrap();
+        b.runner
+            .state_mut()
+            .objects
+            .get_mut(&tender)
+            .unwrap()
+            .summoning_sick = false;
+        let cast = legal_actions(b.runner.state())
+            .into_iter()
+            .find(|action| is_cast(action, b.spell))
+            .expect("the AI's Auto action can fund Forage and Tender with four cards");
+        let (_, _, grouped) = legal_actions_for_viewer(b.runner.state(), P0);
+        assert!(grouped[&b.spell].contains(&cast));
+        b.act(cast);
         b.target(b.walker);
+        b.assert_cost_prompt(SpellCostSource::Forage);
         b.select(b.grave[1..].to_vec());
-        if let WaitingFor::PayCost {
+        if b.runner.waiting_for_kind() == "ManaPayment" {
+            let ability_index = b.runner.state().objects[&tender]
+                .abilities
+                .iter()
+                .position(engine::game::mana_abilities::is_mana_ability)
+                .unwrap();
+            b.act(GameAction::ActivateAbility {
+                source_id: tender,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            });
+        }
+        let WaitingFor::PayCost {
             kind: engine::types::game_state::PayCostKind::ExileFromManaZone { .. },
             choices,
             ..
         } = &b.runner.state().waiting_for
-        {
-            assert_eq!(choices, &vec![b.grave[0]]);
-            b.select(vec![b.grave[0]]);
-        }
+        else {
+            panic!("Tender must select the remaining card")
+        };
+        assert_eq!(choices, &vec![b.grave[0]]);
+        assert!(b
+            .grave
+            .iter()
+            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        b.select(vec![b.grave[0]]);
+        assert_eq!(zone(&b.runner, b.grave[0]), Zone::Exile);
+        assert!(b.grave[1..]
+            .iter()
+            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        assert_eq!(b.forage_events(), 0);
         if b.runner.waiting_for_kind() == "ChooseManaColor" {
             b.act(GameAction::ChooseManaColor {
                 choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::Black),
                 count: 1,
             });
         }
+        if !b.runner.state().objects[&b.swamps[0]].tapped {
+            b.tap(b.swamps[0], None);
+        }
         if b.runner.waiting_for_kind() == "ManaPayment" {
-            let source_id = b.tender.unwrap();
-            let ability_index = b.runner.state().objects[&source_id]
-                .abilities
-                .iter()
-                .position(engine::game::mana_abilities::is_mana_ability)
-                .unwrap();
-            b.act(GameAction::ActivateAbility {
-                source_id,
-                ability_index,
-                payment_mode: CastPaymentMode::Auto,
-            });
-            let WaitingFor::PayCost { choices, .. } = &b.runner.state().waiting_for else {
-                panic!("Tender must select the remaining card")
-            };
-            assert_eq!(choices, &vec![b.grave[0]]);
-            b.select(vec![b.grave[0]]);
-            if b.runner.waiting_for_kind() == "ChooseManaColor" {
-                b.act(GameAction::ChooseManaColor {
-                    choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::Black),
-                    count: 1,
-                });
-            }
-            if !b.runner.state().objects[&b.swamps[0]].tapped {
-                b.tap(b.swamps[0], None);
-            }
-            if b.runner.waiting_for_kind() == "ManaPayment" {
-                b.act(GameAction::PassPriority);
-            }
+            b.act(GameAction::PassPriority);
         }
         b.finish();
         assert!(b.grave.iter().all(|&id| zone(&b.runner, id) == Zone::Exile));
+        assert_eq!(zone(&b.runner, b.foreign), Zone::Graveyard);
         assert_eq!(zone(&b.runner, b.walker), Zone::Graveyard);
+        assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
         assert_eq!(b.counters(), 1);
         assert_eq!(b.forage_events(), 1);
-        assert!(b.runner.state().objects[&b.tender.unwrap()].tapped);
+        assert!(b.runner.state().objects[&tender].tapped);
     }
 
     #[test]
