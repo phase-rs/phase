@@ -2413,6 +2413,13 @@ mod intervening_action {
 
     #[test]
     fn controlled_teammates_mana_activation_returns_priority_to_its_owner() {
+        let assert_controlled_team_pass = |runner: &GameRunner| {
+            assert_eq!(
+                runner.state().priority_passes,
+                [P0, P1].into_iter().collect()
+            );
+            assert_eq!(runner.state().priority_pass_count, 1);
+        };
         let p3 = PlayerId(3);
         let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
         scenario.at_phase(Phase::PreCombatMain);
@@ -2431,7 +2438,7 @@ mod intervening_action {
         );
 
         apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
-        passes(&runner, &[P0, P1]);
+        assert_controlled_team_pass(&runner);
         let activate = mana_activation(&runner, elves, ManaColor::Green);
         apply(runner.state_mut(), P2, activate).unwrap();
         assert!(runner.state().objects[&elves].tapped);
@@ -2475,7 +2482,7 @@ mod intervening_action {
         bindings(&runner, &[(P0, P2), (P1, P2)]);
         let before = engine::game::players::team_life_total(runner.state(), P1);
         apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
-        passes(&runner, &[P0, P1]);
+        assert_controlled_team_pass(&runner);
         assert_eq!(runner.state().stack.len(), 1);
         apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
         assert_eq!(runner.state().stack.len(), 1);
