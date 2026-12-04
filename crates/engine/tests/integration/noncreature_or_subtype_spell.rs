@@ -128,7 +128,7 @@ fn each_noncreature_or_subtype_consumer_is_supported() {
 #[test]
 fn vision_casts_robot_or_noncreature_for_free_once_per_turn() {
     let db = shared_card_db().expect("integration fixture");
-    for name in ["Assaultron Dominator", "Sol Ring"] {
+    for name in ["Assaultron Dominator", "Sentry Bot", "Sol Ring"] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let vision =
@@ -203,4 +203,43 @@ fn vision_casts_robot_or_noncreature_for_free_once_per_turn() {
             .expect_err("refuse a second use of Vision's permission");
         assert_eq!(runner.state().objects[&second].zone, Zone::Hand);
     }
+}
+
+#[test]
+fn vision_cannot_cast_a_flash_robot_on_an_opponents_turn() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Upkeep);
+    let vision = scenario.add_real_card(P1, "Vision, Spectral Synthezoid", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P1, "Sentry Bot", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("give Vision's controller priority during the opponent's upkeep");
+    assert_eq!(runner.state().active_player, P0);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    assert!(runner.state().hand_cast_free_permissions_used.is_empty());
+
+    // CR 109.5: Vision's permission applies only on its controller's turns.
+    let action = GameAction::CastSpellForFree {
+        object_id: spell,
+        card_id: runner.state().objects[&spell].card_id,
+        source_id: vision,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    let offered = legal_actions(runner.state()).iter().any(|candidate| {
+        matches!(candidate, GameAction::CastSpellForFree { object_id, source_id, .. }
+            if *object_id == spell && *source_id == vision)
+    });
+    let cast = runner.act(action);
+    assert_eq!(
+        (offered, cast.is_ok()),
+        (false, false),
+        "Vision's permission must neither be offered nor accepted on an opponent's turn"
+    );
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    assert!(runner.state().stack.is_empty());
 }
