@@ -470,12 +470,18 @@ fn saga(s: &mut GameScenario, owner: PlayerId, horus: bool, hand: bool) -> Objec
         s.add_enchantment_from_oracle(owner, name, "")
     };
     card.with_subtypes(vec!["Saga"]).from_oracle_text(text);
-    if !horus {
-        card.with_mana_cost(ManaCost::Cost {
-            generic: 3,
-            shards: vec![ManaCostShard::White; 2],
-        });
-    }
+    card.with_mana_cost(ManaCost::Cost {
+        generic: 3,
+        shards: if horus {
+            vec![
+                ManaCostShard::Blue,
+                ManaCostShard::Black,
+                ManaCostShard::Red,
+            ]
+        } else {
+            vec![ManaCostShard::White; 2]
+        },
+    });
     let id = card.id();
     if horus {
         s.with_counter(id, CounterType::Lore, 2);
@@ -609,6 +615,9 @@ fn shared_chapters_skip_empty_pools_and_yangchen_accepts_all_declines() {
                 .id()
         });
         let mut r = s.build();
+        if !horus {
+            install_avatar_face(&mut r, &[source]);
+        }
         let mut events = start_chapter(&mut r, source, if horus { 3 } else { 1 });
         if let Some(id) = candidate {
             let mut prior = vec![];
@@ -644,6 +653,21 @@ fn install_other_face(r: &mut GameRunner, front: ObjectId, donor: ObjectId, layo
     r.state_mut().objects.get_mut(&front).unwrap().back_face = Some(back);
 }
 
+fn install_avatar_face(r: &mut GameRunner, fronts: &[ObjectId]) {
+    let mut faces = GameScenario::new();
+    let avatar = faces
+        .add_creature(P0, "Avatar Yangchen", 4, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Avatar"])
+        .from_oracle_text(AVATAR)
+        .id();
+    let mut back = snapshot_object_face(&faces.build().state().objects[&avatar]);
+    back.layout_kind = Some(LayoutKind::Transform);
+    for front in fronts {
+        r.state_mut().objects.get_mut(front).unwrap().back_face = Some(back.clone());
+    }
+}
+
 #[test]
 fn yangchen_chapter_one_starts_with_controller_and_exiles_distinct_opposing_permanents() {
     let mut s = GameScenario::new_n_player(4, 42);
@@ -661,12 +685,6 @@ fn yangchen_chapter_one_starts_with_controller_and_exiles_distinct_opposing_perm
     );
     let source = saga(&mut s, P0, false, true);
     let physical = saga(&mut s, P2, false, false);
-    let donor = s
-        .add_creature_to_graveyard(P2, "Avatar Yangchen", 4, 5)
-        .as_legendary()
-        .with_subtypes(vec!["Avatar"])
-        .from_oracle_text(AVATAR)
-        .id();
     let a = s
         .add_artifact_from_oracle(P0, "Stolen artifact", "")
         .controlled_by(P3)
@@ -687,7 +705,7 @@ fn yangchen_chapter_one_starts_with_controller_and_exiles_distinct_opposing_perm
         .with_mana_cost(ManaCost::generic(2))
         .id();
     let mut r = s.build();
-    install_other_face(&mut r, physical, donor, LayoutKind::Transform);
+    install_avatar_face(&mut r, &[source, physical]);
     assert_eq!(r.state().objects[&physical].effective_mana_value(), 5);
     transform_permanent(r.state_mut(), physical, &mut vec![]).unwrap();
     settle(&mut r);
@@ -772,6 +790,7 @@ fn yangchen_shared_team_election_restores_and_refreshes_after_departure() {
         .with_mana_cost(ManaCost::generic(4))
         .id();
     let mut r = s.build();
+    install_avatar_face(&mut r, &[source]);
     r.state_mut().active_player = P2;
     r.state_mut().priority_player = P1;
     r.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
@@ -813,7 +832,7 @@ fn yangchen_shared_team_election_restores_and_refreshes_after_departure() {
 fn transformed_outlaw_keeps_mirrorweave_mana_value_until_cleanup() {
     let db = crate::support::shared_card_db().unwrap();
     let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
+    s.at_phase(Phase::PostCombatMain);
     s.with_library_top(P1, &["Top card"]);
     let outlaw=s.add_creature(P0,"Kruin Outlaw",2,2).with_subtypes(vec!["Human","Rogue","Werewolf"]).with_mana_cost(ManaCost::Cost{generic:1,shards:vec![ManaCostShard::Red;2]}).from_oracle_text("First strike\nAt the beginning of each upkeep, if no spells were cast last turn, transform this creature.").id();
     let back=s.add_creature_to_graveyard(P0,"Terror of Kruin Pass",3,3).with_subtypes(vec!["Werewolf"]).from_oracle_text("Double strike\nWerewolves you control have menace. (A creature with menace can't be blocked except by two or more creatures.)\nAt the beginning of each upkeep, if a player cast two or more spells last turn, transform this creature.").id();
@@ -853,7 +872,13 @@ fn transformed_outlaw_keeps_mirrorweave_mana_value_until_cleanup() {
             ("Elite Vanguard", 1)
         );
     }
+    let turn = r.state().turn_number;
     r.advance_to_upkeep();
+    assert_eq!(r.state().turn_number, turn + 1);
+    assert_eq!(
+        (r.state().active_player, r.state().phase),
+        (P1, Phase::Upkeep)
+    );
     settle(&mut r);
     let obj = &r.state().objects[&outlaw];
     assert!(obj.transformed && obj.layer1_copy_effect.is_none());
@@ -874,11 +899,6 @@ fn avatar_face_copy_and_two_faced_token_copy_have_distinct_mana_values() {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
         let physical = saga(&mut s, if token_copy { P0 } else { P1 }, false, false);
-        let donor = s
-            .add_creature_to_graveyard(P1, "Avatar Yangchen", 4, 5)
-            .with_subtypes(vec!["Avatar"])
-            .from_oracle_text(AVATAR)
-            .id();
         let spell = s.add_real_card(
             P0,
             if token_copy {
@@ -896,16 +916,33 @@ fn avatar_face_copy_and_two_faced_token_copy_have_distinct_mana_values() {
                 .collect(),
         );
         let mut r = s.build();
-        install_other_face(&mut r, physical, donor, LayoutKind::Transform);
+        install_avatar_face(&mut r, &[physical]);
         transform_permanent(r.state_mut(), physical, &mut vec![]).unwrap();
         settle(&mut r);
         let copy = if token_copy {
             r.cast(spell).target_object(physical).resolve();
-            *r.state()
-                .battlefield
+            // CR 704.5j: keep the legendary token and put the physical Saga in its owner's graveyard.
+            let WaitingFor::ChooseLegend {
+                player,
+                candidates,
+                legend_name,
+            } = &r.state().waiting_for
+            else {
+                panic!(
+                    "expected the legend rule after Cackling Counterpart: {:?}",
+                    r.state().waiting_for
+                );
+            };
+            assert_eq!(*player, P0);
+            assert_eq!(legend_name, "Avatar Yangchen");
+            let token = *candidates
                 .iter()
                 .find(|id| r.state().objects[id].is_token)
-                .unwrap()
+                .unwrap();
+            assert_eq!(sorted(candidates), sorted(&[physical, token]));
+            r.act(GameAction::ChooseLegend { keep: token }).unwrap();
+            assert_eq!(r.state().objects[&physical].zone, Zone::Graveyard);
+            token
         } else {
             r.cast(spell)
                 .replacement_choice(0)
@@ -915,6 +952,7 @@ fn avatar_face_copy_and_two_faced_token_copy_have_distinct_mana_values() {
         };
         settle(&mut r);
         let obj = &r.state().objects[&copy];
+        assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(
             (&*obj.name, obj.mana_cost.mana_value()),
             ("Avatar Yangchen", 0)
