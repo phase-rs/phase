@@ -316,42 +316,50 @@ pub(super) fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<L
         {
             return None;
         }
-        let target = TargetFilter::TrackedSet {
-            id: TrackedSetId(0),
+        let change_zone = |destination, enters_under| Effect::ChangeZoneAll {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            origin: Some(*zone),
+            destination,
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            enters_under,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            library_position: None,
+            library_shuffle: Default::default(),
+            random_order: false,
         };
-        let reader = match (action, zone) {
-            (LocalAction::Destroy, Zone::Battlefield) if choice_filter_implies(filter, noun) => {
+        let reader = match action {
+            LocalAction::Destroy => {
+                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
+                    return None;
+                }
                 Effect::DestroyAll {
-                    target,
+                    target: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    },
                     cant_regenerate: false,
                 }
             }
-            (LocalAction::Return, Zone::Graveyard) | (LocalAction::Exile, Zone::Battlefield)
-                if (*zone == Zone::Graveyard && noun == ChosenSetNoun::Card)
-                    || (*zone == Zone::Battlefield && choice_filter_implies(filter, noun)) =>
-            {
-                let returning = *zone == Zone::Graveyard;
-                Effect::ChangeZoneAll {
-                    actor: crate::types::ability::LibraryInstructionActor::Controller,
-                    origin: Some(*zone),
-                    destination: if returning {
-                        Zone::Battlefield
-                    } else {
-                        Zone::Exile
-                    },
-                    target,
-                    enters_under: returning.then_some(crate::types::ability::ControllerRef::You),
-                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                    enters_attacking: false,
-                    enter_with_counters: vec![],
-                    conditional_enter_with_counters: vec![],
-                    face_down_profile: None,
-                    library_position: None,
-                    library_shuffle: Default::default(),
-                    random_order: false,
+            LocalAction::Exile => {
+                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
+                    return None;
                 }
+                change_zone(Zone::Exile, None)
             }
-            _ => return None,
+            LocalAction::Return => {
+                if *zone != Zone::Graveyard || noun != ChosenSetNoun::Card {
+                    return None;
+                }
+                change_zone(
+                    Zone::Battlefield,
+                    Some(crate::types::ability::ControllerRef::You),
+                )
+            }
         };
         Some([choice, reader])
     };

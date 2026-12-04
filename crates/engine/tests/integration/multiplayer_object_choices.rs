@@ -271,38 +271,47 @@ fn dredge_the_mire_opponents_elect_their_choice_order() {
 
 #[test]
 fn malformed_local_choice_cannot_return_a_previously_milled_creature() {
-    let mut s = GameScenario::new_n_player(3, 42);
-    s.at_phase(Phase::PreCombatMain);
-    let draw = s.add_card_to_library_top(P0, "Independent draw");
-    let stale = s.add_creature_to_library_top(P0, "Earlier mill", 2, 2).id();
-    let eligible = s
-        .add_creature_to_graveyard(P1, "Opponent creature", 2, 2)
-        .id();
-    // Mutate only the chooser's nominal. Mill and draw witness that rejection
-    // is local and cannot move the contents of the earlier instruction's set.
-    let text = format!(
-        "Mill a card. {} Draw a card.",
-        DREDGE.replace("a creature", "a target creature")
-    );
-    let spell = s
-        .add_spell_to_hand_from_oracle(P0, "Malformed choice", false, &text)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    let mut r = s.build();
-    let card_id = r.state().objects[&spell].card_id;
-    r.act(GameAction::CastSpell {
-        object_id: spell,
-        card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .unwrap();
-    r.resolve_top();
-    assert_done(&r);
-    for id in [stale, eligible, spell] {
-        assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+    // Only the nominal varies. Both choices occupy the final pair after a real
+    // mill and draw, so the valid control must open the opponent's prompt.
+    let targeted = DREDGE.replace("a creature", "a target creature");
+    for (choice, valid) in [(DREDGE, true), (targeted.as_str(), false)] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let draw = s.add_card_to_library_top(P0, "Independent draw");
+        let stale = s.add_creature_to_library_top(P0, "Earlier mill", 2, 2).id();
+        let eligible = s
+            .add_creature_to_graveyard(P1, "Opponent creature", 2, 2)
+            .id();
+        let text = format!("Mill a card. Draw a card. {choice}");
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Choice after mill and draw", false, &text)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut r = s.build();
+        let card_id = r.state().objects[&spell].card_id;
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        r.resolve_top();
+        if valid {
+            assert_prompt(&r.state().waiting_for, P1, &[eligible], &[]);
+            pick(&mut r, P1, Some(eligible));
+            assert_eq!(r.state().objects[&eligible].zone, Zone::Battlefield);
+            assert_eq!(r.state().objects[&eligible].controller, P0);
+        } else {
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(r.state().objects[&eligible].zone, Zone::Graveyard);
+        }
+        assert_done(&r);
+        for id in [stale, spell] {
+            assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+        }
+        assert_eq!(r.state().objects[&draw].zone, Zone::Hand);
     }
-    assert_eq!(r.state().objects[&draw].zone, Zone::Hand);
 }
 
 #[test]
@@ -458,11 +467,12 @@ const HORUS: &str = "(As this Saga enters and after your draw step, add a lore c
 const YANGCHEN: &str = "(As this Saga enters and after your draw step, add a lore counter.)\nI — Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents your opponents control. Exile those permanents.\nII — You may have target opponent draw three cards. If you do, draw three cards.\nIII — Exile this Saga, then return it to the battlefield transformed under your control.";
 const AVATAR: &str = "Flying\nWhenever you cast your second spell each turn, airbend up to one other target nonland permanent. (Exile it. While it's exiled, its owner may cast it for {2} rather than its mana cost.)";
 
-fn saga(s: &mut GameScenario, owner: PlayerId, horus: bool, hand: bool) -> ObjectId {
-    let (name, text) = if horus {
-        ("The Horus Heresy", HORUS)
+fn saga(s: &mut GameScenario, owner: PlayerId, text: &str, hand: bool) -> ObjectId {
+    let horus = text == HORUS;
+    let name = if horus {
+        "The Horus Heresy"
     } else {
-        ("The Legend of Yangchen", YANGCHEN)
+        "The Legend of Yangchen"
     };
     let mut card = if hand {
         s.add_enchantment_to_hand_from_oracle(owner, name, "")
@@ -552,7 +562,7 @@ fn pick(r: &mut GameRunner, seat: PlayerId, id: Option<ObjectId>) -> Vec<GameEve
 fn horus_chapter_three_repeated_creature_is_destroyed_once_before_saga_sacrifice() {
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::Draw);
-    let source = saga(&mut s, P0, true, false);
+    let source = saga(&mut s, P0, HORUS, false);
     let a = s
         .add_creature(P2, "Shrouded creature", 2, 2)
         .with_keyword(Keyword::Shroud)
@@ -604,7 +614,17 @@ fn shared_chapters_skip_empty_pools_and_yangchen_accepts_all_declines() {
     for (horus, eligible) in [(true, false), (false, false), (false, true)] {
         let mut s = GameScenario::new_n_player(3, 42);
         s.at_phase(Phase::Draw);
-        let source = saga(&mut s, P0, horus, false);
+        // The extra instruction seeds a real prior set in this resolution.
+        let with_mill = YANGCHEN.replacen("I — ", "I — Mill a card. ", 1);
+        let (text, stale) = match (horus, eligible) {
+            (true, _) => (HORUS, None),
+            (false, false) => (YANGCHEN, None),
+            (false, true) => (
+                with_mill.as_str(),
+                Some(s.add_card_to_library_top(P0, "Earlier mill")),
+            ),
+        };
+        let source = saga(&mut s, P0, text, false);
         let decoy = s
             .add_artifact_from_oracle(P0, "Own high mana value", "")
             .with_mana_cost(ManaCost::generic(4))
@@ -619,13 +639,29 @@ fn shared_chapters_skip_empty_pools_and_yangchen_accepts_all_declines() {
             install_avatar_face(&mut r, &[source]);
         }
         let mut events = start_chapter(&mut r, source, if horus { 3 } else { 1 });
-        if let Some(id) = candidate {
-            let mut prior = vec![];
-            for seat in [P0, P1, P2] {
+        if let (Some(id), Some(stale)) = (candidate, stale) {
+            let earlier = r
+                .state()
+                .chain_tracked_set_id
+                .expect("earlier mill bound its set");
+            assert_eq!(r.state().tracked_object_sets[&earlier], [stale]);
+            check_shared_prompt(&r, P0, &[id], true, &[]);
+            events.extend(pick(&mut r, P0, None));
+            let fresh = r
+                .state()
+                .chain_tracked_set_id
+                .expect("first decline bound a set");
+            assert_ne!(fresh, earlier);
+            let mut prior = vec![(P0, None)];
+            for seat in [P1, P2] {
+                assert_eq!(r.state().chain_tracked_set_id, Some(fresh));
                 check_shared_prompt(&r, seat, &[id], true, &prior);
                 events.extend(pick(&mut r, seat, None));
                 prior.push((seat, None));
             }
+            assert!(r.state().tracked_object_sets[&fresh].is_empty());
+            assert_eq!(r.state().tracked_object_sets[&earlier], [stale]);
+            assert_eq!(r.state().objects[&stale].zone, Zone::Graveyard);
             assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
         }
         assert_batch(&events, Zone::Battlefield, Zone::Exile, &[]);
@@ -683,8 +719,8 @@ fn yangchen_chapter_one_starts_with_controller_and_exiles_distinct_opposing_perm
             .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
             .collect(),
     );
-    let source = saga(&mut s, P0, false, true);
-    let physical = saga(&mut s, P2, false, false);
+    let source = saga(&mut s, P0, YANGCHEN, true);
+    let physical = saga(&mut s, P2, YANGCHEN, false);
     let a = s
         .add_artifact_from_oracle(P0, "Stolen artifact", "")
         .controlled_by(P3)
@@ -771,7 +807,7 @@ fn yangchen_shared_team_election_restores_and_refreshes_after_departure() {
     format.archenemy_player = Some(P0);
     let mut s = GameScenario::new_with_format(format, 4, 42);
     s.at_phase(Phase::Draw);
-    let source = saga(&mut s, P2, false, false);
+    let source = saga(&mut s, P2, YANGCHEN, false);
     let a = s
         .add_creature(P0, "Enemy creature", 2, 2)
         .with_mana_cost(ManaCost::generic(3))
@@ -898,7 +934,7 @@ fn avatar_face_copy_and_two_faced_token_copy_have_distinct_mana_values() {
     for token_copy in [false, true] {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
-        let physical = saga(&mut s, if token_copy { P0 } else { P1 }, false, false);
+        let physical = saga(&mut s, if token_copy { P0 } else { P1 }, YANGCHEN, false);
         let spell = s.add_real_card(
             P0,
             if token_copy {
@@ -1075,14 +1111,60 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
         back["triggers"][0]["execute"]["effect"]["type"],
         "ChangeZone"
     );
-    for (name,text,ty) in [("Sadistic Shell Game","Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.","Sorcery"),
-("Grenzo's Rebuttal","Create a 4/4 red Ogre creature token. Starting with you, each player chooses an artifact, a creature, and a land from among the permanents controlled by the player to their left. Destroy each permanent chosen this way.","Sorcery"),
-("Rejoin the Fight","Mill three cards. Then starting with the next opponent in turn order, each opponent chooses a creature card in your graveyard that hasn't been chosen. Return each card chosen this way to the battlefield under your control.","Sorcery"),
-("Harsh Mercy","Each player chooses a creature type. Destroy all creatures that aren't of a type chosen this way. They can't be regenerated.","Sorcery"),
-("Caught in a Parallel Universe","When you encounter Caught in a Parallel Universe, each player chooses a creature controlled by the player to their left. Each player creates a token that's a copy of the creature they chose, except it has menace. (Then planeswalk away from this phenomenon.)","Phenomenon")] {
-        let result=parse(text,name,ty,"");
-        let serialized=result.to_string();
-        assert!(!serialized.contains("\"zone_owner\":\"AllOwners\"") || !serialized.contains("\"chooser\":{\"Each\":\"AllPlayers\"}"),"{name}: {result}");
-        if name=="Caught in a Parallel Universe" {assert_eq!(result["triggers"][0]["execute"]["effect"]["type"],"EachPlayerCopyChosen");}
+    for (name, text, ty, clause, kind, field, expected) in [
+        (
+            "Sadistic Shell Game",
+            "Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.",
+            "Sorcery",
+            "/abilities/0/sub_ability/effect",
+            "TargetOnly",
+            "target",
+            json!({"type": "Typed", "type_filters": ["Creature"], "controller": "Opponent", "properties": []}),
+        ),
+        (
+            "Grenzo's Rebuttal",
+            "Create a 4/4 red Ogre creature token. Starting with you, each player chooses an artifact, a creature, and a land from among the permanents controlled by the player to their left. Destroy each permanent chosen this way.",
+            "Sorcery",
+            "/abilities/0/sub_ability/effect",
+            "Unimplemented",
+            "description",
+            json!("choose an artifact, a creature, and a land from among the permanents controlled by the player to their left"),
+        ),
+        (
+            "Rejoin the Fight",
+            "Mill three cards. Then starting with the next opponent in turn order, each opponent chooses a creature card in your graveyard that hasn't been chosen. Return each card chosen this way to the battlefield under your control.",
+            "Sorcery",
+            "/abilities/0/sub_ability/sub_ability/effect",
+            "ChooseFromZone",
+            "zone_owner",
+            json!("Controller"),
+        ),
+        (
+            "Harsh Mercy",
+            "Each player chooses a creature type. Destroy all creatures that aren't of a type chosen this way. They can't be regenerated.",
+            "Sorcery",
+            "/abilities/0/effect",
+            "Choose",
+            "choice_type",
+            json!("CreatureType"),
+        ),
+        (
+            "Caught in a Parallel Universe",
+            "When you encounter Caught in a Parallel Universe, each player chooses a creature controlled by the player to their left. Each player creates a token that's a copy of the creature they chose, except it has menace. (Then planeswalk away from this phenomenon.)",
+            "Phenomenon",
+            "/triggers/0/execute/effect",
+            "EachPlayerCopyChosen",
+            "choose_scope",
+            json!({"type": "Neighbor", "direction": {"type": "Left"}}),
+        ),
+    ] {
+        let result = parse(text, name, ty, "");
+        let effect = result.pointer(clause).expect(name);
+        assert_eq!(effect["type"], kind, "{name}: {effect}");
+        assert_eq!(effect[field], expected, "{name}: {effect}");
+        if kind == "ChooseFromZone" {
+            assert_eq!(effect["chooser"], "Controller");
+            assert_eq!(effect["zone"], "Graveyard");
+        }
     }
 }

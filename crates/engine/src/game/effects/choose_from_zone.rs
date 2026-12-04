@@ -50,7 +50,10 @@ pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectE
                 ZoneOwner::AllOwners => {
                     *actor_scope == PerPlayerScope::AllPlayers && *zone == Zone::Battlefield
                 }
-                _ => false,
+                ZoneOwner::Controller
+                | ZoneOwner::TargetedPlayer
+                | ZoneOwner::Opponent
+                | ZoneOwner::ScopedPlayer => false,
             } =>
         {
             Ok(())
@@ -154,7 +157,11 @@ pub fn resolve(
             ZoneChoiceChooser::Each(_) => {
                 players::explicit_apnap_anchor(ability.starting_with.clone(), ability.controller)
             }
-            _ => None,
+            ZoneChoiceChooser::Controller
+            | ZoneChoiceChooser::Opponent
+            | ZoneChoiceChooser::OwningPlayer
+            | ZoneChoiceChooser::ImmediatePriorSelectedCardOwner { .. }
+            | ZoneChoiceChooser::DeclaredPlayer { .. } => None,
         };
         let mut remaining = per_player_iteration_population(state, ability, scope, explicit_first);
         // CR 101.1: an eligible player named by "starting with" personally

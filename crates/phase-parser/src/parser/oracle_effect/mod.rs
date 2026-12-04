@@ -53900,7 +53900,8 @@ fn parse_effect_chain_ir_body(
                                 .push();
                         }
                     }
-                    _ => {
+                    per_opponent_choice::LocalChoicePair::Unbound
+                    | per_opponent_choice::LocalChoicePair::Bound(_) => {
                         for part in [chunk, next] {
                             unimplemented_clause(
                                 &mut builder,
