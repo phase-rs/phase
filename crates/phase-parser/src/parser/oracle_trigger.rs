@@ -1885,6 +1885,25 @@ fn condition_names_destination_hand_owner(cond_lower: &str) -> bool {
     })
 }
 
+pub(crate) fn relative_opponent_scope_for_condition(
+    head: &TriggerDefinition,
+) -> Option<ControllerRef> {
+    // CR 603.2c + CR 608.2c: the admitted "one or more" damage head introduces
+    // the damaged player if its recipient is exclusively a third-person player.
+    let batched_player_recipient = head.mode == TriggerMode::DamageDoneOnceByController
+        && head.valid_target.as_ref().is_some_and(|filter| {
+            matches!(filter, TargetFilter::Player)
+                || matches!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::Opponent),
+                        ..
+                    }) if filter.is_player_scope()
+                )
+        });
+    batched_player_recipient.then_some(ControllerRef::TriggeringPlayer)
+}
+
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
 /// that a trigger condition introduces for `"that player"`/`"they"`-style
 /// anaphors in the trigger's effect body.
@@ -1906,36 +1925,8 @@ fn condition_names_destination_hand_owner(cond_lower: &str) -> bool {
 /// player's graveyard", "returned to a player's hand") scopes "that player" to the card's owner
 /// (`ParentTargetOwner`, CR 400.3 + CR 608.2c); it is the last branch, so no
 /// condition that already earns a scope changes.
-pub(crate) fn relative_player_scope_for_condition(
-    cond_lower: &str,
-    parsed_head: Option<&TriggerDefinition>,
-) -> Option<ControllerRef> {
-    // CR 603.2c + CR 608.2c: the admitted "one or more" damage head introduces
-    // the damaged player if its recipient is exclusively a third-person player.
-    let batched_player_recipient = parsed_head.is_some_and(|head| {
-        head.mode == TriggerMode::DamageDoneOnceByController
-            && head.valid_target.as_ref().is_some_and(|filter| {
-                matches!(filter, TargetFilter::Player)
-                    || matches!(
-                        filter,
-                        TargetFilter::Typed(TypedFilter {
-                            controller: Some(ControllerRef::Opponent),
-                            ..
-                        }) if filter.is_player_scope()
-                    )
-            })
-    });
-    // The legacy damage scanners accept prefixes. A batched subject can
-    // establish a damage recipient only through the admitted head above.
-    let has_batched_subject = preceded(
-        opt(alt((tag("whenever "), tag("when ")))),
-        tag::<_, _, OracleError<'_>>("one or more "),
-    )
-    .parse(cond_lower)
-    .is_ok();
-    if batched_player_recipient
-        || (!has_batched_subject && is_damage_done_trigger_pattern(cond_lower))
-    {
+pub(crate) fn relative_player_scope_for_condition(cond_lower: &str) -> Option<ControllerRef> {
+    if is_damage_done_trigger_pattern(cond_lower) {
         Some(ControllerRef::TriggeringPlayer)
     } else if condition_introduces_damage_source_controller_player(cond_lower) {
         Some(ControllerRef::ParentTargetController)
@@ -1977,7 +1968,7 @@ pub(crate) fn relative_player_scope_for_condition(
         // (Black Bolt Lethal Voice, Scalelord Reckoner.) Unlike `TargetPlayer`,
         // `TriggeringPlayer` surfaces no phantom companion Player target slot.
         Some(ControllerRef::TriggeringPlayer)
-    } else if !has_batched_subject && condition_introduces_target_player(cond_lower) {
+    } else if condition_introduces_target_player(cond_lower) {
         Some(ControllerRef::TargetPlayer)
     } else if condition_introduces_chosen_player_phase(cond_lower) {
         Some(ControllerRef::SourceChosenPlayer)
@@ -2245,7 +2236,8 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     // `"that player"` resolution inside the trigger effect body. Delegated to the
     // single-authority `relative_player_scope_for_condition` so the delayed-trigger
     // split path derives the identical scope from the same condition.
-    if let Some(scope) = relative_player_scope_for_condition(&cond_lower, Some(&partial_def)) {
+    effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
+    if let Some(scope) = relative_player_scope_for_condition(&cond_lower) {
         effect_ctx.relative_player_scope = Some(scope);
     } else if effect_body_introduces_defending_player(&effect_lower) {
         // CR 506.2 + CR 508.5: the head condition names no relative player

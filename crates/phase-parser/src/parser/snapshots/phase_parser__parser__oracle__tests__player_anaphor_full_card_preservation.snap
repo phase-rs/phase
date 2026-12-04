@@ -430,6 +430,99 @@ expression: parsed
     "replacements": [],
     "extractedKeywords": []
   },
+  "Nature's Will": {
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "DamageDoneOnceByController",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "SetTapState",
+            "target": {
+              "type": "Typed",
+              "type_filters": [
+                "Land"
+              ],
+              "controller": "TargetPlayer",
+              "properties": []
+            },
+            "scope": {
+              "type": "All"
+            },
+            "state": {
+              "type": "Tap"
+            }
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "SetTapState",
+              "target": {
+                "type": "Typed",
+                "type_filters": [
+                  "Land"
+                ],
+                "controller": "You",
+                "properties": []
+              },
+              "scope": {
+                "type": "All"
+              },
+              "state": {
+                "type": "Untap"
+              }
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "CombatOnly",
+        "secondary": false,
+        "valid_target": {
+          "type": "Player"
+        },
+        "valid_source": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": "You",
+          "properties": []
+        },
+        "description": "Whenever one or more creatures you control deal combat damage to a player, tap all lands that player controls and untap all lands you control.",
+        "constraint": null,
+        "condition": null,
+        "batched": true
+      }
+    ],
+    "statics": [],
+    "replacements": [],
+    "extractedKeywords": []
+  },
   "Omega, Heartless Evolution": {
     "abilities": [],
     "triggers": [

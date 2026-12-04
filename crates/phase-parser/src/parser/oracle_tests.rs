@@ -41425,7 +41425,8 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
 // grammar change, including Karmic Justice's existing unresolved controller.
 #[test]
 fn player_anaphor_full_card_preservation() {
-    let cases: [(_, _, &[_], &[_]); 8] = [
+    let cases: [(_, _, &[_], &[_]); 9] = [
+        ("Nature's Will", "Whenever one or more creatures you control deal combat damage to a player, tap all lands that player controls and untap all lands you control.", &["Enchantment".into()], &[]),
         ("Karmic Justice", "Whenever a spell or ability an opponent controls destroys a noncreature permanent you control, you may destroy target permanent that opponent controls.", &["Enchantment".into()], &[]),
         ("Ood Sphere", "Song of the Ood — Noncreature spells have convoke. (A player's creatures can help cast those spells. Each creature they tap while casting a noncreature spell pays for {1} or one mana of that creature's color.)\nRed-Eye — Whenever chaos ensues, for each opponent, goad up to one target creature that opponent controls. Until your next turn, those creatures can't become tapped unless they're being declared as attackers.", &["Plane".into()], &["Horsehead Nebula".into()]),
         ("Skulking Killer", "When this creature enters, target creature an opponent controls gets -2/-2 until end of turn if that opponent controls no other creatures.", &["Creature".into()], &["Vampire".into(), "Assassin".into()]),

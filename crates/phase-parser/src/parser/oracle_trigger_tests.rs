@@ -2205,7 +2205,7 @@ fn parse_damage_to_qualifier_defending_player_is_player_recipient() {
         "whenever equipped creature deals combat damage to the defending player",
     ] {
         assert_eq!(
-            relative_player_scope_for_condition(cond, None),
+            relative_player_scope_for_condition(cond),
             Some(ControllerRef::TriggeringPlayer),
             "{cond}"
         );
@@ -28177,7 +28177,7 @@ fn relative_player_scope_binds_owner_scoped_graveyard_head_to_the_card_owner() {
         "whenever one or more cards are put into an opponent's graveyard",
     ] {
         assert_eq!(
-            relative_player_scope_for_condition(cond, None),
+            relative_player_scope_for_condition(cond),
             Some(ControllerRef::ParentTargetOwner),
             "\"that player\" in {cond:?} is the graveyard's owner"
         );
@@ -28189,7 +28189,7 @@ fn relative_player_scope_binds_owner_scoped_graveyard_head_to_the_card_owner() {
         "when ~ is put into your graveyard from the battlefield",
     ] {
         assert_eq!(
-            relative_player_scope_for_condition(cond, None),
+            relative_player_scope_for_condition(cond),
             None,
             "{cond:?} names no third-person graveyard player"
         );
@@ -39497,7 +39497,7 @@ fn relative_player_scope_binds_article_less_damage_source_to_triggering_player()
             "article-less subject must be a DamageDone pattern: {cond:?}",
         );
         assert_eq!(
-            relative_player_scope_for_condition(cond, None),
+            relative_player_scope_for_condition(cond),
             Some(ControllerRef::TriggeringPlayer),
             "\"that player\" in {cond:?} must bind to the damaged (triggering) player",
         );
@@ -39560,7 +39560,7 @@ fn relative_player_scope_binds_becomes_target_source_to_triggering_player() {
             "becomes-target condition must be detected: {cond:?}",
         );
         assert_eq!(
-            relative_player_scope_for_condition(cond, None),
+            relative_player_scope_for_condition(cond),
             Some(ControllerRef::TriggeringPlayer),
             "\"that player\" in {cond:?} must bind to the targeting source's controller",
         );
@@ -39583,10 +39583,7 @@ fn relative_player_scope_binds_becomes_target_source_to_triggering_player() {
     // `relative_player_scope_binds_article_less_damage_source_to_triggering_player`
     // asserts), confirming the new arm perturbs no earlier arm.
     assert_eq!(
-        relative_player_scope_for_condition(
-            "equipped creature deals combat damage to a player",
-            None
-        ),
+        relative_player_scope_for_condition("equipped creature deals combat damage to a player"),
         Some(ControllerRef::TriggeringPlayer),
         "damage-done scope must remain unchanged by the new arm",
     );
@@ -40306,9 +40303,7 @@ fn siege_dragon_that_player_controls_binds_to_defending_player() {
 /// `DefendingPlayer { reading: AsDeclared }`.
 #[test]
 fn unblocked_attack_head_keeps_that_player_as_the_live_defending_player() {
-    let scope = |condition| {
-        crate::parser::oracle_trigger::relative_player_scope_for_condition(condition, None)
-    };
+    let scope = crate::parser::oracle_trigger::relative_player_scope_for_condition;
     assert_eq!(
         scope("whenever this creature attacks a player and isn't blocked"),
         Some(ControllerRef::DefendingPlayer {
@@ -51408,7 +51403,7 @@ fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
 }
 
 #[test]
-fn batched_damage_player_scope_requires_an_admitted_player_recipient() {
+fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
     let cases = [
         ("whenever one or more dragons you control deal combat damage to an opponent", Some(ControllerRef::TriggeringPlayer)),
         ("whenever one or more dragons you control deal combat damage to a player", Some(ControllerRef::TriggeringPlayer)),
@@ -51419,7 +51414,7 @@ fn batched_damage_player_scope_requires_an_admitted_player_recipient() {
     for (head, expected) in cases {
         let (_, parsed) = parse_trigger_condition(head, &mut ParseContext::default());
         assert_eq!(
-            relative_player_scope_for_condition(head, Some(&parsed)),
+            relative_opponent_scope_for_condition(&parsed),
             expected,
             "{head}"
         );

@@ -13831,12 +13831,13 @@ fn parse_where_x_quantity_with_owner(
     // antecedents captured at the lowering site must reach the CDA interpreter.
     // `parse_cda_quantity` is the no-context entry and cannot see them, which is
     // why a relative phrase used to fall through to `oracle_target`'s
-    // `interim_you_anaphor_seed` and read the caster. Seeding the three
+    // `interim_you_anaphor_seed` and read the caster. Seeding the
     // `ParseContext` fields that `ParseContext::player_antecedents` derives its
     // rungs from round-trips the set exactly: `declared_player_scope` restores
     // both declared rungs (`declared_they` is that same scope gated on
     // `prior_player_declaration`), and `relative_player_scope` restores
-    // `third_person`. An empty set leaves every rung `None`, so
+    // `third_person`. The phrase-specific opponent scope round-trips directly.
+    // An empty set leaves every rung `None`, so
     // `bind_controller_phrase` fails closed and the legacy seeds still decide —
     // the pre-existing behavior.
     let mut cda_ctx = ParseContext {
@@ -13844,6 +13845,7 @@ fn parse_where_x_quantity_with_owner(
         declared_player_scope: player_antecedents.declared_that_player.clone(),
         prior_player_declaration: player_antecedents.declared_they.is_some(),
         relative_player_scope: player_antecedents.third_person.clone(),
+        relative_opponent_scope: player_antecedents.relative_opponent.clone(),
         ..ParseContext::default()
     };
     let cda_expr = parse_cda_quantity_with_context(where_x, &mut cda_ctx);

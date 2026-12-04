@@ -4036,10 +4036,9 @@ fn try_parse_whenever_this_turn_from<'a>(
     // triggering player, not the controller (The Sea Devils III). `condition_text`
     // is already lowercase (`before.lower`).
     inner_ctx.relative_player_scope =
-        crate::parser::oracle_trigger::relative_player_scope_for_condition(
-            condition_text,
-            Some(&trigger_def),
-        );
+        crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
+    inner_ctx.relative_opponent_scope =
+        crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
@@ -56914,6 +56913,7 @@ fn parse_effect_chain_ir_body(
                         .is_some()
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
+            relative_opponent_scope: ctx.relative_opponent_scope.clone(),
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp

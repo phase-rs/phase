@@ -101206,9 +101206,7 @@ fn plural_damage_heads_keep_their_parse() {
 /// damage head, whose players are damaged rather than attacked, introduces none.
 #[test]
 fn one_or_more_players_antecedent_is_confined_to_attack_heads() {
-    let scope = |condition| {
-        crate::parser::oracle_trigger::relative_player_scope_for_condition(condition, None)
-    };
+    let scope = crate::parser::oracle_trigger::relative_player_scope_for_condition;
     assert_eq!(
         scope("whenever one or more devils you control attack one or more players"),
         Some(ControllerRef::DefendingPlayer {
