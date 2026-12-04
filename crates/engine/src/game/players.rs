@@ -363,17 +363,19 @@ pub fn apnap_order_from(
     starting_with: Option<ControllerRef>,
     controller: PlayerId,
 ) -> Vec<PlayerId> {
-    let seat_order = &state.seat_order;
-    let len = seat_order.len();
-    if len == 0 {
-        return Vec::new();
-    }
+    let anchor = explicit_apnap_anchor(starting_with, controller).unwrap_or(state.active_player);
+    super::topology::apnap_order_from(state, anchor)
+}
 
+pub(crate) fn explicit_apnap_anchor(
+    starting_with: Option<ControllerRef>,
+    controller: PlayerId,
+) -> Option<PlayerId> {
     // CR 101.4 + CR 800.4: Resolve the start anchor. Each `ControllerRef`
     // variant is listed explicitly so introducing a new variant produces a
     // compile error here rather than a silent fall-back to APNAP.
-    let start_player = match starting_with {
-        Some(ControllerRef::You) => controller,
+    match starting_with {
+        Some(ControllerRef::You) => Some(controller),
         // CR 101.4 + CR 109.4: a resolution-time snapshot names the anchor
         // outright, so it anchors AT that id. Folding it into the default arm
         // below would silently order from the active player whenever the
@@ -381,7 +383,7 @@ pub fn apnap_order_from(
         // exists to represent. Unlike its dynamic siblings there is nothing to
         // resolve and no context to be missing, so there is no reason to fail
         // closed here.
-        Some(ControllerRef::SpecificPlayer { id }) => id,
+        Some(ControllerRef::SpecificPlayer { id }) => Some(id),
         None
         | Some(
             ControllerRef::Opponent
@@ -400,16 +402,8 @@ pub fn apnap_order_from(
             | ControllerRef::EnchantedPlayer
             // CR 102.1: the active player is exactly this default anchor.
             | ControllerRef::ActivePlayer,
-        ) => state.active_player,
-    };
-
-    // CR 101.4 + CR 103.1: APNAP follows the current turn-order direction, with
-    // each shared side collapsed to a single choice group and each individual seat
-    // its own group (see `topology::apnap_choice_groups_from`). Flattening that is
-    // the living APNAP order for every side shape — uniform-individual (one group
-    // per seat), uniform-shared, and the mixed Horde game alike — so this is a
-    // single delegation rather than a per-format branch.
-    super::topology::apnap_order_from(state, start_player)
+        ) => None,
+    }
 }
 
 /// CR 603.10a + CR 607.2a: Return the cards linked as "exiled with" `source_id`.

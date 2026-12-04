@@ -18872,6 +18872,7 @@ mod tests {
         push("ChooseFromZoneChoice", &|state| {
             let source = vanilla_in_hand(state, PlayerId(0));
             WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 count: 1,
@@ -19476,6 +19477,7 @@ mod tests {
         let source = vanilla_in_hand(&mut state, ai);
         let cards = hand_pool(&mut state, ai, 3);
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: ai,
             cards,
             count: 2,

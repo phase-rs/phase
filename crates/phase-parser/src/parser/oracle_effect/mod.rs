@@ -52864,7 +52864,7 @@ struct SearchDeliveryEvidence {
     entry_counters: Vec<(CounterType, QuantityExpr)>,
 }
 
-fn plain_search_delivery_clause(clause: &ClauseIr) -> bool {
+fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
@@ -52925,7 +52925,7 @@ fn commit_inherited_search_delivery(
             || shuffle_read.actor.announced_slot != owner.actor.announced_slot
             || put.boundary != Some(ClauseBoundary::Then)
             || ![&*search, &*put, &*shuffle].into_iter().all(|clause| {
-                clause.placement == ClausePlacement::Sibling && plain_search_delivery_clause(clause)
+                clause.placement == ClausePlacement::Sibling && is_plain_effect_clause(clause)
             })
             || !matches!(
                 put.disposition,
@@ -53287,6 +53287,7 @@ fn parse_effect_chain_ir_with_damage_context_and_tracked_set(
     // chain's tracked exile binding. Keep that context scoped to this call.
     ctx.chain_prior_publishers = enclosing_chain_prior_publishers;
     per_opponent_choice::enforce_per_opponent_choice_tail(&mut ir);
+    per_opponent_choice::enforce_local_pairs(&mut ir);
     ir
 }
 
@@ -53872,6 +53873,20 @@ fn parse_effect_chain_ir_body(
                 None => (normalized_text, pending_starting_with.take()),
             }
         };
+
+        if let Some(next) = chunks.get(chunk_idx + 1) {
+            if per_opponent_choice::push_local_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                chunk_idx + 2 == chunks.len(),
+                ctx,
+            ) {
+                swallowed_chunk_indices.push(chunk_idx + 1);
+                continue;
+            }
+        }
 
         // CR 614.1 + CR 614.12 + CR 303.4 + CR 613.1d + CR 613.1f + CR 113.10 +
         // CR 604.1: Return-as-Aura sub-effect (Old-Growth Troll [KHM],

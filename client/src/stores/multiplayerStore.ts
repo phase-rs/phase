@@ -4579,14 +4579,18 @@ useMultiplayerStore.subscribe((state, prev) => {
   }
 });
 
-export function getPlayerDisplayName(playerId: number, myId?: number): string {
+export function getPlayerDisplayName(
+  playerId: number,
+  myId?: number,
+  fallback: "opponent" | "seat" = "opponent",
+): string {
   if (playerId === myId) return i18n.t("game:player.you");
-  return getOpponentDisplayName(playerId);
-}
-
-export function getOpponentDisplayName(playerId: number): string {
   const state = useMultiplayerStore.getState();
   const name = state.playerNames.get(playerId);
   if (name) return name;
-  return i18n.t("game:player.opponent", { seat: playerId + 1 });
+  return i18n.t(`game:player.${fallback}`, { seat: playerId + 1 });
+}
+
+export function getOpponentDisplayName(playerId: number): string {
+  return getPlayerDisplayName(playerId);
 }
