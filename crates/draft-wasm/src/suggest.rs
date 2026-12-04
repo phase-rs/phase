@@ -768,6 +768,7 @@ mod tests {
             name: name.to_string(),
             set_code: "TST".to_string(),
             collector_number: "1".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: colors.iter().map(|s| s.to_string()).collect(),
             cmc,

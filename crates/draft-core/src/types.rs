@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::validation::{LimitedDeckError, STANDARD_BASIC_LANDS};
 use engine::types::card::DraftEffect;
-use engine::types::card_printing::DeckPrinting;
+use engine::types::card_printing::{CardPrinting, DeckPrinting};
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
 
@@ -1330,6 +1330,9 @@ pub struct DraftCardInstance {
     pub set_code: String,
     pub collector_number: String,
     pub rarity: String,
+    /// Exact printing of an opened copy, when the source supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<CardPrinting>,
     /// Color identity letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
     #[serde(default)]
     pub colors: Vec<String>,

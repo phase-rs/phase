@@ -1,5 +1,5 @@
 import type * as DraftWasm from "@wasm/draft";
-import type { MatchConfig } from "./types";
+import type { CardPrinting, MatchConfig } from "./types";
 import type {
   LlmDraftOutcome,
   LlmDraftPickRequest,
@@ -25,6 +25,7 @@ export interface DraftCardInstance {
   set_code: string;
   collector_number: string;
   rarity: string;
+  printing?: CardPrinting;
   colors: string[];
   cmc: number;
   type_line: string;
