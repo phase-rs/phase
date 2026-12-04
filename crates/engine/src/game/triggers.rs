@@ -23246,6 +23246,90 @@ pub fn hypothetical_trigger_fireable(
     super::ability_utils::execute_targets_satisfiable(state, source, execute)
 }
 
+/// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
+/// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
+/// entered the battlefield now, under its spell's controller (the `controller` of its own
+/// `StackEntryKind::Spell` entry), with the face it enters with (CR 712.8c + CR 712.13: a
+/// spell cast transformed enters back face up; the engine keeps it front face up on the
+/// stack, so the face comes from its paid facts, as resolution reads it). Read-only: the
+/// entry is placed on a detached scratch
+/// ([`super::filter::BattlefieldEntrantProjection::realized_entry_board`]), where an
+/// ability-removing effect that already exists strips the ability as it enters (Dress
+/// Down, Humility), and the live trigger collection then runs on the entry's own events,
+/// so every enters-trigger suppression applies with its own source and trigger-source
+/// filters (Torpor Orb; an opponent's Elesh Norn, Mother of Machines, but not its
+/// controller's own). One definition per instance that triggers.
+///
+/// Conservative by construction (CR 603.4 + CR 400.7d): the scratch entry does not carry
+/// the facts of the spell that became it (kicked, cast from where, escaped, mana spent),
+/// which resolution restores onto the permanent. So a triggered ability whose definition
+/// has a trigger-level `condition` is never reported, as [`hypothetical_trigger_fireable`]
+/// treats one. That covers printed intervening-if clauses (Phage the Untouchable, a kicked
+/// Citanul Woodreaders) and a resolution clause the parser hoists into that condition
+/// (Kroxa, Titan of Death's Hunger's "sacrifice it unless it escaped"). The answer can be
+/// "does not trigger" for such an ability, never a wrong "triggers".
+/// Not applied on the scratch: entry replacement effects (CR 614.1c + CR 614.12), so an
+/// entrant that would enter as a copy (Mystic Reflection) is read as itself.
+/// Not applied either, each documented gap of this read: a copy of a permanent spell
+/// becoming a token (CR 707.10f), so a trigger of its own that filters on token status
+/// can be misread; counters it enters with (loyalty, defense, Impending's time counters:
+/// CR 614.1c replacements), so a trigger on counters being put on it (CR 122.6) is not
+/// reported; a bestow revert (CR 702.103e) and an Aura's attachment (CR 608.3c); a Room's
+/// cast-half unlock (CR 709.5d), so a door's trigger is not reported; and a cast fact read
+/// through a filter property (`WasKicked`, `WasPlayed`) rather than a condition. The
+/// answer presumes the spell enters: a mutating creature spell with a legal target merges
+/// instead (CR 702.140c), and a spell whose every target is illegal doesn't resolve (CR
+/// 608.2b). Outside the intervening-if exclusion, a gap can make the answer a wrong
+/// "triggers". The definitions are returned unbuilt:
+/// a condition inside the effect ("If X is greater than or equal to …"; Josu Vess, Lich
+/// Knight's kicker gate as parsed) is checked as the ability resolves and is not
+/// evaluated here. Empty when `entrant` is not a permanent spell on the stack, or can't
+/// be placed.
+pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<TriggerDefinition> {
+    let Some(controller) = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == entrant && matches!(entry.kind, StackEntryKind::Spell { .. }))
+        .map(|entry| entry.controller)
+    else {
+        return Vec::new();
+    };
+    // CR 712.8c + CR 712.13 + CR 310.12b: the face it enters with, from the finalized
+    // paid facts `stack::resolve_top` reads to set `enter_transformed`.
+    let cast_transformed = state
+        .stack_paid_facts
+        .get(&entrant)
+        .is_some_and(|facts| facts.cast_transformed);
+    let Some((mut board, events)) =
+        super::filter::BattlefieldEntrantProjection::realized_entry_board(
+            state,
+            entrant,
+            controller,
+            cast_transformed,
+        )
+    else {
+        return Vec::new();
+    };
+    let fired: Vec<TriggerDefinitionRef> = collect_pending_triggers(&mut board, &events)
+        .into_iter()
+        .filter(|context| context.pending.source_id == entrant)
+        .filter_map(|context| context.pending.ability.trigger_definition_ref.clone())
+        .collect();
+    let Some(object) = board.objects.get(&entrant) else {
+        return Vec::new();
+    };
+    fired
+        .iter()
+        .filter_map(|fired| {
+            super::functioning_abilities::active_trigger_definitions(&board, object)
+                .find(|active| &active.definition_ref == fired)
+        })
+        // CR 603.4: an intervening-if is not established on this scratch.
+        .filter(|active| active.definition.condition.is_none())
+        .map(|active| active.definition.clone())
+        .collect()
+}
+
 /// Evaluates the cast-payment facts carried either by the event subject or by
 /// the exact trigger source. Keeping this value-level avoids a source-id
 /// fallback that could bind a later incarnation during an intervening-if

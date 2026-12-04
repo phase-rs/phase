@@ -62,6 +62,67 @@ fn setup_shortcut(player_count: u8) -> (GameRunner, ObjectId, ObjectId) {
     (scenario.build(), chain, reserve_chain)
 }
 
+#[test]
+fn accepting_chain_publishes_one_serra_avatar_boundary() {
+    // Chain of Smog: "Target player discards two cards. That player may copy this spell and may choose a new target for that copy."
+    // Witherbloom Apprentice: "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 1 life and you gain 1 life."
+    // Serra Avatar: "Serra Avatar's power and toughness are each equal to your life total.\nWhen Serra Avatar is put into a graveyard from anywhere, shuffle it into its owner's library."
+    let db = crate::support::shared_card_db().expect("required Serra Avatar fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(
+        P0,
+        "Witherbloom Apprentice",
+        Zone::Battlefield,
+        witherbloom_db(),
+    );
+    let avatar = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db);
+    let chain = scenario.add_real_card(P0, "Chain of Smog", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+    }
+    let mut runner = scenario.build();
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .unwrap();
+    let before_life = runner.state().players[0].life;
+    assert_eq!(before_life, 20);
+    let result = runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Accept,
+        })
+        .unwrap();
+    let glows: Vec<_> = result
+        .events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .filter(|event| event["data"]["kind"] == "BoundaryPresentation")
+        .collect();
+    assert_eq!(runner.state().players[0].life, 24);
+    assert_eq!(
+        glows,
+        vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+            "object_id":avatar,"incarnation":runner.state().objects[&avatar].incarnation,
+            "kind":"BoundaryPresentation","power":24,"toughness":24,"power_delta":4,"toughness_delta":4
+        }})]
+    );
+    assert!(result
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::LifeChanged { .. })));
+    assert!(!result.log_entries.is_empty());
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 fn cast_to_offer(runner: &mut GameRunner, chain: ObjectId) -> u64 {
     let card_id = runner.state().objects[&chain].card_id;
     runner

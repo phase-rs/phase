@@ -18,8 +18,8 @@ use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, REPLAY_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
 use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
@@ -63,6 +63,8 @@ pub enum ReplayError {
         "replay requires a card database to resolve its recorded deck data, but none was loaded"
     )]
     MissingCardDatabase,
+    #[error("invalid replay format configuration: {0}")]
+    InvalidFormat(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -95,11 +97,49 @@ fn reconstruct_initial_state_for_version(
     combos: &ComboTable,
     format_version: u32,
 ) -> Result<GameState, ReplayError> {
+    if header.format_config.format == crate::types::format::GameFormat::Horde {
+        header
+            .format_config
+            .validate_restored_for_player_count(header.player_count)
+            .map_err(ReplayError::InvalidFormat)?;
+    }
     let mut state = GameState::new(
         header.format_config.clone(),
         header.player_count,
         header.seed,
     );
+    if format_version < EXACT_TEAM_DEAL_VERSION {
+        if let crate::types::format::FormatTopology::FixedTeams { .. } =
+            state.format_config.topology()
+        {
+            state.fixed_team_seed_remainder = None;
+            let floor = state.format_config.starting_life_for_seat();
+            for player in &mut state.players {
+                player.life = floor;
+            }
+        }
+        // Replay compatibility: the older engine read a different baseline for
+        // Horde survivor pools, Boss stages and nonpooling team shares, so a
+        // card asking "your starting life total" could read a different number
+        // than it did when this game was recorded. Nothing would report the
+        // difference, so refuse the recording when the two readings differ.
+        let seats = state.players.len();
+        for player in &state.players {
+            let legacy = state
+                .format_config
+                .legacy_starting_life_total_for_player(player.id, seats);
+            let current = state.starting_life_total(player.id);
+            if current != legacy {
+                return Err(ReplayError::Desync {
+                    index: 0,
+                    message: format!(
+                        "recording predates replay format version {EXACT_TEAM_DEAL_VERSION}: seat {} read {legacy} as its starting life total, now {current}",
+                        player.id.0
+                    ),
+                });
+            }
+        }
+    }
     // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
@@ -1116,6 +1156,9 @@ mod tests {
         let WaitingFor::ChooseStartingPlayer { player: winner, .. } = live.waiting_for else {
             panic!("a current-format contest header reconstructs to the CR 103.1 choice");
         };
+        assert!(crate::game::derived_views::derive_views(&live, None)
+            .turn
+            .is_none());
         let starter = PlayerId(1 - winner.0);
         let answer = GameAction::ChooseStartingPlayer { player: starter };
         apply(&mut live, winner, answer.clone()).expect("the chooser names the other seat");
@@ -1135,6 +1178,13 @@ mod tests {
             live.current_starting_player
         );
         assert_eq!(replayed.turn_number, live.turn_number);
+        assert_eq!(
+            crate::game::derived_views::derive_views(replayed, None)
+                .turn
+                .unwrap()
+                .owner,
+            Some(crate::game::derived_views::TurnOwner::Individual(starter)),
+        );
         Ok(())
     }
 
@@ -1824,5 +1874,71 @@ mod tests {
             .seek(last)
             .expect("resuming from the window checkpoint replays");
         assert_eq!(replayed, &live);
+    }
+    #[test]
+    fn saved_pump_checkpoint_replays_recorded_passes_for_the_same_bear_occurrence() {
+        use crate::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::{game_state::PersistedGameState, mana::ManaColor};
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
+        s.add_basic_land(P0, ManaColor::Green);
+        let mut runner = s.build();
+        runner.cast(growth).target_object(bear).commit();
+        let bytes =
+            serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let checkpoint = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let epoch = checkpoint.objects[&bear].incarnation;
+        let mut log = ReplayLog::new(two_player_header(42));
+        let mut live = checkpoint.clone();
+        let mut events = Vec::new();
+        for actor in [P0, P1] {
+            log.push_action(actor, GameAction::PassPriority);
+            events.extend(
+                apply(&mut live, actor, GameAction::PassPriority)
+                    .unwrap()
+                    .events,
+            );
+        }
+        let glows = |events: &[GameEvent]| {
+            events
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            glows(&events),
+            vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+                "object_id":bear,"incarnation":epoch,"kind":"BoundaryPresentation",
+                "power":5,"toughness":5,"power_delta":3,"toughness_delta":3
+            }})]
+        );
+        let mut replay = ReplayPlayer::load(log, None, &ComboTable::default()).unwrap();
+        replay.checkpoints.insert(0, checkpoint);
+        let action = replay.action_at(1).unwrap().clone();
+        let mut before = replay.seek(1).unwrap().clone();
+        let batch = apply(&mut before, action.actor, action.action).unwrap();
+        assert_eq!(glows(&batch.events), glows(&events));
+        let after = replay.seek(2).unwrap();
+        assert_eq!(
+            (
+                after.objects[&bear].incarnation,
+                after.objects[&bear].power,
+                after.objects[&bear].toughness
+            ),
+            (epoch, Some(5), Some(5))
+        );
+        assert!(after.stack.is_empty());
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
     }
 }

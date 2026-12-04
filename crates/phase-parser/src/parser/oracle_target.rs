@@ -4615,10 +4615,9 @@ fn parse_type_phrase_folding_unbound<'a>(
     }
 
     // Check "with power N or less/greater" suffix
-    if let Some((prop, consumed)) = match referent {
-        ThresholdReferent::Candidate => parse_candidate_mana_value_suffix(&lower[pos..], ctx),
-        ThresholdReferent::Source => parse_mana_value_suffix(&lower[pos..], ctx),
-    } {
+    if let Some((prop, consumed)) =
+        parse_mana_value_suffix_with_referent(&lower[pos..], ctx, referent, &mut properties)
+    {
         properties.push(prop);
         pos += consumed;
     }
@@ -5150,10 +5149,9 @@ fn parse_type_phrase_folding_unbound<'a>(
     // `game/ability_utils.rs`: `collect_target_slots_inner` +
     // `additional_cost_instead_spell_has_legal_targets`; `game/casting.rs`'s
     // pre-target deferral gates.
-    if let Some((prop, consumed)) = match referent {
-        ThresholdReferent::Candidate => parse_candidate_mana_value_suffix(&lower[pos..], ctx),
-        ThresholdReferent::Source => parse_mana_value_suffix(&lower[pos..], ctx),
-    } {
+    if let Some((prop, consumed)) =
+        parse_mana_value_suffix_with_referent(&lower[pos..], ctx, referent, &mut properties)
+    {
         properties.push(prop);
         pos += consumed;
     }
@@ -8782,7 +8780,7 @@ pub(crate) fn parse_mana_value_suffix(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<(FilterProp, usize)> {
-    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Source)
+    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Source, &mut [])
 }
 
 #[derive(Clone, Copy)]
@@ -8791,17 +8789,19 @@ enum ThresholdReferent {
     Source,
 }
 
+#[cfg(test)]
 fn parse_candidate_mana_value_suffix(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<(FilterProp, usize)> {
-    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Candidate)
+    parse_mana_value_suffix_with_referent(text, ctx, ThresholdReferent::Candidate, &mut [])
 }
 
 fn parse_mana_value_suffix_with_referent(
     text: &str,
     ctx: &mut ParseContext,
     referent: ThresholdReferent,
+    properties: &mut [FilterProp],
 ) -> Option<(FilterProp, usize)> {
     fn candidate_quantity(
         phrase: &str,
@@ -9035,7 +9035,7 @@ fn parse_mana_value_suffix_with_referent(
     // cost-paid source object per CR 608.2k).
     // Staged checks: first detect "less than" / "greater than", then check for "or equal to".
     type Vbe<'a> = OracleError<'a>;
-    let try_dynamic = |rest: &str, is_le: bool| -> Option<(FilterProp, usize)> {
+    let mut try_dynamic = |rest: &str, is_le: bool| -> Option<(FilterProp, usize)> {
         let kw_tag = if is_le { "less than" } else { "greater than" };
         let (a, _) = tag::<_, _, Vbe>(kw_tag).parse(rest).ok()?;
         let a = a.trim_start();
@@ -9050,11 +9050,35 @@ fn parse_mana_value_suffix_with_referent(
         // "the number of cards in your graveyard", "the amount of life you
         // gained this turn", etc.). The two forms are mutually exclusive at
         // this position; try anaphoric first, then fall through.
-        let (qty, after) = if let Some((after, qty)) =
-            candidate_quantity(a, referent).filter(|(after, _)| {
-                nom_primitives::peek_clause_terminator(after.trim_start()).is_ok()
-                    || parse_zone_suffix(after.trim_start()).is_some()
-            }) {
+        let departure_quantity = ctx.departure_subject_noun().and_then(|noun| {
+            let (after, qty) =
+                crate::parser::oracle_quantity::parse_demonstrative_counter_count(a, Some(noun))
+                    .ok()?;
+            let tail = after.trim_start();
+            (matches!(
+                qty,
+                QuantityRef::CountersOn {
+                    scope: ObjectScope::EventSource,
+                    ..
+                }
+            ) && (nom_primitives::peek_clause_terminator(tail).is_ok()
+                || parse_zone_suffix(tail).is_some()))
+            .then_some((after, qty))
+        });
+        let (qty, after) = if let Some((after, qty)) = departure_quantity {
+            // CR 115.1d + CR 400.7e: in this noun phrase the positively
+            // identified departure subject is the referent of "another".
+            if let Some(other) = properties
+                .iter_mut()
+                .find(|prop| **prop == FilterProp::Another)
+            {
+                *other = FilterProp::OtherThanTriggerObject;
+            }
+            (qty, after)
+        } else if let Some((after, qty)) = candidate_quantity(a, referent).filter(|(after, _)| {
+            nom_primitives::peek_clause_terminator(after.trim_start()).is_ok()
+                || parse_zone_suffix(after.trim_start()).is_some()
+        }) {
             (qty, after)
         } else if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
             // CR 120.3: "that damage" — the damage amount captured by the trigger

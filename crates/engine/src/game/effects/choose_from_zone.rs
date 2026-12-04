@@ -18,7 +18,55 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
+use crate::types::resolution::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 use crate::types::zones::Zone;
+
+/// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
+/// to one) from a specified public pool. Reject an unsupported actor
+/// and pool combination before the resolver can bind an empty or random pick.
+pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectError> {
+    match effect {
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(actor_scope),
+            zone_owner,
+            zone: zone @ (Zone::Battlefield | Zone::Graveyard),
+            additional_zones,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            selection: CardSelectionMode::Chosen,
+            count: 1,
+            reciprocal_role: None,
+            gather_role: None,
+            constraint: None,
+            ..
+        } if additional_zones.is_empty()
+            && match zone_owner {
+                ZoneOwner::Each(pool_scope) => {
+                    actor_scope == pool_scope
+                        && matches!(
+                            actor_scope,
+                            PerPlayerScope::AllPlayers | PerPlayerScope::Opponents
+                        )
+                }
+                ZoneOwner::AllOwners => {
+                    *actor_scope == PerPlayerScope::AllPlayers && *zone == Zone::Battlefield
+                }
+                ZoneOwner::Controller
+                | ZoneOwner::TargetedPlayer
+                | ZoneOwner::Opponent
+                | ZoneOwner::ScopedPlayer => false,
+            } =>
+        {
+            Ok(())
+        }
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        } => Err(EffectError::InvalidParam(
+            "unsupported distributed ChooseFromZone actor or pool".into(),
+        )),
+        _ => Ok(()),
+    }
+}
 
 /// CR 608.2d: Choose card(s) from a tracked set — player selects from exiled/revealed cards.
 /// The available cards come from the most recent tracked set recorded by the parent effect
@@ -29,6 +77,7 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    validate_distributed_choice(&ability.effect)?;
     let (
         count,
         zone,
@@ -90,7 +139,11 @@ pub fn resolve(
     // candidate scan. Building block for Breach the Multiverse.
     // CR 102.3: `Each(OtherPlayers)` is the same iteration with the controller
     // excluded ("for each OTHER player" — Kaya, Spirits' Justice).
-    if let ZoneOwner::Each(scope) = zone_owner {
+    let iteration_scope = match (chooser, zone_owner) {
+        (ZoneChoiceChooser::Each(scope), _) | (_, ZoneOwner::Each(scope)) => Some(scope),
+        _ => None,
+    };
+    if let Some(scope) = iteration_scope {
         // CR 608.2c + CR 608.2d: each pick rebinds the chain's tracked set, so
         // a `Tracked` pool ("For each opponent, choose a land card that player
         // owns exiled this way" — Ensign Pavel Chekov) is pinned to the set the
@@ -100,14 +153,35 @@ pub fn resolve(
         let tracked_pool = (candidate_source == ZoneChoiceCandidateSource::Tracked)
             .then_some(state.chain_tracked_set_id)
             .flatten();
-        let players = per_player_iteration_population(state, ability, scope);
+        let explicit_first = match chooser {
+            ZoneChoiceChooser::Each(_) => {
+                players::explicit_apnap_anchor(ability.starting_with.clone(), ability.controller)
+            }
+            ZoneChoiceChooser::Controller
+            | ZoneChoiceChooser::Opponent
+            | ZoneChoiceChooser::OwningPlayer
+            | ZoneChoiceChooser::ImmediatePriorSelectedCardOwner { .. }
+            | ZoneChoiceChooser::DeclaredPlayer { .. } => None,
+        };
+        let mut remaining = per_player_iteration_population(state, ability, scope, explicit_first);
+        // CR 101.1: an eligible player named by "starting with" personally
+        // chooses before their side decides the order of its other choices.
+        let mut current = None;
+        if let Some(first) = explicit_first.filter(|first| remaining.contains(first)) {
+            let spec = PerPlayerSpec::of(ability)?;
+            if !spec.pool(state, ability, first, tracked_pool).is_empty() {
+                remaining.retain(|&player| player != first);
+                current = Some(first);
+            }
+        }
         // No pick has accumulated yet — the first one must start a fresh set.
         return advance_per_player_iteration(
             state,
             ability,
             PerPlayerCursor {
-                remaining: players,
-                current: None,
+                prior_choices: Default::default(),
+                remaining,
+                current,
                 nominee: None,
                 accumulated: false,
                 tracked_pool,
@@ -172,6 +246,7 @@ pub fn resolve(
             .collect();
         if candidates.len() >= 2 {
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
@@ -211,6 +286,17 @@ pub(crate) fn resolve_with_choosing_player(
     choosing_player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    if matches!(
+        &ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        return Err(EffectError::InvalidParam(
+            "a distributed zone choice requires its iteration".into(),
+        ));
+    }
     let (count, zone, additional_zones, zone_owner, filter, candidate_source, up_to, constraint) =
         match &ability.effect {
             Effect::ChooseFromZone {
@@ -368,6 +454,7 @@ fn present_zone_choice(
     }
 
     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
         player: choosing_player,
         cards,
         count: clamped_count,
@@ -503,6 +590,7 @@ fn prompt_next_category_member(
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: choosing_player,
             cards,
             count,
@@ -822,7 +910,7 @@ pub(crate) fn resolve_random_in_chain(
         // pick) fails closed before any draw: every pool counts as empty, the
         // same outcome as this branch's all-pools-empty case.
         if let Ok(spec) = PerPlayerSpec::of(ability) {
-            for player in per_player_iteration_population(state, ability, scope) {
+            for player in per_player_iteration_population(state, ability, scope, None) {
                 let pool = spec.pool(state, ability, player, None);
                 let clamped = count.min(pool.len());
                 picked.extend(
@@ -887,6 +975,7 @@ pub(crate) fn resolve_random_in_chain(
 
 /// The per-iteration prompt parameters of a per-player `ChooseFromZone`.
 struct PerPlayerSpec {
+    zone_owner: ZoneOwner,
     count: usize,
     zone: Zone,
     additional_zones: Vec<Zone>,
@@ -899,8 +988,10 @@ struct PerPlayerSpec {
 
 impl PerPlayerSpec {
     fn of(ability: &ResolvedAbility) -> Result<Self, EffectError> {
+        validate_distributed_choice(&ability.effect)?;
         match &ability.effect {
             Effect::ChooseFromZone {
+                zone_owner,
                 count,
                 zone,
                 additional_zones,
@@ -919,6 +1010,7 @@ impl PerPlayerSpec {
                     ));
                 }
                 Ok(Self {
+                    zone_owner: *zone_owner,
                     count: *count as usize,
                     zone: *zone,
                     additional_zones: additional_zones.clone(),
@@ -945,6 +1037,14 @@ impl PerPlayerSpec {
     ) -> Vec<ObjectId> {
         if self.count == 0 {
             return Vec::new();
+        }
+        if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
+            return retain_matching_candidates(
+                state,
+                ability,
+                crate::game::targeting::zone_object_ids(state, Zone::Battlefield),
+                self.filter.as_ref(),
+            );
         }
         let cards = collect_player_zone_cards(
             state,
@@ -996,7 +1096,7 @@ fn per_player_order_chooser(
         ZoneChoiceChooser::Controller => Some(ability.controller),
         // CR 101.4: each iterated player makes their own choice, so different
         // players choose, in APNAP order.
-        ZoneChoiceChooser::OwningPlayer => None,
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => None,
         // A single resolved opponent also makes every choice, but electing and
         // latching that opponent across the iteration (and replacing one who
         // leaves, CR 800.4g) is not modelled; the APNAP walk is kept until it is.
@@ -1009,6 +1109,62 @@ fn per_player_order_chooser(
 }
 
 const PER_PLAYER_PARK_REFUSED: &str = "per-player zone choice outside its resolution carrier";
+
+enum NextPool {
+    Complete,
+    Choose(PlayerId),
+    Elect {
+        maker: PlayerId,
+        candidates: Vec<PlayerId>,
+    },
+}
+
+fn next_pool(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    spec: &PerPlayerSpec,
+    remaining: &[PlayerId],
+    tracked_pool: Option<TrackedSetId>,
+) -> NextPool {
+    let mut eligible: Vec<_> = remaining
+        .iter()
+        .copied()
+        .filter(|&player| {
+            players::is_alive(state, player)
+                && !spec.pool(state, ability, player, tracked_pool).is_empty()
+        })
+        .collect();
+    let Some(&first) = eligible.first() else {
+        return NextPool::Complete;
+    };
+    let maker = if matches!(spec.chooser, ZoneChoiceChooser::Each(_)) {
+        // CR 805.6: the first unfinished side orders its own eligible members.
+        // Its representative may already have made their personal choice.
+        if !topology::side_takes_shared_turn(state, first) {
+            return NextPool::Choose(first);
+        }
+        let members = topology::team_members(state, first);
+        eligible.retain(|id| members.contains(id));
+        topology::normalize_shared_turn_recipient(state, first)
+    } else if let Some(maker) = per_player_order_chooser(ability, spec.chooser) {
+        // CR 800.4h: replace a departed maker of the rule-required order choice.
+        if players::is_alive(state, maker) {
+            maker
+        } else {
+            players::next_player_in_turn_order(state, maker)
+        }
+    } else {
+        return NextPool::Choose(first);
+    };
+    if eligible.len() == 1 {
+        NextPool::Choose(first)
+    } else {
+        NextPool::Elect {
+            maker,
+            candidates: eligible,
+        }
+    }
+}
 
 /// CR 608.2 + CR 605.3b + CR 605.4a: A per-player iteration is part of a
 /// resolving spell or ability, so it may park only while a resolution carrier
@@ -1041,6 +1197,7 @@ fn admit_per_player_park(state: &GameState, ability: &ResolvedAbility) -> Result
 
 /// The resumable position of a per-player iteration between prompts.
 struct PerPlayerCursor {
+    prior_choices: PublicZoneChoices,
     /// Players not yet chosen for (never including `current`).
     remaining: Vec<PlayerId>,
     /// The player whose pool choice is pending; `None` while the order is.
@@ -1055,6 +1212,7 @@ struct PerPlayerCursor {
 impl PerPlayerCursor {
     fn of(frame: PendingPerPlayerZoneChoice) -> (Box<ResolvedAbility>, Self) {
         let PendingPerPlayerZoneChoice {
+            prior_choices,
             ability,
             remaining_players,
             accumulated,
@@ -1065,6 +1223,7 @@ impl PerPlayerCursor {
         (
             ability,
             Self {
+                prior_choices,
                 remaining: remaining_players,
                 current,
                 nominee,
@@ -1076,6 +1235,7 @@ impl PerPlayerCursor {
 
     fn park(self, ability: &ResolvedAbility) -> PendingPerPlayerZoneChoice {
         PendingPerPlayerZoneChoice {
+            prior_choices: self.prior_choices,
             ability: Box::new(ability.clone()),
             remaining_players: self.remaining,
             accumulated: self.accumulated,
@@ -1096,8 +1256,9 @@ impl PerPlayerCursor {
 ///   eligible. When one player makes every choice and two or more are
 ///   eligible, that player chooses whose selection to make next (CR 101.4c).
 ///   The order is a rule-required choice: if its maker has left, the next
-///   player in turn order makes it (CR 800.4h). Otherwise the next eligible
-///   player in APNAP order becomes `current`.
+///   player in turn order makes it (CR 800.4h). For distributed choices, the
+///   earliest eligible side acts next. Its representative orders multiple
+///   eligible teammates under CR 805.6. A sole eligible member proceeds directly.
 /// * Each pool pick is a choice the object requires. If its maker has left,
 ///   the next player in turn order after the object's controller elects
 ///   another player to make THAT choice (CR 800.4g + CR 800.4h); the nominee
@@ -1116,6 +1277,7 @@ fn advance_per_player_iteration(
     // and reports completion — so an inadmissible choice changes nothing.
     admit_per_player_park(state, ability)?;
     let PerPlayerCursor {
+        prior_choices,
         mut remaining,
         mut current,
         mut nominee,
@@ -1136,34 +1298,27 @@ fn advance_per_player_iteration(
         Some(owner) => owner,
         None => {
             nominee = None;
-            let eligible: Vec<PlayerId> = remaining
-                .iter()
-                .copied()
-                .filter(|&player| !spec.pool(state, ability, player, tracked_pool).is_empty())
-                .collect();
-            let Some(&first) = eligible.first() else {
-                finish_per_player_iteration(state, ability, accumulated, events);
-                return Ok(());
-            };
-            if let Some(order_maker) = per_player_order_chooser(ability, spec.chooser) {
-                if eligible.len() >= 2 {
-                    // CR 101.4c + CR 800.4h: the order is a rule-required
-                    // choice; a departed maker's falls to the next player in
-                    // turn order.
-                    let maker = if players::is_alive(state, order_maker) {
-                        order_maker
-                    } else {
-                        players::next_player_in_turn_order(state, order_maker)
-                    };
+            match next_pool(state, ability, &spec, &remaining, tracked_pool) {
+                NextPool::Complete => {
+                    finish_per_player_iteration(state, ability, accumulated, events);
+                    return Ok(());
+                }
+                NextPool::Choose(first) => {
+                    remaining.retain(|&player| player != first);
+                    first
+                }
+                NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
                     state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                        prior_choices: prior_choices.clone(),
                         player: maker,
-                        candidates: eligible,
+                        candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
                     };
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
+                            prior_choices,
                             remaining,
                             current: None,
                             nominee: None,
@@ -1175,8 +1330,6 @@ fn advance_per_player_iteration(
                     return Ok(());
                 }
             }
-            remaining.retain(|&player| player != first);
-            first
         }
     };
 
@@ -1186,7 +1339,7 @@ fn advance_per_player_iteration(
     // `Chooser::OwningPlayer` binds the choice to THIS iteration's owner — each
     // player picks from their own (hidden) zone (Kozilek, the Broken Reality).
     let base_maker = match spec.chooser {
-        ZoneChoiceChooser::OwningPlayer => owner,
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => owner,
         _ => resolve_chooser(state, ability, spec.chooser)?,
     };
     let maker = match spec.chooser {
@@ -1198,7 +1351,7 @@ fn advance_per_player_iteration(
         }
         ZoneChoiceChooser::Controller => Some(base_maker),
         // Each owner picks from their own zone; a departed owner has no pool.
-        ZoneChoiceChooser::OwningPlayer => Some(base_maker),
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => Some(base_maker),
         // An elected opponent's lifetime and replacement (the controller elects
         // a substitute, CR 800.4g) are not modelled: the resolved opponent keeps
         // making every pick, as before.
@@ -1208,6 +1361,7 @@ fn advance_per_player_iteration(
         ZoneChoiceChooser::DeclaredPlayer { .. } => Some(base_maker),
     };
     let cursor = PerPlayerCursor {
+        prior_choices,
         remaining,
         current: Some(owner),
         nominee: maker.and(nominee),
@@ -1219,6 +1373,7 @@ fn advance_per_player_iteration(
         Some(maker) => {
             let cards = spec.pool(state, ability, owner, tracked_pool);
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
                 cards,
@@ -1240,6 +1395,7 @@ fn advance_per_player_iteration(
             );
             let election = players::substitute_chooser_election(state, object);
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
@@ -1322,22 +1478,40 @@ fn take_frame_for_prompt(
     Ok(PerPlayerCursor::of(frame))
 }
 
-/// CR 101.4c: The order prompt's answer — whose selection to make next. The
-/// picked player's pool becomes the pending choice; a pool that emptied since
-/// the prompt is skipped and the iteration re-advances.
+/// Bind the next pool. A shared side's election must still belong to its live
+/// representative and offer the chosen member. In a single-maker iteration a
+/// pool that emptied since the prompt is skipped when the iteration advances.
 pub(crate) fn answer_per_player_order(
     state: &mut GameState,
     prompt_ability: &ResolvedAbility,
     picked: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let frame = state.active_per_player_zone_choice();
-    if !frame.is_some_and(|frame| frame.remaining_players.contains(&picked))
-        || !players::is_alive(state, picked)
-    {
+    let frame = state.active_per_player_zone_choice().ok_or_else(|| {
+        EffectError::InvalidParam("no per-player iteration owns this prompt".to_string())
+    })?;
+    if !frame.remaining_players.contains(&picked) || !players::is_alive(state, picked) {
         return Err(EffectError::InvalidParam(format!(
             "{picked:?} is not a remaining player of this per-player iteration"
         )));
+    }
+    let spec = PerPlayerSpec::of(&frame.ability)?;
+    if matches!(spec.chooser, ZoneChoiceChooser::Each(_)) {
+        let next = next_pool(
+            state,
+            &frame.ability,
+            &spec,
+            &frame.remaining_players,
+            frame.tracked_pool,
+        );
+        if !matches!((&state.waiting_for, next),
+            (WaitingFor::ChooseFromZoneOpponentChooser { player, .. }, NextPool::Elect { maker, candidates })
+            if *player == maker && candidates.contains(&picked))
+        {
+            return Err(EffectError::InvalidParam(
+                "invalid election for the current choice group".to_string(),
+            ));
+        }
     }
     let (ability, mut cursor) = take_frame_for_prompt(
         state,
@@ -1373,6 +1547,45 @@ pub(crate) fn answer_substitute_chooser(
     advance_per_player_iteration(state, &ability, cursor, events)
 }
 
+/// Recheck the active distributed instruction before accepting a public answer.
+/// The parked prompt identifies what was offered; the frame owns the live pool.
+pub(crate) fn validate_public_answer(
+    state: &GameState,
+    player: PlayerId,
+    chosen: &[ObjectId],
+) -> Result<(), EffectError> {
+    let Some(frame) = state.active_per_player_zone_choice() else {
+        return Ok(());
+    };
+    if !matches!(
+        &frame.ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        return Ok(());
+    }
+    let spec = PerPlayerSpec::of(&frame.ability)?;
+    if frame.current != Some(player) || !players::is_alive(state, player) {
+        return Err(EffectError::InvalidParam(
+            "wrong player for the current public choice".into(),
+        ));
+    }
+    let pool = spec.pool(state, &frame.ability, player, frame.tracked_pool);
+    let valid = match chosen {
+        [] => spec.up_to && !pool.is_empty(),
+        [id] => pool.contains(id),
+        _ => false,
+    };
+    if !valid {
+        return Err(EffectError::InvalidParam(
+            "invalid answer for the current public choice".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// CR 101.4 + CR 608.2c: Resume a per-player `ChooseFromZone { EachPlayer }`
 /// iteration after the current pool pick resolves. Accumulates the chosen
 /// cards into the resolution chain's tracked set (a fresh set on the first
@@ -1383,7 +1596,7 @@ pub(crate) fn answer_substitute_chooser(
 /// through its typed frame.
 pub(crate) fn drain_active_per_player_zone_choice(
     state: &mut GameState,
-    chosen: &[ObjectId],
+    answer: Option<(PlayerId, &[ObjectId])>,
     events: &mut Vec<GameEvent>,
 ) {
     let Some(pending) = state
@@ -1393,6 +1606,30 @@ pub(crate) fn drain_active_per_player_zone_choice(
         return;
     };
     let (ability, mut cursor) = PerPlayerCursor::of(pending);
+    // Resuming an exposed frame without a player answer advances the iteration
+    // without adding a decline to its public history.
+    if let (
+        Some((player, chosen)),
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        },
+    ) = (answer, &ability.effect)
+    {
+        // CR 101.4b: later players know each earlier public choice. Snapshot
+        // the public face now, since the object can change or leave the game.
+        let chosen = chosen.first().map(|&id| PublicZoneObject {
+            id,
+            public_name: state
+                .objects
+                .get(&id)
+                .filter(|object| !object.face_down && !object.name.is_empty())
+                .map(|object| object.name.clone()),
+        });
+        cursor
+            .prior_choices
+            .push(PublicZoneChoice { player, chosen });
+    }
 
     // CR 608.2c: The FIRST resolution of this per-player iteration
     // STARTS a fresh chosen-card set — even when that first player declines (an
@@ -1409,6 +1646,7 @@ pub(crate) fn drain_active_per_player_zone_choice(
     // players' chosen cards unify under one "those cards" reference. The Cyberman /
     // impulse "milled this way" path is unaffected — it never uses this per-player
     // drain.
+    let chosen = answer.map(|(_, cards)| cards).unwrap_or_default();
     if cursor.accumulated {
         if !chosen.is_empty() {
             super::publish_tracked_set(state, chosen.to_vec());
@@ -1562,6 +1800,7 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
     let Some(frame) = state.active_per_player_zone_choice() else {
         return Ok(());
     };
+    validate_distributed_choice(&frame.ability.effect).map_err(|error| error.to_string())?;
     if frame.current.is_some() {
         return Ok(());
     }
@@ -2099,7 +2338,7 @@ fn collect_direct_zone_cards(
 }
 
 /// CR 101.4 + CR 101.4c: The players a [`ZoneOwner::Each`] iteration walks, in
-/// seat order from the active player. One authority for every population leaf,
+/// group order from the explicit anchor or active player. One authority for every population leaf,
 /// so a new leaf is a match arm here rather than a new `ZoneOwner` sibling.
 /// This APNAP walk enumerates candidate players only. When one player makes
 /// every per-player choice, CR 101.4c lets that player order those choices;
@@ -2108,8 +2347,9 @@ fn per_player_iteration_population(
     state: &GameState,
     ability: &ResolvedAbility,
     scope: PerPlayerScope,
+    explicit_first: Option<PlayerId>,
 ) -> Vec<PlayerId> {
-    let apnap = crate::game::players::apnap_order(state);
+    let apnap = topology::apnap_order_from(state, explicit_first.unwrap_or(state.active_player));
     match scope {
         PerPlayerScope::AllPlayers => apnap,
         // CR 102.3: "each OTHER player" is every player but the controller.
@@ -2263,6 +2503,9 @@ fn resolve_chooser(
 ) -> Result<PlayerId, EffectError> {
     match chooser {
         ZoneChoiceChooser::Controller => Ok(ability.controller),
+        ZoneChoiceChooser::Each(_) => Err(EffectError::InvalidParam(
+            "a distributed zone choice requires its iteration".into(),
+        )),
         ZoneChoiceChooser::Opponent => {
             // Check if an opponent was already targeted by the spell.
             if let Some(targeted_opponent) = ability.targets.iter().find_map(|t| match t {
@@ -6003,6 +6246,7 @@ mod tests {
         );
         // First resolution: no players left to prompt afterwards, accumulated=false.
         state.push_per_player_zone_choice(crate::types::game_state::PendingPerPlayerZoneChoice {
+            prior_choices: Default::default(),
             ability: Box::new(ability),
             remaining_players: vec![],
             accumulated: false,
@@ -6014,7 +6258,7 @@ mod tests {
         let mut events = Vec::new();
         install_test_carrier(&mut state, ObjectId(100), PlayerId(0));
         // The first player DECLINES — an empty "up to one" pick.
-        drain_active_per_player_zone_choice(&mut state, &[], &mut events);
+        drain_active_per_player_zone_choice(&mut state, Some((PlayerId(1), &[])), &mut events);
         assert!(events.iter().any(|event| matches!(
             event,
             GameEvent::EffectResolved {
@@ -6513,6 +6757,172 @@ mod tests {
             source,
             controller,
         )
+    }
+
+    fn shared_choice(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Battlefield,
+                additional_zones: vec![],
+                zone_owner: ZoneOwner::AllOwners,
+                filter: None,
+                chooser: ZoneChoiceChooser::Each(PerPlayerScope::AllPlayers),
+                candidate_source: ZoneChoiceCandidateSource::Direct,
+                reciprocal_role: None,
+                gather_role: None,
+                up_to: true,
+                constraint: None,
+                selection: CardSelectionMode::Chosen,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    #[test]
+    fn shared_choice_rejects_foreign_shapes_on_entry_and_restore() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Permanent".into(),
+            Zone::Battlefield,
+        );
+        let valid = shared_choice(source);
+        install_test_carrier(&mut state, source, PlayerId(0));
+        let mut parked = state.clone();
+        super::super::resolve_ability_chain(&mut parked, &valid, &mut vec![], 0).unwrap();
+        migrate_legacy_per_player_frame_on_restore(&mut parked).unwrap();
+        assert!(parked
+            .active_per_player_zone_choice()
+            .unwrap()
+            .current
+            .is_some());
+        let mut missing = parked.clone();
+        let mut frame = missing
+            .take_active_per_player_zone_choice()
+            .unwrap()
+            .unwrap();
+        frame.current = None;
+        missing.push_per_player_zone_choice(frame);
+        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        for mutation in 0..10 {
+            let mut invalid = valid.clone();
+            let Effect::ChooseFromZone {
+                chooser,
+                zone,
+                count,
+                additional_zones,
+                selection,
+                candidate_source,
+                reciprocal_role,
+                gather_role,
+                constraint,
+                ..
+            } = &mut invalid.effect
+            else {
+                unreachable!()
+            };
+            match mutation {
+                0 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::OtherPlayers),
+                1 => *chooser = ZoneChoiceChooser::Each(PerPlayerScope::Opponents),
+                2 => *zone = Zone::Graveyard,
+                3 => *count = 2,
+                4 => additional_zones.push(Zone::Exile),
+                5 => *selection = CardSelectionMode::Random,
+                6 => *candidate_source = ZoneChoiceCandidateSource::Tracked,
+                7 => *reciprocal_role = Some(ReciprocalZoneChoiceRole::Produce),
+                8 => *gather_role = Some(ZoneChoiceGatherRole::Opens),
+                _ => {
+                    *constraint = Some(ChooseFromZoneConstraint::DistinctCardTypes {
+                        categories: vec![CoreType::Creature],
+                    })
+                }
+            }
+            let mut attempt = state.clone();
+            let before = (
+                rng_position(&attempt),
+                tracked_sets_snapshot(&attempt),
+                attempt.waiting_for.clone(),
+            );
+            let mut events = vec![];
+            assert!(
+                super::super::resolve_ability_chain(&mut attempt, &invalid, &mut events, 0)
+                    .is_err()
+            );
+            assert!(events.is_empty());
+            assert_eq!(
+                (
+                    rng_position(&attempt),
+                    tracked_sets_snapshot(&attempt),
+                    attempt.waiting_for.clone()
+                ),
+                before
+            );
+            let mut attempt = parked.clone();
+            let mut frame = attempt
+                .take_active_per_player_zone_choice()
+                .unwrap()
+                .unwrap();
+            frame.ability.effect = invalid.effect;
+            attempt.push_per_player_zone_choice(frame);
+            assert!(migrate_legacy_per_player_frame_on_restore(&mut attempt).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_direct_pool_ignores_earlier_targets_and_publishes_a_fresh_union() {
+        for (available, pick) in [(false, false), (true, false), (true, true)] {
+            let mut state = GameState::new_two_player(42);
+            let old = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Previous".into(),
+                Zone::Graveyard,
+            );
+            let candidate = available.then(|| {
+                create_object(
+                    &mut state,
+                    CardId(2),
+                    PlayerId(1),
+                    "Live permanent".into(),
+                    Zone::Battlefield,
+                )
+            });
+            let prior = TrackedSetId(15);
+            let fresh = TrackedSetId(16);
+            state.chain_tracked_set_id = Some(prior);
+            state.tracked_object_sets.insert(prior, vec![old]);
+            state.next_tracked_set_id = fresh.0;
+            let mut ability = shared_choice(old);
+            ability.targets = vec![TargetRef::Object(old)];
+            install_test_carrier(&mut state, old, PlayerId(0));
+            resolve(&mut state, &ability, &mut vec![]).unwrap();
+            if let Some(candidate) = candidate {
+                for seat in [PlayerId(0), PlayerId(1)] {
+                    assert!(
+                        matches!(&state.waiting_for,WaitingFor::ChooseFromZoneChoice{player,cards,..} if *player==seat && cards==&[candidate])
+                    );
+                    crate::game::engine::apply(
+                        &mut state,
+                        seat,
+                        crate::types::actions::GameAction::SelectCards {
+                            cards: pick.then_some(candidate).into_iter().collect(),
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(state.tracked_object_sets[&prior], [old]);
+            assert_eq!(
+                state.tracked_object_sets[&fresh],
+                candidate.filter(|_| pick).into_iter().collect::<Vec<_>>()
+            );
+        }
     }
 
     fn noop_continuation(
