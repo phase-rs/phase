@@ -13562,7 +13562,13 @@ mod tests {
 
     #[test]
     fn mass_reanimation_riders_reject_unknown_unicode_graveyard_nouns() {
-        for descriptor in ["Ké in all graveyards", "İé in all graveyards"] {
+        // U+212A KELVIN SIGN lowercases to a shorter ASCII "k", shifting the
+        // lowercase offset into the original's multi-byte "é".
+        for descriptor in [
+            "\u{212A}é in all graveyards",
+            "Ké in all graveyards",
+            "İé in all graveyards",
+        ] {
             assert_eq!(
                 parse_mass_graveyard_population(descriptor, &mut ParseContext::default()),
                 None,
