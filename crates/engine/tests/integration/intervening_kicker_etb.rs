@@ -259,11 +259,11 @@ fn run_wastescape(paid: [bool; 2], counter: bool) {
     assert_eq!(selections, paid.map(usize::from));
     assert_eq!(state.objects[&mage].zone, Zone::Stack);
     let incarnation = state.objects[&mage].incarnation;
-    let (spell, triggers) = state.stack.split_first().unwrap();
+    let mut entries = state.stack.iter();
+    let spell = entries.next().unwrap();
     assert_eq!(spell.source_id, mage);
     assert!(matches!(spell.kind, StackEntryKind::Spell { .. }));
-    let original: Vec<_> = triggers
-        .iter()
+    let original: Vec<_> = entries
         .map(|entry| {
             assert_eq!(entry.source_id, mage);
             assert!(matches!(
