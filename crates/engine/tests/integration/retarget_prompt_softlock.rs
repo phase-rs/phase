@@ -2364,6 +2364,7 @@ mod intervening_action {
             .any(|e| matches!(e, GameEvent::TurnedFaceUp { .. })));
         passes(&runner, &[]);
         priority(&runner, P1);
+        assert!(construction_recipient(&runner).is_none());
     }
 
     fn mana_activation(runner: &GameRunner, source_id: ObjectId, color: ManaColor) -> GameAction {
