@@ -394,6 +394,7 @@ mod merged_component_departure_owner;
 mod merieke_ri_berit_cant_regenerate;
 mod metalworker_reveal_mana;
 mod metamorphic_alteration;
+mod mid_ability_conditions;
 mod midnight_reaper_sacrifice;
 mod militant_angel_attacked_opponents;
 mod mill_cast_from_among_them;
