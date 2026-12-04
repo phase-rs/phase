@@ -14938,9 +14938,7 @@ impl PendingCast {
             .flat_map(|tap| tap.object_ids.iter().copied())
     }
 
-    /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
-    /// at the commit, after the mana-ability window: a deferred sacrifice,
-    /// hand discard or tap.
+    /// Returns the named graveyard-exile payment selected for this spell.
     pub fn named_exile(&self) -> Option<&NamedExilePayment> {
         match self.spell_cost_selection.as_deref() {
             Some(SpellCostSelection::Exile(debt)) => Some(debt),
@@ -14948,6 +14946,7 @@ impl PendingCast {
         }
     }
 
+    /// CR 601.2g + CR 601.2h: identifies pending costs paid after the mana-ability window.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
         self.named_exile().is_some()
             || !self.deferred_sacrificed_permanents.is_empty()
