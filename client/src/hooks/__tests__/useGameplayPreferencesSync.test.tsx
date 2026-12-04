@@ -18,7 +18,7 @@ const gameState = {} as GameState;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
-    vi.mocked(dispatchActionForGameSession).mockClear();
+    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue(true);
     usePreferencesStore.setState({
       phaseStops: [],
       priorityPassingMode: "Standard",
@@ -106,7 +106,7 @@ describe("useGameplayPreferencesSync", () => {
   it("retries rejected sends without duplicating successful preferences", async () => {
     vi.mocked(dispatchActionForGameSession)
       .mockRejectedValueOnce(new Error("transient"))
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
 

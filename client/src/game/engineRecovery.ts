@@ -29,7 +29,7 @@
  * user-facing Layer 3 reload prompt via `notifyEngineLost`.
  */
 import { debugLog } from "./debugLog";
-import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { nextGameSessionGeneration, resumeWithGameplayPreferences, useGameStore } from "../stores/gameStore";
 import { loadCheckpoints, loadGame } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
@@ -57,10 +57,13 @@ export function attemptStateRehydrate(beforeRestoreCommit?: () => void): Promise
   }
   const promise = recoverFromTrustedSave(claim, beforeRestoreCommit).finally(() => {
     if (inFlightRecovery?.promise === promise) inFlightRecovery = null;
-    // Keyed on the session the recovery began under, so it never clears a
-    // newer session's recovery.
+    // A recovery clears only its own marker: one that a restore or a newer
+    // recovery replaced while this one was still reading its save leaves the
+    // newer holder's marker alone.
     useGameStore.setState((s) => (
-      s.engineRecoverySession === generation ? { engineRecoverySession: null } : {}
+      s.engineRecoverySession === generation && s.engineRecoveryClaim === claim
+        ? { engineRecoverySession: null, engineRecoveryClaim: null }
+        : {}
     ));
   });
   inFlightRecovery = { adapter, generation, claim, promise };
@@ -92,7 +95,7 @@ async function recoverFromTrustedSave(claim: number, beforeRestoreCommit?: () =>
   if (!gameId) return false;
   // From here the engine is about to hold the restored game while the store
   // still shows the old board: hold off choices made on that board.
-  useGameStore.setState({ engineRecoverySession: gameSessionGeneration });
+  useGameStore.setState({ engineRecoverySession: gameSessionGeneration, engineRecoveryClaim: claim });
   return restoreSavedGame(adapter, gameId, gameSessionGeneration, claim, beforeRestoreCommit);
 }
 
@@ -153,6 +156,7 @@ async function restoreSavedGame(
         logHistory: (resumed?.presentation.logEntries ?? []).map((entry, seq) => ({ ...entry, seq })),
         nextLogSeq: resumed?.presentation.logEntries.length ?? 0,
         engineRecoverySession: null,
+        engineRecoveryClaim: null,
       },
     });
     if (!accepted) {
@@ -173,6 +177,16 @@ async function restoreSavedGame(
     );
     return false;
   }
+}
+
+/**
+ * Leaving a local game: clear the shared worker's game, and end any recovery
+ * still reading its save, which would otherwise restore the old game into the
+ * worker just cleared.
+ */
+export function releaseEngineOnLeave(adapter: { resetGameState(): void }): void {
+  claimEngine();
+  adapter.resetGameState();
 }
 
 /**
@@ -258,12 +272,15 @@ export function notifyEngineSlow(reason: string): void {
  */
 export async function routePanic(reason: string, panic?: string, beforeRestoreCommit?: () => void): Promise<void> {
   const { adapter, gameMode: mode, pendingUndoId, gameSessionGeneration } = useGameStore.getState();
+  // The probe is a request SENT now: a takeover before its answer ends it.
+  const sentClaim = currentEngineClaim();
   let rehydrated = false;
   if (adapter && pendingUndoId === null && (mode === "local" || mode === "ai")) {
     try {
       const live = await adapter.getSnapshot();
       const current = useGameStore.getState();
-      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration || current.pendingUndoId != null
+      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration || currentEngineClaim() !== sentClaim
+        || current.pendingUndoId != null
         // A recovery owns the session: its restored board is published by its
         // own commit, with the fence and history reset the probe would skip.
         || isEngineRecovering(current)) return;
@@ -275,7 +292,8 @@ export async function routePanic(reason: string, panic?: string, beforeRestoreCo
       // `initGame` binds a new adapter before it advances the generation, so
       // the generation alone cannot tell this probe's game from the next one.
       const afterProbe = useGameStore.getState();
-      if (afterProbe.adapter !== adapter || afterProbe.gameSessionGeneration !== gameSessionGeneration) return;
+      if (afterProbe.adapter !== adapter || afterProbe.gameSessionGeneration !== gameSessionGeneration
+        || currentEngineClaim() !== sentClaim) return;
       if (error instanceof AdapterError && error.code === AdapterErrorCode.STATE_LOST) {
         rehydrated = await attemptStateRehydrate(beforeRestoreCommit).catch(() => false);
       }

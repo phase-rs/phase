@@ -5,6 +5,7 @@ import {
   AdapterErrorCode,
   nextSnapshotSeq,
   type EngineAdapter,
+  type EngineSnapshot,
   type GameAction,
   type GameState,
   type LegalActionsResult,
@@ -12,7 +13,7 @@ import {
   type SubmitResult,
 } from "../../adapter/types";
 import { GAME_KEY_PREFIX } from "../../constants/storage";
-import { claimEngine } from "../../stores/engineRecoveryGate";
+import { claimEngine, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -22,7 +23,7 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { attemptStateRehydrate, onEngineLost } from "../engineRecovery";
+import { attemptStateRehydrate, onEngineLost, releaseEngineOnLeave, routePanic } from "../engineRecovery";
 import { dispatchAction, dispatchInteraction, restoreGameState } from "../dispatch";
 import { WATCHDOG_ARM_DELAY_MS, createStaleStateWatchdog, resyncFromAdapter } from "../staleStateWatchdog";
 
@@ -400,5 +401,172 @@ describe("a choice that finds the engine lost goes to recovery", () => {
     off();
 
     expect(reasons).toEqual(["dispatch"]);
+  });
+});
+
+describe("a recovery overlapping a restore, an import or leaving the game", () => {
+  const lost = () => new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true);
+
+  it("starts no recovery for a lost-state report that outlived a checkpoint restore", async () => {
+    save("late", board(3));
+    const checkpoint = board(7);
+    let fail!: (err: unknown) => void;
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      submitAction: vi.fn(() => new Promise<SubmitResult>((_, reject) => { fail = reject; })),
+    });
+    seat(adapter, "late", board(5));
+    const dispatching = useGameStore.getState().dispatch(pass);
+    await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+
+    // The debug panel's restore keeps the adapter and the generation.
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    // The held error finally comes back, after the restore.
+    fail(lost());
+
+    await expect(dispatching).resolves.toEqual([]);
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(7);
+  });
+
+  it("restores nothing for a panic probe that outlived a checkpoint restore", async () => {
+    save("probe", board(3));
+    const checkpoint = board(7);
+    let failProbe!: (err: unknown) => void;
+    let probes = 0;
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      getSnapshot: vi.fn((): Promise<EngineSnapshot> => {
+        if (++probes === 1) return new Promise((_, reject) => { failProbe = reject; });
+        return Promise.resolve({ state: checkpoint, legalResult: LEGAL, seq: nextSnapshotSeq() });
+      }),
+    });
+    seat(adapter, "probe", board(5));
+
+    const panic = routePanic("submitAction-panic", "panic");
+    await vi.waitFor(() => expect(adapter.getSnapshot).toHaveBeenCalledOnce());
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    failProbe(lost());
+    await panic;
+
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
+  });
+
+  it("leaves the worker empty when a save read finishes after leaving the game", async () => {
+    save("leaving", board(3));
+    const adapter = buildEngineAdapterMock(board(3));
+    const reset = vi.fn();
+    seat(adapter, "leaving", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    releaseEngineOnLeave({ resetGameState: reset });
+    hold.resolve();
+    await recovery;
+
+    expect(reset).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("lets the first click after a checkpoint restore reach the worker while the abandoned save read is pending", async () => {
+    save("marker", board(3));
+    const checkpoint = board(7);
+    const adapter = buildEngineAdapterMock(checkpoint);
+    seat(adapter, "marker", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const abandoned = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+
+    await dispatchAction(pass, 0);
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+
+    hold.resolve();
+    await abandoned;
+  });
+
+  it("does not let an abandoned recovery unblock dispatch while a newer one runs", async () => {
+    save("marker2", board(3));
+    const checkpoint = board(7);
+    const restoring = deferred<void>();
+    let restores = 0;
+    const adapter = buildEngineAdapterMock(checkpoint, {
+      restoreState: vi.fn(() => (++restores === 1 ? Promise.resolve() : restoring.promise)),
+    });
+    seat(adapter, "marker2", board(5));
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const abandoned = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+    // The engine is lost again: a newer recovery owns the session.
+    const newer = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledTimes(2));
+    expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+
+    hold.resolve();
+    await abandoned;
+
+    expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+    await dispatchAction(pass, 0);
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+    restoring.resolve();
+    await newer;
+  });
+
+  it("restores the save when an import fails while a lost game's recovery was reading it", async () => {
+    const trusted = board(3);
+    save("import", trusted);
+    let gone = true;
+    let restores = 0;
+    const adapter = buildEngineAdapterMock(trusted, {
+      getSnapshot: vi.fn(async () => {
+        if (gone) throw lost();
+        return { state: trusted, legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+      restoreState: vi.fn(async () => {
+        if (++restores === 1) throw new Error("not a game file");
+        gone = false;
+      }),
+    });
+    seat(adapter, "import", board(5), 90);
+    const hold = deferred<void>();
+    idb.hold = hold.promise;
+
+    const abandoned = attemptStateRehydrate();
+    await vi.waitFor(() => expect(idb.reads).toBeGreaterThan(0));
+    await expect(restoreGameState(board(8), { preserveCheckpoints: true })).resolves.toBe("not a game file");
+    hold.resolve();
+    await abandoned;
+
+    // The import's own error is reported, and the game is playable again.
+    expect(adapter.restoreState).toHaveBeenCalledTimes(2);
+    expect(adapter.restoreState).toHaveBeenLastCalledWith(trusted);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(3);
+  });
+
+  it("shows the reload prompt when an import fails and there is no save to restore", async () => {
+    const adapter = buildEngineAdapterMock(board(3), {
+      getSnapshot: vi.fn(async () => {
+        throw lost();
+      }),
+      restoreState: vi.fn(async () => {
+        throw new Error("not a game file");
+      }),
+    });
+    seat(adapter, "no-save-import", board(5));
+    const reasons: string[] = [];
+    const off = onEngineLost((event) => reasons.push(event.reason));
+
+    await expect(restoreGameState(board(8), { preserveCheckpoints: true })).resolves.toBe("not a game file");
+    off();
+
+    expect(reasons).toEqual(["restore"]);
   });
 });

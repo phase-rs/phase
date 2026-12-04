@@ -29,7 +29,7 @@ import { getPlayerId } from "../hooks/usePlayerId";
 import { usePreferencesStore } from "./preferencesStore";
 import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
 import { effectivePriorityPassingMode } from "./effectivePriorityPassingMode";
-import { claimEngine, isEngineRecovering, recoverIfStateLost } from "./engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -288,6 +288,10 @@ interface GameStoreState {
    * that replaces the session is not held back. Transient: `reset` clears it.
    */
   engineRecoverySession: number | null;
+  /** The engine claim the recovery that owns `engineRecoverySession` began
+   * under. A takeover (a restore, an import, a new game) moves the claim, which
+   * ends the marker; a recovery clears only its own. Transient. */
+  engineRecoveryClaim: number | null;
   /** Counts rewinds (an undo, a restore of a saved state, or an approved
    * takeback), so a presentation still waiting on an earlier play can drop it.
    * Transient. */
@@ -603,6 +607,7 @@ const initialState: GameStoreState = {
   stateHistory: [],
   pendingUndoId: null,
   engineRecoverySession: null,
+  engineRecoveryClaim: null,
   rewindCount: 0,
   turnCheckpoints: [],
   rewindTargets: [],
@@ -853,17 +858,22 @@ export const useGameStore = create<GameStore>()(
       // itself reports a restore that fails. The snapshot reads await the
       // adapter directly: an extra wrapper would add microtask ticks and move
       // this commit behind an undo's.
+      // Each request records the engine claim it was SENT under: a lost-state
+      // report that comes back after a restore or an import took the engine
+      // over belongs to the old owner and starts no recovery.
       let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
+      const submitClaim = currentEngineClaim();
       try {
         result = await adapter.submitAction(submittedAction, getPlayerId());
       } catch (err) {
         if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
           let snapshot: EngineSnapshot;
+          const refreshClaim = currentEngineClaim();
           try {
             snapshot = await adapter.getSnapshot();
           } catch (snapshotErr) {
-            if (sessionCurrent() && await recoverIfStateLost(snapshotErr, "dispatch")) return [];
+            if (sessionCurrent() && await recoverIfStateLost(snapshotErr, "dispatch", refreshClaim)) return [];
             throw snapshotErr;
           }
           if (!sessionCurrent() || isEngineRecovering(get())) return [];
@@ -871,16 +881,17 @@ export const useGameStore = create<GameStore>()(
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
         }
-        if (await recoverIfStateLost(err, "dispatch")) return [];
+        if (await recoverIfStateLost(err, "dispatch", submitClaim)) return [];
         throw err;
       }
       // ONE atomic pair — a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
+      const readClaim = currentEngineClaim();
       try {
         snapshot = await adapter.getSnapshot();
       } catch (err) {
-        if (sessionCurrent() && await recoverIfStateLost(err, "dispatch")) return [];
+        if (sessionCurrent() && await recoverIfStateLost(err, "dispatch", readClaim)) return [];
         throw err;
       }
 

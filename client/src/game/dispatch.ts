@@ -30,7 +30,7 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { claimEngine, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
+import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
@@ -212,6 +212,20 @@ async function recoverLostChoice(reason: string): Promise<void> {
   if (!recovered) notifyEngineLost(reason);
 }
 setLostStateHandler(recoverLostChoice);
+
+/**
+ * A takeover that fails (a rejected import) has already ended any recovery
+ * that was running, and its own error is all the player would see. If the
+ * engine is still lost, restore the game from the save or show the reload
+ * prompt, as for any other lost choice.
+ */
+async function recoverIfStillLost(adapter: EngineAdapter): Promise<void> {
+  try {
+    await adapter.getSnapshot();
+  } catch (err) {
+    if (isStateLost(err) && useGameStore.getState().adapter === adapter) await recoverLostChoice("restore");
+  }
+}
 
 function sameBoundGameSession(
   a: BoundGameSession | null,
@@ -821,8 +835,8 @@ async function dispatchActionInternal(
   // engine, which may already hold the restored game (see `undoLastAction`).
   // A standing preference bound to the game session is let through: it is not
   // chosen on the board, takes no checkpoint, and belongs on the restored game.
-  // Its sender records it as sent once this resolves, so refusing it would
-  // lose it for the rest of the game.
+  // `dispatchActionForGameSession` tells its sender whether the engine applied
+  // it, so one that was skipped is sent again at the next commit.
   if (pendingUndoId !== null && session === null) {
     debugLog(`dispatch refused during an undo: ${action.type}`, "info");
     return;
@@ -945,6 +959,9 @@ export async function dispatchInteraction(
 
   const generation = dispatchGeneration;
   const session: BoundGameSession = { adapter, generation: gameSessionGeneration };
+  // The claim the request is sent under: a lost-state report that outlives a
+  // takeover starts no recovery.
+  const sentClaim = currentEngineClaim();
 
   try {
     if (!adapter.submitInteraction) {
@@ -969,7 +986,7 @@ export async function dispatchInteraction(
   } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
     // A lost engine is recovered from the save; this response is dropped.
-    if (await recoverIfStateLost(err, "interaction")) return { status: "stale" };
+    if (await recoverIfStateLost(err, "interaction", sentClaim)) return { status: "stale" };
 
     reportActionError(err);
     throw err;
@@ -998,14 +1015,21 @@ export async function previewInteractionResponse(
 
 /** Dispatch a standing preference only while its captured game lifecycle is
  * still current. A late response from a disposed or resumed session is dropped
- * before snapshot fetch/commit, so it cannot overwrite the replacement game. */
-export function dispatchActionForGameSession(
+ * before snapshot fetch/commit, so it cannot overwrite the replacement game.
+ * Resolves true only when the engine applied it: a send that was skipped (the
+ * session ended, an undo or a recovery was running) resolves false and must
+ * not be remembered as sent. */
+export async function dispatchActionForGameSession(
   action: GameSessionPreferenceAction,
   adapter: EngineAdapter,
   generation: number,
   actor: number = getPlayerId(),
-): Promise<void> {
-  return dispatchActionInternal(action, actor, { adapter, generation });
+): Promise<boolean> {
+  let applied = false;
+  await dispatchActionInternal(action, actor, { adapter, generation }, undefined, (outcome) => {
+    if (outcome === "applied") applied = true;
+  });
+  return applied;
 }
 
 /**
@@ -1201,11 +1225,15 @@ export async function restoreGameState(
   // The engine changes hands: a recovery still reading its save must not
   // restore the old game over this one.
   claimEngine();
+  // The claim also ends the marker of any recovery it replaced
+  // (`isEngineRecovering` compares claims), so clicks on the restored board do
+  // not wait for that recovery's save read.
   useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
   try {
     if (options.source === "external") await adapter.restoreState(state, options.source);
     else await adapter.restoreState(state);
   } catch (err) {
+    await recoverIfStillLost(adapter);
     if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }

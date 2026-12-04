@@ -75,8 +75,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       const sent = successfulSendFor(adapter, generation);
 
       if (!sent.stops || !phaseStopsEqual(sent.stops, stops)) {
+        let applied: boolean;
         try {
-          await dispatchActionForGameSession(
+          applied = await dispatchActionForGameSession(
             { type: "SetPhaseStops", data: { stops: [...stops] } },
             adapter,
             generation,
@@ -86,6 +87,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           // the next store notification can retry it.
           continue;
         }
+        // Skipped (an undo or a recovery was running): not sent. The commit
+        // that ends it notifies the sync again.
+        if (!applied) continue;
 
         const currentStops = usePreferencesStore.getState().phaseStops;
         if (isCurrentSession(adapter, generation) && phaseStopsEqual(currentStops, stops)) {
@@ -112,8 +116,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
 
       const modeSent = successfulSendFor(adapter, generation);
       if (modeSent.mode !== mode) {
+        let applied: boolean;
         try {
-          await dispatchActionForGameSession(
+          applied = await dispatchActionForGameSession(
             { type: "SetPriorityPassingMode", data: { mode } },
             adapter,
             generation,
@@ -122,6 +127,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           // As above, a rejected dispatch must remain retryable.
           continue;
         }
+        if (!applied) continue;
 
         if (
           isCurrentSession(adapter, generation)
@@ -140,8 +146,9 @@ async function drainGameplayPreferenceSync(): Promise<void> {
       // honors an off preference.
       const unCardActions = usePreferencesStore.getState().unCardActionsEnabled;
       if (unCardActions !== successfulSendFor(adapter, generation).unCardActions) {
+        let applied: boolean;
         try {
-          await dispatchActionForGameSession(
+          applied = await dispatchActionForGameSession(
             { type: "UnAction", data: { action: { type: "SetEnabled", data: { enabled: unCardActions } } } },
             adapter,
             generation,
@@ -150,6 +157,7 @@ async function drainGameplayPreferenceSync(): Promise<void> {
           // As above, a rejected dispatch must remain retryable.
           continue;
         }
+        if (!applied) continue;
 
         if (
           isCurrentSession(adapter, generation)
