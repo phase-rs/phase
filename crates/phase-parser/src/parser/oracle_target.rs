@@ -37,6 +37,7 @@ use super::oracle_ir::context::{
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::oracle_nom::filter as nom_filter;
+pub(crate) use super::oracle_nom::filter::parse_zone_word;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target as nom_target;
@@ -11425,51 +11426,11 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("cast from ")
         .parse(trimmed)
         .ok()?;
-    let (rest, zone) = alt((
-        value(
-            Zone::Hand,
-            alt((
-                tag::<_, _, OracleError<'_>>("a hand"),
-                tag("your hand"),
-                tag("hand"),
-            )),
-        ),
-        value(
-            Zone::Graveyard,
-            alt((
-                tag::<_, _, OracleError<'_>>("a graveyard"),
-                tag("the graveyard"),
-                tag("your graveyard"),
-                tag("graveyard"),
-            )),
-        ),
-        value(Zone::Exile, tag::<_, _, OracleError<'_>>("exile")),
-        value(
-            Zone::Library,
-            alt((
-                tag::<_, _, OracleError<'_>>("a library"),
-                tag("the library"),
-                tag("your library"),
-                tag("library"),
-            )),
-        ),
-        value(
-            Zone::Command,
-            alt((
-                tag::<_, _, OracleError<'_>>("the command zone"),
-                tag("command zone"),
-            )),
-        ),
-    ))
-    .parse(rest)
-    .ok()?;
-    if rest
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    {
-        return None;
-    }
+    let (rest, _) = parse_zone_qual(rest).ok()?;
+    let (rest, zone) = parse_zone_word(rest).ok()?;
+    let (rest, _) = not::<_, OracleError<'_>, _>(satisfy(|c| c.is_alphanumeric() || c == '_'))
+        .parse(rest)
+        .ok()?;
     let consumed = leading_ws + trimmed.len() - rest.len();
     Some((FilterProp::CastFromZone { zone }, consumed))
 }
@@ -13354,38 +13315,6 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
         ),
         // Bare form (e.g., "from exile"): zero-width match so the zone_word combinator runs next.
         value(ZoneQual::Plain, tag("")),
-    ))
-    .parse(i)
-}
-
-/// Recognize a bare zone word (lowercased). Returns the typed `Zone`.
-///
-/// Canonical entry for zone-token parsing — shared by `parse_zone_suffix_nom`
-/// (origin/destination zone phrases in target filters) and by the
-/// source-referential condition parser in `oracle_nom/condition.rs`. New zone
-/// tokens MUST be added here, not duplicated at call sites.
-///
-/// "command zone" (CR 408) is recognized as a two-word token — `Zone::Command`
-/// is a shared zone that always appears with the qualifier "the " in printed
-/// Oracle text ("the command zone"), so it composes the same way as the
-/// bare-word zones at every call site that already strips a `ZoneQual`.
-pub(crate) fn parse_zone_word(i: &str) -> super::oracle_nom::error::OracleResult<'_, Zone> {
-    // Longer (plural / multi-word) variants precede shorter ones so `tag` doesn't
-    // prefix-match "graveyard" out of "graveyards" and leave a stray "s" that
-    // peek_zone_boundary would reject.
-    alt((
-        value(
-            Zone::Battlefield,
-            alt((tag("battlefields"), tag("battlefield"))),
-        ),
-        // CR 408: the command zone — multi-word zone token. Placed before the
-        // bare-word arms because it has no shared prefix with them and the
-        // longest-prefix-first convention keeps additions ordered by length.
-        value(Zone::Command, tag("command zone")),
-        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
-        value(Zone::Exile, alt((tag("exiles"), tag("exile")))),
-        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
-        value(Zone::Library, alt((tag("libraries"), tag("library")))),
     ))
     .parse(i)
 }
@@ -19827,20 +19756,23 @@ mod tests {
     /// current-zone InZone property.
     #[test]
     fn parse_target_cast_origin_is_distinct_from_current_zone() {
-        let (filter, remainder) = parse_target("target spell cast from a graveyard");
-        assert_eq!(remainder.trim(), "");
-        assert!(filter_has_property(
-            &filter,
-            &FilterProp::CastFromZone {
-                zone: Zone::Graveyard
-            }
-        ));
-        assert!(!filter_has_property(
-            &filter,
-            &FilterProp::InZone {
-                zone: Zone::Graveyard
-            }
-        ));
+        for (text, zone) in [
+            ("target spell cast from a graveyard", Zone::Graveyard),
+            ("target spell cast from your hand", Zone::Hand),
+            ("target spell cast from their library", Zone::Library),
+            ("target spell cast from the command zone", Zone::Command),
+        ] {
+            let (filter, remainder) = parse_target(text);
+            assert_eq!(remainder.trim(), "", "{text}");
+            assert!(filter_has_property(
+                &filter,
+                &FilterProp::CastFromZone { zone }
+            ));
+            assert!(
+                !filter_has_property(&filter, &FilterProp::InZone { zone }),
+                "{text}"
+            );
+        }
     }
 
     /// CR 601.2a + CR 707.10: Wash Away's base mode excludes hand-cast
