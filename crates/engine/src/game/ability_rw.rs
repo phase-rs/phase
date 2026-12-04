@@ -4842,6 +4842,7 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,
         target_choice_timing: _,

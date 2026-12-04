@@ -932,7 +932,8 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 GameEvent::StackResolved {
-                    object_id: ObjectId(70_001)
+                    object_id: ObjectId(70_001),
+                    ..
                 }
             )),
             "P1 is standing-passed over its own entry inside P0's dispatch"

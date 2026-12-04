@@ -173,6 +173,7 @@ pub(crate) fn begin(
         return false;
     };
     let poll = Box::new(PendingPlayerScopeUnlessPunishment {
+        terminal_report: None,
         ability: Box::new(ability.clone()),
         current_player: first,
         remaining_players: rest.to_vec(),
@@ -229,7 +230,9 @@ pub(crate) fn answer(
         .pending_player_scope_unless_punishment
         .as_deref()
         .expect("the poll is live while its prompt is answered");
-    let pending_effect = effects::bind_scoped_seat(&poll.ability, poll.ability.controller, player);
+    let pending_effect = crate::types::game_state::PendingUnlessEffect::from(
+        effects::bind_scoped_seat(&poll.ability, poll.ability.controller, player),
+    );
     let trigger_event = poll.trigger_event.clone();
     // CR 614.17b: a player can't choose to pay a cost that includes an event
     // that can't happen.
@@ -292,7 +295,7 @@ pub(crate) fn record_sacrifice_pick(
     chosen: ObjectId,
     permanents: Vec<ObjectId>,
     remaining: u32,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     push_current_pick(state, chosen);
@@ -336,7 +339,7 @@ pub(crate) fn record_discard_pick(
     chosen: ObjectId,
     remaining: u32,
     filter: Option<TargetFilter>,
-    pending_effect: Box<ResolvedAbility>,
+    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     push_current_pick(state, chosen);
@@ -361,6 +364,10 @@ pub(crate) fn record_discard_pick(
             cards,
             pending_effect,
             remaining: remaining - 1,
+            trigger_event: state
+                .pending_player_scope_unless_punishment
+                .as_ref()
+                .and_then(|poll| poll.trigger_event.clone()),
             filter,
         };
         return Ok(state.waiting_for.clone());
@@ -478,6 +485,7 @@ fn settle(
     run_settlement(
         state,
         PlayerScopeUnlessSettlement {
+            terminal_report: poll.terminal_report,
             source_id: poll.ability.source_id,
             controller: poll.ability.controller,
             discards,
@@ -500,6 +508,7 @@ pub(crate) fn settle_token_unless_sacrifice(
     controller: PlayerId,
     sacrifices: Vec<(PlayerId, Vec<ObjectIncarnationRef>)>,
     tokens: Option<Box<ResolvedAbility>>,
+    terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     crate::game::engine_payment_choices::set_active_priority(state);
@@ -507,6 +516,7 @@ pub(crate) fn settle_token_unless_sacrifice(
     run_settlement(
         state,
         PlayerScopeUnlessSettlement {
+            terminal_report,
             source_id,
             controller,
             discards: Vec::new(),
@@ -559,6 +569,7 @@ fn run_settlement_steps(
     mut settlement: PlayerScopeUnlessSettlement,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let boundary = state.resolution_stack.capture_child_boundary();
     // CR 118.12 + CR 701.9a: each chosen discard is the payment of a cost, so
     // discard-level replacements (madness, CR 702.35a) apply and effect-caused
     // ones (Library of Leng) do not.
@@ -637,6 +648,9 @@ fn run_settlement_steps(
                 if let Some(punishment) = settlement.punishment {
                     effects::prepend_to_pending_continuation(state, *punishment);
                 }
+                if let Some(report) = settlement.terminal_report {
+                    report.after_unless_instruction(state, boundary, events);
+                }
                 return Ok(state.waiting_for.clone());
             }
             effects::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
@@ -650,6 +664,9 @@ fn run_settlement_steps(
     if let Some(punishment) = settlement.punishment.as_deref() {
         effects::resolve_ability_chain(state, punishment, events, 0)
             .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?;
+    }
+    if let Some(report) = settlement.terminal_report {
+        report.after_unless_instruction(state, boundary, events);
     }
     if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         crate::game::engine::resume_pending_continuation_if_priority(state, events)?;

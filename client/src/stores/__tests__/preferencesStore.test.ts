@@ -397,6 +397,38 @@ describe("preferencesStore", () => {
     expect(stored.state.showCardPreviewFooter).toBe(false);
   });
 
+  it("defaults foil effects on, persists an opt-out and normalizes malformed settings", async () => {
+    const store = usePreferencesStore;
+    const key = "phase-preferences";
+    const previous = localStorage.getItem(key);
+    const initial = store.getState();
+    try {
+      expect(store.getInitialState().showFoilEffects).toBe(true);
+      store.getState().setShowFoilEffects(false);
+      const saved = JSON.parse(localStorage.getItem(key)!);
+      expect(saved.state.showFoilEffects).toBe(false);
+
+      store.setState(store.getInitialState());
+      localStorage.setItem(key, JSON.stringify(saved));
+      await store.persist.rehydrate();
+      expect(store.getState().showFoilEffects).toBe(false);
+
+      for (const invalid of [undefined, "false", null, 0]) {
+        localStorage.setItem(key, JSON.stringify({
+          version: saved.version,
+          state: { showFoilEffects: invalid, showOwnerPrintings: false },
+        }));
+        await store.persist.rehydrate();
+        expect(store.getState().showFoilEffects).toBe(true);
+        expect(store.getState().showOwnerPrintings).toBe(false);
+      }
+    } finally {
+      store.setState(initial);
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
   describe("owner printing preference", () => {
     beforeEach(() => {
       act(() => usePreferencesStore.setState(usePreferencesStore.getInitialState()));

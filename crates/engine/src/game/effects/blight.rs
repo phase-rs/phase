@@ -75,6 +75,7 @@ pub(crate) fn blightable_creatures(
                     *id,
                     CounterType::Minus1Minus1,
                     count,
+                    crate::types::proposed_event::CounterCause::Other,
                 )
         })
     })

@@ -18698,6 +18698,8 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         .casting_permissions[index]
         .clone();
     let (
+        cost,
+        cost_provenance,
         constraint,
         cast_transformed,
         cleanup,
@@ -18706,6 +18708,8 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         alt_ability_cost,
     ) = match permission {
         CastingPermission::ExileWithAltCost {
+            cost,
+            cost_provenance,
             constraint,
             cast_transformed,
             resolution_cleanup: Some(cleanup),
@@ -18714,6 +18718,8 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             alt_ability_cost,
             ..
         } => (
+            cost,
+            cost_provenance,
             constraint,
             cast_transformed,
             cleanup,
@@ -18734,45 +18740,23 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         Some(resulting_mv),
     );
 
-    // This permission can be rehomed into a normal-cost manual payment or
-    // removed on rejection. Validate its immutable cleanup authority before
-    // either mutation so forged receipts cannot alter permissions, objects, or
-    // the parent resolution state.
+    // Validate the selected permission's immutable cleanup authority before
+    // consuming its constraint or removing it on rejection, so forged receipts
+    // cannot alter permissions, objects, or the parent resolution state.
     super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, &cleanup)?;
     super::engine_resolution_choices::validate_resolution_cast_delayed_trigger_receipts(
         state, &cleanup,
     )?;
 
     if accepted {
-        // CR 609.4b: A during-resolution PAID cast (Quistis Trepe, Tinybones the
-        // Pickpocket) carries a "mana of any type can be spent to cast that spell"
-        // concession on the consumed resolution permission. The CR 608.2g timing
-        // marker's constraint is consumed here, but the exact cleanup receipt
-        // must remain stable through payment: a later `CancelCast` still has to
-        // withdraw the offered tail trigger. Re-home a neutral
-        // `ExileWithAltCost` (no constraint, so this gate never rejects again)
-        // at the same index. Its optional CR 609.4b concession remains available
-        // to the real mana payment below (`finalize_cast` →
-        // `pay_mana_cost_with_choices`), while a no-concession cast cannot shift
-        // a sibling permission into the elected slot. Normal zone-exit cleanup
-        // removes the neutral entry when the spell leaves exile for the stack.
+        // CR 118.9 + CR 118.9a: consuming the resulting-MV constraint does not
+        // change the selected cost or its provenance. Free casts (Invoke
+        // Calamity, Cascade), explicit alternative mana costs (The Face of Boe),
+        // non-mana alternatives (Amped Raptor), and normal-cost casts
+        // (Quistis Trepe) retain their exact payment authority at the same slot.
+        // The cleanup remains available for cancellation; in particular, a
+        // free cast must not acquire a legacy paid-offer owner on restore.
         let cleanup_for_pending_cancel = cleanup.clone();
-        // CR 118.9 + CR 118.9a: a cast paying a non-mana alternative cost (Amped
-        // Raptor's energy) keeps that shape, zero mana and the alternative cost
-        // itself, so the re-homed entry still says what this cast paid.
-        // Otherwise `SelfManaCost` is the card's own printed cost, a
-        // normal-payment shape.
-        let (cost, cost_provenance) = if alt_ability_cost.is_some() {
-            (
-                crate::types::mana::ManaCost::zero(),
-                crate::types::ability::ExileGrantCostProvenance::Alternative,
-            )
-        } else {
-            (
-                crate::types::mana::ManaCost::SelfManaCost,
-                crate::types::ability::ExileGrantCostProvenance::NormalCost,
-            )
-        };
         if let Some(obj) = state.objects.get_mut(&object_id) {
             obj.casting_permissions[index] = CastingPermission::ExileWithAltCost {
                 cost,
@@ -26472,7 +26456,7 @@ mod tests {
                 .iter()
                 .filter(|event| matches!(
                     event,
-                    GameEvent::StackResolved { object_id } if *object_id == spell
+                    GameEvent::StackResolved { object_id, .. } if *object_id == spell
                 ))
                 .count(),
             1
@@ -26939,13 +26923,10 @@ mod tests {
             "two simultaneous graveyard→exile redirects must park a CR 616.1 ordering choice, got {:?}",
             state.waiting_for
         );
-        // Review fix: the fizzle epilogue runs before the pause-bail.
         assert!(
-            events.iter().any(|e| matches!(
-                e,
-                GameEvent::StackResolved { object_id } if *object_id == spell
-            )),
-            "paused fizzle must still emit StackResolved"
+            !events.iter().any(|event| matches!(event,
+            GameEvent::StackResolved { object_id, .. } if *object_id == spell)),
+            "a parked final move has not completed"
         );
         assert!(
             state.current_trigger_event.is_none(),
@@ -26967,8 +26948,11 @@ mod tests {
         // Answer the CR 616.1 prompt through the real action pipeline; the
         // resume path delivers the parked move with both redirects applied in
         // the chosen order (both route to exile).
-        apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
+        let answer = apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
             .expect("replacement-ordering choice must be acceptable");
+        assert_eq!(answer.events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::AllTargetsIllegal }
+                if *object_id == spell)).count(), 1);
 
         assert_eq!(
             state.objects[&spell].zone,
