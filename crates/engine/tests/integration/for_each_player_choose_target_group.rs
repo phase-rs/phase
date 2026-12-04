@@ -7,10 +7,10 @@ use engine::types::ability::{
     TargetRef,
 };
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
+use engine::types::card_type::{CoreType, Supertype};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, ConvokeMode, ShardChoice, TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, ConvokeMode, ManaChoice, ShardChoice, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -201,9 +201,9 @@ fn targets(runner: &GameRunner, source: ObjectId) -> (ObjectId, Vec<TargetRef>) 
 }
 
 fn resolved(events: &[GameEvent], id: ObjectId) -> bool {
-    events
-        .iter()
-        .any(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == id))
+    events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == id),
+    )
 }
 
 fn effect_ran(events: &[GameEvent], source: ObjectId, expected: EffectKind) -> bool {
@@ -470,8 +470,8 @@ fn kitesail_rider_witness(remove_source: bool, decline: bool, change_controller:
 }
 
 fn assert_treasure_rider(chosen: &GameObject) {
-    assert!(chosen.card_types.core_types.contains(&CoreType::Artifact));
-    assert!(chosen.card_types.subtypes.iter().any(|ty| ty == "Treasure"));
+    assert_eq!(chosen.card_types.core_types, [CoreType::Artifact]);
+    assert_eq!(chosen.card_types.subtypes, ["Treasure"]);
     let [ability] = chosen.abilities.as_slice() else {
         panic!("expected exactly one Treasure mana ability");
     };
@@ -491,6 +491,100 @@ fn assert_treasure_rider(chosen: &GameObject) {
             ],
         })
     );
+}
+
+#[test]
+fn kitesail_replaces_card_types_and_dinas_controller_can_use_the_rider() {
+    let mut scenario = table(3, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let dina = printed(&mut scenario, P1, "Dina, Soul Steeper", Zone::Battlefield);
+    let pick = printed(&mut scenario, P2, "Goldvein Pick", Zone::Battlefield);
+    let mut runner = scenario.build();
+    cast(&mut runner, kitesail);
+    announce_trigger(&mut runner);
+    assert_eq!(runner.state().objects[&kitesail].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&dina].card_types.core_types,
+        [CoreType::Creature]
+    );
+    assert_eq!(
+        runner.state().objects[&pick].card_types.subtypes,
+        ["Equipment"]
+    );
+    assert_slots(&runner, &[(P1, &[dina]), (P2, &[pick])]);
+    choose_seats(&mut runner, &[(P1, Some(dina)), (P2, Some(pick))]);
+    let (entry, picks) = targets(&runner, kitesail);
+    assert_eq!(picks, [dina, pick].map(TargetRef::Object));
+    let events = complete(&mut runner);
+    assert!(resolved(&events, entry));
+    assert!(effect_ran(&events, kitesail, EffectKind::GenericEffect));
+    let dina_object = &runner.state().objects[&dina];
+    assert_eq!(dina_object.controller, P1);
+    assert_treasure_rider(dina_object);
+    assert_eq!(dina_object.card_types.supertypes, [Supertype::Legendary]);
+    assert_treasure_rider(&runner.state().objects[&pick]);
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ));
+    pass(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: dina,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Dina's controller activates her Treasure mana ability");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("choose green mana");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&dina].zone, Zone::Graveyard);
+    let mana: Vec<_> = runner.state().players[1].mana_pool.units().collect();
+    assert_eq!(mana.len(), 1);
+    assert_eq!((mana[0].color, mana[0].source_id), (ManaType::Green, dina));
+}
+
+#[test]
+fn kitesail_rider_ends_when_its_source_leaves_after_resolution() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let creature = printed(&mut scenario, P1, "Dina, Soul Steeper", Zone::Battlefield);
+    let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let mut runner = scenario.build();
+    let printed_types = runner.state().objects[&creature].card_types.clone();
+    let printed_abilities = runner.state().objects[&creature].abilities.clone();
+    assert!(!printed_abilities.is_empty());
+
+    cast(&mut runner, kitesail);
+    announce_trigger(&mut runner);
+    assert_slots(&runner, &[(P1, &[creature])]);
+    choose_seats(&mut runner, &[(P1, Some(creature))]);
+    let (entry, picks) = targets(&runner, kitesail);
+    assert_eq!(picks, [TargetRef::Object(creature)]);
+    let events = complete(&mut runner);
+    assert!(resolved(&events, entry));
+    assert_treasure_rider(&runner.state().objects[&creature]);
+
+    runner.cast(bolt).target_object(kitesail).commit();
+    complete(&mut runner);
+    assert_eq!(runner.state().objects[&kitesail].zone, Zone::Graveyard);
+    let creature = &runner.state().objects[&creature];
+    assert_eq!(creature.zone, Zone::Battlefield);
+    assert_eq!(creature.card_types, printed_types);
+    assert_eq!(creature.abilities, printed_abilities);
 }
 
 #[test]

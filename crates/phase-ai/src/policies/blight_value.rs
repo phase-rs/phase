@@ -220,7 +220,7 @@ mod tests {
                 cost: engine::types::ability::AbilityCost::Blight {
                     count: engine::types::ability::BlightCount::Fixed(5),
                 },
-                pending_effect: dummy_pending().ability,
+                pending_effect: dummy_pending().ability.into(),
                 trigger_event: None,
                 effect_description: None,
                 remaining: Vec::new(),

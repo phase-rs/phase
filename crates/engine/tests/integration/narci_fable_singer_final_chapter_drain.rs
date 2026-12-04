@@ -414,3 +414,133 @@ fn a_final_chapter_triggers_observer_fires_on_the_lore_crossing() {
         "the lore crossing onto the final chapter must fire a `triggers` observer exactly once"
     );
 }
+
+#[test]
+fn final_chapter_does_not_trigger_narci_at_its_search_prompt() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::events::{GameEvent, StackResolutionOutcome};
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Draw);
+    let narci = s.add_real_card(P0, "Narci, Fable Singer", Zone::Battlefield, db);
+    let saga = s.add_real_card(P0, "Urza's Saga", Zone::Battlefield, db);
+    let ring = s.add_real_card(P0, "Sol Ring", Zone::Library, db);
+    s.add_real_card(P0, "Shuko", Zone::Library, db);
+    // CR 714.3a + CR 714.3c: setup already applied the entry lore counter.
+    s.with_counter(saga, CounterType::Lore, 1);
+    let mut r = s.build();
+    assert_eq!(lore_count(&r, saga), 2);
+    r.pass_both_players();
+    assert_eq!(lore_count(&r, saga), 3);
+    let chapter = r.state().stack.back().unwrap();
+    assert_eq!(chapter.source_id, saga);
+    let entry = chapter.id;
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::SearchChoice { .. }
+    ));
+    assert!(!prompt.events.iter().any(|event| matches!(
+        event,
+        GameEvent::SagaChapterAbilityResolved { .. }
+    ) || matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == entry)));
+    assert!(!r.state().stack.iter().any(|entry| entry.source_id == narci));
+    let done = r
+        .act(GameAction::SelectCards { cards: vec![ring] })
+        .unwrap();
+    assert_eq!(r.state().objects[&ring].zone, Zone::Battlefield);
+    assert_eq!(
+        done.events
+            .iter()
+            .filter(|event| matches!(event,
+        GameEvent::SagaChapterAbilityResolved { saga: source, chapter: 3, final_chapter: 3, .. }
+            if source.identity.reference.object_id == saga))
+            .count(),
+        1
+    );
+    assert_eq!(done.events.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+    assert!(r.state().stack.iter().any(|entry| entry.source_id == narci));
+}
+
+#[test]
+fn narci_returned_by_the_final_chapter_observes_its_completion() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::TargetRef;
+    use engine::types::events::{GameEvent, StackResolutionOutcome};
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Draw);
+    let saga = s.add_real_card(P0, "Elspeth Conquers Death", Zone::Battlefield, db);
+    let narci = s.add_real_card(P0, "Narci, Fable Singer", Zone::Graveyard, db);
+    s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    s.with_library_top(P0, &["Island", "Forest", "Plains"]);
+    // CR 714.3a + CR 714.3c: add one to the entry counter, not two.
+    s.with_counter(saga, CounterType::Lore, 1);
+    let mut r = s.build();
+    assert_eq!(lore_count(&r, saga), 2);
+    r.pass_both_players();
+    assert_eq!(lore_count(&r, saga), 3);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    let entry = r.state().stack.back().unwrap().id;
+    assert_eq!(r.state().objects[&narci].zone, Zone::Graveyard);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(narci)),
+    })
+    .unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    let returned = r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(r.state().objects[&narci].zone, Zone::Battlefield);
+    assert!(matches!(
+        returned.waiting_for,
+        WaitingFor::ChooseOneOfBranch { .. }
+    ));
+    assert!(!returned
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::SagaChapterAbilityResolved { .. })));
+    let completed = r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
+    assert_eq!(
+        r.state().objects[&narci]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(completed.events.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+    assert_eq!(
+        completed
+            .events
+            .iter()
+            .filter(|event| matches!(event,
+        GameEvent::SagaChapterAbilityResolved { saga: source, chapter: 3, final_chapter: 3, .. }
+            if source.identity.reference.object_id == saga))
+            .count(),
+        1
+    );
+    // CR 608.2p + CR 714.4 + CR 603.3b: chapter completion and the Saga's
+    // sacrifice trigger Narci's drain and draw together, before priority.
+    let WaitingFor::OrderTriggers { player, triggers } = &completed.waiting_for else {
+        panic!(
+            "Narci's final-chapter and sacrifice triggers must be ordered: {:?}",
+            completed.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(triggers.len(), 2);
+    assert!(triggers.iter().all(|trigger| trigger.source_id == narci));
+    r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .unwrap();
+    assert!(r
+        .state()
+        .stack
+        .iter()
+        .any(|trigger| trigger.source_id == narci && trigger.id != entry));
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().players[0].life, 25);
+    assert_eq!(r.state().players[1].life, 15);
+}

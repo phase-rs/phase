@@ -5,8 +5,10 @@ import {
 import type { MotionValue } from "framer-motion";
 import type { OwnerImageFace } from "../../../hooks/useCardImage.ts";
 import { displayFinish } from "../../../services/cardImageLookup.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { cardImageRungs, getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
 import "./cardFoil.css";
+import "./cardFoilAdditional.css";
 
 const TIME_PROPERTY = "--card-foil-time";
 type Observe = () => void;
@@ -69,8 +71,9 @@ type ImageProps = ComponentPropsWithoutRef<"img"> & {
 
 /** Wrap the observation lifecycle around the original image and keep its layout intact. */
 export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, ...image }: ImageProps) {
+  const overlayEnabled = usePreferencesStore((state) => !!ownerFace && !foilHidden && state.showFoilEffects);
   if (!ownerFace) return <img {...image} />;
-  const finish = foilHidden ? undefined : displayFinish(ownerFace.printing);
+  const finish = displayFinish(ownerFace.printing);
   const { source } = ownerFace;
   const asset = source.kind === "installed" ? [source.packId, source.catalogRoot, source.assetKey] : source.kind;
   const generation = JSON.stringify([
@@ -78,11 +81,75 @@ export function CardFoilImage({ ownerFace, foilHidden, foilObjectId, foilTilt, .
     asset, image.src, image.srcSet,
   ]);
   return (
-    <ObservedFace key={generation} image={image} finish={finish} source={source} objectId={foilObjectId} tilt={foilTilt} />
+    <ObservedFace
+      key={generation}
+      image={image}
+      finish={finish}
+      overlayEnabled={overlayEnabled}
+      source={source}
+      objectId={foilObjectId}
+      tilt={foilTilt}
+    />
   );
 }
 
 type Finish = ReturnType<typeof displayFinish>;
+
+const phyrexianGlyphs = Array.from({ length: 5 }, () =>
+  "Φ   Φ   Φ   Φ   Φ   Φ\n  Φ   Φ   Φ   Φ   Φ").join("\n");
+
+const foilLayers = {
+  standard: ["foil-pointer-glint"],
+  surge: [
+    "surge-strokes", "surge-sweep", "surge-sweep-glow",
+    "surge-patch surge-patch-1", "surge-patch surge-patch-2", "surge-patch surge-patch-3",
+  ],
+  fracture: [
+    "foil-fracture-lines", "foil-fracture-facets foil-spectrum", "foil-fracture-spark",
+    "foil-fracture-bloom foil-bloom foil-band",
+  ],
+  galaxy: [
+    "foil-galaxy-tint foil-spectrum", "foil-galaxy-stars-a foil-spectrum", "foil-galaxy-stars-b foil-spectrum",
+    "foil-galaxy-flare", "foil-galaxy-bloom foil-band",
+  ],
+  etched: [
+    "foil-etched-matte", "foil-etched-frost", "foil-etched-metal", "foil-etched-glitter",
+    "foil-etched-bloom foil-bloom foil-band",
+  ],
+  retro: ["foil-retro-wash foil-spectrum", "foil-bloom foil-band", "foil-mirror foil-band"],
+  rainbow: ["foil-rainbow-wash foil-spectrum", "foil-rainbow-arcs", "foil-rainbow-sheen foil-spectrum"],
+  double_rainbow: ["foil-wash-soft foil-spectrum", "foil-vertical-spectrum foil-beam-soft", "foil-bloom foil-band"],
+  halo: ["foil-pale foil-narrow", "foil-halo-bloom foil-bloom foil-narrow"],
+  confetti: ["foil-confetti-sweep foil-spectrum foil-band", "foil-bloom foil-band"],
+  oil_slick: ["foil-dark", "foil-oil-sweep foil-spectrum foil-narrow-soft"],
+  chocobo_track: ["foil-pale foil-band", "foil-bloom foil-band"],
+  ripple: ["foil-ripple-a foil-band", "foil-ripple-b foil-band", "foil-ripple-spectrum foil-spectrum foil-narrow"],
+  step_and_compleat: [
+    { className: "foil-phyrexian-base foil-phyrexian foil-spectrum", text: phyrexianGlyphs },
+    { className: "foil-phyrexian-lit foil-phyrexian foil-spectrum foil-band", text: phyrexianGlyphs },
+    "foil-step-wash foil-wash-soft foil-spectrum foil-band", "foil-step-bloom foil-bloom foil-band",
+  ],
+  mana: [
+    "foil-mana-dots-base foil-mana-dots", "foil-mana-dots-lit foil-mana-dots foil-band",
+    "foil-mana-sweep foil-spectrum foil-band", "foil-vertical-spectrum foil-beam-soft",
+  ],
+  textured: [
+    "foil-guilloche-base foil-guilloche", "foil-guilloche-lit foil-guilloche foil-band",
+    "foil-textured-wash foil-wash-soft foil-spectrum foil-band", "foil-pale foil-band",
+  ],
+  masterpiece: [
+    "foil-masterpiece-base foil-gold", "foil-masterpiece-spectrum foil-spectrum",
+    "foil-masterpiece-sweep foil-gold foil-band", "foil-bloom foil-band",
+  ],
+  first_place: [
+    "foil-first-place-spectrum foil-spectrum", "foil-first-place-edge foil-gold foil-edge",
+    "foil-first-place-sweep foil-gold foil-band foil-edge", "foil-bloom foil-band",
+  ],
+} as const;
+
+function foilRecipe(finish: Finish) {
+  return finish && Object.hasOwn(foilLayers, finish) ? finish as keyof typeof foilLayers : "standard";
+}
 
 function spreadFoilSeed(seed: number) {
   // MurmurHash3's finalizer spreads nearby identities across the unit interval.
@@ -132,14 +199,13 @@ function alignOverlay(image: HTMLImageElement, overlay: HTMLElement) {
     scale: style.scale,
     translate: style.translate,
   });
-  if (overlay.dataset.cardFoil === "surge") {
-    overlay.style.setProperty("--foil-width", overlay.style.width);
-  }
+  overlay.style.setProperty("--foil-width", overlay.style.width);
 }
 
-function ObservedFace({ image, finish, source, objectId, tilt }: {
+function ObservedFace({ image, finish, overlayEnabled, source, objectId, tilt }: {
   image: ComponentPropsWithoutRef<"img">;
   finish: Finish;
+  overlayEnabled: boolean;
   source: OwnerImageFace["source"];
   objectId?: number;
   tilt?: CardFoilTilt;
@@ -147,6 +213,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
   const imageRef = useRef<HTMLImageElement>(null);
   const overlayRef = useRef<HTMLSpanElement>(null);
   const observer = useRef<(event?: "load" | "error") => boolean>(() => true);
+  const paintRevision = useRef(0);
   const [paint, setPaint] = useState<{ finish: Finish; url: string; revision: number }>();
   const moving = useContext(FoilClock);
   const slot = useId();
@@ -169,7 +236,6 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     const allowed = new Set([src, small, normal]
       .map((url) => url && normalize(url, node)).filter(Boolean));
     let retired = false;
-    let revision = 0;
     let lastUrl = "";
     let lastComplete = false;
     let failedUrl = "";
@@ -191,23 +257,25 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
       if (event === "error") failedUrl = url || normalize(src, node);
       if (event === "load" && complete) failedUrl = "";
       const ready = complete && allowed.has(url) && failedUrl !== url;
+      // Keep image event validation active without publishing foil paint.
+      if (!overlayEnabled) return event !== "load" || ready;
       if (lastUrl === url && lastComplete === ready) return event !== "load" || ready;
       lastUrl = url;
       lastComplete = ready;
-      const observed = ++revision;
+      const observed = ++paintRevision.current;
       // A still-committed overlay must disappear before the error handler
       // advances its source, and while a replacement is decoding.
       if (overlayRef.current) overlayRef.current.style.display = "none";
       setPaint(undefined);
       if (!ready) return event !== "load";
       const publish = () => {
-        if (retired || imageRef.current !== node || observed !== revision) return;
+        if (retired || imageRef.current !== node || observed !== paintRevision.current) return;
         const live = read();
         if (live.complete && live.url === url && failedUrl !== url) setPaint({ finish, url, revision: observed });
       };
       if (typeof node.decode === "function") {
         void node.decode().then(publish, () => {
-          if (observed === revision) lastComplete = false;
+          if (observed === paintRevision.current) lastComplete = false;
         });
       } else {
         publish();
@@ -216,6 +284,12 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     };
 
     observer.current = observe;
+    const retire = () => {
+      retired = true;
+      observer.current = () => false;
+    };
+    if (!overlayEnabled) return retire;
+
     const reconcile = () => {
       observe();
       if (overlayRef.current) alignOverlay(node, overlayRef.current);
@@ -230,17 +304,17 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     node.addEventListener("transitionend", reconcile);
     reconcile();
     return () => {
-      retired = true;
-      observer.current = () => false;
+      retire();
       resize?.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize", reconcile);
       visualViewport?.removeEventListener("resize", reconcile);
       node.removeEventListener("transitionend", reconcile);
     };
-  }, [finish, exactSrc, src, srcSet, small, normal]);
+  }, [finish, overlayEnabled, exactSrc, src, srcSet, small, normal]);
 
-  const visible = finish !== undefined && paint?.finish === finish;
+  const recipe = foilRecipe(finish);
+  const visible = overlayEnabled && finish !== undefined && paint?.finish === finish;
   const tiltX = tilt?.x;
   const tiltY = tilt?.y;
   useLayoutEffect(() => {
@@ -251,7 +325,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
     if (!moving) return;
 
     const unlisten = subscribe(() => observer.current());
-    if (finish === "surge") return unlisten;
+    if (recipe !== "standard") return unlisten;
     const highlight = (x: number, y: number) => {
       overlay.style.setProperty("--foil-light", "0.32");
       overlay.style.setProperty("--foil-x", `${x}%`);
@@ -291,7 +365,7 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
       }
       reset();
     };
-  }, [finish, moving, visible, paint?.revision, paint?.url, tiltX, tiltY]);
+  }, [recipe, moving, visible, paint?.revision, paint?.url, tiltX, tiltY]);
 
   return (
     <>
@@ -310,21 +384,15 @@ function ObservedFace({ image, finish, source, objectId, tilt }: {
           key={paint.revision}
           ref={overlayRef}
           aria-hidden="true"
-          className="card-foil-overlay"
+          className={recipe === "surge" ? "card-foil-overlay" : `card-foil-overlay ${recipe === "standard" ? "foil-standard" : "foil-layered"}`}
           data-card-foil={finish}
           data-foil-motion={moving ? "moving" : "static"}
           style={{ "--foil-offset": offset, "--foil-period-scale": periodScale } as React.CSSProperties}
         >
-          {finish === "surge" ? (
-            <>
-              <span className="surge-strokes" />
-              <span className="surge-sweep" />
-              <span className="surge-sweep-glow" />
-              <span className="surge-patch surge-patch-1" />
-              <span className="surge-patch surge-patch-2" />
-              <span className="surge-patch surge-patch-3" />
-            </>
-          ) : <span />}
+          {foilLayers[recipe].map((layer) => {
+            const { className, text } = typeof layer === "string" ? { className: layer, text: undefined } : layer;
+            return <span key={className} className={className}>{text}</span>;
+          })}
         </span>
       )}
     </>

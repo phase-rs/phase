@@ -71,12 +71,9 @@ interface PendingRemoteUpdate {
   logEntries?: GameLogEntry[];
   /** See `processRemoteUpdateInner`: `undefined` and `[]` mean different things. */
   rewindTargets?: RewindOption[];
-  /**
-   * How many remote updates this entry stands for (1 + the number coalesced
-   * into it while it waited). A large count means the client is far behind
-   * the table, so the entry commits without replaying animations.
-   */
-  coalesced: number;
+  /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
+  merged: boolean;
+  hiddenAtArrival: boolean;
   /** Every caller merged into this entry; settled together, in arrival order. */
   waiters: RemoteWaiter[];
   resolve: () => void;
@@ -123,21 +120,23 @@ let isAnimating = false;
 /**
  * Unified queue for local actions and remote state updates.
  *
- * Bounded: adjacent remote updates are coalesced (see `enqueueRemoteUpdate`),
- * so it retains at most one engine snapshot per run of consecutive remote
- * updates. Without that, a backgrounded tab (timers throttled to >= 1 s, far
- * slower when intensively throttled) accumulates every update the server
- * pushes, each holding a full multi-MB snapshot, until the tab is discarded.
+ * Adjacent hidden remote updates share one snapshot. Once the queue holds
+ * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
+ * tail. Local actions are ordering barriers: a remote update that follows one
+ * always gets its own entry, so the queue can exceed that length. The queue is
+ * therefore NOT strictly bounded: an alternating remote/local pattern keeps
+ * adding entries, each holding its own snapshot.
  */
 const pendingQueue: PendingWork[] = [];
 
 /**
- * Remote updates replay their animations only while the client is caught up.
- * Once more than this many entries wait behind the one being processed (or the
- * entry itself stands for more than this many coalesced updates), animating
- * each would only stretch the lag, so the update commits immediately.
+ * Queue length at which visible remote updates start merging into the tail
+ * entry instead of getting their own. A merged batch carries only its latest
+ * snapshot, so animating earlier updates' events against it can misplace their
+ * objects (e.g. a token the later update already removed); any merged batch
+ * therefore commits without animation steps or per-event notices.
  */
-const MAX_ANIMATED_BACKLOG = 2;
+const MAX_ANIMATED_BACKLOG = 4;
 
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
 function isDocumentHidden(): boolean {
@@ -748,7 +747,7 @@ async function processQueue(generation: number): Promise<void> {
           next.logEntries,
           generation,
           next.rewindTargets,
-          next.coalesced,
+          next.hiddenAtArrival || next.merged,
         );
       }
       next.resolve();
@@ -1016,27 +1015,20 @@ async function processRemoteUpdateInner(
   logEntries: GameLogEntry[] = [],
   generation: number,
   rewindTargets?: RewindOption[],
-  coalesced = 1,
+  skipPresentation = false,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
   const state = snapshot.state;
-  // Hidden tab or a deep backlog: skip the animation wait entirely (the same
-  // effect as a zero speed multiplier), and stay silent — an SFX burst for a
-  // board nobody is looking at, or for updates already stale, is noise.
-  const skipAnimation =
-    isDocumentHidden()
-    || pendingQueue.length > MAX_ANIMATED_BACKLOG
-    // A merged batch carries only its latest snapshot, so animating earlier
-    // updates' events against it can misplace their objects (e.g. a token the
-    // later update already removed). Any merge commits without animation.
-    || coalesced > 1;
+  const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
+  // Hidden and merged batches have no intermediate snapshots to present.
+  const skipAnimation = isDocumentHidden() || skipPresentation || stale;
 
   // 1. Capture positions before updating state (for lookups during animation)
   currentSnapshot = useAnimationStore.getState().captureSnapshot();
 
   // 2. Flash turn banner (the latest turn start: a coalesced batch can span several)
   const turnEvent = [...events].reverse().find((e) => e.type === "TurnStarted");
-  if (turnEvent && "data" in turnEvent) {
+  if (!stale && turnEvent && "data" in turnEvent) {
     const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
     const isYourTurn = turnPlayerId === getPlayerId();
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
@@ -1045,8 +1037,7 @@ async function processRemoteUpdateInner(
     useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
   }
 
-  // A skipped (hidden or catch-up) batch queues no per-event notices: they would
-  // replay one by one long after the board caught up. The log still has them.
+  // A catch-up or stale batch queues no per-event notices; history is retained.
   if (!skipAnimation) {
     flashInGameRolls(events);
     flashCompletedScry(events);
@@ -1076,7 +1067,7 @@ async function processRemoteUpdateInner(
   //    update that was superseded while its animation played is dropped rather
   //    than clobbering the newer state.
   if (!isCurrentDispatchGeneration(generation)) return;
-  useGameStore.getState().commitEngineSnapshot(snapshot, {
+  const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     logEntries,
     extraState: { restoredStackAutomation: null },
@@ -1086,9 +1077,10 @@ async function processRemoteUpdateInner(
   // `undefined` means "this transport does not publish rollback targets" (p2p,
   // draft) and leaves the store alone; `[]` means "the server published none"
   // and clears it. The two are deliberately not collapsed.
-  if (rewindTargets) {
+  if (committed && rewindTargets) {
     useGameStore.getState().setRewindTargets(rewindTargets);
   }
+  if (!committed) return;
 
   // 6. Play victory/defeat stinger on GameOver
   const gameOverEvent = events.find((e) => e.type === "GameOver");
@@ -1129,7 +1121,7 @@ export async function processRemoteUpdate(
 
 /**
  * Queue a remote update behind the work in flight, coalescing it into the
- * queue's last entry when that entry is also a remote update.
+ * queue's last remote entry when both arrivals were hidden or the backlog is full.
  *
  * Remote updates are full engine snapshots, so only the newest one matters for
  * state; the older ones contribute history. The merged entry therefore keeps
@@ -1150,7 +1142,9 @@ function enqueueRemoteUpdate(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
-    if (last?.kind !== "remote") {
+    const hiddenAtArrival = isDocumentHidden();
+    if (last?.kind !== "remote"
+      || (!(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
       const waiters: RemoteWaiter[] = [{ resolve, reject }];
       pendingQueue.push({
         kind: "remote",
@@ -1158,7 +1152,8 @@ function enqueueRemoteUpdate(
         events,
         logEntries,
         rewindTargets,
-        coalesced: 1,
+        merged: false,
+        hiddenAtArrival,
         waiters,
         ...sharedRemoteSettlement(waiters),
       });
@@ -1170,7 +1165,7 @@ function enqueueRemoteUpdate(
     // From its first merge the entry owns its sidecar arrays (the first
     // caller's arrays are not mutated); later merges append in place rather
     // than recopying the accumulated history on every update.
-    if (last.coalesced === 1) {
+    if (!last.merged) {
       last.events = [...last.events];
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
@@ -1184,7 +1179,7 @@ function enqueueRemoteUpdate(
     last.rewindTargets = incomingIsNewest
       ? (rewindTargets ?? last.rewindTargets)
       : (last.rewindTargets ?? rewindTargets);
-    last.coalesced += 1;
+    last.merged = true;
     last.waiters.push({ resolve, reject });
   });
 }

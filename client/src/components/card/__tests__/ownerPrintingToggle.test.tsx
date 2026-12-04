@@ -784,9 +784,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const env = await setup();
     const object = card();
     env.seed([object]);
-    env.store.setState({ gameId: "owner-art" });
-    env.ui.setState({ pendingAbilityChoice: { objectId: object.id,
-      actions: [{ type: "ActivateAbility", data: { source_id: object.id, ability_index: 0 } }] } });
+    const actions = [{ type: "ActivateAbility", data: { source_id: object.id, ability_index: 0 } }] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    env.store.setState({ gameId: "owner-art", legalActionsByObject: { [object.id]: actions } });
+    env.ui.setState({ pendingAbilityChoice: { objectId: object.id, actions } });
     const { GamePage } = await import("../../../pages/GamePage.tsx");
     render(<MemoryRouter initialEntries={["/game/owner-art?mode=join"]}>
       <Routes><Route path="/game/:id" element={<GamePage />} /></Routes>

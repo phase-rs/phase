@@ -5,6 +5,8 @@
 //! families remain in their legacy `GameState` slots until their Phase-3 turn.
 
 mod frame_vec;
+mod public_zone_choices;
+pub use public_zone_choices::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 
 use std::collections::{HashMap, HashSet};
 
@@ -809,6 +811,80 @@ pub struct PendingMutateMerge {
     /// The mutate spell's controller — the player who chooses top/bottom
     /// (CR 702.140c).
     pub controller: PlayerId,
+    /// CR 400.7: historical frames may lack a recoverable original stack or target identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spell_pin: Option<ObjectIncarnationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_pin: Option<ObjectIncarnationRef>,
+    /// Current writers must explicitly own or acknowledge the merge report.
+    pub(crate) report: MergeReport,
+}
+
+impl PendingMutateMerge {
+    fn recorded_pins(
+        &self,
+        state: &GameState,
+    ) -> (Option<ObjectIncarnationRef>, Option<ObjectIncarnationRef>) {
+        let Some(entry) = state
+            .resolving_stack_entry
+            .as_ref()
+            .filter(|entry| entry.id == self.merging_id)
+        else {
+            return (None, None);
+        };
+        let crate::types::game_state::StackEntryKind::Spell {
+            ability,
+            casting_variant: crate::types::game_state::CastingVariant::Mutate,
+            ..
+        } = &entry.kind
+        else {
+            return (None, None);
+        };
+        (
+            state
+                .resolving_stack_object
+                .filter(|pin| pin.object_id == self.merging_id),
+            ability
+                .as_ref()
+                .and_then(|ability| ability.target_pin_at(0))
+                .filter(|pin| pin.object_id == self.target_id),
+        )
+    }
+
+    fn recover_legacy_pins(&mut self, state: &GameState) {
+        (self.spell_pin, self.host_pin) = self.recorded_pins(state);
+    }
+
+    pub(crate) fn validate(&self, state: &GameState) -> Result<(), String> {
+        let (spell, host) = self.recorded_pins(state);
+        if self.merging_id == self.target_id
+            || self.spell_pin.is_some() && self.spell_pin != spell
+            || self.host_pin.is_some() && self.host_pin != host
+            || self.spell_pin.is_some_and(|pin| {
+                pin.is_current(state)
+                    && state.objects.get(&pin.object_id).is_some_and(|obj| {
+                        obj.zone == crate::types::zones::Zone::Stack
+                            && obj.controller != self.controller
+                    })
+            })
+            || self.report == MergeReport::Owed
+                && (self.spell_pin.is_none() || self.host_pin.is_none())
+            || !matches!(state.waiting_for, WaitingFor::MutateMergeChoice { player, merging_id, target_id }
+                if player == self.controller && merging_id == self.merging_id && target_id == self.target_id)
+        {
+            return Err(
+                "mutate choice does not match its original resolving spell, target and chooser"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MergeReport {
+    Owed,
+    Published,
 }
 
 /// CR 702.99a: Context stored when a Cipher spell has finished its own effects
@@ -944,6 +1020,7 @@ pub struct PerCategoryZoneChoiceFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum ResolutionFrame {
+    UnlessCompletion(Box<crate::game::stack::DetachedUnlessReport>),
     AbilityContinuation(AbilityContinuationFrame),
     RepeatFor(PendingRepeatIteration),
     RepeatUntil(PendingRepeatUntil),
@@ -979,6 +1056,7 @@ pub enum ResolutionFrame {
 /// transitions without exposing the backing vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameKind {
+    UnlessCompletion,
     AbilityContinuation,
     RepeatFor,
     RepeatUntil,
@@ -1013,6 +1091,7 @@ pub enum FrameKind {
 impl ResolutionFrame {
     pub const fn kind(&self) -> FrameKind {
         match self {
+            Self::UnlessCompletion(_) => FrameKind::UnlessCompletion,
             Self::AbilityContinuation(_) => FrameKind::AbilityContinuation,
             Self::RepeatFor(_) => FrameKind::RepeatFor,
             Self::RepeatUntil(_) => FrameKind::RepeatUntil,
@@ -1052,7 +1131,8 @@ impl ResolutionFrame {
     /// decode, so they may follow an active stack-resident child in wire order.
     const fn is_runtime_stack_resident(&self) -> bool {
         match self {
-            Self::AbilityContinuation(_)
+            Self::UnlessCompletion(_)
+            | Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
             | Self::RepeatedOptionalPayment(_)
@@ -1139,6 +1219,7 @@ impl ResolutionFrame {
                 stage: CipherEncodeStage::Parked,
                 ..
             })
+            | Self::UnlessCompletion(_)
             | Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
@@ -1408,7 +1489,6 @@ pub(crate) struct RetainedBatchOwner {
     boundary: BatchOwnerBoundary,
 }
 
-#[cfg(test)]
 impl RetainedBatchOwner {
     pub(crate) fn group(self) -> LogicalZoneChangeGroupId {
         self.group
@@ -1498,6 +1578,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -1541,6 +1622,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -1801,6 +1883,7 @@ impl ResolutionStack {
                         | ResolutionFrame::ConniveReentry(_)
                         | ResolutionFrame::LifeTotalAssignment(_)
                         | ResolutionFrame::SpellResolution(_)
+                        | ResolutionFrame::UnlessCompletion(_)
                         | ResolutionFrame::MutateMerge(_)
                         | ResolutionFrame::CipherEncode(_)
                         | ResolutionFrame::EntryAttackSeat(_)
@@ -3297,6 +3380,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -4216,6 +4300,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::PostReplacement(_),
@@ -4307,6 +4392,7 @@ impl ResolutionStack {
             | ResolutionFrame::ConniveReentry(_)
             | ResolutionFrame::LifeTotalAssignment(_)
             | ResolutionFrame::SpellResolution(_)
+            | ResolutionFrame::UnlessCompletion(_)
             | ResolutionFrame::MutateMerge(_)
             | ResolutionFrame::CipherEncode(_)
             | ResolutionFrame::EntryAttackSeat(_)
@@ -5281,6 +5367,15 @@ impl ResolutionStack {
         &mut self,
         frame: AbilityContinuationFrame,
     ) -> Result<(), ResolutionStackError> {
+        self.insert_outside_active_post_replacement_draw(ResolutionFrame::AbilityContinuation(
+            frame,
+        ))
+    }
+
+    fn insert_outside_active_post_replacement_draw(
+        &mut self,
+        frame: ResolutionFrame,
+    ) -> Result<(), ResolutionStackError> {
         if !self.has_active_post_replacement_draw_pair() {
             return match self.last() {
                 None => Err(ResolutionStackError::NoActiveChild),
@@ -5298,10 +5393,7 @@ impl ResolutionStack {
             .frames
             .below(draw_child)
             .expect("the checked adjacent pair has a parent");
-        self.frames.insert_below(
-            post_replacement,
-            ResolutionFrame::AbilityContinuation(frame),
-        );
+        self.frames.insert_below(post_replacement, frame);
         Ok(())
     }
 
@@ -5429,6 +5521,7 @@ impl ResolutionStack {
                 | ResolutionFrame::ConniveReentry(_)
                 | ResolutionFrame::LifeTotalAssignment(_)
                 | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
                 | ResolutionFrame::MutateMerge(_)
                 | ResolutionFrame::CipherEncode(_)
                 | ResolutionFrame::EntryAttackSeat(_)
@@ -5589,14 +5682,13 @@ impl ResolutionStack {
         // `promote_ability_continuation_after_post_replacement_draw` lifts it back once the draw
         // completes.
         let frame = match frame {
-            ResolutionFrame::AbilityContinuation(continuation)
+            parent @ (ResolutionFrame::AbilityContinuation(_)
+            | ResolutionFrame::UnlessCompletion(_))
                 if self.has_active_post_replacement_draw_pair()
                     && self.frames.slot_at_captured_depth(child_stack_start)
                         == self.frames.top() =>
             {
-                return self.insert_ability_continuation_outside_active_post_replacement_draw(
-                    continuation,
-                );
+                return self.insert_outside_active_post_replacement_draw(parent);
             }
             frame => frame,
         };
@@ -6315,7 +6407,11 @@ impl ResolutionStack {
 /// member-owned armor admissions and inherited request keys. Declared v1–18 and
 /// undeclared raw pauses without recorded destruction or sacrifice authority are
 /// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 19;
+/// Version 20 retains occurrence-bound report debt, final-move purpose and
+/// explicit mutate report receipts; older prefix publication is migrated.
+/// Version 21 records the first entry occurrence still due ordinary observation.
+/// Earlier writers observed already delivered entries before parking the owner.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -6372,6 +6468,9 @@ const LEGACY_UNRECORDED_PROSPECTIVE_ENTRANTS_RESOLUTION_STATE_WIRE_VERSION: u64 
 /// `applied` set: their appended batches predate the per-batch key, so the
 /// reader copies the event set into each key-less batch.
 const LEGACY_SHARED_TOKEN_BATCH_APPLIED_RESOLUTION_STATE_WIRE_VERSION: u64 = 15;
+
+/// Last writer that published a Mutate report at the offer and stored no participant pins.
+const LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION: u64 = 19;
 
 /// Bound random-result branches identify their v11 format, not unrelated
 /// features added to later full-state resolution versions.
@@ -7692,6 +7791,61 @@ mod replacement_library_placement_versioned_tests {
     }
 }
 
+/// Pre-v20 writers published at the mutate offer, before saving the choice.
+fn migrate_legacy_merge_reports(value: &mut Value) -> Result<(), String> {
+    // Old writers already emitted the ability's terminal event at the offer.
+    // Neither their executable payment payloads nor their resolution frames
+    // can carry the v20 detached report, even inside a parked cost resume.
+    fn has_detached_unless_report(value: &Value) -> bool {
+        match value {
+            Value::Object(fields) => {
+                (fields
+                    .get("terminal_report")
+                    .is_some_and(|report| !report.is_null())
+                    && (fields.contains_key("effect")
+                        || fields.contains_key("ability")
+                        || fields.contains_key("punishment")))
+                    || (fields.get("type").and_then(Value::as_str) == Some("UnlessCompletion")
+                        && fields.contains_key("data"))
+                    || fields
+                        .get("pending_cost_move_resume")
+                        .is_some_and(|resume| {
+                            resume.get("ChosenDiscardUnlessPayment").is_some()
+                                || resume
+                                    .get("PlayerScopeUnlessSettlement")
+                                    .and_then(|settlement| settlement.get("terminal_report"))
+                                    .is_some_and(|report| !report.is_null())
+                        })
+                    || fields.values().any(has_detached_unless_report)
+            }
+            Value::Array(values) => values.iter().any(has_detached_unless_report),
+            _ => false,
+        }
+    }
+    if has_detached_unless_report(value) {
+        return Err("a pre-v20 unless instruction cannot owe a terminal report".into());
+    }
+    if let Some(frames) = value
+        .pointer_mut("/resolution_frames/frames")
+        .and_then(Value::as_array_mut)
+    {
+        for data in frames
+            .iter_mut()
+            .filter(|frame| frame["type"] == "MutateMerge")
+            .filter_map(|frame| frame.get_mut("data")?.as_object_mut())
+        {
+            if data
+                .get("report")
+                .is_some_and(|report| report != "Published")
+            {
+                return Err("a pre-v20 mutate choice cannot owe a terminal report".into());
+            }
+            data.insert("report".into(), Value::from("Published"));
+        }
+    }
+    Ok(())
+}
+
 impl ResolutionStateWire {
     pub fn from_game_state(state: GameState) -> Self {
         Self { state }
@@ -7755,6 +7909,8 @@ impl ResolutionStateWire {
             | 16
             | 17
             | 18
+            | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
+            | 20
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -7809,6 +7965,9 @@ impl ResolutionStateWire {
         }
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
+        if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
+            migrate_legacy_merge_reports(&mut value)?;
+        }
         migrate_legacy_prospective_entrants(&mut value, version);
         if version != LEGACY_RESOLUTION_STATE_WIRE_VERSION {
             validate_draw_sequence_delivery_owner_fields(&value, version, None)?;
@@ -8076,8 +8235,18 @@ impl ResolutionStateWire {
                 if let Some(frame) = legacy_proliferate.into_frame() {
                     legacy.push_proliferate_frame(frame);
                 }
-                if let Some(frame) = legacy_mutate_merge.into_frame() {
-                    legacy.push_mutate_merge_frame(frame);
+                if let Some(mut frame) = legacy_mutate_merge.into_frame() {
+                    frame.recover_legacy_pins(&legacy);
+                    frame.validate(&legacy)?;
+                    if frame.spell_pin.is_some() {
+                        legacy.push_mutate_merge_frame(frame);
+                    } else {
+                        // The historical writer retained no spell identity that
+                        // could authorize this already-reported operation.
+                        legacy.waiting_for = WaitingFor::Priority {
+                            player: legacy.active_player,
+                        };
+                    }
                 }
                 let (tail_frames, next_draw_sequence_frame_id) =
                     legacy_replacement_tails.into_frames()?;
@@ -8156,7 +8325,21 @@ impl ResolutionStateWire {
                             .to_string(),
                     );
                 }
-                let state = GameStateDecode::materialize_prepared(state_value)?;
+                let mut state = GameStateDecode::materialize_prepared(state_value)?;
+                if let Some(frame) = frames.active_mutate_merge_mut() {
+                    if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
+                        frame.recover_legacy_pins(&state);
+                    }
+                    frame.validate(&state)?;
+                    if frame.report == MergeReport::Published && frame.spell_pin.is_none() {
+                        frames
+                            .take_active_mutate_merge()
+                            .map_err(|error| error.to_string())?;
+                        state.waiting_for = WaitingFor::Priority {
+                            player: state.active_player,
+                        };
+                    }
+                }
                 frames.upgrade_pre_scheduler_staged_owners(
                     state.pending_replacement.is_some()
                         || !matches!(state.waiting_for, WaitingFor::Priority { .. }),
@@ -8237,6 +8420,7 @@ fn normalize_legacy_completed_resolution_carrier(state: &mut GameState) {
         state.resolving_trigger_firing = None;
         state.resolving_spell_final_part = None;
         state.resolving_stack_object = None;
+        state.resolving_stack_outcome = None;
         state.resolving_stack_metadata = None;
         state.resolution_source_relatch = None;
     }
@@ -8690,7 +8874,14 @@ impl LegacyProliferateWire {
 #[derive(Deserialize)]
 struct LegacyMutateMergeWire {
     #[serde(default)]
-    pending_mutate_merge: Option<PendingMutateMerge>,
+    pending_mutate_merge: Option<LegacyMutateMerge>,
+}
+
+#[derive(Deserialize)]
+struct LegacyMutateMerge {
+    merging_id: ObjectId,
+    target_id: ObjectId,
+    controller: PlayerId,
 }
 
 impl LegacyMutateMergeWire {
@@ -8699,7 +8890,14 @@ impl LegacyMutateMergeWire {
     }
 
     fn into_frame(self) -> Option<PendingMutateMerge> {
-        self.pending_mutate_merge
+        self.pending_mutate_merge.map(|old| PendingMutateMerge {
+            merging_id: old.merging_id,
+            target_id: old.target_id,
+            controller: old.controller,
+            spell_pin: None,
+            host_pin: None,
+            report: MergeReport::Published,
+        })
     }
 }
 
@@ -8965,6 +9163,9 @@ impl LegacyReplacementTailsWire {
 pub(crate) fn canonicalize_legacy_resolution_state(
     state: &GameState,
 ) -> Result<ResolutionStack, String> {
+    if let Some(frame) = state.active_mutate_merge_frame() {
+        frame.validate(state)?;
+    }
     let mut frames = ResolutionStack::default();
     frames
         .restore_next_draw_sequence_frame_id(state.resolution_stack.next_draw_sequence_frame_id());
@@ -9012,6 +9213,11 @@ fn project_frames_into_legacy_state(
         .restore_last_post_replacement_frame_id(frames.last_post_replacement_frame_id());
     for frame in frames.iter() {
         match frame {
+            ResolutionFrame::UnlessCompletion(report) => {
+                projected
+                    .resolution_stack
+                    .push_inner(ResolutionFrame::UnlessCompletion(report.clone()));
+            }
             ResolutionFrame::AbilityContinuation(frame) => {
                 projected.push_ability_continuation(frame.clone());
             }
@@ -9497,13 +9703,83 @@ mod tests {
             },
         };
         state.resolving_stack_entry = Some(completed);
+        state.resolving_stack_outcome =
+            Some(crate::types::game_state::StackReportDebt::Instructions {
+                entry: ObjectId(81),
+            });
         state.stack.push_back(next);
 
         normalize_legacy_completed_resolution_carrier(&mut state);
 
         assert!(state.resolving_stack_entry.is_none());
         assert!(state.resolving_trigger_firing.is_none());
+        assert!(state.resolving_spell_final_part.is_none());
+        assert!(state.resolving_stack_outcome.is_none());
+        assert!(state.resolving_stack_object.is_none());
+        assert!(state.resolution_source_relatch.is_none());
         assert_eq!(state.stack.len(), 1);
+    }
+
+    #[test]
+    fn v1_settled_priority_clears_report_debt_without_normalizing_current_debt() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        let completed = StackEntry {
+            id: ObjectId(81),
+            source_id: ObjectId(81),
+            controller: P0,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(81),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        };
+        let mut next = completed.clone();
+        next.id = ObjectId(82);
+        state.stack.push_back(next.clone());
+        state.resolving_stack_entry = Some(completed);
+        state.resolving_stack_outcome =
+            Some(crate::types::game_state::StackReportDebt::Instructions {
+                entry: ObjectId(81),
+            });
+        let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        assert_eq!(current["state"]["resolution_state_version"], 21);
+        assert!(
+            serde_json::from_value::<PersistedGameState>(current.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|saved| saved.into_game_state().map_err(|error| error.to_string()))
+                .is_err()
+        );
+        let mut v1 = current;
+        v1["state"]["resolution_state_version"] = Value::from(1);
+        v1["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolution_frames");
+        assert_eq!(v1["state"]["resolution_state_version"], 1);
+        assert_eq!(v1["state"]["resolving_stack_entry"]["id"], 81);
+        assert_eq!(
+            v1["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
+            81
+        );
+        let restored = serde_json::from_value::<PersistedGameState>(v1.clone())
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        assert!(restored.resolving_stack_entry.is_none());
+        assert!(restored.resolving_trigger_firing.is_none());
+        assert!(restored.resolving_spell_final_part.is_none());
+        assert!(restored.resolving_stack_outcome.is_none());
+        assert!(restored.resolving_stack_object.is_none());
+        assert!(restored.resolution_source_relatch.is_none());
+        assert_eq!(restored.stack.back(), Some(&next));
+
+        v1["state"]["resolving_stack_outcome"] = Value::from("Resolved");
+        assert!(serde_json::from_value::<PersistedGameState>(v1)
+            .map_err(|error| error.to_string())
+            .and_then(|saved| saved.into_game_state().map_err(|error| error.to_string()))
+            .is_err());
     }
 
     fn resolved_draw(source_id: u64) -> ResolvedAbility {
@@ -9627,6 +9903,64 @@ mod tests {
         stack.push_inner(ResolutionFrame::BatchDelivery(Box::new(parent)));
         stack.push_inner(ResolutionFrame::BatchDelivery(Box::new(child)));
         (stack, identity, event)
+    }
+
+    #[test]
+    fn nested_component_groups_restore_independent_entry_ordinals() {
+        use crate::types::{events::GameEvent, game_state::ZoneChangeRecord};
+        let (mut stack, _, _) = component_batch_pair(309);
+        let mut child = stack.take_active_batch_delivery().unwrap().unwrap();
+        let parent = stack.active_batch_delivery_mut().unwrap();
+        let event = |id| GameEvent::ZoneChanged {
+            object_id: ObjectId(id),
+            from: Some(Zone::Hand),
+            to: Zone::Exile,
+            record: Box::new(ZoneChangeRecord::test_minimal(
+                ObjectId(id),
+                Some(Zone::Hand),
+                Zone::Exile,
+            )),
+        };
+        parent
+            .logical_zone_change_group
+            .append_delivery_events(&[event(10)])
+            .unwrap();
+        child
+            .logical_zone_change_group
+            .append_delivery_events(&[event(11), event(12)])
+            .unwrap();
+        stack.push_batch_delivery(child);
+        let mut wire = serde_json::to_value(stack).unwrap();
+        for frame in wire["frames"].as_array_mut().unwrap() {
+            frame["data"]["logical_zone_change_group"]
+                .as_object_mut()
+                .unwrap()
+                .remove("first_unobserved_entry_ordinal")
+                .unwrap();
+        }
+        let mut restored: ResolutionStack = serde_json::from_value(wire).unwrap();
+        restored
+            .validate(&WaitingFor::Priority {
+                player: PlayerId(0),
+            })
+            .unwrap();
+        restored
+            .active_batch_delivery_mut()
+            .unwrap()
+            .logical_zone_change_group
+            .append_delivery_events(&[event(13)])
+            .unwrap();
+        let mut reloaded: ResolutionStack =
+            serde_json::from_slice(&serde_json::to_vec(&restored).unwrap()).unwrap();
+        let child = reloaded.take_active_batch_delivery().unwrap().unwrap();
+        let parent = reloaded.active_batch_delivery().unwrap();
+        for (group, floor, retained) in [
+            (&parent.logical_zone_change_group, 1, 1),
+            (&child.logical_zone_change_group, 2, 3),
+        ] {
+            assert_eq!(group.first_unobserved_entry_ordinal, floor);
+            assert_eq!(group.all_origin_occurrences.len(), retained);
+        }
     }
 
     #[test]
@@ -12366,15 +12700,21 @@ mod tests {
                 merging_id,
                 target_id,
                 controller: PlayerId(0),
+                spell_pin: None,
+                host_pin: None,
+                report: MergeReport::Published,
             },
         );
+        assert!(matches!(mutate.waiting_for, WaitingFor::Priority { .. }));
+        let before = mutate.clone();
         apply_as_current(
             &mut mutate,
             GameAction::ChooseMutateMergeSide {
                 side: MergeSide::Top,
             },
         )
-        .expect("mutate fixture resumes through the real merge-choice action");
+        .expect_err("a pinless legacy choice was retired on restore");
+        assert_eq!(mutate, before);
         assert!(mutate.active_mutate_merge_frame().is_none());
         assert_eq!(
             mutate
@@ -12382,8 +12722,9 @@ mod tests {
                 .get(&target_id)
                 .expect("merged target remains in the object map")
                 .merged_components,
-            vec![merging_id, target_id]
+            Vec::<ObjectId>::new()
         );
+        assert!(mutate.objects[&merging_id].merged_components.is_empty());
         assert_reserializes_current_only(mutate);
     }
 
@@ -12786,6 +13127,7 @@ mod tests {
         let mut per_player = restore_v1_per_player_zone_choice_fixture(
             per_player,
             PendingPerPlayerZoneChoice {
+                prior_choices: Default::default(),
                 ability: Box::new(choose_from_zone),
                 remaining_players: Vec::new(),
                 accumulated: false,
@@ -12796,7 +13138,7 @@ mod tests {
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(
             &mut per_player,
-            &[],
+            None,
             &mut Vec::new(),
         );
         assert!(per_player.active_per_player_zone_choice().is_none());
@@ -14332,20 +14674,22 @@ mod tests {
     }
 
     #[test]
-    fn the_current_wire_declares_19_and_v17_still_decodes() {
+    fn current_wire_version_and_supported_predecessors() {
         let wire = serde_json::to_value(ResolutionStateWire::from_game_state(
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 19);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 21);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        let mut legacy = wire.clone();
-        legacy["resolution_state_version"] = Value::from(17);
-        serde_json::from_value::<ResolutionStateWire>(legacy)
-            .expect("a declared-17 payload still decodes");
+        for version in [16, 17, 18, 19, 20] {
+            let mut predecessor = wire.clone();
+            predecessor["resolution_state_version"] = Value::from(version);
+            serde_json::from_value::<ResolutionStateWire>(predecessor)
+                .expect("a supported predecessor still decodes");
+        }
         let mut future = wire;
         future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
         let error = serde_json::from_value::<ResolutionStateWire>(future)
@@ -14826,8 +15170,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_mode_for_version_admits_17_and_18_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18] {
+    fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
+        for version in [17, 18, 19, 20] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -14836,6 +15180,9 @@ mod tests {
                 Ok(GameStateDecodeMode::ResolutionWireV4)
             ));
         }
+        assert!(ResolutionStateWire::decode_mode_for_version(18, 17).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(20, 19).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -14848,7 +15195,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_die_roll_chain_tracked_set_id_round_trips_v18_and_v19_and_defaults_none_on_v17() {
+    fn pending_die_roll_tracked_set_round_trips_current_and_v18_and_defaults_none_on_v17() {
         let mut state = GameState::new_two_player(42);
         state.push_die_roll_frame(PendingDieRoll {
             source_id: ObjectId(7),

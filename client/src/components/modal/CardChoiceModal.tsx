@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
+import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { CardImage } from "../card/CardImage.tsx";
 import { TriggerContextLabel } from "../stack/TriggerContextLabel.tsx";
 import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
@@ -1161,6 +1162,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
+      <PriorZoneChoices choices={data.prior_choices} />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];
@@ -1186,6 +1188,11 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
                 size="normal"
                 className={CHOICE_CARD_IMAGE_CLASS}
               />
+              {!!data.prior_choices?.length && (
+                <span className="relative z-10 block rounded bg-black/80 px-2 py-1 text-xs text-white">
+                  {t("priorZoneChoices.object", { id })}
+                </span>
+              )}
               {isSelected && (
                 <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-emerald-500/20">
                   <span className="rounded-full bg-emerald-500/90 px-3 py-1 text-xs font-bold text-white">
