@@ -1139,4 +1139,9 @@ fn a_cast_copy_of_spoils_leaves_the_library_copy_counted() {
         (1, 1),
         "the resolving copy must not use up the library copy's slot"
     );
+    // Spoils exiles nothing before it reveals, so a name still in the library is always found.
+    assert!(
+        name_score(state, SPOILS) > name_score(state, "Lightning Bolt"),
+        "Spoils must score a name still in the library above an absent one"
+    );
 }

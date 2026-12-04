@@ -23129,10 +23129,11 @@ pub fn hypothetical_trigger_fireable(
 /// Conservative by construction (CR 603.4 + CR 400.7d): the scratch entry does not carry
 /// the facts of the spell that became it (kicked, cast from where, escaped, mana spent),
 /// which resolution restores onto the permanent. So a triggered ability whose definition
-/// has an intervening-if `condition` is never reported (Phage the Untouchable, Kroxa,
-/// Titan of Death's Hunger's sacrifice trigger, a kicked Citanul Woodreaders), as
-/// [`hypothetical_trigger_fireable`] treats one. The answer can be "does not trigger"
-/// for such an ability, never a wrong "triggers".
+/// has a trigger-level `condition` is never reported, as [`hypothetical_trigger_fireable`]
+/// treats one. That covers printed intervening-if clauses (Phage the Untouchable, a kicked
+/// Citanul Woodreaders) and a resolution clause the parser hoists into that condition
+/// (Kroxa, Titan of Death's Hunger's "sacrifice it unless it escaped"). The answer can be
+/// "does not trigger" for such an ability, never a wrong "triggers".
 /// Not applied on the scratch: entry replacement effects (CR 614.1c + CR 614.12), so an
 /// entrant that would enter as a copy (Mystic Reflection) is read as itself.
 /// Not applied either, each documented gap of this read: a copy of a permanent spell

@@ -22,16 +22,16 @@
 //! - **Commit gate** (every cast-family action and `ActivateAbility`): reject
 //!   committing to an effect that names a card, exiles a fixed number of cards
 //!   from the top of its controller's library, and then reveals that library
-//!   until the name — unless an empty-library win is already set up for the
-//!   AI. Rejecting makes the AI hold the card; it stays available for the turn
-//!   the combo is live. An effect that exiles nothing first (Spoils of the
-//!   Vault) is a working tutor once the name is chosen well, so it is left to
-//!   the name scorer below rather than vetoed.
-//! - **Name choice** (`NamedChoice { CardName }` for such a spell): with an
-//!   empty-library win set up, prefer names that miss (so the whole library is
-//!   exiled); otherwise prefer names whose remaining copies are most likely to
-//!   be found below the cards exiled first, and push names that cannot be in
-//!   the library to the bottom.
+//!   until the name, unless the policy recognizes one of the empty-library
+//!   payoffs below. Rejecting makes the AI hold the card; it stays available
+//!   for the turn a payoff is live. An effect that exiles nothing first (Spoils
+//!   of the Vault) is a working tutor once the name is chosen well, so it is
+//!   left to the name scorer below rather than vetoed.
+//! - **Name choice** (`NamedChoice { CardName }` for such a spell): rank the
+//!   names the engine offers. With a recognized payoff, prefer names that miss
+//!   (so the whole library is exiled); otherwise prefer names whose remaining
+//!   copies are most likely to be found below the cards exiled first, and push
+//!   names that cannot be in the library to the bottom.
 //!
 //! "Empty-library win set up" (`empty_library_win_ready`) is read from typed
 //! card data, not card names:
@@ -51,7 +51,9 @@
 //!   Mysteries — CR 614.1a).
 //!
 //! No payoff counts while the AI can't win the game (CR 104.2b + CR 101.2), or while an
-//! opposing spell or ability on the stack resolves before it (CR 405.5).
+//! opposing spell or ability on the stack resolves before it (CR 405.5). Only
+//! entries already on the stack are read: a trigger that would counter the
+//! payoff later (Strict Proctor) is not foreseen.
 //!
 //! The reveal stops at the first card with the chosen name; if none is found,
 //! every card left in the library is revealed and exiled (Demonic
@@ -124,7 +126,7 @@ fn na() -> PolicyVerdict {
 }
 
 /// The commit gate: hold a named reveal-until effect that exiles cards before
-/// revealing until it wins.
+/// revealing until the policy recognizes an empty-library payoff.
 fn commit_verdict(ctx: &PolicyContext<'_>) -> PolicyVerdict {
     let effects = ctx.effects();
     if !names_then_reveals_own_library(effects.iter().copied()) {
@@ -267,7 +269,7 @@ fn probability_found(copies: u32, library_size: u32, exiled_first: u32) -> f64 {
     1.0 - all_in_exiled
 }
 
-/// True when emptying the AI's library now wins it the game (see module docs).
+/// True when the state matches a supported empty-library payoff (see module docs).
 pub(crate) fn empty_library_win_ready(state: &GameState, player: PlayerId) -> bool {
     // CR 104.2b + CR 101.2: an effect that says a player can't win (Platinum
     // Angel, for its controller's opponents) beats the payoff's win.
