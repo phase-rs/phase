@@ -1384,7 +1384,7 @@ enum MetamorphAnswer {
     Decline,
 }
 
-/// What a Mimic Vat activation over an imprinted Phyrexian Metamorph went through.
+/// Prompts, events and final state from Feldon copying Phyrexian Metamorph.
 struct VatRun {
     prompts: Vec<String>,
     runner: GameRunner,
@@ -1455,12 +1455,6 @@ at the beginning of the next end step.";
 /// Grizzly Bears (a creature: the other model), with a printed 0/0 Phyrexian Metamorph in the
 /// graveyard, and activates Feldon on the Metamorph card; when `moonlight`, Hallowed Moonlight
 /// resolved first. The new token carries the Metamorph's as-enters copy, answered with `answer`.
-///
-/// Printed producer note: a Mimic Vat activation over a Metamorph that Vat itself imprinted
-/// resolves `CopyTokenOf` with no token at the merge base (MEASURED with no Hallowed Moonlight
-/// anywhere: "a card exiled with this artifact" finds no copy source), so Feldon of the Third
-/// Path — the same shape, a token copy of a Metamorph card, with `spark_double_as_enters.rs` as
-/// precedent — produces the entrant. Mimic Vat stays on the battlefield as the printed model.
 fn run_vat(moonlight: bool, answer: MetamorphAnswer) -> VatRun {
     run_vat_with(moonlight, false, answer)
 }

@@ -41,7 +41,9 @@ use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, EffectKind, TargetFilter, TargetRef};
+use engine::types::ability::{
+    DelayedTriggerCondition, Effect, EffectKind, TargetFilter, TargetRef,
+};
 use engine::types::actions::{GameAction, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -1657,7 +1659,12 @@ fn run_kiki_jiki_with_pause_carry(
             .state()
             .delayed_triggers
             .iter()
-            .any(|trigger| matches!(trigger.ability.effect, Effect::Sacrifice { .. })),
+            .any(|trigger| trigger.source_id == kiki
+                && trigger.one_shot
+                && matches!(
+                    trigger.condition,
+                    DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+                )),
         "REACH-GUARD: \"Sacrifice it at the beginning of the next end step\" is installed"
     );
     let last_created_after_activation = runner.state().last_created_token_ids.clone();
@@ -1678,6 +1685,14 @@ fn run_kiki_jiki_with_pause_carry(
         })
         .expect("declare no attackers to cross combat");
     runner.advance_to_end_step();
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == kiki),
+        "Kiki-Jiki's delayed ability must trigger even when the copy batch created nothing"
+    );
     let mut end_step = Vec::new();
     for _ in 0..8 {
         if runner.state().stack.is_empty()
