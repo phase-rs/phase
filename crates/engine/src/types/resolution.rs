@@ -5,6 +5,8 @@
 //! families remain in their legacy `GameState` slots until their Phase-3 turn.
 
 mod frame_vec;
+mod public_zone_choices;
+pub use public_zone_choices::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 
 use std::collections::{HashMap, HashSet};
 
@@ -13064,6 +13066,7 @@ mod tests {
         let mut per_player = restore_v1_per_player_zone_choice_fixture(
             per_player,
             PendingPerPlayerZoneChoice {
+                prior_choices: Default::default(),
                 ability: Box::new(choose_from_zone),
                 remaining_players: Vec::new(),
                 accumulated: false,

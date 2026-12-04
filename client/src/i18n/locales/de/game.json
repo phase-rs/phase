@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Bisherige Entscheidungen",
+    "declined": "Verzichtet",
+    "object": "Objekt Nr. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Warten",

@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Scelte precedenti",
+    "declined": "Ha rinunciato",
+    "object": "Oggetto n. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "In attesa",

@@ -4811,6 +4811,7 @@ mod tests {
             for count in [0, 2] {
                 for cards in [choices.clone(), vec![]] {
                     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                        prior_choices: Default::default(),
                         player: PlayerId(0),
                         cards,
                         count,

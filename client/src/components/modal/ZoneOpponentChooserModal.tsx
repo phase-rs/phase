@@ -5,6 +5,7 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
+import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 type ZoneOpponentChooserWaitingFor = Extract<
@@ -69,6 +70,9 @@ export function ZoneOpponentChooserModalContent({
     <ChoiceModal
       title={title}
       subtitle={subtitle}
+      footer={waitingFor.data.prior_choices?.length
+        ? <PriorZoneChoices choices={waitingFor.data.prior_choices} />
+        : undefined}
       options={candidates.map((candidate) => ({
         id: String(candidate),
         label:

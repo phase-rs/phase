@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Previous choices",
+    "declined": "Declined",
+    "object": "Object #{{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Waiting",

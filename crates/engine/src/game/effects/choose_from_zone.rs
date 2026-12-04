@@ -18,6 +18,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
+use crate::types::resolution::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 use crate::types::zones::Zone;
 
 /// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
@@ -159,6 +160,7 @@ pub fn resolve(
             state,
             ability,
             PerPlayerCursor {
+                prior_choices: Default::default(),
                 remaining,
                 current,
                 nominee: None,
@@ -225,6 +227,7 @@ pub fn resolve(
             .collect();
         if candidates.len() >= 2 {
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
@@ -432,6 +435,7 @@ fn present_zone_choice(
     }
 
     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
         player: choosing_player,
         cards,
         count: clamped_count,
@@ -567,6 +571,7 @@ fn prompt_next_category_member(
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: choosing_player,
             cards,
             count,
@@ -1162,6 +1167,7 @@ fn admit_per_player_park(state: &GameState, ability: &ResolvedAbility) -> Result
 
 /// The resumable position of a per-player iteration between prompts.
 struct PerPlayerCursor {
+    prior_choices: PublicZoneChoices,
     /// Players not yet chosen for (never including `current`).
     remaining: Vec<PlayerId>,
     /// The player whose pool choice is pending; `None` while the order is.
@@ -1176,6 +1182,7 @@ struct PerPlayerCursor {
 impl PerPlayerCursor {
     fn of(frame: PendingPerPlayerZoneChoice) -> (Box<ResolvedAbility>, Self) {
         let PendingPerPlayerZoneChoice {
+            prior_choices,
             ability,
             remaining_players,
             accumulated,
@@ -1186,6 +1193,7 @@ impl PerPlayerCursor {
         (
             ability,
             Self {
+                prior_choices,
                 remaining: remaining_players,
                 current,
                 nominee,
@@ -1197,6 +1205,7 @@ impl PerPlayerCursor {
 
     fn park(self, ability: &ResolvedAbility) -> PendingPerPlayerZoneChoice {
         PendingPerPlayerZoneChoice {
+            prior_choices: self.prior_choices,
             ability: Box::new(ability.clone()),
             remaining_players: self.remaining,
             accumulated: self.accumulated,
@@ -1238,6 +1247,7 @@ fn advance_per_player_iteration(
     // and reports completion — so an inadmissible choice changes nothing.
     admit_per_player_park(state, ability)?;
     let PerPlayerCursor {
+        prior_choices,
         mut remaining,
         mut current,
         mut nominee,
@@ -1270,6 +1280,7 @@ fn advance_per_player_iteration(
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
                     state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                        prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
                         ability: Box::new(ability.clone()),
@@ -1277,6 +1288,7 @@ fn advance_per_player_iteration(
                     };
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
+                            prior_choices,
                             remaining,
                             current: None,
                             nominee: None,
@@ -1319,6 +1331,7 @@ fn advance_per_player_iteration(
         ZoneChoiceChooser::DeclaredPlayer { .. } => Some(base_maker),
     };
     let cursor = PerPlayerCursor {
+        prior_choices,
         remaining,
         current: Some(owner),
         nominee: maker.and(nominee),
@@ -1330,6 +1343,7 @@ fn advance_per_player_iteration(
         Some(maker) => {
             let cards = spec.pool(state, ability, owner, tracked_pool);
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
                 cards,
@@ -1351,6 +1365,7 @@ fn advance_per_player_iteration(
             );
             let election = players::substitute_chooser_election(state, object);
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
@@ -1502,6 +1517,45 @@ pub(crate) fn answer_substitute_chooser(
     advance_per_player_iteration(state, &ability, cursor, events)
 }
 
+/// Recheck the active distributed instruction before accepting a public answer.
+/// The parked prompt identifies what was offered; the frame owns the live pool.
+pub(crate) fn validate_public_answer(
+    state: &GameState,
+    player: PlayerId,
+    chosen: &[ObjectId],
+) -> Result<(), EffectError> {
+    let Some(frame) = state.active_per_player_zone_choice() else {
+        return Ok(());
+    };
+    if !matches!(
+        &frame.ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        return Ok(());
+    }
+    let spec = PerPlayerSpec::of(&frame.ability)?;
+    if frame.current != Some(player) || !players::is_alive(state, player) {
+        return Err(EffectError::InvalidParam(
+            "wrong player for the current public choice".into(),
+        ));
+    }
+    let pool = spec.pool(state, &frame.ability, player, frame.tracked_pool);
+    let valid = match chosen {
+        [] => spec.up_to && !pool.is_empty(),
+        [id] => pool.contains(id),
+        _ => false,
+    };
+    if !valid {
+        return Err(EffectError::InvalidParam(
+            "invalid answer for the current public choice".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// CR 101.4 + CR 608.2c: Resume a per-player `ChooseFromZone { EachPlayer }`
 /// iteration after the current pool pick resolves. Accumulates the chosen
 /// cards into the resolution chain's tracked set (a fresh set on the first
@@ -1512,6 +1566,7 @@ pub(crate) fn answer_substitute_chooser(
 /// through its typed frame.
 pub(crate) fn drain_active_per_player_zone_choice(
     state: &mut GameState,
+    player: PlayerId,
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) {
@@ -1522,6 +1577,27 @@ pub(crate) fn drain_active_per_player_zone_choice(
         return;
     };
     let (ability, mut cursor) = PerPlayerCursor::of(pending);
+    if matches!(
+        &ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        // CR 101.4b: later players know each earlier public choice. Snapshot
+        // the public face now, since the object can change or leave the game.
+        let chosen = chosen.first().map(|&id| PublicZoneObject {
+            id,
+            public_name: state
+                .objects
+                .get(&id)
+                .filter(|object| !object.face_down && !object.name.is_empty())
+                .map(|object| object.name.clone()),
+        });
+        cursor
+            .prior_choices
+            .push(PublicZoneChoice { player, chosen });
+    }
 
     // CR 608.2c: The FIRST resolution of this per-player iteration
     // STARTS a fresh chosen-card set — even when that first player declines (an
@@ -6137,6 +6213,7 @@ mod tests {
         );
         // First resolution: no players left to prompt afterwards, accumulated=false.
         state.push_per_player_zone_choice(crate::types::game_state::PendingPerPlayerZoneChoice {
+            prior_choices: Default::default(),
             ability: Box::new(ability),
             remaining_players: vec![],
             accumulated: false,
@@ -6148,7 +6225,7 @@ mod tests {
         let mut events = Vec::new();
         install_test_carrier(&mut state, ObjectId(100), PlayerId(0));
         // The first player DECLINES — an empty "up to one" pick.
-        drain_active_per_player_zone_choice(&mut state, &[], &mut events);
+        drain_active_per_player_zone_choice(&mut state, PlayerId(1), &[], &mut events);
         assert!(events.iter().any(|event| matches!(
             event,
             GameEvent::EffectResolved {

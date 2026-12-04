@@ -110,8 +110,45 @@ fn prompt(state: &GameState, actor: PlayerId, mut expected: Vec<ObjectId>) {
     assert_eq!(frame.current, Some(actor));
 }
 
+fn assert_public_history(state: &GameState, rows: &[Value]) {
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+
+    let frame = state.active_per_player_zone_choice().unwrap();
+    let expected = (!rows.is_empty()).then(|| json!(rows));
+    assert_eq!(json!(frame).get("prior_choices"), expected.as_ref());
+    let prompt = json!(state.waiting_for);
+    assert_eq!(prompt["data"].get("prior_choices"), expected.as_ref());
+    for viewer in [Some(P0), Some(P1), Some(P2), Some(P3), None] {
+        let view = match viewer {
+            Some(player) => filter_state_for_viewer(state, player),
+            None => filter_state_for_unseated_viewer(state),
+        };
+        assert!(view.resolution_stack.is_empty());
+        let projected = json!(view.waiting_for);
+        assert_eq!(projected["data"].get("prior_choices"), expected.as_ref());
+        if let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for {
+            if viewer == Some(*player) {
+                assert_eq!(projected["data"]["cards"], json!(cards));
+            } else {
+                assert_eq!(
+                    projected["data"]["cards"],
+                    json!(vec![ObjectId(0); cards.len()])
+                );
+            }
+        }
+    }
+}
+
+fn answer(player: PlayerId, id: ObjectId, name: Option<&str>) -> Value {
+    json!({"player": player, "chosen": {"id": id, "public_name": name}})
+}
+
+fn decline(player: PlayerId) -> Value {
+    json!({"player":player,"chosen": null})
+}
+
 fn pick(state: &mut GameState, actor: PlayerId, cards: &[ObjectId]) {
-    apply(
+    let result = apply(
         state,
         actor,
         GameAction::SelectCards {
@@ -119,11 +156,13 @@ fn pick(state: &mut GameState, actor: PlayerId, cards: &[ObjectId]) {
         },
     )
     .unwrap();
+    assert_eq!(result.waiting_for, state.waiting_for);
 }
 
 fn expect_complete(state: &GameState, before: i32, set: TrackedSetId, members: &[ObjectId]) {
     assert!(state.active_per_player_zone_choice().is_none());
     assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.players[0].life, before + 1);
     assert_eq!(state.tracked_object_sets[&set], members);
@@ -158,6 +197,7 @@ fn required_opponents_pick_only_from_their_own_graves_and_publish_a_fresh_set() 
     let earlier = state.chain_tracked_set_id.unwrap();
     assert_eq!(state.tracked_object_sets[&earlier], [prior]);
     prompt(state, P2, vec![two, other_two]);
+    assert_public_history(state, &[]);
     for rejected in [vec![outsider], vec![two, other_two], vec![]] {
         assert!(apply(state, P2, GameAction::SelectCards { cards: rejected }).is_err());
         prompt(state, P2, vec![two, other_two]);
@@ -250,12 +290,13 @@ fn election(state: &GameState, elector: PlayerId, offered: &[PlayerId]) {
 }
 
 fn elect(state: &mut GameState, elector: PlayerId, next: PlayerId) {
-    apply(
+    let result = apply(
         state,
         elector,
         GameAction::ChooseZoneOpponentChooser { opponent: next },
     )
     .unwrap();
+    assert_eq!(result.waiting_for, state.waiting_for);
 }
 
 fn take_own(state: &mut GameState, seat: PlayerId, graves: &[ObjectId; 4]) -> ObjectId {
@@ -275,6 +316,7 @@ fn completed_order(
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert!(state.active_per_player_zone_choice().is_none());
     assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
     assert_eq!(
         engine::game::players::team_life_total(state, controller),
         before + 1
@@ -334,11 +376,29 @@ fn shared_team_election_validates_the_live_frame_and_survives_restore() {
         take_own(&mut state, P0, &graves),
     ];
     election(&state, P2, &[P2, P3]);
+    let mut rows = vec![
+        answer(P1, graves[1], Some("Grave of 1")),
+        answer(P0, graves[0], Some("Grave of 0")),
+    ];
+    assert_public_history(&state, &rows);
+    let mut state = restored(&state);
+    election(&state, P2, &[P2, P3]);
+    assert!(apply(
+        &mut state,
+        P2,
+        GameAction::ChooseZoneOpponentChooser { opponent: P0 }
+    )
+    .is_err());
+    assert_public_history(&state, &rows);
     elect(&mut state, P2, P3);
-    chosen.extend([
-        take_own(&mut state, P3, &graves),
-        take_own(&mut state, P2, &graves),
-    ]);
+    assert_public_history(&state, &rows);
+    let mut state = restored(&state);
+    prompt(&state, P3, vec![graves[3]]);
+    assert_public_history(&state, &rows);
+    chosen.push(take_own(&mut state, P3, &graves));
+    rows.push(answer(P3, graves[3], Some("Grave of 3")));
+    assert_public_history(&state, &rows);
+    chosen.push(take_own(&mut state, P2, &graves));
     completed_order(&state, P0, life, set, &chosen);
 }
 
@@ -665,6 +725,11 @@ fn restore_rejects_a_mismatched_active_actor_and_resumes_valid_picks_or_departur
             vec![one, two, three]
         };
         prompt(&state, P3, vec![three]);
+        let mut rows = vec![answer(P1, one, Some("One"))];
+        if !concede {
+            rows.push(answer(P2, two, Some("Two")));
+        }
+        assert_public_history(&state, &rows);
         assert_eq!(state.players[0].life, before);
         pick(&mut state, P3, &[three]);
         expect_complete(&state, before, set, &expected);
@@ -697,6 +762,178 @@ fn returned_borrowed_permanent_can_be_picked_again_and_is_published_once() {
     assert_eq!(state.players[0].life, before);
     pick(state, P3, &[returned]);
     expect_complete(state, before, set, &[returned, middle]);
+}
+
+#[test]
+fn public_answers_record_only_accepted_choices_and_skip_empty_pools() {
+    let mut scene = scenario();
+    let zero = grave(&mut scene, P0, "May decline");
+    let two = grave(&mut scene, P2, "Accepted");
+    let three = grave(&mut scene, P3, "Last");
+    let stale = grave(&mut scene, P3, "Former creature");
+    let source = ability_source(
+        &mut scene,
+        vec![choice(PerPlayerScope::AllPlayers, Zone::Graveyard, true)],
+    );
+    let mut runner = scene.build();
+    let before = runner.life(P0);
+    activate(&mut runner, source);
+    let state = runner.state_mut();
+    prompt(state, P0, vec![zero]);
+    pick(state, P0, &[]);
+    let set = state.chain_tracked_set_id.unwrap();
+    // P1 has no eligible object and never answered.
+    prompt(state, P2, vec![two]);
+    assert_public_history(state, &[decline(P0)]);
+    for (actor, id) in [(P2, zero), (P1, two)] {
+        assert!(apply(state, actor, GameAction::SelectCards { cards: vec![id] }).is_err());
+        assert_public_history(state, &[decline(P0)]);
+    }
+    pick(state, P2, &[two]);
+    prompt(state, P3, vec![three, stale]);
+    let rows = [decline(P0), answer(P2, two, Some("Accepted"))];
+    assert_public_history(state, &rows);
+    assert_eq!(state.tracked_object_sets[&set], [two]);
+    state
+        .objects
+        .get_mut(&stale)
+        .unwrap()
+        .card_types
+        .core_types
+        .clear();
+    assert!(apply(state, P3, GameAction::SelectCards { cards: vec![stale] }).is_err());
+    assert_public_history(state, &rows);
+    pick(state, P3, &[three]);
+    expect_complete(state, before, set, &[two, three]);
+}
+
+#[test]
+fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
+    fn strip_history(value: &mut Value) -> usize {
+        match value {
+            Value::Object(fields) => {
+                usize::from(fields.remove("prior_choices").is_some())
+                    + fields.values_mut().map(strip_history).sum::<usize>()
+            }
+            Value::Array(values) => values.iter_mut().map(strip_history).sum(),
+            _ => 0,
+        }
+    }
+
+    let mut scene = scenario();
+    let graves = four_graves(&mut scene);
+    let mut runner = start_ordered(scene, P0, P0, TurnDirection::Normal, None);
+    let before = runner.life(P0);
+    let state = runner.state_mut();
+    take_own(state, P0, &graves);
+    let set = state.chain_tracked_set_id.unwrap();
+    assert_eq!(state.tracked_object_sets[&set], [graves[0]]);
+    assert_public_history(state, &[answer(P0, graves[0], Some("Grave of 0"))]);
+    let mut save = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    assert_eq!(strip_history(&mut save), 2);
+    let mut state = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    prompt(&state, P1, vec![graves[1]]);
+    assert_public_history(&state, &[]);
+    take_own(&mut state, P1, &graves);
+    prompt(&state, P2, vec![graves[2]]);
+    assert_public_history(&state, &[answer(P1, graves[1], Some("Grave of 1"))]);
+    take_own(&mut state, P2, &graves);
+    take_own(&mut state, P3, &graves);
+    expect_complete(&state, before, set, &graves);
+}
+
+#[test]
+fn repeated_public_answers_keep_both_seats_after_a_control_change() {
+    let mut scene = scenario();
+    let zero = scene.add_creature(P0, "Last", 1, 1).id();
+    let middle = scene.add_creature(P2, "Middle", 1, 1).id();
+    let returned = scene.add_creature(P3, "Returned", 1, 1).id();
+    let source = ordered_ability_source(
+        &mut scene,
+        P0,
+        vec![choice(PerPlayerScope::AllPlayers, Zone::Battlefield, true)],
+        Some(ControllerRef::SpecificPlayer { id: P1 }),
+    );
+    let mut runner = scene.build();
+    let before = runner.life(P0);
+    borrow(runner.state_mut(), returned, P1);
+    activate(&mut runner, source);
+    let state = runner.state_mut();
+    prompt(state, P1, vec![returned]);
+    pick(state, P1, &[returned]);
+    let set = state.chain_tracked_set_id.unwrap();
+    prompt(state, P2, vec![middle]);
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+    prompt(state, P2, vec![middle]);
+    let first = answer(P1, returned, Some("Returned"));
+    assert_public_history(state, std::slice::from_ref(&first));
+    pick(state, P2, &[]);
+    prompt(state, P3, vec![returned]);
+    pick(state, P3, &[returned]);
+    prompt(state, P0, vec![zero]);
+    assert_public_history(
+        state,
+        &[first, decline(P2), answer(P3, returned, Some("Returned"))],
+    );
+    pick(state, P0, &[]);
+    expect_complete(state, before, set, &[returned]);
+}
+
+#[test]
+fn public_faces_are_snapshotted_before_departure_and_concealed_even_for_the_owner() {
+    let mut scene = scenario();
+    let first = scene.add_creature(P1, "Departing", 1, 1).id();
+    let hidden = scene.add_creature(P2, "Private face", 2, 2).id();
+    let last = scene.add_creature(P3, "Last", 1, 1).id();
+    let source = ability_source(
+        &mut scene,
+        vec![choice(PerPlayerScope::Opponents, Zone::Battlefield, false)],
+    );
+    let mut runner = scene.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&hidden)
+        .unwrap()
+        .face_down = true;
+    let before = runner.life(P0);
+    activate(&mut runner, source);
+    let state = runner.state_mut();
+    prompt(state, P1, vec![first]);
+    pick(state, P1, &[first]);
+    let set = state.chain_tracked_set_id.unwrap();
+    prompt(state, P2, vec![hidden]);
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+    // Departure puts the owner's cards in exile. Drop the retained record
+    // through the debug action to exercise a later prompt with no lookup.
+    assert_eq!(state.objects[&first].zone, Zone::Exile);
+    state.debug_mode = true;
+    apply(
+        state,
+        P0,
+        GameAction::Debug(engine::types::actions::DebugAction::RemoveObject { object_id: first }),
+    )
+    .unwrap();
+    assert!(!state.objects.contains_key(&first));
+    prompt(state, P2, vec![hidden]);
+    assert_eq!(state.objects[&hidden].base_name, "Private face");
+    assert!(state.objects[&hidden].face_down);
+    pick(state, P2, &[hidden]);
+    let rows = [
+        answer(P1, first, Some("Departing")),
+        answer(P2, hidden, None),
+    ];
+    assert_public_history(state, &rows);
+    let mut state = restored(state);
+    prompt(&state, P3, vec![last]);
+    assert_public_history(&state, &rows);
+    pick(&mut state, P3, &[last]);
+    expect_complete(&state, before, set, &[first, hidden, last]);
 }
 
 fn snapshot(state: &GameState) -> Value {
@@ -844,9 +1081,11 @@ fn existing_single_chooser_order_and_hidden_owning_player_routes_stay_available(
             prompt(state, P1, vec![one]);
             pick(state, P1, &[one]);
             prompt(state, P2, vec![two]);
+            assert_public_history(state, &[]);
             pick(state, P2, &[two]);
             expect_complete(state, before, set, &[one, two]);
         } else {
+            assert_public_history(state, &[]);
             assert!(
                 matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
                 player, candidates,purpose:ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,.. }
@@ -859,6 +1098,7 @@ fn existing_single_chooser_order_and_hidden_owning_player_routes_stay_available(
             )
             .unwrap();
             for card in [two, one] {
+                assert_public_history(state, &[]);
                 assert!(
                     matches!(&state.waiting_for,WaitingFor::ChooseFromZoneChoice {player,cards,..} if *player==P0 && cards==&[card])
                 );

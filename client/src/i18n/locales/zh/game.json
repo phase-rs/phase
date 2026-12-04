@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "先前的选择",
+    "declined": "未选择",
+    "object": "物件 #{{id}}"
+  },
   "abilityBlock": {
     "badge": "已阻止",
     "cantActivateDuring": "现在无法起动",
