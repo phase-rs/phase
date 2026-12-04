@@ -4377,10 +4377,8 @@ pub(super) fn strip_target_keyword_instead(text: &str) -> KeywordConditionStrip 
         // instead. Fixed-N power/toughness thresholds never reach here in the
         // chunk loop: they are claimed upstream by
         // `parse_target_pt_threshold_condition`.
-        let keyword = match Keyword::from_str(keyword_str).unwrap() {
-            Keyword::Unknown(_) => None,
-            keyword => Some(keyword),
-        };
+        let keyword = super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_str)
+            .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)));
         // Optional " and ~ doesn't" lack conjunct (Super-Adaptoid class). `~` is
         // the normalized card name; the bare anaphora forms cover un-normalized
         // text.
