@@ -4769,9 +4769,8 @@ export interface DecisionBinding {
 export interface SharedLifeView {
   current: number;
   /**
-   * GameState::starting_life_total (config/roster plus the optional dealt-remainder
-   * receipt; absence means a fresh even deal or a historical floor deal, preserving
-   * the floor value actually received).
+   * The side's whole configured starting life total (`GameState::starting_life_total`).
+   * A game dealt before the exact odd split can start one below it.
    */
   starting: number;
   members: PlayerId[];

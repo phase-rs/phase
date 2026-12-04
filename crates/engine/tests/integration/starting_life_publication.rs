@@ -628,9 +628,10 @@ fn individual_casts_publish_their_own_total_and_complete_their_riders() {
 
 /// Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 /// Mountain: "({T}: Add {R}.)"
-/// CR 810.9a: a replay reads the starting total its writer actually dealt, after a
-/// real cast whose mana came from a recorded land play and mana ability (a
-/// recording the production writer can make; it never keeps a debug action).
+/// CR 810.9a: a replay deals the split its writer dealt and reads the team's whole
+/// configured total as the starting life total, after a real cast whose mana came
+/// from a recorded land play and mana ability (a recording the production writer
+/// can make; it never keeps a debug action).
 #[test]
 fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
     use engine::ai_support::legal_actions_full;
