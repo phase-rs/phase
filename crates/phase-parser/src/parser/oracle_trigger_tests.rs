@@ -51459,6 +51459,11 @@ fn sporogenesis_token_count_binds_the_departure_and_fungus_kind() {
     );
 }
 
+/// Synthetic parser shape: no printed card declares a target between a death
+/// and a count of "counters on that creature". The nearest printed card is
+/// Puca's Covenant, whose threshold this extends with "tap target creature.
+/// Draw a card." It isolates the guard that keeps the earlier target as the
+/// referent when another clause comes in between.
 #[test]
 fn covenant_threshold_does_not_bind_departure_after_an_intervening_draw() {
     let trigger = parse_trigger_line(
@@ -51495,6 +51500,10 @@ fn covenant_threshold_does_not_bind_departure_after_an_intervening_draw() {
     )));
 }
 
+/// Synthetic parser shape, as in the threshold test above: the nearest printed
+/// card is Sporogenesis, whose "for each fungus counter on that creature" this
+/// extends with the same earlier target and draw. It isolates the same guard on
+/// the for-each route.
 #[test]
 fn sporogenesis_count_does_not_bind_departure_after_an_intervening_draw() {
     let trigger = parse_trigger_line(
