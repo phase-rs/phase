@@ -19742,6 +19742,10 @@ fn continue_with_prepared_casting_variant(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    casting_costs::ensure_supported_printed_choice(
+        &candidate.transformed_state,
+        candidate.prepared.object_id,
+    )?;
     if let Some(prompt) = graveyard_slot_prompt(player, &candidate.prepared, payment_mode) {
         return Ok(prompt);
     }
@@ -21254,6 +21258,7 @@ fn continue_cast_after_face_choice(
         );
     }
 
+    casting_costs::ensure_supported_printed_choice(state, object_id)?;
     // CR 118.9a + CR 601.6: only the granted alternative cost lets this cast begin now,
     // so it is cast with that cost and no other casting method is offered.
     let alternative_cost_cast = casting_costs::payable_spell_alternative_cost_for_timing(
@@ -22625,6 +22630,7 @@ fn continue_with_prepared(
     mut prepared: PreparedSpellCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    casting_costs::ensure_supported_printed_choice(state, prepared.object_id)?;
     // CR 601.2e + CR 701.68a: even the minimum Blight X needs a controlled
     // creature. Refuse the proposal before publishing a stack entry.
     if state
@@ -24862,6 +24868,10 @@ fn can_cast_prepared_now_with_probe(
         return false;
     };
 
+    if casting_costs::ensure_supported_printed_choice(state, prepared.object_id).is_err() {
+        return false;
+    }
+
     // CR 118.6a: a hand or command-zone spell without a mana cost needs
     // a free-cast permission, a payable alternative, or a variant with its own cost.
     // CR 118.6a + CR 702.37c / CR 702.168b: candidate/legal-action twin of the
@@ -25162,15 +25172,18 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
-        let branch_is_offerable = |cost: &AbilityCost| {
-            casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
-        };
+        let payable = casting_costs::payable_printed_choices(
+            state,
+            player,
+            &pending,
+            costs,
+            DefilerCredit::Offerable,
+        );
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
         // granted one keeps the cast on offer when some branch can be paid
         // beside it.
-        if !costs.iter().any(branch_is_offerable)
+        if !payable.is_ok_and(|choices| !choices.is_empty())
             && !granted_alternative_cost(state, player, prepared).is_some_and(|alternative| {
                 casting_costs::choice_branch_offerable_under_alternative(
                     state,

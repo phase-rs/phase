@@ -998,6 +998,9 @@ fn choice_cost_keeps_an_imposed_tax_on_both_branches() {
             assert_eq!(zone(&runner, filler), Zone::Graveyard, "discarded");
         }
         assert_eq!(life(&runner), 17, "preferred={preferred}: Terror's 3 life");
+        runner.advance_until_stack_empty();
+        assert_eq!(zone(&runner, terror), Zone::Graveyard);
+        assert!(runner.state().stack.is_empty());
     }
 }
 
@@ -4395,5 +4398,524 @@ fn asmo_after_discard_can_be_paid_with_skirge_familiar_in_the_mana_window() {
         assert_eq!(zone(&runner, asmo), Zone::Stack);
         assert!(runner.state().stack.iter().any(|entry| entry.id == asmo));
         assert_eq!(pool(&runner), 0);
+    }
+}
+
+mod printed_additional_cost {
+    use super::*;
+    use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostOrigin};
+    use engine::types::keywords::Keyword;
+
+    const EATEN: &str = "As an additional cost to cast this spell, sacrifice a creature or pay {3}{B}.\nExile target creature or planeswalker.";
+    const FEED: &str = "As an additional cost to cast this spell, forage or pay {B}. (To forage, exile three cards from your graveyard or sacrifice a Food.)\nDestroy target creature or planeswalker.";
+    const LEGACY: &str = r#"{"data":[{"costs":[{"count":3,"filter":null,"type":"Exile","zone":"Graveyard"},{"count":1,"target":{"controller":null,"properties":[],"type":"Typed","type_filters":["Permanent",{"Subtype":"Food"}]},"type":"Sacrifice"}],"type":"OneOf"},{"cost":{"generic":0,"shards":["Black"],"type":"Cost"},"type":"Mana"}],"type":"Choice"}"#;
+
+    fn morkrut(s: &mut GameScenario) -> ObjectId {
+        s.add_creature_to_hand(P0, "Morkrut Behemoth", 7, 6)
+            .from_oracle_text_with_keywords(&["Menace"], MORKRUT_BEHEMOTH)
+            .with_mana_cost(cost(4, &[ManaCostShard::Black]))
+            .with_color(vec![ManaColor::Black])
+            .id()
+    }
+
+    fn choices(runner: &GameRunner) -> &[AbilityCost] {
+        let WaitingFor::OptionalCostChoice {
+            cost: AdditionalCost::Choice(branches),
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected a printed choice, got {}",
+                runner.waiting_for_kind()
+            )
+        };
+        branches
+    }
+
+    fn finish(runner: &mut GameRunner) {
+        runner.advance_until_stack_empty();
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
+    #[test]
+    fn morkrut_commits_one_printed_payment() {
+        for sacrifice in [true, false] {
+            let mut s = board();
+            let spell = morkrut(&mut s);
+            let first = s.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let second = s.add_creature(P0, "Hill Giant", 3, 3).id();
+            s.with_mana_pool(P0, mana(&[(ManaType::Black, 7)]));
+            let mut r = s.build();
+            assert!(offered(&r, spell));
+            r.act(cast_action(&r, spell)).unwrap();
+            assert!(matches!(
+                choices(&r),
+                [AbilityCost::Sacrifice(_), AbilityCost::Mana { .. }]
+            ));
+            let trail = drive(
+                &mut r,
+                GameAction::DecideOptionalCost {
+                    index: usize::from(!sacrifice),
+                },
+                &Answers {
+                    picks: vec![second],
+                    ..Answers::default()
+                },
+            );
+            assert_cast_completes(&r, spell, &trail);
+            assert_eq!(zone(&r, first), Zone::Battlefield);
+            assert_eq!(
+                zone(&r, second),
+                if sacrifice {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            assert_eq!(pool(&r), if sacrifice { 2 } else { 0 });
+            finish(&mut r);
+            let permanent = &r.state().objects[&spell];
+            assert_eq!(
+                (permanent.zone, permanent.power, permanent.toughness),
+                (Zone::Battlefield, Some(7), Some(6))
+            );
+            assert!(permanent.has_keyword(&Keyword::Menace));
+        }
+    }
+
+    #[test]
+    fn morkrut_requires_one_complete_method_and_reserves_blood_pet() {
+        for (pet, black, can_cast) in [
+            (false, 5, false),
+            (false, 7, true),
+            (true, 4, false),
+            (true, 5, true),
+        ] {
+            let mut s = board();
+            let spell = morkrut(&mut s);
+            let opponent = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let fodder = pet.then(|| {
+                s.add_creature_from_oracle(
+                    P0,
+                    "Blood Pet",
+                    1,
+                    1,
+                    "Sacrifice this creature: Add {B}.",
+                )
+                .id()
+            });
+            s.with_mana_pool(P0, mana(&[(ManaType::Black, black)]));
+            let mut r = s.build();
+            assert_eq!(offered(&r, spell), can_cast);
+            let trail = cast(&mut r, spell, &Answers::default());
+            assert_eq!(trail.count("OptionalCostChoice"), 0);
+            if can_cast {
+                assert_cast_completes(&r, spell, &trail);
+                assert_eq!(pool(&r), 0);
+            } else {
+                assert!(trail.refused);
+                assert_eq!(zone(&r, spell), Zone::Hand);
+                assert_eq!(pool(&r), black);
+            }
+            if let Some(id) = fodder {
+                assert_eq!(
+                    zone(&r, id),
+                    if can_cast {
+                        Zone::Graveyard
+                    } else {
+                        Zone::Battlefield
+                    }
+                );
+            }
+            assert_eq!(zone(&r, opponent), Zone::Battlefield);
+        }
+    }
+
+    #[test]
+    fn declined_defiler_leaves_only_the_sacrifice_method() {
+        let (mut runner, spell, bear) = morkrut_with_defiler();
+        let trail = cast(
+            &mut runner,
+            spell,
+            &Answers {
+                picks: vec![bear],
+                ..Answers::default()
+            },
+        );
+        assert_cast_completes(&runner, spell, &trail);
+        assert_eq!(trail.count("DefilerPayment"), 1);
+        assert_eq!(trail.count("OptionalCostChoice"), 0);
+        assert_eq!(
+            (life(&runner), pool(&runner), zone(&runner, bear)),
+            (20, 1, Zone::Graveyard)
+        );
+    }
+
+    #[test]
+    fn printed_payment_leaves_granted_offspring_answerable_once() {
+        const ZINNIA: &str = "Flying\nZinnia gets +X/+0, where X is the number of other creatures you control with base power 1.\nCreature spells you cast gain offspring {2} as you cast them.";
+        let mut s = board();
+        let spell = morkrut(&mut s);
+        let grant = s
+            .add_creature_from_oracle(P0, "Zinnia, Valley's Voice", 1, 3, ZINNIA)
+            .id();
+        s.with_mana_pool(P0, mana(&[(ManaType::Black, 9)]));
+        let mut r = s.build();
+        r.act(cast_action(&r, spell)).unwrap();
+        assert!(matches!(
+            choices(&r),
+            [AbilityCost::Sacrifice(_), AbilityCost::Mana { .. }]
+        ));
+        r.act(GameAction::DecideOptionalCost { index: 1 }).unwrap();
+        let WaitingFor::OptionalCostChoice {
+            origin: AdditionalCostOrigin::Offspring,
+            pending_cast,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("expected granted offspring")
+        };
+        assert_eq!(
+            pending_cast
+                .ability
+                .context
+                .instance_payment_count_for_ordinal(AdditionalCostOrigin::Other, 0),
+            1
+        );
+        let trail = drive(
+            &mut r,
+            GameAction::DecideOptionalCost { index: 0 },
+            &Answers::default(),
+        );
+        assert_cast_completes(&r, spell, &trail);
+        assert_eq!(pool(&r), 0);
+        assert_eq!(zone(&r, grant), Zone::Battlefield);
+    }
+
+    fn target(r: &mut GameRunner, id: ObjectId) {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(id)),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn restored_eaten_alive_answers_bind_the_parked_value_and_target() {
+        for stale_sacrifice in [true, false] {
+            let mut s = board();
+            let spell = s
+                .add_spell_to_hand_from_oracle(P0, "Eaten Alive", false, EATEN)
+                .with_mana_cost(cost(0, &[ManaCostShard::Black]))
+                .id();
+            let fodder = s.add_creature(P0, "Hill Giant", 3, 3).id();
+            let first = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let second = s.add_creature(P1, "Hill Giant", 3, 3).id();
+            s.with_mana_pool(P0, mana(&[(ManaType::Black, 5)]));
+            let mut r = s.build();
+            assert!(offered(&r, spell));
+            r.act(cast_action(&r, spell)).unwrap();
+            target(&mut r, second);
+            assert!(matches!(
+                choices(&r),
+                [AbilityCost::Sacrifice(_), AbilityCost::Mana { .. }]
+            ));
+            if stale_sacrifice {
+                engine::game::zones::move_to_zone(
+                    r.state_mut(),
+                    fodder,
+                    Zone::Hand,
+                    &mut Vec::new(),
+                );
+            } else {
+                r.state_mut().players[0].mana_pool.clear();
+                add_pool(&mut r, &[(ManaType::Black, 1)]);
+            }
+            let mut r = round_trip(&r);
+            let before = serde_json::to_value(&r.state().waiting_for).unwrap();
+            let stack = serde_json::to_value(&r.state().stack).unwrap();
+            let resources = (
+                pool(&r),
+                life(&r),
+                zone(&r, fodder),
+                zone(&r, first),
+                zone(&r, second),
+            );
+            assert!(r
+                .act(GameAction::DecideOptionalCost {
+                    index: usize::from(!stale_sacrifice)
+                })
+                .is_err());
+            assert_eq!(
+                serde_json::to_value(&r.state().waiting_for).unwrap(),
+                before
+            );
+            assert_eq!(serde_json::to_value(&r.state().stack).unwrap(), stack);
+            assert_eq!(
+                (
+                    pool(&r),
+                    life(&r),
+                    zone(&r, fodder),
+                    zone(&r, first),
+                    zone(&r, second)
+                ),
+                resources
+            );
+            let trail = drive(
+                &mut r,
+                GameAction::DecideOptionalCost {
+                    index: usize::from(stale_sacrifice),
+                },
+                &Answers {
+                    picks: vec![fodder],
+                    ..Answers::default()
+                },
+            );
+            assert_cast_completes(&r, spell, &trail);
+            assert_eq!(pool(&r), 0);
+            assert_eq!(
+                zone(&r, fodder),
+                if stale_sacrifice {
+                    Zone::Hand
+                } else {
+                    Zone::Graveyard
+                }
+            );
+            finish(&mut r);
+            assert_eq!(zone(&r, first), Zone::Battlefield);
+            assert_eq!(zone(&r, second), Zone::Exile);
+        }
+    }
+
+    struct FeedBoard {
+        runner: GameRunner,
+        feed: ObjectId,
+        murder: ObjectId,
+        targets: [ObjectId; 2],
+        swamps: Vec<ObjectId>,
+        food: ObjectId,
+        graveyard: Vec<ObjectId>,
+        grant: Option<ObjectId>,
+    }
+
+    impl FeedBoard {
+        fn new(legacy: bool, grant: bool) -> Self {
+            let mut s = board();
+            let mut card = s.add_spell_to_hand_from_oracle(P0, "Feed the Cycle", true, FEED);
+            card.with_mana_cost(cost(1, &[ManaCostShard::Black]));
+            if legacy {
+                card.with_additional_cost(serde_json::from_str(LEGACY).unwrap());
+            }
+            let feed = card.id();
+            let murder = s
+                .add_spell_to_hand_from_oracle(P0, "Murder", true, "Destroy target creature.")
+                .with_mana_cost(cost(1, &[ManaCostShard::Black, ManaCostShard::Black]))
+                .id();
+            let targets = [
+                s.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+                s.add_creature(P1, "Hill Giant", 3, 3).id(),
+            ];
+            let swamps = (0..3)
+                .map(|_| s.add_basic_land(P0, ManaColor::Black))
+                .collect();
+            let food = s
+                .add_creature(P0, "Gingerbrute", 1, 1)
+                .as_artifact_creature()
+                .with_subtypes(vec!["Food", "Golem"])
+                .id();
+            let graveyard = add_fodder(&mut s);
+            let grant = grant.then(|| {
+                let id = s
+                    .add_enchantment_from_oracle(P0, "As Foretold", AS_FORETOLD)
+                    .id();
+                s.with_counter(id, engine::types::counter::CounterType::Time, 2);
+                id
+            });
+            let runner = s.build();
+            let Some(AdditionalCost::Choice(source)) =
+                &runner.state().objects[&feed].additional_cost
+            else {
+                panic!("expected Feed's printed cost")
+            };
+            assert!(
+                matches!(source.as_slice(), [AbilityCost::OneOf { costs }, AbilityCost::Mana { .. }] if matches!(costs.as_slice(), [AbilityCost::Exile {..}, AbilityCost::Sacrifice(_)]))
+            );
+            Self {
+                runner,
+                feed,
+                murder,
+                targets,
+                swamps,
+                food,
+                graveyard,
+                grant,
+            }
+        }
+
+        fn assert_unpaid(&self) {
+            let r = &self.runner;
+            assert!(self.swamps.iter().all(|id| !r.state().objects[id].tapped));
+            assert_eq!((life(r), pool(r)), (20, 0));
+            assert_eq!(zone(r, self.food), Zone::Battlefield);
+            assert!(self
+                .graveyard
+                .iter()
+                .all(|id| zone(r, *id) == Zone::Graveyard));
+            assert!(self
+                .targets
+                .iter()
+                .all(|id| zone(r, *id) == Zone::Battlefield));
+            if let Some(grant) = self.grant {
+                assert!(!r.state().alt_cost_grant_permissions_used.contains(&grant));
+            }
+        }
+
+        fn assert_refused(&mut self) {
+            assert!(!offered(&self.runner, self.feed));
+            let r = &mut self.runner;
+            if let Ok(result) = r.act(cast_action(r, self.feed)) {
+                assert!(
+                    matches!(result.waiting_for, WaitingFor::TargetSelection { .. }),
+                    "unexpected offer: {:?}",
+                    result.waiting_for
+                );
+                assert!(!result
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, GameEvent::PlayerPerformedAction { .. })));
+                assert!(r
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(self.targets[1]))
+                    })
+                    .is_err());
+            }
+            assert_eq!(zone(r, self.feed), Zone::Hand);
+            assert!(r.state().stack.is_empty());
+            self.assert_unpaid();
+        }
+    }
+
+    #[test]
+    fn fresh_and_historical_feed_refuse_before_any_cost_offer_including_as_foretold() {
+        for (legacy, grant) in [(false, false), (true, false), (false, true)] {
+            let mut b = FeedBoard::new(legacy, grant);
+            b.assert_refused();
+            if !grant {
+                assert!(offered(&b.runner, b.murder));
+                let trail = cast(
+                    &mut b.runner,
+                    b.murder,
+                    &Answers {
+                        targets: vec![b.targets[1]],
+                        ..Answers::default()
+                    },
+                );
+                assert_cast_completes(&b.runner, b.murder, &trail);
+                finish(&mut b.runner);
+                assert_eq!(zone(&b.runner, b.targets[0]), Zone::Battlefield);
+                assert_eq!(zone(&b.runner, b.targets[1]), Zone::Graveyard);
+                assert!(b
+                    .swamps
+                    .iter()
+                    .all(|id| b.runner.state().objects[id].tapped));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_nested_after_payable_methods_also_refuse() {
+        for empty in [true, false] {
+            let mut b = FeedBoard::new(false, false);
+            let Some(AdditionalCost::Choice(costs)) = &mut b
+                .runner
+                .state_mut()
+                .objects
+                .get_mut(&b.feed)
+                .unwrap()
+                .additional_cost
+            else {
+                unreachable!()
+            };
+            if empty {
+                costs.clear()
+            } else {
+                costs.reverse();
+                costs[1] = AbilityCost::Composite {
+                    costs: vec![costs[1].clone()],
+                };
+            }
+            b.assert_refused();
+        }
+    }
+
+    #[test]
+    fn historical_feed_prompt_refuses_its_flat_sibling_even_with_a_partial_menu() {
+        for (partial, index) in [(false, 0), (false, 1), (true, 0)] {
+            let mut b = FeedBoard::new(true, false);
+            let r = &mut b.runner;
+            let original = r.state().objects[&b.feed].additional_cost.clone().unwrap();
+            let AdditionalCost::Choice(tree) = &original else {
+                unreachable!()
+            };
+            let AbilityCost::OneOf { costs: methods } = &tree[0] else {
+                unreachable!()
+            };
+            let flat = AdditionalCost::Choice(vec![methods[1].clone(), tree[1].clone()]);
+            r.state_mut()
+                .objects
+                .get_mut(&b.feed)
+                .unwrap()
+                .additional_cost = Some(flat);
+            r.act(cast_action(r, b.feed)).unwrap();
+            target(r, b.targets[1]);
+            assert_eq!(choices(r).len(), 2);
+            let waiting = &mut r.state_mut().waiting_for;
+            let WaitingFor::OptionalCostChoice {
+                cost, pending_cast, ..
+            } = waiting
+            else {
+                unreachable!()
+            };
+            *cost = if partial {
+                AdditionalCost::Choice(vec![tree[1].clone()])
+            } else {
+                original.clone()
+            };
+            pending_cast.additional_cost_flow = if partial {
+                None
+            } else {
+                Some(original.clone())
+            };
+            r.state_mut()
+                .objects
+                .get_mut(&b.feed)
+                .unwrap()
+                .additional_cost = Some(original);
+            b.runner = round_trip(r);
+            let before = serde_json::to_value(&b.runner.state().waiting_for).unwrap();
+            let stack = serde_json::to_value(&b.runner.state().stack).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    b.runner.act(GameAction::DecideOptionalCost { index }),
+                    Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+                ));
+                assert_eq!(
+                    serde_json::to_value(&b.runner.state().waiting_for).unwrap(),
+                    before
+                );
+                assert_eq!(
+                    serde_json::to_value(&b.runner.state().stack).unwrap(),
+                    stack
+                );
+                b.assert_unpaid();
+            }
+        }
     }
 }

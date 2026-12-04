@@ -2,7 +2,7 @@
 //!
 //! Dusk Mangler's additional cost is a three-way choice — "sacrifice a creature,
 //! discard a card, or pay 4 life". `AdditionalCost::Choice` carries the whole
-//! printed list, every option is enumerated as a `DecideOptionalCost` index, and
+//! printed list in the definition. The prompt enumerates payable methods, and
 //! the caster may pick any option they can actually pay. A caster with no
 //! creatures and less than 4 life must still be able to discard a card.
 
@@ -39,8 +39,7 @@ fn dusk_mangler_board(life: i32) -> (GameScenario, ObjectId, ObjectId) {
     (scenario, mangler, fodder)
 }
 
-/// Asserts the prompt is Dusk Mangler's three-way list in printed order and
-/// returns `true` when the prompt was reached.
+/// Checks the printed order when all three methods are payable.
 fn assert_three_way_choice(waiting_for: &WaitingFor) {
     let WaitingFor::OptionalCostChoice {
         cost: AdditionalCost::Choice(costs),
@@ -81,7 +80,6 @@ fn cast_mangler(runner: &mut engine::game::scenario::GameRunner, mangler: Object
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("announcing Dusk Mangler must reach its additional-cost prompt");
-    assert_three_way_choice(&runner.state().waiting_for);
 }
 
 /// CR 601.2h: the discard branch is a real, payable option even with no
@@ -136,49 +134,104 @@ fn discard_option_casts_mangler_without_creatures_or_enough_life() {
     );
 }
 
-/// The same board with enough life can pay the printed life option instead.
 #[test]
-fn pay_life_option_is_the_third_index() {
-    let (scenario, mangler, _fodder) = dusk_mangler_board(8);
-    let mut runner = scenario.build();
-    cast_mangler(&mut runner, mangler);
-
-    runner
-        .act(GameAction::DecideOptionalCost { index: 2 })
-        .expect("paying 4 life must be a selectable option");
-
-    assert_eq!(
-        runner.state().players[0].life,
-        4,
-        "the third option pays exactly 4 life"
-    );
-    assert!(
-        runner.state().stack.iter().any(|entry| entry.id == mangler),
-        "paying the life branch must put Dusk Mangler on the stack, got {:?}",
-        runner.state().waiting_for
-    );
+fn two_payable_methods_keep_discard_then_life_order() {
+    for selected in [0, 1] {
+        let (scenario, mangler, fodder) = dusk_mangler_board(8);
+        let mut runner = scenario.build();
+        cast_mangler(&mut runner, mangler);
+        let WaitingFor::OptionalCostChoice {
+            cost: AdditionalCost::Choice(costs),
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected a printed choice")
+        };
+        assert!(matches!(
+            costs.as_slice(),
+            [AbilityCost::Discard { .. }, AbilityCost::PayLife { .. }]
+        ));
+        let indexes: Vec<_> = engine::ai_support::candidate_actions(runner.state())
+            .into_iter()
+            .filter_map(|c| match c.action {
+                GameAction::DecideOptionalCost { index } => Some(index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(indexes, [0, 1]);
+        let before = serde_json::to_value(&runner.state().waiting_for).unwrap();
+        assert!(runner
+            .act(GameAction::DecideOptionalCost { index: 2 })
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(&runner.state().waiting_for).unwrap(),
+            before
+        );
+        runner
+            .act(GameAction::DecideOptionalCost { index: selected })
+            .unwrap();
+        if selected == 0 {
+            assert!(
+                matches!(&runner.state().waiting_for, WaitingFor::PayCost { kind: PayCostKind::Discard, choices, .. } if choices == &[fodder])
+            );
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![fodder],
+                })
+                .unwrap();
+        }
+        assert_cast_committed(&runner, mangler);
+        assert_eq!(
+            runner.state().players[0].life,
+            if selected == 0 { 8 } else { 4 }
+        );
+        assert_eq!(
+            runner.state().objects[&fodder].zone,
+            if selected == 0 {
+                Zone::Graveyard
+            } else {
+                Zone::Hand
+            }
+        );
+    }
 }
 
-/// CR 601.2h + CR 601.2b: a client-supplied index outside the prompt's option
-/// list is a typed refusal, never an out-of-bounds panic, and leaves the prompt
-/// untouched so the caster can answer it correctly afterwards.
 #[test]
-fn out_of_range_index_is_rejected_without_mutating_the_prompt() {
-    let (scenario, mangler, _fodder) = dusk_mangler_board(8);
+fn historical_unfiltered_dusk_menu_keeps_its_original_life_index() {
+    let (scenario, mangler, fodder) = dusk_mangler_board(8);
     let mut runner = scenario.build();
     cast_mangler(&mut runner, mangler);
-
-    let rejected = runner.act(GameAction::DecideOptionalCost { index: 9 });
-    assert!(
-        rejected.is_err(),
-        "an index outside the option list must be rejected"
-    );
+    let printed = runner.state().objects[&mangler]
+        .additional_cost
+        .clone()
+        .unwrap();
+    let WaitingFor::OptionalCostChoice {
+        cost, pending_cast, ..
+    } = &mut runner.state_mut().waiting_for
+    else {
+        panic!("expected a choice")
+    };
+    *cost = printed;
+    pending_cast.additional_cost_flow = None;
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    let mut runner = engine::game::scenario::GameRunner::from_state(state);
     assert_three_way_choice(&runner.state().waiting_for);
-
-    // The prompt is still answerable.
+    assert!(runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .is_err());
     runner
         .act(GameAction::DecideOptionalCost { index: 2 })
-        .expect("the prompt must remain answerable after a rejected index");
+        .unwrap();
+    assert_cast_committed(&runner, mangler);
+    assert_eq!(runner.state().players[0].life, 4);
+    assert_eq!(runner.state().objects[&fodder].zone, Zone::Hand);
 }
 
 /// Adds a creature the caster could sacrifice, so every one of Dusk Mangler's
@@ -217,6 +270,7 @@ fn sacrifice_option_is_the_first_index() {
     let mut runner = scenario.build();
     cast_mangler(&mut runner, mangler);
 
+    assert_three_way_choice(&runner.state().waiting_for);
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("sacrificing a creature must be a selectable option");
@@ -256,6 +310,7 @@ fn discard_option_is_the_second_index() {
     let mut runner = scenario.build();
     cast_mangler(&mut runner, mangler);
 
+    assert_three_way_choice(&runner.state().waiting_for);
     runner
         .act(GameAction::DecideOptionalCost { index: 1 })
         .expect("discarding a card must be a selectable option");
@@ -318,6 +373,9 @@ fn sole_payable_life_option_is_still_prompted() {
         .id();
     let mut runner = scenario.build();
     cast_mangler(&mut runner, mangler);
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::OptionalCostChoice { cost: AdditionalCost::Choice(costs), .. } if matches!(costs.as_slice(), [AbilityCost::PayLife { .. }]))
+    );
     assert_eq!(
         runner.state().players[0].life,
         8,
@@ -325,7 +383,7 @@ fn sole_payable_life_option_is_still_prompted() {
     );
 
     runner
-        .act(GameAction::DecideOptionalCost { index: 2 })
+        .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("paying 4 life is the payable option");
     assert_cast_committed(&runner, mangler);
     assert_eq!(runner.state().players[0].life, 4);
@@ -406,11 +464,8 @@ fn cast_final_payment(
         );
     };
     assert!(
-        matches!(
-            costs.as_slice(),
-            [AbilityCost::PayLife { .. }, AbilityCost::Sacrifice(_)]
-        ),
-        "Final Payment's printed branches: pay 5 life or sacrifice, got {costs:?}"
+        matches!(costs.as_slice(), [AbilityCost::PayLife { .. }]),
+        "Final Payment's sole payable branch, got {costs:?}"
     );
     assert_eq!(
         runner.state().players[0].life,
