@@ -9069,6 +9069,14 @@ fn read_counters_on_live_or_lki_scope<T>(
         other => other,
     };
     let object_id = object_id_for_scope(state, lookup_scope, ctx, targets)?;
+    read_counters_on_live_or_lki_object(state, object_id, read)
+}
+
+fn read_counters_on_live_or_lki_object<T>(
+    state: &GameState,
+    object_id: ObjectId,
+    read: impl FnOnce(&HashMap<CounterType, u32>) -> T,
+) -> Option<T> {
     let live = state.objects.get(&object_id);
     let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
     if !on_battlefield {
@@ -9128,7 +9136,7 @@ fn read_counters_on_scope<T>(
         // the event's prior incarnation, not a same-id object that has since
         // returned. Other event kinds retain the ordinary scope lookup below.
         ObjectScope::EventSource => {
-            let event = object_lookback_event(state, ability, None);
+            let event = object_lookback_event(state, ability, ctx.stack_trigger_context);
             match event
                 .as_ref()
                 .map(battlefield_departure_counter_context)
@@ -9143,7 +9151,10 @@ fn read_counters_on_scope<T>(
                     .map(|lki| read(&lki.counters)),
                 BattlefieldDepartureCounterContext::Malformed => None,
                 BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
-                    read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
+                    let object_id = event
+                        .as_ref()
+                        .and_then(crate::game::targeting::extract_source_from_event)?;
+                    read_counters_on_live_or_lki_object(state, object_id, read)
                 }
             }
         }
