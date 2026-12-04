@@ -1005,6 +1005,43 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 508.4 + CR 608.2d + CR 609.3 + CR 800.4a: recompute the entering
+/// attacker's destinations after a departure removes defenders or changes
+/// control of their permanents. A sole destination is forced, several need
+/// a fresh choice, and an entrant with no legal destination stays out of combat.
+pub(crate) fn settle_entry_attack_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EntryAttackTargetChoice {
+        player,
+        object_id,
+        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        ..
+    } = state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    let controller = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object.controller);
+    if controller.is_some_and(|controller| {
+        super::combat::choose_entry_attack_target_or_enter(state, object_id, controller).is_some()
+    }) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    set_priority(state, player);
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 608.2d: refresh the copy-source options after the
 /// departure removes objects or ends control effects. Revisit the current
 /// chooser through the normal walk so an impossible choice is skipped
@@ -1500,7 +1537,7 @@ fn collect_resumed_span_observer_triggers(
     // observers are collected by `copy_spell`, and a parked entry event by its
     // replay site.
     let trigger_events = super::triggers::paused_observer_trigger_events(state, candidates);
-    super::triggers::collect_triggers_into_deferred(state, &trigger_events);
+    super::triggers::collect_action_end_triggers_into_deferred(state, &trigger_events, events);
     if announced {
         return Some(ResolutionChoiceOutcome::WaitingFor(
             state.waiting_for.clone(),
