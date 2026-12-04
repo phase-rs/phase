@@ -63,7 +63,12 @@ fn full_control(mut runner: GameRunner) -> GameRunner {
 fn pass_cycle(state: &mut GameState, seats: &[PlayerId]) -> Vec<GameEvent> {
     let mut events = Vec::new();
     for &seat in seats {
-        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "{seat:?} is to pass at {:?} in {:?}",
+            state.waiting_for,
+            state.phase
+        );
         events.extend(apply(state, seat, GameAction::PassPriority).unwrap().events);
     }
     events
