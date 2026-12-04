@@ -30355,6 +30355,9 @@ fn resolve_chain_body(
         &ability.effect,
         Effect::ChooseFromZone { selection, .. } if selection.is_random()
     );
+    if random_is_choose_from_zone {
+        choose_from_zone::validate_distributed_choice(&ability.effect)?;
+    }
     let random_choice_owned = (random_is_choose || random_is_choose_from_zone).then(|| {
         rebound_ability(ability, |owned| {
             if random_is_choose {

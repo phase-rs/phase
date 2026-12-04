@@ -20,6 +20,42 @@ use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
+/// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
+/// to one) from their own specified public zone. Reject an unsupported actor
+/// and pool combination before the resolver can bind an empty or random pick.
+pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectError> {
+    match effect {
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(actor_scope),
+            zone_owner: ZoneOwner::Each(pool_scope),
+            zone: Zone::Battlefield | Zone::Graveyard,
+            additional_zones,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            selection: CardSelectionMode::Chosen,
+            count: 1,
+            reciprocal_role: None,
+            gather_role: None,
+            constraint: None,
+            ..
+        } if actor_scope == pool_scope
+            && matches!(
+                actor_scope,
+                PerPlayerScope::AllPlayers | PerPlayerScope::Opponents
+            )
+            && additional_zones.is_empty() =>
+        {
+            Ok(())
+        }
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        } => Err(EffectError::InvalidParam(
+            "unsupported distributed ChooseFromZone actor or pool".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// CR 608.2d: Choose card(s) from a tracked set — player selects from exiled/revealed cards.
 /// The available cards come from the most recent tracked set recorded by the parent effect
 /// (e.g., ChangeZone to exile). The `chooser` field determines whether the controller or
@@ -29,6 +65,7 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    validate_distributed_choice(&ability.effect)?;
     let (
         count,
         zone,
@@ -211,6 +248,17 @@ pub(crate) fn resolve_with_choosing_player(
     choosing_player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    if matches!(
+        &ability.effect,
+        Effect::ChooseFromZone {
+            chooser: ZoneChoiceChooser::Each(_),
+            ..
+        }
+    ) {
+        return Err(EffectError::InvalidParam(
+            "a distributed zone choice requires its iteration".into(),
+        ));
+    }
     let (count, zone, additional_zones, zone_owner, filter, candidate_source, up_to, constraint) =
         match &ability.effect {
             Effect::ChooseFromZone {
@@ -899,6 +947,7 @@ struct PerPlayerSpec {
 
 impl PerPlayerSpec {
     fn of(ability: &ResolvedAbility) -> Result<Self, EffectError> {
+        validate_distributed_choice(&ability.effect)?;
         match &ability.effect {
             Effect::ChooseFromZone {
                 count,
@@ -996,7 +1045,7 @@ fn per_player_order_chooser(
         ZoneChoiceChooser::Controller => Some(ability.controller),
         // CR 101.4: each iterated player makes their own choice, so different
         // players choose, in APNAP order.
-        ZoneChoiceChooser::OwningPlayer => None,
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => None,
         // A single resolved opponent also makes every choice, but electing and
         // latching that opponent across the iteration (and replacing one who
         // leaves, CR 800.4g) is not modelled; the APNAP walk is kept until it is.
@@ -1186,7 +1235,7 @@ fn advance_per_player_iteration(
     // `Chooser::OwningPlayer` binds the choice to THIS iteration's owner — each
     // player picks from their own (hidden) zone (Kozilek, the Broken Reality).
     let base_maker = match spec.chooser {
-        ZoneChoiceChooser::OwningPlayer => owner,
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => owner,
         _ => resolve_chooser(state, ability, spec.chooser)?,
     };
     let maker = match spec.chooser {
@@ -1198,7 +1247,7 @@ fn advance_per_player_iteration(
         }
         ZoneChoiceChooser::Controller => Some(base_maker),
         // Each owner picks from their own zone; a departed owner has no pool.
-        ZoneChoiceChooser::OwningPlayer => Some(base_maker),
+        ZoneChoiceChooser::OwningPlayer | ZoneChoiceChooser::Each(_) => Some(base_maker),
         // An elected opponent's lifetime and replacement (the controller elects
         // a substitute, CR 800.4g) are not modelled: the resolved opponent keeps
         // making every pick, as before.
@@ -1562,6 +1611,7 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
     let Some(frame) = state.active_per_player_zone_choice() else {
         return Ok(());
     };
+    validate_distributed_choice(&frame.ability.effect).map_err(|error| error.to_string())?;
     if frame.current.is_some() {
         return Ok(());
     }
@@ -2263,6 +2313,9 @@ fn resolve_chooser(
 ) -> Result<PlayerId, EffectError> {
     match chooser {
         ZoneChoiceChooser::Controller => Ok(ability.controller),
+        ZoneChoiceChooser::Each(_) => Err(EffectError::InvalidParam(
+            "a distributed zone choice requires its iteration".into(),
+        )),
         ZoneChoiceChooser::Opponent => {
             // Check if an opponent was already targeted by the spell.
             if let Some(targeted_opponent) = ability.targets.iter().find_map(|t| match t {
