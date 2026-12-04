@@ -96,7 +96,8 @@ fn firespitter_damages_each_opponent_on_dragon_and_noncreature_spells() {
         );
         let mut runner = scenario.build();
 
-        // CR 601.2i + CR 120.3a: each opponent loses one life on a qualifying cast.
+        // CR 601.2i: a qualifying cast triggers the ability.
+        // CR 120.3a: the 1 damage it deals when it resolves makes each opponent lose 1 life.
         let outcome = runner.cast(spell).search_none().resolve();
         outcome.assert_life_delta(P0, 0);
         assert_eq!(outcome.life_delta(P1), damage, "{name}, first opponent");
