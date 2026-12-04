@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4396
-- **Total card appearances across root causes:** 4428 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4395
+- **Total card appearances across root causes:** 4427 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -21,10 +21,6 @@ Consolidated from 50 per-batch clustering passes over the whole card database. S
 This is the prioritized "fix N root causes → unlock M cards" backlog: the top handful of root causes account for the majority of broken cards.
 
 Cards listed in `crates/phase-ast/data/confirmed-misparses.toml` are held unsupported in coverage until their fix lands; fixing one means deleting its row there and regenerating card data (and the committed test fixture only when its copy of that face carries the `confirmed_misparse` marker).
-
-## Deferred Treasure type replacement
-
-- Kitesail Larcenist's continuous rider adds Artifact and Treasure to the chosen permanents. Its ruling requires replacing their card types and subtypes with Artifact and Treasure while preserving supertypes.
 
 ## Regression coverage boundaries
 
@@ -3355,7 +3351,7 @@ per-player target announcement.
 
 </details>
 
-### 10. Trigger event/mode unrecognized → Unknown  (161 cards)
+### 10. Trigger event/mode unrecognized → Unknown  (160 cards)
 
 **Signature.** TriggerMode parses as Unknown(text); the event/subject combinator (state-trigger, taps-for-mana, becomes-blocked, keyword-action, loyalty-activated, die-roll) doesn't recognize the phrasing so the trigger never fires.
 
@@ -3515,7 +3511,6 @@ per-player target announcement.
 - Virtual Assistant
 - Vizier of the Anointed
 - Volo, Guide to Monsters
-- Voltaic Visionary
 - War Historian
 - Warden of the Beyond
 - White Scarab

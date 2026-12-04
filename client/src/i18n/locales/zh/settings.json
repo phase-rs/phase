@@ -380,6 +380,9 @@
       "split": "分屏牌桌"
     },
     "opponentHoverPreview": "对手悬停预览",
+    "foilCards": "闪卡",
+    "showFoilEffects": "显示闪卡效果",
+    "foilEffectsHint": "关闭后，闪卡将以无特效的方式显示。启用减少动态效果后，闪卡效果仍会显示，但保持静止。",
     "ownerCardArt": "拥有者的卡牌插画",
     "ownerPrintingsHint": "若有可用插画，则使用每张牌的拥有者选择的插画。关闭后将使用你自己的卡牌插画偏好。",
     "showCardPreviewFooter": "在卡牌预览下方显示信息",

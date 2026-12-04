@@ -769,6 +769,7 @@ fn run_post_action_pipeline_core(
                     state,
                     &filtered_events,
                     Some(action_departures),
+                    events,
                 );
             }
         }
@@ -1346,9 +1347,9 @@ fn hold_pass_triggers(
     );
 }
 
-/// A resolving spell that still owes its final part owns their placement.
+/// Unfinished instructions or terminal delivery own this resolution's placement.
 fn pass_hold_origin(state: &GameState) -> triggers::DeferredTriggerBatchOrigin {
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolving_spell_owes_completion(state) {
         triggers::DeferredTriggerBatchOrigin::Ordinary
     } else {
         triggers::DeferredTriggerBatchOrigin::PriorityBoundary
@@ -1499,13 +1500,20 @@ pub(super) fn settle_pending_resolution_completion(
         state.pending_resolution_completion = completion;
         return false;
     }
+    if matches!(
+        state.resolving_stack_outcome,
+        Some(crate::types::game_state::StackReportDebt::SpellDelivery { .. })
+    ) {
+        state.pending_resolution_completion = completion;
+        return false;
+    }
     ensure_terminal_cast_spell_triggers_collected(state, final_cast);
     // CR 608.2n: the rippled spell's own final part runs first, through the
     // single final-part authority; should it park a question of its own, the
     // carrier stays and the parked triggers wait for the ordinary
     // priority-boundary drain instead of the post-announcement one. A carrier
     // that owes no final part is retired here as at any completed resolution.
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolving_spell_owes_completion(state) {
         super::engine::run_spell_final_part_if_due(state, events);
     } else {
         super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
@@ -1539,7 +1547,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     let Some(object) = state.objects.get(&object_id) else {
         return;
     };
-    let event = GameEvent::spell_cast(object, object.controller);
+    let event = GameEvent::spell_cast(state, object, object.controller);
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
@@ -2193,6 +2201,146 @@ mod tests {
             DeferredTriggerBatchOrigin::StateBasedActionChoice,
             "SBA delayed trigger must be stamped StateBasedActionChoice"
         );
+    }
+
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind, StackReportDebt};
+    use crate::types::identifiers::ObjectId;
+
+    #[test]
+    fn completion_debts_hold_the_ordinary_batch() {
+        let mut state = GameState::new_two_player(42);
+        for debt in [
+            StackReportDebt::Instructions { entry: ObjectId(1) },
+            StackReportDebt::SpellDelivery {
+                spell: ObjectIncarnationRef::of(ObjectId(1), 0),
+                destination: Zone::Graveyard,
+                outcome: StackResolutionOutcome::Resolved,
+            },
+        ] {
+            state.resolving_stack_outcome = Some(debt);
+            assert!(matches!(
+                pass_hold_origin(&state),
+                triggers::DeferredTriggerBatchOrigin::Ordinary
+            ));
+        }
+        state.resolving_stack_outcome = None;
+        assert!(matches!(
+            pass_hold_origin(&state),
+            triggers::DeferredTriggerBatchOrigin::PriorityBoundary
+        ));
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(1),
+            source_id: ObjectId(1),
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_spell_final_part =
+            Some(crate::types::game_state::OwedSpellFinalPart { spell: ObjectId(1) });
+        assert!(matches!(
+            pass_hold_origin(&state),
+            triggers::DeferredTriggerBatchOrigin::Ordinary
+        ));
+    }
+
+    #[test]
+    fn priority_alone_does_not_settle_terminal_delivery() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: state.active_player,
+        };
+        state.resolving_stack_entry = Some(StackEntry {
+            id: source,
+            source_id: source,
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+            spell: ObjectIncarnationRef::of(source, 0),
+            destination: Zone::Graveyard,
+            outcome: StackResolutionOutcome::Resolved,
+        });
+        state.pending_resolution_completion =
+            Some(crate::types::game_state::PendingResolutionCompletion {
+                player: state.active_player,
+                source_id: source,
+                final_cast: None,
+            });
+        let marker = state.pending_resolution_completion.clone();
+        let debt = state.resolving_stack_outcome;
+        let mut events = Vec::new();
+        assert!(!settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(state.pending_resolution_completion, marker);
+        assert_eq!(state.resolving_stack_outcome, debt);
+        assert_eq!(state.resolving_stack_entry.as_ref().unwrap().id, source);
+        assert!(events.is_empty());
+    }
+    #[test]
+    fn an_unfinished_instruction_marker_survives_but_a_completed_one_publishes() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: state.active_player,
+        };
+        state.resolving_stack_entry = Some(StackEntry {
+            id: source,
+            source_id: source,
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: source });
+        state.pending_resolution_completion =
+            Some(crate::types::game_state::PendingResolutionCompletion {
+                player: state.active_player,
+                source_id: source,
+                final_cast: Some(ObjectId(2)),
+            });
+        let marker = state.pending_resolution_completion.clone();
+        let mut events = Vec::new();
+        assert!(!settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(state.pending_resolution_completion, marker);
+        assert!(events.is_empty());
+        state
+            .pending_resolution_completion
+            .as_mut()
+            .unwrap()
+            .final_cast = None;
+        assert!(settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(
+            events,
+            [GameEvent::StackResolved {
+                object_id: source,
+                outcome: StackResolutionOutcome::Resolved
+            }]
+        );
+        assert!(state.resolving_stack_entry.is_none());
+        assert!(state.resolving_stack_outcome.is_none());
+        assert!(state.pending_resolution_completion.is_none());
     }
 }
 

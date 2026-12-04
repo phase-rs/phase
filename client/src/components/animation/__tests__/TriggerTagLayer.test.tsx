@@ -343,13 +343,21 @@ describe("TriggerTagLayer", () => {
       expect(tags()).toHaveLength(0);
     });
 
-    it("still tags an ability that resolved before its card landed", () => {
+    it.each([
+      [undefined, [TEXT]],
+      ["Resolved", [TEXT]],
+      ["Countered", []],
+      ["AllTargetsIllegal", []],
+      ["InterveningIfFalse", []],
+      ["NoLegalTarget", []],
+    ] as const)("shows the expected tags after landing for outcome %s", (outcome, expectedTags) => {
       const { entry, land } = pendingTag();
+      expect(tags()).toHaveLength(0);
       commit(buildGameState({ objects: buildObjectMap(source()), battlefield: [7], stack: [] }), [
-        { type: "StackResolved", data: { object_id: entry.id } },
+        { type: "StackResolved", data: { object_id: entry.id, ...(outcome === undefined ? {} : { outcome }) } },
       ]);
       land();
-      expect(tags()).toHaveLength(1);
+      expect(Array.from(tags(), (tag) => tag.textContent)).toEqual(expectedTags);
     });
 
     it("drops a resolved ability if the state is then restored", () => {

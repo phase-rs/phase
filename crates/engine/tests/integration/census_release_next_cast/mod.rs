@@ -615,7 +615,9 @@ fn striking_palette_copies_the_next_instant_or_sorcery_once() {
     let resolved = |id: ObjectId| {
         events
             .iter()
-            .position(|e| matches!(e, GameEvent::StackResolved { object_id } if *object_id == id))
+            .position(
+                |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == id),
+            )
             .expect("resolved")
     };
     assert!(

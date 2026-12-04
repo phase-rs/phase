@@ -225,6 +225,7 @@ fn check_delayed_triggers_matches_noncreature_spell_cast_directly() {
         cast_mana_value: None,
         cast_mana_spent: None,
         cast_incarnation: None,
+        linked_exile: Vec::new(),
     };
     let stacked = check_delayed_triggers(state, &[spell_cast]);
     assert!(

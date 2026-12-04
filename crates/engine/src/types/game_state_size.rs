@@ -63,7 +63,8 @@
 //! CR 614.12a pre-entry as-enters choice landed: two small boxed fields ? the
 //! entry event's `enter_with_choices` (`Option<Box<EntryChoices>>`, which widens
 //! every inline `ProposedEvent` by one pointer) and
-//! `PendingReplacement::delivery_boundary` (`Option<Box<ProposedEvent>>`). Both
+//! `PendingReplacement::delivery_boundary` (then `Option<Box<ProposedEvent>>`,
+//! now `Option<Box<ReplacementBoundary>>`; no new measurement implied). Both
 //! are already boxed, so nothing large went inline; the ceiling moved to
 //! 14,352.next_multiple_of(256) + 256 = 14,848.
 //!

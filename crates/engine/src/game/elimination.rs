@@ -1001,6 +1001,9 @@ pub(crate) fn eliminate_players(
         // effect ends and nothing leaves the stack or the battlefield.
         ObjectDeparture::StayWhereTheGameEnded => {}
     }
+    // CR 800.4a: the departure's own object sweep ends here; the settlements
+    // below can resume instructions that move objects of their own.
+    let sweep_end = events.len();
 
     // CR 800.4a + CR 101.4: A player that leaves during an APNAP unless poll
     // neither answers nor remains an eligible future chooser. Preserve the
@@ -1142,7 +1145,9 @@ pub(crate) fn eliminate_players(
 
     if let Some(winner) = game_over_winner {
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
-        if staged_optional_sacrifice_decline.is_some() {
+        if staged_optional_sacrifice_decline.is_some()
+            || state.active_mutate_merge_frame().is_some()
+        {
             // CR 104.1: route terminal carrier retirement through the shared
             // finished-game boundary so any duel spell still on the stack is
             // restored with its position and paid facts before the carrier ends.
@@ -1370,6 +1375,69 @@ pub(crate) fn eliminate_players(
                 resume = DepartureResume::ResolutionTail;
             }
         }
+
+        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or an
+        // up-to zone choice (a seat of an "each player …" instruction or a single bound
+        // player) who left while that choice was open makes no
+        // choice; the walk goes on for the players still in the game. Runs after every
+        // departure sweep and before the generic dead-actor repoint, which would
+        // otherwise give priority while the resolution is unfinished (CR 117.2e).
+        let departed_seat_zone_choice =
+            match super::engine_resolution_choices::settle_departed_seat_zone_choice_after_departure(
+                state,
+                events,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "departed seat's zone choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "departed seat's zone choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+        let departed_seat_optional_offer =
+            match super::engine_resolution_choices::settle_departed_seat_optional_offer_after_departure(
+                state,
+                events,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "departed seat's optional offer was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "departed seat's optional offer was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice whose
+        // chooser is still in the game (Expropriate's money ballot whose voter
+        // left) loses the candidates this departure moved out of their zone. It
+        // is re-offered with the rest, or, with none left, answered with nothing
+        // chosen so the resolution goes on (the next ballot). Placed with the
+        // departed-seat settlements above, for the same reasons.
+        let zone_choice_candidates =
+            match super::engine_resolution_choices::settle_zone_choice_candidates_after_departure(
+                state,
+                events,
+                first_event..sweep_end,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "zone choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "zone choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -1581,6 +1649,7 @@ pub(crate) fn eliminate_players(
             restore_rebuilt_fanout_mode_labels(state, labels);
         }
 
+        super::merge::reconcile_mutate_choice(state, events);
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -1664,9 +1733,8 @@ pub(crate) fn eliminate_players(
         // instructions to answer, the carrier stays; once those instructions are
         // done, the departed-spell path reports it resolved exactly once. (A spell
         // that reverted to a surviving owner stays on the stack, and its final part
-        // puts it into that owner's graveyard.) A spell whose final part already
-        // ran and parked was reported resolved at that moment; its carrier is
-        // retired with its departed controller.
+        // puts it into that owner's graveyard.) A parked terminal move has not
+        // reported yet; retiring its departed controller cancels that debt.
         if let Some((spell, controller)) = paused_spell {
             if leaving_set.contains(&controller)
                 && matches!(
@@ -1695,6 +1763,18 @@ pub(crate) fn eliminate_players(
                 )
                 && matches!(
                     resolution_player_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    departed_seat_zone_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    departed_seat_optional_offer,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
+                    zone_choice_candidates,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
@@ -1756,6 +1836,9 @@ pub(crate) fn eliminate_players(
                 player_scope_choice,
                 resolution_object_choice,
                 resolution_player_choice,
+                departed_seat_zone_choice,
+                departed_seat_optional_offer,
+                zone_choice_candidates,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
@@ -2894,6 +2977,13 @@ fn exile_owned_objects_on_player_left_game(
     // graveyard.
     let resolving_spell =
         super::stack::resolving_instant_or_sorcery_on_stack(state).map(|entry| entry.id);
+    // CR 800.4a + CR 702.140c: a permanent spell waiting for its merge side is
+    // physically on the stack, but its entry, too, has already been popped.
+    let merging_spell = state
+        .active_mutate_merge_frame()
+        .and_then(|pending| pending.spell_pin)
+        .filter(|pin| pin.is_current(state) && state.objects[&pin.object_id].zone == Zone::Stack)
+        .map(|pin| pin.object_id);
     // CR 730.3: a merged permanent's absorbed components still held by the
     // active component batch (whether or not a frame announced the move) are on
     // no zone list until delivered: still "on the battlefield" as a component,
@@ -2910,6 +3000,34 @@ fn exile_owned_objects_on_player_left_game(
                 && !state.battlefield.contains(id)
         })
         .collect();
+    // CR 800.4a + CR 701.6a: cancellation removes the stack entry before
+    // the physical spell moves. The batch owns that original object while
+    // its destination is undecided; it still leaves with its owner.
+    let countered_spells = state
+        .resolution_stack
+        .iter()
+        .filter_map(|frame| {
+            let crate::types::resolution::ResolutionFrame::BatchDelivery(batch) = frame else {
+                return None;
+            };
+            let crate::types::game_state::BatchCompletion::CounterDelivery { victims, .. } =
+                batch.completion.as_ref()?
+            else {
+                return None;
+            };
+            Some(victims)
+        })
+        .flatten()
+        .filter_map(|victim| {
+            let pin = victim.spell.identity();
+            state
+                .objects
+                .get(&pin.object_id)
+                .filter(|object| {
+                    object.zone == Zone::Stack && ObjectIncarnationRef::from_object(object) == pin
+                })
+                .map(|object| object.id)
+        });
     let mut to_exile: Vec<_> = state
         .battlefield
         .iter()
@@ -2920,6 +3038,8 @@ fn exile_owned_objects_on_player_left_game(
                 .flat_map(|zone| super::targeting::zone_object_ids(state, zone)),
         )
         .chain(resolving_spell)
+        .chain(merging_spell)
+        .chain(countered_spells)
         .chain(held_components.iter().copied())
         .filter(|id| state.objects.get(id).is_some_and(|obj| obj.owner == player))
         .collect();
